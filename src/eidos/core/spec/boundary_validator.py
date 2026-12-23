@@ -156,7 +156,7 @@ def _resolve_boundary_ref(
     if raw_clean in string_map:
         return string_map[raw_clean]
     posix_ref = raw_clean.replace("\\", "/")
-    if posix_ref.endswith(".adoc") or "/" in posix_ref:
+    if posix_ref.endswith(".md") or "/" in posix_ref:
         bases: list[Path] = []
         if declaring_doc_path is not None:
             bases.append(declaring_doc_path.parent)
@@ -203,8 +203,8 @@ def evaluate_import_boundaries(
         from eidos.core.index.graph.storage import get_cached_spec_document
 
         docs_loaded: list[SpecDocument] = []
-        for fp in sorted(eff_spec.rglob("*.adoc")):
-            if fp.name.lower() == "readme.adoc" or fp.name.startswith("_") or fp.is_symlink():
+        for fp in sorted(eff_spec.rglob("*.md")):
+            if fp.name.lower() == "readme.md" or fp.name.startswith("_") or fp.is_symlink():
                 continue
             doc, _, _ = get_cached_spec_document(fp)
             if doc is not None:

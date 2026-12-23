@@ -41,34 +41,34 @@ Eidos employs a scalable multi-client and multi-design-system hierarchy:
 eidos/design/
 ├── systems/                          <- Multi-Design System catalog
 │   ├── core/                         <- Base Design System
-│   │   ├── system.adoc               <- type: design/system (id: DS-CORE)
+│   │   ├── system.md                 <- type: design/system (id: DS-CORE)
 │   │   ├── tokens.json               <- W3C tokens (base colors, spacing, typography)
 │   │   └── components/               <- Canonical UI Component Manifests
-│   │       ├── button.adoc           <- id: UIC-CORE-BUTTON
-│   │       └── modal.adoc            <- id: UIC-CORE-MODAL
+│   │       ├── button.md             <- id: UIC-CORE-BUTTON
+│   │       └── modal.md              <- id: UIC-CORE-MODAL
 │   │
 │   └── acme/                         <- White-Label / Client Theme
-│       ├── system.adoc               <- extends: "DS-CORE", override_mode: "token_and_component"
+│       ├── system.md                 <- extends: "DS-CORE", override_mode: "token_and_component"
 │       └── tokens.json               <- Brand token overrides
 │
 ├── clients/                          <- Client Applications (CLT-*)
 │   └── web-portal/                   <- Web Client target
-│       ├── client.adoc               <- type: design/client (id: CLT-WEB-PORTAL)
+│       ├── client.md                 <- type: design/client (id: CLT-WEB-PORTAL)
 │       ├── screens/                  <- Client-owned Screens (SCR-*)
-│       │   ├── portal-home.adoc      <- route: "/"
-│       │   └── portal-catalog.adoc   <- route: "/catalog"
+│       │   ├── portal-home.md        <- route: "/"
+│       │   └── portal-catalog.md     <- route: "/catalog"
 │       └── flows/                    <- Client-internal user journeys (FLOW-*)
-│           └── spec-exploration.adoc <- flow_type: client_internal
+│           └── spec-exploration.md   <- flow_type: client_internal
 │
 └── flows/                            <- Omnichannel / Cross-Client Journeys
-    └── cli-serve-and-browse.adoc     <- flow_type: cross_client (CLI -> Portal)
+    └── cli-serve-and-browse.md       <- flow_type: cross_client (CLI -> Portal)
 ```
 
 ### Base System vs. Brand Extension
 
 A base design system defines the complete foundational tokens and components. A client theme extends the base system and overrides only what is necessary:
 
-```asciidoc
+```markdown
 ---
 type: design/system
 id: DS-ACME
@@ -80,9 +80,9 @@ tokens:
   spec_format: "w3c_design_tokens"
   manifest: "tokens.json"
 ---
-= Design System: Acme Enterprise Theme
+# Design System: Acme Enterprise Theme
 
-== Overview
+## Overview
 Brand token overrides and specialized navigation components for Acme Corp enterprise deployment.
 ```
 
@@ -148,9 +148,9 @@ All design tokens strictly adhere to the official **W3C Design Tokens Community 
 
 UI Component manifests (`type: design/ui-component`) define the contract for a reusable visual component, including supported variants, interactive states, accessibility criteria, and test-bound invariants (`invariants`).
 
-### Component Manifest Example (`eidos/design/systems/core/components/button.adoc`):
+### Component Manifest Example (`eidos/design/systems/core/components/button.md`):
 
-```asciidoc
+```markdown
 ---
 type: design/ui-component
 id: UIC-CORE-BUTTON
@@ -180,17 +180,16 @@ invariants:
     rule: "Action Button must support Enter and Space keyboard activation and disabled aria state."
     test_binding: "packages/ui/src/Button.test.tsx::test_button_keyboard_activation"
 ---
-= UI Component: Action Button
-:toc: left
+# UI Component: Action Button
 
-== States & Interaction Matrix
-* **Loading State**: Displays inline spinner and disables pointer events.
-* **Focus State**: Uses 2px solid brand focus ring with 2px offset.
+## States & Interaction Matrix
+- **Loading State**: Displays inline spinner and disables pointer events.
+- **Focus State**: Uses 2px solid brand focus ring with 2px offset.
 
-== Accessibility & Keyboard Navigation
-* **WCAG Level**: AA
-* **ARIA Role**: `button`
-* **Keyboard Navigation**: Enter and Space trigger action; Tab traverses focus.
+## Accessibility & Keyboard Navigation
+- **WCAG Level**: AA
+- **ARIA Role**: `button`
+- **Keyboard Navigation**: Enter and Space trigger action; Tab traverses focus.
 ```
 
 ---
@@ -199,9 +198,9 @@ invariants:
 
 Screens (`type: design/screen`) define pure reusable view layouts: the URL route, layout slots, and the screen state machine (`loading`, `empty`, `active`, `error`). They are referenced from outside by `design/client.screens`, `design/flow.steps[].screen`, and `product/capability.experience.screens`.
 
-### Screen Specification Example (`eidos/design/clients/web-store/screens/checkout.adoc`):
+### Screen Specification Example (`eidos/design/clients/web-store/screens/checkout.md`):
 
-```asciidoc
+```markdown
 ---
 type: design/screen
 id: SCR-CHECKOUT
@@ -222,10 +221,9 @@ states:
   - name: "error"
     description: "Error alert boundary for payment or network failures."
 ---
-= Screen: Order Checkout
-:toc: left
+# Screen: Order Checkout
 
-== Screen Responsibilities
+## Screen Responsibilities
 Coordinates payment form submission, address validation, and express wallet integrations.
 ```
 
@@ -237,29 +235,28 @@ Client manifests (`type: design/client`) bind frontend client targets (web SPA, 
 * **`design_system`**: The overarching UI framework and component contracts (`UIC-*`) the client compiles against (e.g. `DS-CORE`).
 * **`container`**: The C4 Level 2 Container manifest implementing this client surface (e.g. `CNT-EIDOS-PORTAL`).
 
-### Client Manifest Example (`eidos/design/clients/web-portal/client.adoc`):
+### Client Manifest Example (`eidos/design/clients/web-portal/client.md`):
 
-```asciidoc
+```markdown
 ---
 type: design/client
 id: CLT-WEB-PORTAL
 title: "Living Web Portal Client"
 status: active
 platform: web
-design_system: "eidos/design/systems/core/system.adoc"
-container: "eidos/architecture/containers/portal.adoc"
+design_system: "eidos/design/systems/core/system.md"
+container: "eidos/architecture/containers/portal.md"
 
 screens:
-  - "eidos/design/clients/web-portal/screens/portal-home.adoc"
-  - "eidos/design/clients/web-portal/screens/portal-catalog.adoc"
+  - "eidos/design/clients/web-portal/screens/portal-home.md"
+  - "eidos/design/clients/web-portal/screens/portal-catalog.md"
 
 flows:
-  - "eidos/design/clients/web-portal/flows/spec-exploration.adoc"
+  - "eidos/design/clients/web-portal/flows/spec-exploration.md"
 ---
-= Client: Living Web Portal Client
-:toc: left
+# Client: Living Web Portal Client
 
-== Client Architecture Overview
+## Client Architecture Overview
 Single Page Application (SPA) serving as the interactive visualization dashboard for Eidos living specifications.
 ```
 
@@ -271,9 +268,9 @@ Interaction flows (`type: design/flow`) define multi-step user journeys across s
 1. **Client-Internal Flows (`flow_type: client_internal`)**: Co-located within the client folder (`eidos/design/clients/<client-name>/flows/`).
 2. **Omnichannel Journeys (`flow_type: cross_client`)**: Top-level interaction flows spanning multiple clients, CLI, and backend boundaries (`eidos/design/flows/`).
 
-### Flow Specification Example (`eidos/design/clients/web-portal/flows/spec-exploration.adoc`):
+### Flow Specification Example (`eidos/design/clients/web-portal/flows/spec-exploration.md`):
 
-```asciidoc
+````markdown
 ---
 type: design/flow
 id: FLOW-PORTAL-EXPLORATION
@@ -284,27 +281,25 @@ flow_type: client_internal
 steps:
   - step: 1
     title: "Access Dashboard"
-    screen: "eidos/design/clients/web-portal/screens/portal-home.adoc"
+    screen: "eidos/design/clients/web-portal/screens/portal-home.md"
     action: "User accesses root portal URL"
     outcome: "Hero metrics and architectural pillars displayed"
 
   - step: 2
     title: "Navigate to Master Catalog"
-    screen: "eidos/design/clients/web-portal/screens/portal-catalog.adoc"
+    screen: "eidos/design/clients/web-portal/screens/portal-catalog.md"
     action: "User clicks Living Specs Catalog in sidebar"
     outcome: "Hierarchical Tree-Grid loaded at Level 2 zoom"
 ---
-= Flow: Specification Discovery & Inspection Flow
-:toc: left
+# Flow: Specification Discovery & Inspection Flow
 
-== Visual Interaction Flowchart
-[mermaid]
-----
+## Visual Interaction Flowchart
+```mermaid
 flowchart LR
   Home["SCR-PORTAL-HOME<br/>Dashboard"] -->|Click Catalog| Cat["SCR-PORTAL-CATALOG<br/>Tree-Grid"]
   Cat -->|Click Row| Modal["Spec Inspector Drawer"]
-----
 ```
+````
 
 ---
 

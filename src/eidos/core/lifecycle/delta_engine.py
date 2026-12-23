@@ -131,7 +131,7 @@ def get_delta_status_summary(eidos_dir: Path, include_archived: bool = False) ->
     archived_count = (
         sum(1 for d in deltas if d.get("is_archived"))
         if include_archived
-        else (len(list(archive_dir.glob("*.adoc"))) if archive_dir.is_dir() else 0)
+        else (len(list(archive_dir.glob("*.md"))) if archive_dir.is_dir() else 0)
     )
 
     return {
@@ -154,7 +154,7 @@ def list_deltas(
         return results
 
     status_filter_clean = status_filter.lower().strip() if status_filter else None
-    candidate_paths = sorted(deltas_dir.rglob("*.adoc") if include_archived else deltas_dir.glob("*.adoc"))
+    candidate_paths = sorted(deltas_dir.rglob("*.md") if include_archived else deltas_dir.glob("*.md"))
 
     for p in candidate_paths:
         if not p.is_file() or p.is_symlink():
@@ -294,7 +294,7 @@ def _collect_other_git_branch_delta_stems(eidos_dir: Path) -> list[str]:
             if res.returncode == 0 and res.stdout:
                 for ln in res.stdout.splitlines():
                     p_str = ln.strip()
-                    if p_str.lower().endswith(".adoc"):
+                    if p_str.lower().endswith(".md"):
                         stems.append(Path(p_str).stem)
     return stems
 
@@ -329,7 +329,7 @@ def generate_collision_free_delta_id(
                 max_seq_by_year[yr] = seq
 
     if deltas_dir.exists():
-        for p in deltas_dir.rglob("*.adoc"):
+        for p in deltas_dir.rglob("*.md"):
             _record_candidate(p.stem)
             with contextlib.suppress(OSError):
                 fm_cand, _, _ = extract_frontmatter(p.read_text(encoding="utf-8"))
@@ -438,7 +438,7 @@ def create_delta(
     slug = doc_id.lower().replace("_", "-")
     heading = _single_line(title)
     dest_dir = eidos_dir / "deltas"
-    dest_file = dest_dir / f"{slug}.adoc"
+    dest_file = dest_dir / f"{slug}.md"
 
     check_not_symlink(dest_dir, root=eidos_dir, error_cls=ValueError)
     check_not_symlink(dest_file, root=eidos_dir, error_cls=ValueError)
@@ -476,7 +476,7 @@ def create_delta(
     body = render_spec_template("delta/mutation", heading=heading, motivation=motivation)
     content = _render_spec(fm, body)
     archive_dir = dest_dir / "archive"
-    archived_file = archive_dir / f"{slug}.adoc"
+    archived_file = archive_dir / f"{slug}.md"
     archived_exists = not archive_dir.is_symlink() and not archived_file.is_symlink() and archived_file.exists()
     if dest_file.exists() or archived_exists:
         existing_target = archived_file if archived_exists else dest_file

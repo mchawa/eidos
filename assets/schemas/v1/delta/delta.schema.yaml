@@ -94,8 +94,8 @@ properties:
           description: "Canonical composable mutation verb (used with 'target')."
         target:
           type: string
-          pattern: "^((SYS|DOM|CAP|PER|POL|INV|ARCH|CNT|CMP|CTR|DS|UIC|SCR|CLT|FLOW)-[A-Z0-9_-]+|.*\\.adoc)$"
-          description: "Primary target entity ID (or relative .adoc path) for composable mutations; entity type is resolved from the ID prefix."
+          pattern: "^((SYS|DOM|CAP|PER|POL|INV|ARCH|CNT|CMP|CTR|DS|UIC|SCR|CLT|FLOW)-[A-Z0-9_-]+|.*\\.md)$"
+          description: "Primary target entity ID (or relative .md path) for composable mutations; entity type is resolved from the ID prefix."
           x-eidos-ref:
             target_types:
               - product/system
@@ -144,7 +144,7 @@ properties:
             body:
               type: object
               additionalProperties: false
-              description: "Declarative post-condition assertions evaluated against the uncommented AsciiDoc specification body."
+              description: "Declarative post-condition assertions evaluated against the uncommented Markdown specification body."
               properties:
                 contains:
                   oneOf:
@@ -259,7 +259,7 @@ properties:
               description: "Audit justification explaining why the reference is intentionally retained."
   graduated_from:
     type: string
-    pattern: "^(EXP-[A-Z0-9_-]+|.*\\.adoc)$"
+    pattern: "^(EXP-[A-Z0-9_-]+|.*\\.md)$"
     description: "Optional ID of the exploration document (EXP-*) that proved the hypothesis behind this delta."
     x-eidos-ref:
       target_types:

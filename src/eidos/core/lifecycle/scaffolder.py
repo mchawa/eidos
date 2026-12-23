@@ -220,7 +220,7 @@ def create_spec(
 
     if canonical_key == "system":
         dest_dir = eidos_dir
-        dest_file = dest_dir / "system.adoc"
+        dest_file = dest_dir / "system.md"
         fm = {
             "type": "product/system",
             "id": doc_id,
@@ -232,7 +232,7 @@ def create_spec(
 
     elif canonical_key == "architecture":
         dest_dir = eidos_dir / "architecture"
-        dest_file = dest_dir / "system-architecture.adoc"
+        dest_file = dest_dir / "system-architecture.md"
         existing_personas = sorted(pid for pid, (_, dt, _) in specs_by_id.items() if dt == "product/persona")
         fm = {
             "type": "tech/architecture",
@@ -262,7 +262,7 @@ def create_spec(
             else:
                 domain_dirs = [d for d in sorted(eidos_dir.glob(f"domains/*{domain_slug}*")) if d.is_dir()]
                 dest_dir = domain_dirs[0] / "capabilities" if domain_dirs else exact_dom_dir / "capabilities"
-        dest_file = dest_dir / f"{_strip_type_prefix(slug, 'cap-')}.adoc"
+        dest_file = dest_dir / f"{_strip_type_prefix(slug, 'cap-')}.md"
         fm = {
             "type": "product/capability",
             "id": doc_id,
@@ -280,7 +280,7 @@ def create_spec(
     elif canonical_key == "domain":
         dom_slug = slug.removeprefix("dom-")
         dest_dir = eidos_dir / "domains" / dom_slug
-        dest_file = dest_dir / "domain.adoc"
+        dest_file = dest_dir / "domain.md"
         fm = {
             "type": "product/domain",
             "id": doc_id,
@@ -292,7 +292,7 @@ def create_spec(
 
     elif canonical_key == "policy":
         dest_dir = eidos_dir / "policies"
-        dest_file = dest_dir / f"{_strip_type_prefix(slug, 'pol-')}.adoc"
+        dest_file = dest_dir / f"{_strip_type_prefix(slug, 'pol-')}.md"
         inv_id = f"INV-{doc_id}"
         fm = {
             "type": "product/policy",
@@ -311,7 +311,7 @@ def create_spec(
 
     elif canonical_key == "contract":
         dest_dir = eidos_dir / "architecture" / "contracts"
-        dest_file = dest_dir / f"{_strip_type_prefix(slug, 'ctr-')}.adoc"
+        dest_file = dest_dir / f"{_strip_type_prefix(slug, 'ctr-')}.md"
         cnt_owner = _first_of_type("tech/container", f"CNT-{project_stem}")
         fm = {
             "type": "tech/contract",
@@ -325,7 +325,7 @@ def create_spec(
 
     elif canonical_key == "container":
         dest_dir = eidos_dir / "architecture" / "containers"
-        dest_file = dest_dir / f"{_strip_type_prefix(slug, 'cnt-')}.adoc"
+        dest_file = dest_dir / f"{_strip_type_prefix(slug, 'cnt-')}.md"
         fm = {
             "type": "tech/container",
             "id": doc_id,
@@ -340,7 +340,7 @@ def create_spec(
     elif canonical_key == "component":
         # INV-COMPONENT-CENTRALIZATION-MANDATE: dedicated components live in eidos/architecture/components/
         dest_dir = eidos_dir / "architecture" / "components"
-        dest_file = dest_dir / f"{_strip_type_prefix(slug, 'cmp-')}.adoc"
+        dest_file = dest_dir / f"{_strip_type_prefix(slug, 'cmp-')}.md"
         parent_cnt = _first_of_type("tech/container", f"CNT-{project_stem}")
         fm = {
             "type": "tech/component",
@@ -354,7 +354,7 @@ def create_spec(
 
     elif canonical_key == "persona":
         dest_dir = eidos_dir / "personas"
-        dest_file = dest_dir / f"{_strip_type_prefix(slug, 'per-')}.adoc"
+        dest_file = dest_dir / f"{_strip_type_prefix(slug, 'per-')}.md"
         fm = {
             "type": "product/persona",
             "id": doc_id,
@@ -366,14 +366,14 @@ def create_spec(
 
     elif canonical_key == "exploration":
         dest_dir = eidos_dir / "explorations"
-        dest_file = dest_dir / f"{slug}.adoc"
+        dest_file = dest_dir / f"{slug}.md"
         try:
             validate_contained_path(dest_dir, root=eidos_dir, error_cls=ValueError)
         except ValueError as exc:
             raise ValueError(f"Destination path '{dest_file}' cannot traverse a symbolic link: {exc}") from exc
         archive_dir = dest_dir / "archive"
         if archive_dir.is_dir() and not archive_dir.is_symlink():
-            for arch_p in sorted(archive_dir.glob("*.adoc")):
+            for arch_p in sorted(archive_dir.glob("*.md")):
                 if arch_p.is_symlink() or not arch_p.is_file():
                     continue
                 if arch_p.stem.lower().replace("_", "-") == slug:

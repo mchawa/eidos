@@ -111,7 +111,7 @@ def test_project_resolve_spec_and_repo_roots_handles_py311_py312_symlink_loop(
     real_resolve = Path.resolve
 
     def _py311_resolve(self: Path, strict: bool = False) -> Path:
-        if self.name in ("eidos", "loop_other", "loop.adoc") and self.is_symlink():
+        if self.name in ("eidos", "loop_other", "loop.md") and self.is_symlink():
             raise RuntimeError(f"Symlink loop from {str(self)!r}")
         return real_resolve(self, strict=strict)
 
@@ -152,8 +152,8 @@ def test_project_resolve_spec_and_repo_roots_handles_py311_py312_symlink_loop(
     repo = tmp_path / "normal_repo"
     (repo / ".git").mkdir(parents=True)
     _write(
-        repo / "eidos" / "system.adoc",
-        "---\ntype: product/system\nid: SYS-NORM\ntitle: Norm\nstatus: active\n---\n= Norm\n",
+        repo / "eidos" / "system.md",
+        "---\ntype: product/system\nid: SYS-NORM\ntitle: Norm\nstatus: active\n---\n# Norm\n",
     )
     (repo / "src" / "pkg").mkdir(parents=True)
     (repo / ".agents" / "skills" / "eidos").mkdir(parents=True)
@@ -180,12 +180,12 @@ def test_project_resolve_spec_and_repo_roots_handles_py311_py312_symlink_loop(
     assert src_repo == repo.resolve()
 
     # doc_path symlink loop (leaf and looping parent) alongside valid root_dir under simulated Py 3.11/3.12 RuntimeError
-    loop_doc = repo / "src" / "loop.adoc"
+    loop_doc = repo / "src" / "loop.md"
     loop_doc.symlink_to(loop_doc)
     monkeypatch.setattr(Path, "resolve", _py311_resolve)
     doc_spec, doc_repo = resolve_spec_and_repo_roots(repo / "src", doc_path=loop_doc)
     doc_parent_loop_spec, doc_parent_loop_repo = resolve_spec_and_repo_roots(
-        repo / "src", doc_path=loop_other / "nested.adoc"
+        repo / "src", doc_path=loop_other / "nested.md"
     )
     monkeypatch.undo()
     assert doc_spec == (repo / "eidos").resolve()
@@ -336,13 +336,13 @@ def test_project_paths_classification_exclusion_and_glob_edges(tmp_path: Path, m
         assert is_polyglot_test_file(esc_link, repo_root=repo) is False
     assert is_polyglot_test_file("pkg/tests/test_item.py", package_paths=[".", "pkg"]) is True
 
-    # discover_container_package_paths: unreadable .adoc dir (OSError) and missing frontmatter
+    # discover_container_package_paths: unreadable .md dir (OSError) and missing frontmatter
     cnt_dir = repo / "eidos" / "architecture" / "containers"
-    (cnt_dir / "unreadable.adoc").mkdir(parents=True)
-    _write(cnt_dir / "no_fm.adoc", "= Just a heading without frontmatter\n")
+    (cnt_dir / "unreadable.md").mkdir(parents=True)
+    _write(cnt_dir / "no_fm.md", "# Just a heading without frontmatter\n")
     _write(
-        cnt_dir / "ok.adoc",
-        "---\ntype: tech/container\nid: CNT-OK\ntitle: OK\nstatus: active\nsource_path: src/ok/**\n---\n= OK\n",
+        cnt_dir / "ok.md",
+        "---\ntype: tech/container\nid: CNT-OK\ntitle: OK\nstatus: active\nsource_path: src/ok/**\n---\n# OK\n",
     )
     assert discover_container_package_paths(repo / "eidos") == ["src/ok"]
 
@@ -362,7 +362,7 @@ def test_project_paths_classification_exclusion_and_glob_edges(tmp_path: Path, m
 
     # _is_under_nested_subproject_on_disk: single segment, dir-excluded subproj, eidos-excluded subproj, active_eidos
     mono = tmp_path / "mono"
-    _write(mono / "packages" / "svc" / "eidos" / "system.adoc", "= Svc\n")
+    _write(mono / "packages" / "svc" / "eidos" / "system.md", "# Svc\n")
     _write(mono / "packages" / "svc" / "tests" / "test_svc.py", "def test_a(): pass\n")
     assert _is_under_nested_subproject_on_disk("test_root.py", mono.resolve(), ()) is False
     assert (
@@ -415,7 +415,7 @@ def test_audit_engine_edge_paths_and_classifications(tmp_path: Path, monkeypatch
         source_id="CMP-A",
         target_id="CNT-OLD",
         rel_type="depends_on",
-        source_file="eidos/architecture/components/cmp-a.adoc",
+        source_file="eidos/architecture/components/cmp-a.md",
         source_type="tech/component",
         message="dangling ref",
     )
@@ -424,14 +424,14 @@ def test_audit_engine_edge_paths_and_classifications(tmp_path: Path, monkeypatch
     repo = tmp_path / "audit_repo"
     eidos_dir = repo / "eidos"
     _write(
-        eidos_dir / "system.adoc",
-        "---\ntype: product/system\nid: SYS-AUD\ntitle: Aud\nstatus: active\n---\n= Aud\n",
+        eidos_dir / "system.md",
+        "---\ntype: product/system\nid: SYS-AUD\ntitle: Aud\nstatus: active\n---\n# Aud\n",
     )
     _write(
-        eidos_dir / "architecture" / "containers" / "cnt-old.adoc",
-        "---\ntype: tech/container\nid: CNT-OLD\ntitle: Old\nstatus: active\ncontainer_type: service\nruntime: Python\n---\n= Old\n",
+        eidos_dir / "architecture" / "containers" / "cnt-old.md",
+        "---\ntype: tech/container\nid: CNT-OLD\ntitle: Old\nstatus: active\ncontainer_type: service\nruntime: Python\n---\n# Old\n",
     )
-    bad_delta = _write(eidos_dir / "deltas" / "dlt-no-fm.adoc", "= No Frontmatter Here\n")
+    bad_delta = _write(eidos_dir / "deltas" / "dlt-no-fm.md", "# No Frontmatter Here\n")
 
     engine = AuditEngine(repo_root=repo, eidos_dir=eidos_dir)
 
@@ -457,8 +457,8 @@ def test_audit_engine_edge_paths_and_classifications(tmp_path: Path, monkeypatch
     _write(repo / "README.md", "# Readme\n")
     assert AuditEngine._resolve_contained_non_symlink_file(outside_dir, "a.txt", repo) is None
     assert (
-        AuditEngine._resolve_contained_non_symlink_file(eidos_dir, "./architecture//containers/cnt-old.adoc", repo)
-        == (eidos_dir / "architecture" / "containers" / "cnt-old.adoc").resolve()
+        AuditEngine._resolve_contained_non_symlink_file(eidos_dir, "./architecture//containers/cnt-old.md", repo)
+        == (eidos_dir / "architecture" / "containers" / "cnt-old.md").resolve()
     )
     # File valid inside walk_boundary (repo) but outside final_boundaries (eidos_dir)
     assert AuditEngine._resolve_contained_non_symlink_file(repo, "README.md", repo, eidos_dir) is None
@@ -496,22 +496,22 @@ def test_audit_engine_edge_paths_and_classifications(tmp_path: Path, monkeypatch
 
     # _lexical_contained_rel_posix edge cases
     assert AuditEngine._lexical_contained_rel_posix(eidos_dir, "/etc/passwd", eidos_dir) is None
-    assert AuditEngine._lexical_contained_rel_posix(outside_dir, "a.adoc", eidos_dir) is None
+    assert AuditEngine._lexical_contained_rel_posix(outside_dir, "a.md", eidos_dir) is None
     assert (
         AuditEngine._lexical_contained_rel_posix(
-            eidos_dir / "deltas", ".././architecture//containers/cnt-old.adoc", eidos_dir
+            eidos_dir / "deltas", ".././architecture//containers/cnt-old.md", eidos_dir
         )
-        == "architecture/containers/cnt-old.adoc"
+        == "architecture/containers/cnt-old.md"
     )
     assert AuditEngine._lexical_contained_rel_posix(eidos_dir / "deltas", "..", eidos_dir) is None
     if os.name != "nt":
         sym_seg = eidos_dir / "sym_seg"
         sym_seg.symlink_to(eidos_dir / "architecture")
-        assert AuditEngine._lexical_contained_rel_posix(eidos_dir, "sym_seg/containers/cnt-old.adoc", eidos_dir) is None
+        assert AuditEngine._lexical_contained_rel_posix(eidos_dir, "sym_seg/containers/cnt-old.md", eidos_dir) is None
 
     # _extract_targets_and_tokens: './' stripping, parse_spec_file ValueError fallback, child details + replacement skip
     delta_doc = SpecDocument(
-        file_path=eidos_dir / "deltas" / "dlt-test.adoc",
+        file_path=eidos_dir / "deltas" / "dlt-test.md",
         doc_id="DLT-2026-999",
         doc_type="delta/mutation",
         frontmatter={
@@ -522,7 +522,7 @@ def test_audit_engine_edge_paths_and_classifications(tmp_path: Path, monkeypatch
             "mutations": [
                 {
                     "operation": "remove",
-                    "target": "./architecture/containers/cnt-old.adoc",
+                    "target": "./architecture/containers/cnt-old.md",
                     "details": "Remove old container and child CMP-OLD-CHILD; migrated into CMP-NEW-KEEP",
                 }
             ],
@@ -536,16 +536,16 @@ def test_audit_engine_edge_paths_and_classifications(tmp_path: Path, monkeypatch
     )
     targets, search_tokens, _tombstone = engine._extract_targets_and_tokens(delta_doc)
     monkeypatch.undo()
-    assert "architecture/containers/cnt-old.adoc" in search_tokens
+    assert "architecture/containers/cnt-old.md" in search_tokens
     assert "CNT-OLD" in targets
     assert "CMP-OLD-CHILD" in targets
     assert "CMP-NEW-KEEP" not in targets
 
     # _scan_and_classify_references: index=None, unindexed delta_file, allowed_reasons unindexed + .lock skip + open OSError
     live_delta = _write(
-        eidos_dir / "deltas" / "dlt-live.adoc",
+        eidos_dir / "deltas" / "dlt-live.md",
         "---\ntype: delta/mutation\nid: DLT-2026-998\ntitle: Live\nstatus: proposed\n"
-        "mutations:\n  - operation: remove\n    target: CNT-OLD\n---\n= Live\n",
+        "mutations:\n  - operation: remove\n    target: CNT-OLD\n---\n# Live\n",
     )
     extra_src = _write(repo / "src" / "extra.py", "REF = 'CNT-OLD'\n")
     lock_file = _write(repo / "poetry.lock", "CNT-OLD\n")
@@ -559,7 +559,7 @@ def test_audit_engine_edge_paths_and_classifications(tmp_path: Path, monkeypatch
         tombstone={"allowed_reasons": [{"path": "poetry.lock", "reason": "lockfile"}]},
         index=None,
     )
-    assert any(f.file_path == "eidos/deltas/dlt-live.adoc" for f in approved_1)
+    assert any(f.file_path == "eidos/deltas/dlt-live.md" for f in approved_1)
     assert any(f.file_path == "src/extra.py" for f in unack_1)
 
     # Now delete ephemeral.py after indexing, create a brand-new unindexed delta + unindexed allowed file,
@@ -570,7 +570,7 @@ def test_audit_engine_edge_paths_and_classifications(tmp_path: Path, monkeypatch
     idx.sync()
     gone_file.unlink()
     unindexed_delta = _write(
-        eidos_dir / "deltas" / "dlt-unindexed.adoc",
+        eidos_dir / "deltas" / "dlt-unindexed.md",
         "---\ntype: delta/mutation\nid: DLT-2026-997\ntitle: Unindexed\nstatus: proposed\n---\nCNT-OLD\n",
     )
     unindexed_allowed = _write(repo / "src" / "unindexed_allowed.py", "LEGACY = 'CNT-OLD'\n")
@@ -595,17 +595,17 @@ def test_audit_engine_edge_paths_and_classifications(tmp_path: Path, monkeypatch
         index=idx,
     )
     monkeypatch.undo()
-    assert any(f.file_path == "eidos/deltas/dlt-unindexed.adoc" for f in approved_2)
+    assert any(f.file_path == "eidos/deltas/dlt-unindexed.md" for f in approved_2)
     assert any(f.file_path == "src/unindexed_allowed.py" for f in approved_2)
     assert lock_file.exists() and unindexed_allowed.exists()
 
     # _classify_occurrence direct edge classifications: historical fallback (no entity_meta), test comment, docs rationale
     hist_finding = engine._classify_occurrence(
-        rel_path=Path("eidos/explorations/exp-001.adoc"),
+        rel_path=Path("eidos/explorations/exp-001.md"),
         line_number=5,
         line_text="Explored CNT-OLD",
         matched_term="CNT-OLD",
-        delta_rel=Path("eidos/deltas/dlt-live.adoc"),
+        delta_rel=Path("eidos/deltas/dlt-live.md"),
         allowed_reasons=[],
         prev_line="",
         entity_meta_by_file=None,
@@ -617,7 +617,7 @@ def test_audit_engine_edge_paths_and_classifications(tmp_path: Path, monkeypatch
         line_number=10,
         line_text="# Regression note about CNT-OLD",
         matched_term="CNT-OLD",
-        delta_rel=Path("eidos/deltas/dlt-live.adoc"),
+        delta_rel=Path("eidos/deltas/dlt-live.md"),
         allowed_reasons=[],
         prev_line="",
     )
@@ -628,7 +628,7 @@ def test_audit_engine_edge_paths_and_classifications(tmp_path: Path, monkeypatch
         line_number=12,
         line_text="CNT-OLD was decommissioned in v3.",
         matched_term="CNT-OLD",
-        delta_rel=Path("eidos/deltas/dlt-live.adoc"),
+        delta_rel=Path("eidos/deltas/dlt-live.md"),
         allowed_reasons=[],
         prev_line="",
     )
@@ -697,7 +697,7 @@ def test_snapshot_edge_cases_and_onboarding_governance(tmp_path: Path, monkeypat
     git_repo = tmp_path / "snap_git"
     _init_git_repo(git_repo)
     _write(
-        git_repo / "eidos" / "system.adoc", "---\ntype: product/system\nid: SYS-S\ntitle: S\nstatus: active\n---\n= S\n"
+        git_repo / "eidos" / "system.md", "---\ntype: product/system\nid: SYS-S\ntitle: S\nstatus: active\n---\n# S\n"
     )
     if os.name != "nt":
         (git_repo / "out_sym").symlink_to("/etc/passwd")
@@ -807,10 +807,8 @@ def test_snapshot_edge_cases_and_onboarding_governance(tmp_path: Path, monkeypat
         def __str__(self) -> str:
             return r"C:\tmp\snap"
 
-    remapped = _remap_snapshot_str(
-        r"Error in C:\tmp\snap\eidos\system.adoc at C:\tmp\snap", cast(Path, _WinStylePath())
-    )
-    assert remapped == r"Error in eidos\system.adoc at ."
+    remapped = _remap_snapshot_str(r"Error in C:\tmp\snap\eidos\system.md at C:\tmp\snap", cast(Path, _WinStylePath()))
+    assert remapped == r"Error in eidos\system.md at ."
 
     # _validate_onboarding_governance: absolute paths inside & outside repo_root, disk fallback, find_managed_block,
     # and malformed incomplete CLAUDE.md marker

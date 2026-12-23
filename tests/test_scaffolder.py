@@ -39,7 +39,7 @@ def test_scaffold_all_spec_types(tmp_path):
         raw_id="SYS-AUTH-PLATFORM",
         title="Auth Platform System",
     )
-    assert sys_file == tmp_path / "system.adoc"
+    assert sys_file == tmp_path / "system.md"
     assert_valid_spec(validator, sys_file)
 
     # 0b. Architecture
@@ -49,7 +49,7 @@ def test_scaffold_all_spec_types(tmp_path):
         raw_id="ARCH-AUTH-PLATFORM",
         title="Auth Technical Architecture",
     )
-    assert arch_file == tmp_path / "architecture" / "system-architecture.adoc"
+    assert arch_file == tmp_path / "architecture" / "system-architecture.md"
     assert_valid_spec(validator, arch_file)
 
     # 1. Domain
@@ -69,7 +69,7 @@ def test_scaffold_all_spec_types(tmp_path):
         raw_id="CAP-PASSWORD-LOGIN",
         title="Password Login",
     )
-    assert cap_file.name == "password-login.adoc"
+    assert cap_file.name == "password-login.md"
     assert cap_file.exists()
     assert_valid_spec(validator, cap_file)
 
@@ -80,7 +80,7 @@ def test_scaffold_all_spec_types(tmp_path):
         raw_id="POL-AUTH-LOCK",
         title="Account Lockout Policy",
     )
-    assert pol_file.name == "auth-lock.adoc"
+    assert pol_file.name == "auth-lock.md"
     assert pol_file.exists()
     assert_valid_spec(validator, pol_file)
 
@@ -91,7 +91,7 @@ def test_scaffold_all_spec_types(tmp_path):
         raw_id="CNT-AUTH-SERVICE",
         title="Auth Microservice",
     )
-    assert cnt_file.name == "auth-service.adoc"
+    assert cnt_file.name == "auth-service.md"
     assert cnt_file.exists()
     assert_valid_spec(validator, cnt_file)
 
@@ -102,7 +102,7 @@ def test_scaffold_all_spec_types(tmp_path):
         raw_id="CTR-AUTH-REST",
         title="Auth REST API",
     )
-    assert ctr_file.name == "auth-rest.adoc"
+    assert ctr_file.name == "auth-rest.md"
     assert ctr_file.exists()
     assert_valid_spec(validator, ctr_file)
 
@@ -113,7 +113,7 @@ def test_scaffold_all_spec_types(tmp_path):
         raw_id="PER-SECURITY-AUDITOR",
         title="Security Auditor",
     )
-    assert per_file.name == "security-auditor.adoc"
+    assert per_file.name == "security-auditor.md"
     assert per_file.exists()
     assert_valid_spec(validator, per_file)
 
@@ -145,9 +145,9 @@ def test_scaffold_all_spec_types(tmp_path):
     )
     assert dlt_file.exists()
     dlt_doc = parse_spec_file(dlt_file)
-    assert "== Problem Statement" in dlt_doc.body
-    assert "== Proposed Specification Changes" in dlt_doc.body
-    assert "== Implementation Plan" in dlt_doc.body
+    assert "## Problem Statement" in dlt_doc.body
+    assert "## Proposed Specification Changes" in dlt_doc.body
+    assert "## Implementation Plan" in dlt_doc.body
     assert_valid_spec(validator, dlt_file)
 
     # 8. Exploration (INV-SPIKE-ISOLATION: isolated under explorations/ with hypothesis & graduation_target)
@@ -218,7 +218,7 @@ def test_scaffold_all_spec_types(tmp_path):
 def test_list_specs_and_filtering(tmp_path):
     """Verify list_specs returns all documents with accurate metadata and supports filtering (CTR-EIDOS-CLI)."""
     pol_num = create_spec(tmp_path, "policy", "POL-001", "Policy 1")
-    assert pol_num.name == "pol-001.adoc"
+    assert pol_num.name == "pol-001.md"
     create_spec(tmp_path, "policy", "POL-DATA-RETENTION", "Policy 2")
     create_spec(tmp_path, "contract", "CTR-CLI", "Contract 1")
 
@@ -269,7 +269,7 @@ def test_delta_lifecycle_apply(tmp_path):
     )
     assert dlt_file.exists()
     assert dlt_file.name.startswith("dlt-2026-100-rate-limiter-")
-    assert dlt_file.name.endswith(".adoc")
+    assert dlt_file.name.endswith(".md")
     assert dlt_file.parent == tmp_path / "deltas"
 
     # Apply delta
@@ -522,14 +522,14 @@ def test_init_repository_programmatic(tmp_path):
     assert (eidos_dir / ".gitignore").exists()
     assert not (tmp_path / ".agents").exists()
 
-    # Verify system.adoc is scaffolded when title is provided
-    assert (eidos_dir / "system.adoc").exists()
-    sys_content = (eidos_dir / "system.adoc").read_text(encoding="utf-8")
+    # Verify system.md is scaffolded when title is provided
+    assert (eidos_dir / "system.md").exists()
+    sys_content = (eidos_dir / "system.md").read_text(encoding="utf-8")
     assert "SYS-TEST-PROJECT-SYSTEM" in sys_content
     assert "Test Project System" in sys_content
 
-    # Verify no other example .adoc specifications exist
-    other_adocs = [p for p in eidos_dir.rglob("*.adoc") if p.name != "system.adoc"]
+    # Verify no other example .md specifications exist
+    other_adocs = [p for p in eidos_dir.rglob("*.md") if p.name != "system.md"]
     assert not other_adocs
 
     # Verify all empty directories contain .gitkeep files
@@ -557,10 +557,10 @@ def test_init_repository_programmatic(tmp_path):
     assert not success2
     assert "already exist" in msg2
 
-    # Re-init with force (without title) preserves existing authored system.adoc
+    # Re-init with force (without title) preserves existing authored system.md
     success3, _, _ = init_repository(project_dir=tmp_path, force=True)
     assert success3
-    assert "SYS-TEST-PROJECT-SYSTEM" in (eidos_dir / "system.adoc").read_text(encoding="utf-8")
+    assert "SYS-TEST-PROJECT-SYSTEM" in (eidos_dir / "system.md").read_text(encoding="utf-8")
 
     # Validate directory
     validator = SpecValidator()
@@ -576,29 +576,29 @@ def test_init_repository_cli(tmp_path):
     assert result.exit_code == 0
     assert "Successfully initialized" in result.stdout
     assert (target / "eidos" / ".gitignore").exists()
-    assert (target / "eidos" / "system.adoc").exists()
-    sys_text = (target / "eidos" / "system.adoc").read_text(encoding="utf-8")
+    assert (target / "eidos" / "system.md").exists()
+    sys_text = (target / "eidos" / "system.md").read_text(encoding="utf-8")
     assert "SYS-MY-APP" in sys_text
     assert (target / "eidos" / "policies" / ".gitkeep").exists()
     assert (target / "eidos" / "architecture" / "containers" / ".gitkeep").exists()
     assert (target / "eidos" / "architecture" / "components" / ".gitkeep").exists()
     assert not (target / "eidos" / "design" / "screens").exists()
-    assert not any(p for p in (target / "eidos").rglob("*.adoc") if p.name != "system.adoc")
+    assert not any(p for p in (target / "eidos").rglob("*.md") if p.name != "system.md")
     assert not (target / ".agents").exists()
 
     # Passing <repo>/eidos directly to `eidos init` initializes <repo>/eidos without nesting eidos/eidos
     target_explicit_eidos = tmp_path / "cli_init_explicit_eidos" / "eidos"
     res_explicit = runner.invoke(app, ["init", str(target_explicit_eidos), "--title", "explicit-eidos-app"])
     assert res_explicit.exit_code == 0
-    assert (target_explicit_eidos / "system.adoc").is_file()
+    assert (target_explicit_eidos / "system.md").is_file()
     assert not (target_explicit_eidos / "eidos").exists()
 
-    # A repository root whose own directory name is `eidos` (with .git) initializes <repo>/eidos/system.adoc
+    # A repository root whose own directory name is `eidos` (with .git) initializes <repo>/eidos/system.md
     repo_named_eidos = tmp_path / "repo_named_eidos_parent" / "eidos"
     (repo_named_eidos / ".git").mkdir(parents=True)
     res_repo_named = runner.invoke(app, ["init", str(repo_named_eidos), "--title", "self-named-repo"])
     assert res_repo_named.exit_code == 0
-    assert (repo_named_eidos / "eidos" / "system.adoc").is_file()
+    assert (repo_named_eidos / "eidos" / "system.md").is_file()
 
 
 def test_init_repository_custom(tmp_path):
@@ -610,21 +610,21 @@ def test_init_repository_custom(tmp_path):
     )
     assert ok
     assert (target / "eidos" / ".gitignore").exists()
-    assert (target / "eidos" / "system.adoc").exists()
-    sys_text = (target / "eidos" / "system.adoc").read_text(encoding="utf-8")
+    assert (target / "eidos" / "system.md").exists()
+    sys_text = (target / "eidos" / "system.md").read_text(encoding="utf-8")
     assert "SYS-CUSTOM-SERVICE" in sys_text
     assert "Custom Service" in sys_text
     assert (target / "eidos" / "architecture" / "containers" / ".gitkeep").exists()
     assert (target / "eidos" / "architecture" / "components" / ".gitkeep").exists()
     assert not (target / "eidos" / "design" / "screens").exists()
-    assert not any(p for p in (target / "eidos").rglob("*.adoc") if p.name != "system.adoc")
+    assert not any(p for p in (target / "eidos").rglob("*.md") if p.name != "system.md")
     assert not (target / ".agents").exists()
 
     # Passing <repo>/eidos directly to `init_repository` initializes <repo>/eidos without nesting eidos/eidos
     target_explicit_eidos = tmp_path / "custom_init_explicit_eidos" / "eidos"
     ok_exp, _msg_exp, _ = init_repository(project_dir=target_explicit_eidos, title="Explicit Service")
     assert ok_exp
-    assert (target_explicit_eidos / "system.adoc").is_file()
+    assert (target_explicit_eidos / "system.md").is_file()
     assert not (target_explicit_eidos / "eidos").exists()
 
 
@@ -762,7 +762,7 @@ def test_scaffold_screen_and_capability_experience(tmp_path):
         client="CLT-STOREFRONT",
     )
     assert screen_file.exists()
-    assert screen_file == tmp_path / "design" / "clients" / "storefront" / "screens" / "checkout.adoc"
+    assert screen_file == tmp_path / "design" / "clients" / "storefront" / "screens" / "checkout.md"
     assert_valid_spec(validator, screen_file)
 
     # Create capability linking to screen
@@ -827,7 +827,7 @@ def test_cli_design_spec_scaffolding(tmp_path):
     )
     assert res.exit_code == 0
     assert "Created and validated" in res.stdout
-    assert (tmp_path / "design" / "clients" / "admin-app" / "screens" / "settings.adoc").exists()
+    assert (tmp_path / "design" / "clients" / "admin-app" / "screens" / "settings.md").exists()
 
     # CLI design system creation
     cli_res = runner.invoke(
@@ -845,7 +845,7 @@ def test_cli_design_spec_scaffolding(tmp_path):
     )
     assert cli_res.exit_code == 0
     assert "Created and validated" in cli_res.stdout
-    assert (tmp_path / "design" / "systems" / "test" / "system.adoc").exists()
+    assert (tmp_path / "design" / "systems" / "test" / "system.md").exists()
 
 
 def test_create_component_client_flow_and_safe_yaml(tmp_path):
@@ -856,7 +856,7 @@ def test_create_component_client_flow_and_safe_yaml(tmp_path):
     tricky = 'Quote: "Test" #hash\nsecond line'
 
     cmp_file = create_spec(tmp_path, "component", "CMP-TEST-001", tricky)
-    assert cmp_file == tmp_path / "architecture" / "components" / "test-001.adoc"
+    assert cmp_file == tmp_path / "architecture" / "components" / "test-001.md"
     doc = parse_spec_file(cmp_file)
     assert doc.doc_type == "tech/component"
     assert doc.frontmatter["container"] == "CNT-APP"
@@ -868,18 +868,18 @@ def test_create_component_client_flow_and_safe_yaml(tmp_path):
     assert parse_spec_file(bare).doc_id == "CMP-BARE"
 
     clt_file = create_spec(tmp_path, "client", "CLT-WEB", "Web App")
-    assert clt_file == tmp_path / "design" / "clients" / "web" / "client.adoc"
+    assert clt_file == tmp_path / "design" / "clients" / "web" / "client.md"
     assert parse_spec_file(clt_file).frontmatter["design_system"] == "DS-APP"
     assert_valid_spec(SpecValidator(), clt_file)
 
     flow_file = create_spec(tmp_path, "flow", "LOGIN", "Login Flow")
-    assert flow_file == tmp_path / "design" / "flows" / "login.adoc"
+    assert flow_file == tmp_path / "design" / "flows" / "login.md"
     flow_doc = parse_spec_file(flow_file)
     assert flow_doc.doc_id == "FLOW-LOGIN"
     assert_valid_spec(SpecValidator(), flow_file)
 
     cross_flow = create_spec(tmp_path, "design/flow", "FLOW-ONBOARD", "Onboarding")
-    assert cross_flow == tmp_path / "design" / "flows" / "onboard.adoc"
+    assert cross_flow == tmp_path / "design" / "flows" / "onboard.md"
     assert_valid_spec(SpecValidator(), cross_flow)
 
     # SpecDelta with quotes/colons/newlines in title remains valid YAML
@@ -907,7 +907,7 @@ def test_cli_spec_create_component_with_container(tmp_path):
         ],
     )
     assert res.exit_code == 0, res.stdout
-    created = tmp_path / "architecture" / "components" / "cli-test.adoc"
+    created = tmp_path / "architecture" / "components" / "cli-test.md"
     assert created.exists()
     assert "type: tech/component" in created.read_text(encoding="utf-8")
 
@@ -940,7 +940,7 @@ def test_engine_genericity_zero_self_references():
                 continue
             if any(part in ("__pycache__", "node_modules", "dist") for part in p.parts):
                 continue
-            if p.suffix.lower() not in (".py", ".ts", ".tsx", ".md", ".json", ".yaml", ".adoc"):
+            if p.suffix.lower() not in (".py", ".ts", ".tsx", ".md", ".json", ".yaml", ".md"):
                 continue
             text = p.read_text(encoding="utf-8", errors="ignore")
             for m in forbidden.finditer(text):
@@ -1012,7 +1012,7 @@ def test_foreign_repo_end_to_end_workflow(tmp_path):
     assert ok
 
     eidos_dir = repo / "eidos"
-    # Verify init_repository's generated system.adoc and baseline specs validate cleanly BEFORE any edits
+    # Verify init_repository's generated system.md and baseline specs validate cleanly BEFORE any edits
     initial_report = SpecValidator().validate_directory(eidos_dir)
     assert initial_report.is_clean, (
         f"Initial eidos init specs failed validation: {initial_report.schema_errors} {initial_report.broken_references}"
@@ -1127,8 +1127,8 @@ def test_foreign_repo_end_to_end_workflow(tmp_path):
         )
         (agents_checkout / ".gitignore").write_text("ignored_subproj/\n", encoding="utf-8")
         (agents_checkout / "ignored_subproj" / "eidos").mkdir(parents=True)
-        (agents_checkout / "ignored_subproj" / "eidos" / "system.adoc").write_text(
-            "---\ntype: product/system\nid: SYS-IGNORED\ntitle: Ignored\nstatus: draft\narchetypes: [service]\n---\n= Ignored\n",
+        (agents_checkout / "ignored_subproj" / "eidos" / "system.md").write_text(
+            "---\ntype: product/system\nid: SYS-IGNORED\ntitle: Ignored\nstatus: draft\narchetypes: [service]\n---\n# Ignored\n",
             encoding="utf-8",
         )
         subprocess.run(["git", "init"], cwd=agents_checkout, capture_output=True, check=True)
@@ -1159,7 +1159,7 @@ def test_foreign_repo_end_to_end_workflow(tmp_path):
             "id: DLT-2026-801\n"
             'title: "Explain\nstatus: proposed\nin multiline string"\n'
             "status: proposed\n"
-            "---\n= Tricky\n"
+            "---\n# Tricky\n"
         )
         updated_tricky = _set_frontmatter_scalar(tricky_yaml, "status", "applied")
         assert 'title: "Explain\nstatus: proposed\nin multiline string"' in updated_tricky
@@ -1186,7 +1186,7 @@ def test_frontmatter_mutations_preserve_yaml_comments_and_formatting(tmp_path):
     comps_dir.mkdir(parents=True)
     deltas_dir.mkdir(parents=True)
 
-    cnt_file = cnts_dir / "core.adoc"
+    cnt_file = cnts_dir / "core.md"
     cnt_file.write_text(
         """---
 # Top-level container comment
@@ -1198,12 +1198,12 @@ container_type: library
 runtime: Python 3.12
 source_path: src/core
 ---
-= Core Container
+# Core Container
 """,
         encoding="utf-8",
     )
 
-    cmp_file = comps_dir / "parser.adoc"
+    cmp_file = comps_dir / "parser.md"
     cmp_file.write_text(
         """---
 type: tech/component
@@ -1213,16 +1213,16 @@ container: CNT-CORE
 status: active
 source_path: "src/core/parser.py"
 ---
-= Component: Parser
+# Component: Parser
 
-== Responsibility
+## Responsibility
 Parses specs.
 """,
         encoding="utf-8",
     )
 
     # Create a delta with comments and apply it
-    dlt_file = deltas_dir / "dlt-2026-777.adoc"
+    dlt_file = deltas_dir / "dlt-2026-777.md"
     dlt_file.write_text(
         """---
 # Delta header comment
@@ -1238,7 +1238,7 @@ mutations:
     target: CMP-PARSER
     details: "Parses specs."
 ---
-= Delta
+# Delta
 """,
         encoding="utf-8",
     )
@@ -1344,7 +1344,7 @@ def test_lossless_component_promote_inline_and_word_bounded_references(tmp_path)
     (tmp_path / "src" / "a.py").write_text("x = 1\n", encoding="utf-8")
     (tmp_path / "src" / "b.py").write_text("y = 2\n", encoding="utf-8")
 
-    cnt_file = cnts_dir / "core.adoc"
+    cnt_file = cnts_dir / "core.md"
     cnt_file.write_text(
         """---
 type: tech/container
@@ -1355,12 +1355,12 @@ container_type: library
 runtime: Python 3.12
 source_path: src
 ---
-= Core Container
+# Core Container
 """,
         encoding="utf-8",
     )
 
-    promoted_path = comps_dir / "multi-src.adoc"
+    promoted_path = comps_dir / "multi-src.md"
     promoted_path.write_text(
         """---
 type: tech/component
@@ -1381,9 +1381,9 @@ invariants:
     rule: "Preserve component invariants."
     test_binding: "tests/test_scaffolder.py::test_lossless_component_promote_inline_and_word_bounded_references"
 ---
-= Component: Parser
+# Component: Parser
 
-== Responsibility
+## Responsibility
 Handles parsing: YAML & AsciiDoc.
 """,
         encoding="utf-8",
@@ -1485,7 +1485,7 @@ def test_multiline_scalar_update_and_delete_spec_applied_delta_and_promote_accep
         "  Folded rule first line\n"
         "  and second line.\n"
         "---\n"
-        "= Multi-line Policy\n"
+        "# Multi-line Policy\n"
     )
     updated_title = _set_frontmatter_scalar(raw_multiline, "title", "Single Line Replaced Title")
     fm1, _, err1 = extract_frontmatter(updated_title)
@@ -1562,7 +1562,7 @@ def test_a5_a6_frontmatter_scalar_and_components_surgical_edge_cases() -> None:
         "  - Second bullet line\n"
         "status: active\n"
         "---\n"
-        "= Policy\n"
+        "# Policy\n"
     )
     replaced_bullets = _set_frontmatter_scalar(raw_block_bullets, "rule", "New concise rule.")
     fm_b, _, err_b = extract_frontmatter(replaced_bullets)
@@ -1606,16 +1606,16 @@ def test_a7_a8_a11_catalog_scaffolder_and_design_edge_cases(tmp_path: Path) -> N
     eidos_dir = tmp_path / "eidos"
     init_repository(tmp_path, title="TestSys")
 
-    # A7a: find_spec_by_id_or_path rejects non-.adoc files (like tokens.json) and paths escaping eidos_dir
+    # A7a: find_spec_by_id_or_path rejects non-.md files (like tokens.json) and paths escaping eidos_dir
     ds_file = create_spec(eidos_dir, "design-system", "DS-CORE", "Core Design")
     tokens_file = ds_file.parent / "tokens.json"
     assert tokens_file.exists()
     assert find_spec_by_id_or_path(eidos_dir, str(tokens_file)) is None
     assert find_spec_by_id_or_path(eidos_dir, "design/systems/core/tokens.json") is None
 
-    outside_adoc = tmp_path / "outside.adoc"
+    outside_adoc = tmp_path / "outside.md"
     outside_adoc.write_text("---\ntype: product/policy\nid: POL-OUT\n---\n", encoding="utf-8")
-    assert find_spec_by_id_or_path(eidos_dir, "../outside.adoc") is None
+    assert find_spec_by_id_or_path(eidos_dir, "../outside.md") is None
     assert find_spec_by_id_or_path(eidos_dir, str(outside_adoc)) is None
 
     # A7b: find_references_to_spec detects `eidos/<rel_path>` references and proposed deltas with custom filenames
@@ -1629,11 +1629,11 @@ def test_a7_a8_a11_catalog_scaffolder_and_design_edge_cases(tmp_path: Path) -> N
     pol_referrer.write_text(
         pol_referrer.read_text(encoding="utf-8").replace(
             "Normative rule for Referrer Policy.",
-            "See eidos/policies/target.adoc for details.",
+            "See eidos/policies/target.md for details.",
         ),
         encoding="utf-8",
     )
-    custom_delta = eidos_dir / "deltas" / "custom-audit-name.adoc"
+    custom_delta = eidos_dir / "deltas" / "custom-audit-name.md"
     custom_delta.write_text(
         "---\n"
         "type: delta/mutation\n"
@@ -1648,7 +1648,7 @@ def test_a7_a8_a11_catalog_scaffolder_and_design_edge_cases(tmp_path: Path) -> N
         "    target: POL-TARGET\n"
         "    details: Update POL-TARGET.\n"
         "---\n"
-        "= Custom Delta\n",
+        "# Custom Delta\n",
         encoding="utf-8",
     )
     refs = find_references_to_spec(eidos_dir, "POL-TARGET", pol_target)
@@ -1697,11 +1697,11 @@ def test_a7_a8_a11_catalog_scaffolder_and_design_edge_cases(tmp_path: Path) -> N
         "UIC-PATH-BTN",
         "Path Button",
     )
-    assert uic_from_path == eidos_dir / "design" / "systems" / "core" / "components" / "path-btn.adoc"
+    assert uic_from_path == eidos_dir / "design" / "systems" / "core" / "components" / "path-btn.md"
     assert parse_spec_file(uic_from_path).frontmatter["design_system"] == "DS-CORE"
 
     # A11b: _resolve_design_entity_ref resolves path-based design system references cleanly
-    assert _resolve_design_entity_ref("design/systems/core/system.adoc", "DS-", "system.adoc", eidos_dir) == (
+    assert _resolve_design_entity_ref("design/systems/core/system.md", "DS-", "system.md", eidos_dir) == (
         "DS-CORE",
         "core",
     )
@@ -1721,7 +1721,7 @@ def test_deep_audit_group_a_a1_through_a8(tmp_path):
     ws_a8 = tmp_path / "my-clean-service"
     ws_a8.mkdir()
     init_repository(ws_a8, title="  My Clean Service  ")
-    sys_doc_a8 = parse_spec_file(ws_a8 / "eidos" / "system.adoc")
+    sys_doc_a8 = parse_spec_file(ws_a8 / "eidos" / "system.md")
     assert sys_doc_a8.frontmatter["id"] == "SYS-MY-CLEAN-SERVICE"
     assert sys_doc_a8.frontmatter["title"] == "My Clean Service"
 
@@ -1736,7 +1736,7 @@ def test_deep_audit_group_a_a1_through_a8(tmp_path):
         'summary: "First line\n'
         '  second line"\n'
         "status: draft\n"
-        "---\n= Doc\n"
+        "---\n# Doc\n"
     )
     updated_fm = _set_frontmatter_scalar(raw_multiline, "title", "Single Line Title")
     updated_fm = _set_frontmatter_scalar(updated_fm, "summary", "Clean Summary")
@@ -1744,13 +1744,13 @@ def test_deep_audit_group_a_a1_through_a8(tmp_path):
     assert "second line" not in updated_fm
     assert "# Preserved column-0 comment\n\nsummary: Clean Summary" in updated_fm
 
-    # --- A2 & A3: bare .adoc lookup, capability domain auto-discovery, design entity refs, contract container ---
+    # --- A2 & A3: bare .md lookup, capability domain auto-discovery, design entity refs, contract container ---
     ws = tmp_path / "ws_a"
     ws.mkdir()
     init_repository(ws, title="WS A")
     eidos_dir = ws / "eidos"
     cnt_path = create_spec(eidos_dir, "container", "CNT-API-GATEWAY", "API Gateway")
-    assert find_spec_by_id_or_path(eidos_dir, "api-gateway.adoc") == cnt_path.resolve()
+    assert find_spec_by_id_or_path(eidos_dir, "api-gateway.md") == cnt_path.resolve()
 
     dom_path = create_spec(eidos_dir, "domain", "DOM-PAYMENTS", "Payments Domain")
     cap_path = create_spec(
@@ -1769,7 +1769,7 @@ def test_deep_audit_group_a_a1_through_a8(tmp_path):
         "DS-BRAND",
         "Brand System",
     )
-    assert ds_path == eidos_dir / "design" / "systems" / "brand" / "system.adoc"
+    assert ds_path == eidos_dir / "design" / "systems" / "brand" / "system.md"
 
     clt_path = create_spec(
         eidos_dir,
@@ -1805,7 +1805,7 @@ def test_deep_audit_group_a_a1_through_a8(tmp_path):
     assert cmp_promoted.exists()
 
     # --- A6: ChangelogGenerator with eidos_dir only and null frontmatter values ---
-    null_dlt = eidos_dir / "deltas" / "dlt-2026-901-nulls.adoc"
+    null_dlt = eidos_dir / "deltas" / "dlt-2026-901-nulls.md"
     null_dlt.parent.mkdir(parents=True, exist_ok=True)
     null_dlt.write_text(
         "---\n"
@@ -1817,7 +1817,7 @@ def test_deep_audit_group_a_a1_through_a8(tmp_path):
         "  kind: null\n"
         "  motivation: null\n"
         "mutations: null\n"
-        "---\n= Null Delta\n",
+        "---\n# Null Delta\n",
         encoding="utf-8",
     )
     cgen = ChangelogGenerator(eidos_dir=eidos_dir)
@@ -1826,7 +1826,7 @@ def test_deep_audit_group_a_a1_through_a8(tmp_path):
     assert "DLT-2026-901" in md
     assert "None" not in md
 
-    # --- A7: AuditEngine.audit_delta rejects non-delta/broken files and resolves deleted .adoc targets for DOM-* and EXP-* ---
+    # --- A7: AuditEngine.audit_delta rejects non-delta/broken files and resolves deleted .md targets for DOM-* and EXP-* ---
     auditor = AuditEngine(repo_root=ws, eidos_dir=eidos_dir)
     non_delta_audit = auditor.audit_delta("CNT-API-GATEWAY")
     assert non_delta_audit.status == "ERROR"
@@ -1846,7 +1846,7 @@ def test_deep_audit_group_a_a1_through_a8(tmp_path):
         encoding="utf-8",
     )
     assert exp_ref_pol.exists()
-    dlt_del_paths = eidos_dir / "deltas" / "dlt-2026-902-del.adoc"
+    dlt_del_paths = eidos_dir / "deltas" / "dlt-2026-902-del.md"
     dlt_del_paths.write_text(
         "---\n"
         "type: delta/mutation\n"
@@ -1858,10 +1858,10 @@ def test_deep_audit_group_a_a1_through_a8(tmp_path):
         "  motivation: Remove legacy specs\n"
         "mutations:\n"
         "  - operation: remove\n"
-        "    target: eidos/domains/legacy/domain.adoc\n"
+        "    target: eidos/domains/legacy/domain.md\n"
         "  - operation: remove\n"
-        "    target: eidos/explorations/exp-old.adoc\n"
-        "---\n= Remove Legacy\n",
+        "    target: eidos/explorations/exp-old.md\n"
+        "---\n# Remove Legacy\n",
         encoding="utf-8",
     )
     audit_res = auditor.audit_delta("DLT-2026-902")
@@ -1895,13 +1895,13 @@ def test_spec_schema_introspection_loads_from_assets_and_synthesizes_valid_examp
 
         # Synthesized example_frontmatter must parse and validate cleanly against the v1 JSON Schema
         if ctype == "tech/component":
-            synthetic_path = tmp_path / "eidos" / "architecture" / "components" / "example.adoc"
+            synthetic_path = tmp_path / "eidos" / "architecture" / "components" / "example.md"
         elif ctype == "design/screen":
-            synthetic_path = tmp_path / "eidos" / "design" / "clients" / "web" / "screens" / "example.adoc"
+            synthetic_path = tmp_path / "eidos" / "design" / "clients" / "web" / "screens" / "example.md"
         else:
-            synthetic_path = tmp_path / "example.adoc"
+            synthetic_path = tmp_path / "example.md"
         synthetic_path.parent.mkdir(parents=True, exist_ok=True)
-        synthetic_path.write_text(f"{schema_info['example_frontmatter']}\n= Example\n", encoding="utf-8")
+        synthetic_path.write_text(f"{schema_info['example_frontmatter']}\n# Example\n", encoding="utf-8")
         doc = parse_spec_file(synthetic_path)
         validator.validate_document(doc)
         assert doc.is_valid, f"Synthesized example for {ctype} failed schema validation: {doc.errors}"
@@ -1961,13 +1961,13 @@ def test_catalog_yaml_scalar_state_machine_and_archive_symlink_filtering(tmp_pat
         '  status: ignored"\n'
         "status: proposed # inline status comment\n"
         "---\n"
-        "= Delta Body\n"
+        "# Delta Body\n"
     )
     updated_raw = _set_frontmatter_scalar(complex_raw, "status", "applied")
     parsed_doc = SpecValidator()  # ensure valid YAML parse via parse_spec_file
     eidos_dir = tmp_path / "eidos"
     (eidos_dir / "deltas" / "archive").mkdir(parents=True)
-    active_dlt = eidos_dir / "deltas" / "dlt-2026-888.adoc"
+    active_dlt = eidos_dir / "deltas" / "dlt-2026-888.md"
     active_dlt.write_text(updated_raw, encoding="utf-8")
     doc = parse_spec_file(active_dlt)
     assert parsed_doc is not None
@@ -1977,12 +1977,12 @@ def test_catalog_yaml_scalar_state_machine_and_archive_symlink_filtering(tmp_pat
     assert 'escaped "quote"' in doc.frontmatter["double_note"]
 
     # 3. include_archived=False excludes deltas/archive/* and skips symlinks safely
-    arch_dlt = eidos_dir / "deltas" / "archive" / "dlt-2026-777.adoc"
+    arch_dlt = eidos_dir / "deltas" / "archive" / "dlt-2026-777.md"
     arch_dlt.write_text(
-        "---\ntype: delta/mutation\nid: DLT-2026-777\ntitle: Archived\nstatus: applied\n---\n= Archived\n",
+        "---\ntype: delta/mutation\nid: DLT-2026-777\ntitle: Archived\nstatus: applied\n---\n# Archived\n",
         encoding="utf-8",
     )
-    sym_spec = eidos_dir / "deltas" / "symlink-spec.adoc"
+    sym_spec = eidos_dir / "deltas" / "symlink-spec.md"
     sym_spec.symlink_to(arch_dlt)
 
     assert find_spec_by_id_or_path(eidos_dir, "DLT-2026-777", include_archived=False) is None

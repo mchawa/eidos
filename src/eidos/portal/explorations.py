@@ -1,4 +1,4 @@
-"""Exploration and AsciiDoc section summary extraction for the Living Web Portal (CMP-PORTAL-GENERATOR)."""
+"""Exploration and Markdown section summary extraction for the Living Web Portal (CMP-PORTAL-GENERATOR)."""
 
 from __future__ import annotations
 
@@ -7,16 +7,14 @@ from pathlib import Path
 from typing import Any
 
 from eidos.core.spec.parser import (
-    extract_asciidoc_section_summary,
-    scan_asciidoc_h2_sections,
-    strip_asciidoc_comments,
+    extract_markdown_section_summary,
+    scan_markdown_h2_sections,
+    strip_markdown_comments,
+    strip_markdown_fenced_blocks,
 )
 from eidos.core.workspace.project import resolve_spec_and_repo_roots
 
-_ADOC_DELIM_BLOCK_RE = re.compile(r"^(?:-{4,}|\.{4,}|\+{4,}|={4,}|\*{4,}|_{4,})$")
-_MD_CODE_FENCE_RE = re.compile(r"^(`{3,}|~{3,})")
-_ANY_ADOC_HEADING_RE = re.compile(r"^==+[ \t]+(.+?)[ \t]*$")
-_ADOC_ATTR_BLOCK_RE = re.compile(r"^\[[^\]]+\]$")
+_ANY_MD_HEADING_RE = re.compile(r"^#{2,6}[ \t]+(.+?)[ \t]*#*[ \t]*$")
 
 
 def _add_unique(lst: list[str], item: str) -> None:
@@ -26,52 +24,17 @@ def _add_unique(lst: list[str], item: str) -> None:
 
 
 def _strip_fenced_blocks(text: str) -> str:
-    """Remove delimited AsciiDoc code/literal/passthrough blocks and Markdown code fences."""
-    if not text:
-        return ""
-    raw_lines = text.replace("\r\n", "\n").replace("\r", "\n").splitlines()
-    total = len(raw_lines)
-    out: list[str] = []
-    in_fence_char: str | None = None
-    in_fence_len = 0
-    in_adoc_delim: str | None = None
-    for idx, line in enumerate(raw_lines):
-        stripped = line.strip()
-        if in_fence_char is not None:
-            if re.fullmatch(rf"{re.escape(in_fence_char)}{{{in_fence_len},}}", stripped):
-                in_fence_char = None
-            continue
-        if in_adoc_delim is not None:
-            if stripped == in_adoc_delim:
-                in_adoc_delim = None
-            continue
-        m_fence = _MD_CODE_FENCE_RE.match(stripped)
-        if m_fence:
-            fence_marker = m_fence.group(1)
-            ch = fence_marker[0]
-            flen = len(fence_marker)
-            if not (ch == "`" and "`" in stripped[flen:]):
-                close_re = re.compile(rf"{re.escape(ch)}{{{flen},}}")
-                if any(close_re.fullmatch(raw_lines[scan].strip()) for scan in range(idx + 1, total)):
-                    in_fence_char = ch
-                    in_fence_len = flen
-                    continue
-        if _ADOC_DELIM_BLOCK_RE.match(stripped) and any(
-            raw_lines[scan].strip() == stripped for scan in range(idx + 1, total)
-        ):
-            in_adoc_delim = stripped
-            continue
-        out.append(line)
-    return "\n".join(out)
+    """Remove Markdown fenced code blocks from ``text``."""
+    return strip_markdown_fenced_blocks(text)
 
 
 def _scan_any_heading_sections(prose_body: str) -> list[tuple[str, str]]:
-    """Split comment- and fence-stripped AsciiDoc prose at any H2+ (``^==+[ \\t]+``) heading."""
+    """Split comment- and fence-stripped Markdown prose at any H2+ (``^#{2,6}[ \\t]+``) heading."""
     if not prose_body:
         return []
     sections: list[tuple[str, list[str]]] = []
     for line in prose_body.splitlines():
-        m_head = _ANY_ADOC_HEADING_RE.match(line)
+        m_head = _ANY_MD_HEADING_RE.match(line)
         if m_head:
             sections.append((m_head.group(1).strip(), []))
             continue
@@ -83,23 +46,17 @@ def _scan_any_heading_sections(prose_body: str) -> list[tuple[str, str]]:
 def _first_subsection_paragraph(section_text: str) -> str:
     """Extract the first prose paragraph or bullet from a comment- and fence-stripped subsection."""
     para: list[str] = []
-    in_table = False
-    for raw_line in section_text.splitlines():
+    for raw_line in strip_markdown_comments(section_text).splitlines():
         stripped = raw_line.strip()
-        if stripped == "|===":
-            if para:
-                break
-            in_table = not in_table
-            continue
-        if in_table:
-            continue
         if not stripped:
             if para:
                 break
             continue
-        if _ADOC_ATTR_BLOCK_RE.match(stripped) or stripped.startswith("//"):
+        if stripped.startswith("|"):
+            if para:
+                break
             continue
-        if stripped.startswith("="):
+        if stripped.startswith("#"):
             if para:
                 break
             continue
@@ -107,7 +64,7 @@ def _first_subsection_paragraph(section_text: str) -> str:
     if not para:
         return ""
     if len(para) == 1:
-        para[0] = re.sub(r"^\*+[ \t]+", "", para[0]).strip()
+        para[0] = re.sub(r"^(?:[-*+]|\d+\.)[ \t]+", "", para[0]).strip()
     return " ".join(" ".join(para).split())
 
 
@@ -131,18 +88,18 @@ def _extract_exploration_summary(
     bullet_label: str,
 ) -> str:
     """Extract an Exploration summary from H2 sections/inline bullets with an H3+ subsection fallback."""
-    raw = extract_asciidoc_section_summary(
+    raw = extract_markdown_section_summary(
         body,
         primary_heading_pattern,
         bullet_label_pattern=bullet_label,
-    ) or extract_asciidoc_section_summary(body, fallback_heading_pattern)
+    ) or extract_markdown_section_summary(body, fallback_heading_pattern)
     if not raw:
-        prose_body = _strip_fenced_blocks(strip_asciidoc_comments(body or ""))
+        prose_body = _strip_fenced_blocks(strip_markdown_comments(body or ""))
         raw = _extract_subsection_summary(prose_body, primary_heading_pattern) or _extract_subsection_summary(
             prose_body, fallback_heading_pattern
         )
     return re.sub(
-        rf"^\*?[ \t]*\*{{1,2}}{re.escape(bullet_label)}:?\*{{1,2}}:?[ \t]*",
+        rf"^(?:[-*+][ \t]+)?\*{{1,2}}{re.escape(bullet_label)}:?\*{{1,2}}:?[ \t]*",
         "",
         raw,
         flags=re.IGNORECASE,
@@ -154,33 +111,24 @@ def _parse_exit_criteria_section(sec_body: str) -> list[str]:
     if not sec_body or not sec_body.strip():
         return []
     criteria_items: list[str] = []
-    in_table = False
     for line in sec_body.splitlines():
         stripped = line.strip()
-        if stripped == "|===":
-            in_table = not in_table
+        if not stripped or stripped.startswith(("|", "#", "---", "```", "~~~")):
             continue
-        if in_table or not stripped or stripped.startswith(("//", "----", "[", "|", "=")):
+        if re.match(r"^(?:[-*+][ \t]+)?\*{1,2}Hypothesis:?\*{1,2}:?", stripped, re.IGNORECASE):
             continue
-        if re.match(r"^\*?[ \t]*\*{1,2}Hypothesis:?\*{1,2}:?", stripped, re.IGNORECASE):
-            continue
-        m_bul = re.match(r"^(?:\*+|[-.]|\d+\.)[ \t]+(.+)$", stripped)
+        m_bul = re.match(r"^(?:[-*+]|\d+\.)[ \t]+(.+)$", stripped)
         if m_bul:
             val = re.sub(r"^\*{1,2}Exit Criteria:?\*{1,2}:?[ \t]*", "", m_bul.group(1), flags=re.IGNORECASE).strip()
             if val and not re.match(r"^\*{1,2}Hypothesis:?\*{1,2}:?", val, re.IGNORECASE):
                 criteria_items.append(" ".join(val.split()))
     if not criteria_items:
-        in_table = False
         for line in sec_body.splitlines():
             stripped = line.strip()
-            if stripped == "|===":
-                in_table = not in_table
-                continue
             if (
-                not in_table
-                and stripped
-                and not stripped.startswith(("//", "----", "[", "|", "="))
-                and not re.match(r"^\*?[ \t]*\*{1,2}Hypothesis:?\*{1,2}:?", stripped, re.IGNORECASE)
+                stripped
+                and not stripped.startswith(("|", "#", "---", "```", "~~~"))
+                and not re.match(r"^(?:[-*+][ \t]+)?\*{1,2}Hypothesis:?\*{1,2}:?", stripped, re.IGNORECASE)
             ):
                 criteria_items.append(" ".join(stripped.split()))
     return criteria_items
@@ -195,9 +143,9 @@ def _extract_exploration_fields(
     findings: str,
 ) -> tuple[dict[str, Any] | list[str], str, str]:
     """Extract structured exit_criteria, refined findings, and recommendation from an exploration spec."""
-    clean_body = strip_asciidoc_comments(body or "")
+    clean_body = strip_markdown_comments(body or "")
     prose_body = _strip_fenced_blocks(clean_body)
-    h2_sections, _ = scan_asciidoc_h2_sections(clean_body)
+    h2_sections, _ = scan_markdown_h2_sections(clean_body)
     any_sections: list[tuple[str, str]] | None = None
 
     def _get_any_sections() -> list[tuple[str, str]]:
@@ -218,9 +166,9 @@ def _extract_exploration_fields(
 
     if not exit_criteria:
         criteria_items: list[str] = []
-        # Inline bullet or unbulleted bold header form: `* *Exit Criteria*: ...`, `**Exit Criteria**:`, etc.
+        # Inline bullet or unbulleted bold header form: `- **Exit Criteria**: ...`, `**Exit Criteria**:`, etc.
         m_inline_ec = re.search(
-            r"^[ \t]*((?:\*+|[-])[ \t]+)?\*{1,2}Exit Criteria:?\*{1,2}:?[ \t]*(.*)",
+            r"^[ \t]*((?:[-*+])[ \t]+)?\*{1,2}Exit Criteria:?\*{1,2}:?[ \t]*(.*)",
             prose_body,
             re.MULTILINE | re.IGNORECASE,
         )
@@ -236,11 +184,11 @@ def _extract_exploration_fields(
                         continue
                     break
                 if header_was_bulleted:
-                    m_sub = re.match(r"^(?:[ \t]*\*{2,}|[ \t]+[-*])[ \t]+(.+)$", line)
+                    m_sub = re.match(r"^[ \t]+[-*+][ \t]+(.+)$", line)
                 else:
-                    if re.match(r"^[ \t]*[-*][ \t]+\*{1,2}[^*]+(?::\*{1,2}|\*{1,2}[ \t]*:)", line):
+                    if re.match(r"^[ \t]*[-*+][ \t]+\*{1,2}[^*]+(?::\*{1,2}|\*{1,2}[ \t]*:)", line):
                         break
-                    m_sub = re.match(r"^[ \t]*(?:\*+|[-])[ \t]+(.+)$", line)
+                    m_sub = re.match(r"^[ \t]*[-*+][ \t]+(.+)$", line)
                 if not m_sub:
                     break
                 cleaned = " ".join(m_sub.group(1).split()).strip()
@@ -250,7 +198,7 @@ def _extract_exploration_fields(
                 criteria_items.append(inline_head)
 
         if not criteria_items:
-            # Section form: H2 `== ... Exit Criteria ...` first, then fence/comment-safe H3+ `=== ...` fallback
+            # Section form: H2 `## ... Exit Criteria ...` first, then fence/comment-safe H3+ `### ...` fallback
             for heading, content in h2_sections:
                 if heading and re.search(r"Exit Criteria", heading, re.IGNORECASE):
                     criteria_items = _parse_exit_criteria_section(_strip_fenced_blocks(content))
@@ -291,7 +239,7 @@ def _extract_exploration_fields(
 
     if not explicit_rec:
         m_rec_inline = re.search(
-            r"^[ \t]*(?:(?:\*+|[-])[ \t]+)?\*{1,2}(?:Recommendation|Decision):?\*{1,2}:?[ \t]*([^\n]+)",
+            r"^[ \t]*(?:[-*+][ \t]+)?\*{1,2}(?:Recommendation|Decision):?\*{1,2}:?[ \t]*([^\n]+)",
             prose_body,
             re.MULTILINE | re.IGNORECASE,
         )
@@ -299,15 +247,11 @@ def _extract_exploration_fields(
             explicit_rec = " ".join(m_rec_inline.group(1).split()).strip()
 
     if outcome_sec_content:
-        in_table = False
         for line in outcome_sec_content.splitlines():
             stripped = line.strip()
-            if stripped == "|===":
-                in_table = not in_table
+            if not stripped or stripped.startswith(("|", "#", "---", "```", "~~~")):
                 continue
-            if in_table or not stripped or stripped.startswith(("//", "----", "[", "|", "=")):
-                continue
-            cleaned = re.sub(r"^(?:\*+|[-.]|\d+\.)[ \t]+", "", stripped).strip()
+            cleaned = re.sub(r"^(?:[-*+]|\d+\.)[ \t]+", "", stripped).strip()
             if re.match(r"^\*{1,2}(?:Recommendation|Decision):?\*{1,2}:?", cleaned, re.IGNORECASE):
                 rec_val = re.sub(
                     r"^\*{1,2}(?:Recommendation|Decision):?\*{1,2}:?[ \t]*", "", cleaned, flags=re.IGNORECASE

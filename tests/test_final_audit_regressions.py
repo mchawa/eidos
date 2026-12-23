@@ -66,17 +66,17 @@ def _init_minimal_repo(repo: Path) -> tuple[Path, Path, Path]:
     tests_dir = repo / "tests"
     for d in (cnt_dir, cmp_dir, dlt_dir, src_app, tests_dir):
         d.mkdir(parents=True, exist_ok=True)
-    (eidos_dir / "architecture" / "system-architecture.adoc").write_text(
-        "---\ntype: tech/architecture\nid: ARCH-AUDIT\ntitle: Arch\nstatus: active\nc4_context:\n  actors: []\n  external_systems: []\n---\n= Arch\n",
+    (eidos_dir / "architecture" / "system-architecture.md").write_text(
+        "---\ntype: tech/architecture\nid: ARCH-AUDIT\ntitle: Arch\nstatus: active\nc4_context:\n  actors: []\n  external_systems: []\n---\n# Arch\n",
         encoding="utf-8",
     )
-    (cnt_dir / "app.adoc").write_text(
-        "---\ntype: tech/container\nid: CNT-APP\ntitle: App\nstatus: active\ncontainer_type: library\nruntime: Python 3.12\nsource_path: src/app\n---\n= App\n",
+    (cnt_dir / "app.md").write_text(
+        "---\ntype: tech/container\nid: CNT-APP\ntitle: App\nstatus: active\ncontainer_type: library\nruntime: Python 3.12\nsource_path: src/app\n---\n# App\n",
         encoding="utf-8",
     )
-    cmp_mod = cmp_dir / "mod.adoc"
+    cmp_mod = cmp_dir / "mod.md"
     cmp_mod.write_text(
-        "---\ntype: tech/component\nid: CMP-MOD\ntitle: Mod\nstatus: active\ncontainer: CNT-APP\nsource_path: src/app/mod.py\n---\n= Mod\n\nBaseline.\n",
+        "---\ntype: tech/component\nid: CMP-MOD\ntitle: Mod\nstatus: active\ncontainer: CNT-APP\nsource_path: src/app/mod.py\n---\n# Mod\n\nBaseline.\n",
         encoding="utf-8",
     )
     (src_app / "mod.py").write_text("def run() -> int:\n    return 1\n", encoding="utf-8")
@@ -127,7 +127,7 @@ def test_bug1_merge_commit_apply_supersession_and_diamond_merge_timestamp_invers
         cmp_mod.read_text(encoding="utf-8").replace("Baseline.", "Alpha token."),
         encoding="utf-8",
     )
-    (dlt_dir / "dlt-2026-101-alpha-aaaa.adoc").write_text(
+    (dlt_dir / "dlt-2026-101-alpha-aaaa.md").write_text(
         "---\n"
         "type: delta/mutation\n"
         "id: DLT-2026-101-ALPHA-AAAA\n"
@@ -141,7 +141,7 @@ def test_bug1_merge_commit_apply_supersession_and_diamond_merge_timestamp_invers
         "    expect:\n"
         "      body:\n"
         "        contains: ['Alpha token']\n"
-        "---\n= Alpha\n",
+        "---\n# Alpha\n",
         encoding="utf-8",
     )
     _git("add", ".")
@@ -153,7 +153,7 @@ def test_bug1_merge_commit_apply_supersession_and_diamond_merge_timestamp_invers
         cmp_mod.read_text(encoding="utf-8") + "\nBeta token.\n",
         encoding="utf-8",
     )
-    (dlt_dir / "dlt-2026-102-beta-bbbb.adoc").write_text(
+    (dlt_dir / "dlt-2026-102-beta-bbbb.md").write_text(
         "---\n"
         "type: delta/mutation\n"
         "id: DLT-2026-102-BETA-BBBB\n"
@@ -167,7 +167,7 @@ def test_bug1_merge_commit_apply_supersession_and_diamond_merge_timestamp_invers
         "    expect:\n"
         "      body:\n"
         "        contains: ['Beta token']\n"
-        "---\n= Beta\n",
+        "---\n# Beta\n",
         encoding="utf-8",
     )
     _git("add", ".")
@@ -194,7 +194,7 @@ def test_bug1_merge_commit_apply_supersession_and_diamond_merge_timestamp_invers
         cmp_mod.read_text(encoding="utf-8").replace("Alpha token.", "Gamma replacement."),
         encoding="utf-8",
     )
-    (dlt_dir / "dlt-2026-103-gamma-cccc.adoc").write_text(
+    (dlt_dir / "dlt-2026-103-gamma-cccc.md").write_text(
         "---\n"
         "type: delta/mutation\n"
         "id: DLT-2026-103-GAMMA-CCCC\n"
@@ -208,7 +208,7 @@ def test_bug1_merge_commit_apply_supersession_and_diamond_merge_timestamp_invers
         "    expect:\n"
         "      body:\n"
         "        contains: ['Gamma replacement']\n"
-        "---\n= Gamma\n",
+        "---\n# Gamma\n",
         encoding="utf-8",
     )
     _git("add", ".")
@@ -224,7 +224,7 @@ def test_bug1_merge_commit_apply_supersession_and_diamond_merge_timestamp_invers
         cmp_mod.read_text(encoding="utf-8").replace("Baseline.", "Branch A content."),
         encoding="utf-8",
     )
-    (dlt_dir / "dlt-2026-104-da-dddd.adoc").write_text(
+    (dlt_dir / "dlt-2026-104-da-dddd.md").write_text(
         "---\n"
         "type: delta/mutation\n"
         "id: DLT-2026-104-DA-DDDD\n"
@@ -238,7 +238,7 @@ def test_bug1_merge_commit_apply_supersession_and_diamond_merge_timestamp_invers
         "    expect:\n"
         "      body:\n"
         "        contains: ['Branch A content']\n"
-        "---\n= Branch A\n",
+        "---\n# Branch A\n",
         encoding="utf-8",
     )
     _git("add", ".")
@@ -251,7 +251,7 @@ def test_bug1_merge_commit_apply_supersession_and_diamond_merge_timestamp_invers
         cmp_mod.read_text(encoding="utf-8").replace("Baseline.", "Branch B winner."),
         encoding="utf-8",
     )
-    (dlt_dir / "dlt-2026-105-db-eeee.adoc").write_text(
+    (dlt_dir / "dlt-2026-105-db-eeee.md").write_text(
         "---\n"
         "type: delta/mutation\n"
         "id: DLT-2026-105-DB-EEEE\n"
@@ -265,7 +265,7 @@ def test_bug1_merge_commit_apply_supersession_and_diamond_merge_timestamp_invers
         "    expect:\n"
         "      body:\n"
         "        contains: ['Branch B winner']\n"
-        "---\n= Branch B\n",
+        "---\n# Branch B\n",
         encoding="utf-8",
     )
     _git("add", ".")
@@ -275,7 +275,7 @@ def test_bug1_merge_commit_apply_supersession_and_diamond_merge_timestamp_invers
     # Merge diamond-a into diamond-b, resolving conflict in favor of Branch B winner
     sp.run(["git", "merge", "--no-ff", "--no-commit", a1_sha], cwd=repo, env=_make_git_env(1700000300), check=False)
     cmp_mod.write_text(
-        "---\ntype: tech/component\nid: CMP-MOD\ntitle: Mod\nstatus: active\ncontainer: CNT-APP\nsource_path: src/app/mod.py\n---\n= Mod\n\nBranch B winner.\n",
+        "---\ntype: tech/component\nid: CMP-MOD\ntitle: Mod\nstatus: active\ncontainer: CNT-APP\nsource_path: src/app/mod.py\n---\n# Mod\n\nBranch B winner.\n",
         encoding="utf-8",
     )
     _git("add", ".")
@@ -285,13 +285,13 @@ def test_bug1_merge_commit_apply_supersession_and_diamond_merge_timestamp_invers
     from eidos.vcs.snapshot import _find_delta_apply_commit, _resolve_range_commit_order
 
     dm_head, dm_order = _resolve_range_commit_order(repo, c0, m_diamond)
-    assert _find_delta_apply_commit(repo, c0, dm_head, "eidos/deltas/dlt-2026-104-da-dddd.adoc", dm_order) == (
+    assert _find_delta_apply_commit(repo, c0, dm_head, "eidos/deltas/dlt-2026-104-da-dddd.md", dm_order) == (
         a1_sha,
-        "eidos/deltas/dlt-2026-104-da-dddd.adoc",
+        "eidos/deltas/dlt-2026-104-da-dddd.md",
     )
-    assert _find_delta_apply_commit(repo, c0, dm_head, "eidos/deltas/dlt-2026-105-db-eeee.adoc", dm_order) == (
+    assert _find_delta_apply_commit(repo, c0, dm_head, "eidos/deltas/dlt-2026-105-db-eeee.md", dm_order) == (
         b1_sha,
-        "eidos/deltas/dlt-2026-105-db-eeee.adoc",
+        "eidos/deltas/dlt-2026-105-db-eeee.md",
     )
     res_diamond = detect_drift(repo_root=repo, eidos_dir=eidos_dir, base_ref=c0, head_ref=m_diamond)
     assert res_diamond.is_clean is True, res_diamond.validation_errors
@@ -311,10 +311,10 @@ def test_bug1_merge_commit_apply_supersession_and_diamond_merge_timestamp_invers
     snap_dir = tmp_path / "snap_alias"
     snap_eidos = snap_dir / "eidos"
     (snap_eidos / "architecture" / "components").mkdir(parents=True)
-    (snap_eidos / "README.adoc").write_text("= Readme\n", encoding="utf-8")
-    (snap_eidos / "no_fm.adoc").write_text("= No frontmatter\n", encoding="utf-8")
-    (snap_eidos / "no_id.adoc").write_text("---\ntype: tech/component\n---\n= No id\n", encoding="utf-8")
-    (snap_eidos / "architecture" / "components" / "dec.adoc").write_text(
+    (snap_eidos / "README.md").write_text("# Readme\n", encoding="utf-8")
+    (snap_eidos / "no_fm.md").write_text("# No frontmatter\n", encoding="utf-8")
+    (snap_eidos / "no_id.md").write_text("---\ntype: tech/component\n---\n# No id\n", encoding="utf-8")
+    (snap_eidos / "architecture" / "components" / "dec.md").write_text(
         "---\n"
         "type: tech/component\n"
         "id: CMP-DEC\n"
@@ -325,7 +325,7 @@ def test_bug1_merge_commit_apply_supersession_and_diamond_merge_timestamp_invers
         "  - id: DEC-SNAP-1\n"
         "    title: Snap dec\n"
         "    decision: Keep snap\n"
-        "---\n= Dec\n",
+        "---\n# Dec\n",
         encoding="utf-8",
     )
     sc_map, sc_owner = _collect_snapshot_spec_aliases(snap_eidos, snap_dir, "eidos")
@@ -334,12 +334,12 @@ def test_bug1_merge_commit_apply_supersession_and_diamond_merge_timestamp_invers
     assert _canonicalize_delta_target("", {}, "eidos") == ""
     assert _canonicalize_delta_target("CMP-DEC", {}, "eidos", extra_canon=sc_map) == "CMP-DEC"
     assert (
-        _canonicalize_delta_target("../architecture/components/dec.adoc", {}, "eidos", "eidos/deltas/d1.adoc", sc_map)
+        _canonicalize_delta_target("../architecture/components/dec.md", {}, "eidos", "eidos/deltas/d1.md", sc_map)
         == "CMP-DEC"
     )
     assert (
-        _canonicalize_delta_target("eidos/architecture/components/gone.adoc", {}, "eidos")
-        == "architecture/components/gone.adoc"
+        _canonicalize_delta_target("eidos/architecture/components/gone.md", {}, "eidos")
+        == "architecture/components/gone.md"
     )
 
 
@@ -359,7 +359,7 @@ def test_bug2_archived_proposed_delta_does_not_bypass_direct_drift(tmp_path: Pat
     )
     arch_dir = dlt_dir / "archive"
     arch_dir.mkdir(parents=True, exist_ok=True)
-    (arch_dir / "dlt-2026-999-bypass-abcd.adoc").write_text(
+    (arch_dir / "dlt-2026-999-bypass-abcd.md").write_text(
         "---\n"
         "type: delta/mutation\n"
         "id: DLT-2026-999-BYPASS-ABCD\n"
@@ -370,7 +370,7 @@ def test_bug2_archived_proposed_delta_does_not_bypass_direct_drift(tmp_path: Pat
         "  - operation: modify\n"
         "    target: CMP-MOD\n"
         "    details: Pretend to cover CMP-MOD.\n"
-        "---\n= Archived bypass\n",
+        "---\n# Archived bypass\n",
         encoding="utf-8",
     )
 
@@ -385,8 +385,8 @@ def test_bug3_symlinked_eidos_dir_does_not_write_outside_cache_or_read_outside_d
     outside_eidos = tmp_path / "outside_eidos"
     (outside_eidos / "architecture").mkdir(parents=True)
     (outside_eidos / "deltas").mkdir(parents=True)
-    (outside_eidos / "architecture" / "system-architecture.adoc").write_text(
-        "---\ntype: tech/architecture\nid: ARCH-OUT\ntitle: Out\nstatus: active\nc4_context:\n  actors: []\n  external_systems: []\n---\n= Out\n",
+    (outside_eidos / "architecture" / "system-architecture.md").write_text(
+        "---\ntype: tech/architecture\nid: ARCH-OUT\ntitle: Out\nstatus: active\nc4_context:\n  actors: []\n  external_systems: []\n---\n# Out\n",
         encoding="utf-8",
     )
 
@@ -412,7 +412,7 @@ def test_bug7_stacked_deltas_deleted_spec_removed_invariant_owner_and_relative_t
     """Bug #7: stacked applied deltas pass when DLT-2 removes a spec (or invariant owner) referenced by path/ID in DLT-1, and when using ../ delta-relative targets."""
     repo = tmp_path / "repo"
     eidos_dir, cmp_mod, dlt_dir = _init_minimal_repo(repo)
-    cmp_old = eidos_dir / "architecture" / "components" / "old.adoc"
+    cmp_old = eidos_dir / "architecture" / "components" / "old.md"
     src_old = repo / "src" / "app" / "old.py"
     inv_id = f"{'INV'}-OLD-AUDIT"
     (repo / "tests" / "test_old.py").write_text(
@@ -420,7 +420,7 @@ def test_bug7_stacked_deltas_deleted_spec_removed_invariant_owner_and_relative_t
     )
     src_old.write_text("def old_fn() -> int:\n    return 1\n", encoding="utf-8")
     cmp_old.write_text(
-        "---\ntype: tech/component\nid: CMP-OLD\ntitle: Old\nstatus: active\ncontainer: CNT-APP\nsource_path: src/app/old.py\n---\n= Old\n\nInitial.\n",
+        "---\ntype: tech/component\nid: CMP-OLD\ntitle: Old\nstatus: active\ncontainer: CNT-APP\nsource_path: src/app/old.py\n---\n# Old\n\nInitial.\n",
         encoding="utf-8",
     )
     env = _make_git_env()
@@ -446,14 +446,14 @@ def test_bug7_stacked_deltas_deleted_spec_removed_invariant_owner_and_relative_t
         f"  - id: {inv_id}\n"
         '    rule: "Old rule v1"\n'
         "    test_binding: tests/test_old.py::test_old_rule\n"
-        "---\n= Old\n\nOld detail v1.\n",
+        "---\n# Old\n\nOld detail v1.\n",
         encoding="utf-8",
     )
     cmp_mod.write_text(
         cmp_mod.read_text(encoding="utf-8").replace("Baseline.", "Keep v1 token."),
         encoding="utf-8",
     )
-    (dlt_dir / "dlt-2026-201-first-aaaa.adoc").write_text(
+    (dlt_dir / "dlt-2026-201-first-aaaa.md").write_text(
         "---\n"
         "type: delta/mutation\n"
         "id: DLT-2026-201-FIRST-AAAA\n"
@@ -462,7 +462,7 @@ def test_bug7_stacked_deltas_deleted_spec_removed_invariant_owner_and_relative_t
         "intent:\n  kind: feature\n  motivation: First.\n"
         "mutations:\n"
         "  - operation: modify\n"
-        "    target: eidos/architecture/components/old.adoc\n"
+        "    target: eidos/architecture/components/old.md\n"
         "    details: Update old by path.\n"
         "    expect:\n"
         "      body:\n"
@@ -474,12 +474,12 @@ def test_bug7_stacked_deltas_deleted_spec_removed_invariant_owner_and_relative_t
         "      frontmatter:\n"
         '        rule: "Old rule v1"\n'
         "  - operation: modify\n"
-        "    target: ../architecture/components/mod.adoc\n"
+        "    target: ../architecture/components/mod.md\n"
         "    details: Update mod via delta-relative path.\n"
         "    expect:\n"
         "      body:\n"
         "        contains: ['Keep v1 token']\n"
-        "---\n= First\n",
+        "---\n# First\n",
         encoding="utf-8",
     )
     _git("add", ".")
@@ -490,7 +490,7 @@ def test_bug7_stacked_deltas_deleted_spec_removed_invariant_owner_and_relative_t
     cmp_old.unlink()
     src_old.unlink()
     (repo / "tests" / "test_old.py").unlink()
-    cnt_app = eidos_dir / "architecture" / "containers" / "app.adoc"
+    cnt_app = eidos_dir / "architecture" / "containers" / "app.md"
     cnt_app.write_text(
         cnt_app.read_text(encoding="utf-8") + "\nRemoved old module.\n",
         encoding="utf-8",
@@ -499,7 +499,7 @@ def test_bug7_stacked_deltas_deleted_spec_removed_invariant_owner_and_relative_t
         cmp_mod.read_text(encoding="utf-8").replace("Keep v1 token.", "Keep v2 token."),
         encoding="utf-8",
     )
-    (dlt_dir / "dlt-2026-202-second-bbbb.adoc").write_text(
+    (dlt_dir / "dlt-2026-202-second-bbbb.md").write_text(
         "---\n"
         "type: delta/mutation\n"
         "id: DLT-2026-202-SECOND-BBBB\n"
@@ -516,7 +516,7 @@ def test_bug7_stacked_deltas_deleted_spec_removed_invariant_owner_and_relative_t
         "    expect:\n"
         "      body:\n"
         "        contains: ['Keep v2 token']\n"
-        "---\n= Second\n",
+        "---\n# Second\n",
         encoding="utf-8",
     )
     _git("add", "-A")
@@ -545,12 +545,12 @@ def test_bug14_import_resolve_cache_no_rust_or_php_sibling_poisoning(tmp_path: P
     repo = tmp_path / "repo"
     eidos_dir = repo / "eidos"
     (eidos_dir / "architecture" / "containers").mkdir(parents=True)
-    (eidos_dir / "architecture" / "system-architecture.adoc").write_text(
-        "---\ntype: tech/architecture\nid: ARCH-CACHE\ntitle: Arch\nstatus: active\nc4_context:\n  actors: []\n  external_systems: []\n---\n= Arch\n",
+    (eidos_dir / "architecture" / "system-architecture.md").write_text(
+        "---\ntype: tech/architecture\nid: ARCH-CACHE\ntitle: Arch\nstatus: active\nc4_context:\n  actors: []\n  external_systems: []\n---\n# Arch\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "containers" / "rust.adoc").write_text(
-        "---\ntype: tech/container\nid: CNT-RS\ntitle: Rust\nstatus: active\ncontainer_type: library\nruntime: Rust\nsource_path: src\n---\n= Rust\n",
+    (eidos_dir / "architecture" / "containers" / "rust.md").write_text(
+        "---\ntype: tech/container\nid: CNT-RS\ntitle: Rust\nstatus: active\ncontainer_type: library\nruntime: Rust\nsource_path: src\n---\n# Rust\n",
         encoding="utf-8",
     )
     (repo / "Cargo.toml").write_text('[package]\nname = "demo"\nversion = "0.1.0"\n', encoding="utf-8")
@@ -579,8 +579,8 @@ def test_bug14_import_resolve_cache_no_rust_or_php_sibling_poisoning(tmp_path: P
         "<?php\nnamespace App;\nuse App\\Alpha;\nclass Beta { public function go(): int { return Alpha::run(); } }\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "containers" / "php.adoc").write_text(
-        "---\ntype: tech/container\nid: CNT-PHP\ntitle: Php\nstatus: active\ncontainer_type: library\nruntime: PHP\nsource_path: php\n---\n= Php\n",
+    (eidos_dir / "architecture" / "containers" / "php.md").write_text(
+        "---\ntype: tech/container\nid: CNT-PHP\ntitle: Php\nstatus: active\ncontainer_type: library\nruntime: PHP\nsource_path: php\n---\n# Php\n",
         encoding="utf-8",
     )
 
@@ -638,11 +638,11 @@ def test_bug6_symlink_loop_does_not_crash_validator_or_schema_error_key(tmp_path
     """Bug #6: self-referencing symlink skips cleanly in validate_directory and schema_error_key catches RuntimeError."""
     eidos_dir = tmp_path / "eidos"
     (eidos_dir / "architecture").mkdir(parents=True)
-    (eidos_dir / "architecture" / "system-architecture.adoc").write_text(
-        "---\ntype: tech/architecture\nid: ARCH-LOOP\ntitle: Arch\nstatus: active\nc4_context:\n  actors: []\n  external_systems: []\n---\n= Arch\n",
+    (eidos_dir / "architecture" / "system-architecture.md").write_text(
+        "---\ntype: tech/architecture\nid: ARCH-LOOP\ntitle: Arch\nstatus: active\nc4_context:\n  actors: []\n  external_systems: []\n---\n# Arch\n",
         encoding="utf-8",
     )
-    loop_link = eidos_dir / "loop.adoc"
+    loop_link = eidos_dir / "loop.md"
     loop_link.symlink_to(loop_link)
 
     val = SpecValidator()
@@ -653,7 +653,7 @@ def test_bug6_symlink_loop_does_not_crash_validator_or_schema_error_key(tmp_path
     orig_resolve = Path.resolve
 
     def _fake_resolve(self: Path, *args, **kwargs):
-        if self.name in ("loop.adoc", "regular_err.adoc", "bad_parent"):
+        if self.name in ("loop.md", "regular_err.md", "bad_parent"):
             raise RuntimeError("Symlink loop")
         return orig_resolve(self, *args, **kwargs)
 
@@ -661,17 +661,17 @@ def test_bug6_symlink_loop_does_not_crash_validator_or_schema_error_key(tmp_path
     rep2 = val.validate_directory(eidos_dir)
     assert rep2.is_clean is True
     key = schema_error_key(loop_link, root_dir=eidos_dir, repo_root=tmp_path)
-    assert "loop.adoc" in key
+    assert "loop.md" in key
 
     bad_parent_dir = eidos_dir / "bad_parent"
     bad_parent_dir.mkdir()
-    bad_link = bad_parent_dir / "loop.adoc"
+    bad_link = bad_parent_dir / "loop.md"
     bad_link.symlink_to(bad_link)
-    assert "loop.adoc" in schema_error_key(bad_link, root_dir=eidos_dir, repo_root=tmp_path)
+    assert "loop.md" in schema_error_key(bad_link, root_dir=eidos_dir, repo_root=tmp_path)
 
-    reg_err = eidos_dir / "regular_err.adoc"
-    reg_err.write_text("= Regular\n", encoding="utf-8")
-    assert "regular_err.adoc" in schema_error_key(reg_err, root_dir=eidos_dir, repo_root=tmp_path)
+    reg_err = eidos_dir / "regular_err.md"
+    reg_err.write_text("# Regular\n", encoding="utf-8")
+    assert "regular_err.md" in schema_error_key(reg_err, root_dir=eidos_dir, repo_root=tmp_path)
 
 
 # ---------------------------------------------------------------------------

@@ -64,7 +64,17 @@ from eidos.core.workspace.project import (
     parse_test_binding,
 )
 
-_ASCIIDOC_ATTR_LINE_RE = re.compile(r"^:[A-Za-z0-9_-]+:.*$", re.MULTILINE)
+
+def _is_spec_update_path(path: Path, ctx: _SyncWriteContext) -> bool:
+    """Return True when ``path`` is a Markdown living spec located inside ``ctx.index.eidos_dir``."""
+    if path.suffix.lower() != ".md":
+        return False
+    norm_p = Path(os.path.normpath(str(path)))
+    for base in (Path(os.path.normpath(str(ctx.index.eidos_dir))), ctx.eidos_res):
+        if base is not None and norm_p.is_relative_to(base):
+            return True
+    resolved_p = _safe_resolve_or_none(path)
+    return resolved_p is not None and ctx.eidos_res is not None and resolved_p.is_relative_to(ctx.eidos_res)
 
 
 @dataclass
@@ -145,7 +155,7 @@ def _prune_deleted_entries(ctx: _SyncWriteContext) -> None:
                 ).fetchall()
                 for (surv_rel,) in surviving_rows:
                     norm_surv = str(surv_rel).replace("\\", "/")
-                    if norm_surv in ctx.deleted_rel_paths or not norm_surv.lower().endswith(".adoc"):
+                    if norm_surv in ctx.deleted_rel_paths or not norm_surv.lower().endswith(".md"):
                         continue
                     surv_path = Path(os.path.normpath(str(ctx.index.root / norm_surv)))
                     if _safe_is_file(surv_path) and surv_path not in ctx.to_update:
@@ -163,13 +173,13 @@ def _collect_and_evict_spec_updates(ctx: _SyncWriteContext) -> None:
         seen_spec_paths = {
             resolved
             for p in ctx.to_update
-            if p.suffix == ".adoc" and (resolved := _safe_resolve_or_none(p)) is not None
+            if _is_spec_update_path(p, ctx) and (resolved := _safe_resolve_or_none(p)) is not None
         }
         for (spec_rel,) in conn.execute(
             "SELECT rel_path FROM indexed_files WHERE doc_type NOT IN ('code/source', 'code/test') ORDER BY rel_path;"
         ).fetchall():
             norm_s = str(spec_rel or "").replace("\\", "/")
-            if norm_s in ctx.deleted_rel_paths or not norm_s.lower().endswith(".adoc"):
+            if norm_s in ctx.deleted_rel_paths or not norm_s.lower().endswith(".md"):
                 continue
             sp = Path(os.path.normpath(str(ctx.index.root / norm_s)))
             if _safe_is_file(sp):
@@ -192,7 +202,7 @@ def _collect_and_evict_spec_updates(ctx: _SyncWriteContext) -> None:
         seen_code_paths = {
             resolved
             for p in ctx.to_update
-            if p.suffix != ".adoc" and (resolved := _safe_resolve_or_none(p)) is not None
+            if not _is_spec_update_path(p, ctx) and (resolved := _safe_resolve_or_none(p)) is not None
         }
         iac_only_backfill = ctx.iac_marker_missing and not ctx.const_marker_missing
         for (src_rel,) in conn.execute(
@@ -207,8 +217,8 @@ def _collect_and_evict_spec_updates(ctx: _SyncWriteContext) -> None:
                     ctx.to_update.append(src_path)
                     seen_code_paths.add(resolved_src)
 
-    ctx.spec_updates = [p for p in ctx.to_update if p.suffix == ".adoc"]
-    ctx.code_updates = [p for p in ctx.to_update if p.suffix != ".adoc"]
+    ctx.spec_updates = [p for p in ctx.to_update if _is_spec_update_path(p, ctx)]
+    ctx.code_updates = [p for p in ctx.to_update if not _is_spec_update_path(p, ctx)]
 
     ctx.stats.total_specs_scanned = len(ctx.spec_updates)
     cached_rows, ctx.parsed_specs = _load_contained_spec_updates(
@@ -260,7 +270,7 @@ def _collect_and_evict_spec_updates(ctx: _SyncWriteContext) -> None:
                             continue
                         surv_p = Path(os.path.normpath(str(ctx.index.root / surv_rel)))
                         if (
-                            surv_p.suffix != ".adoc"
+                            surv_p.suffix.lower() != ".md"
                             or ctx.eidos_res is None
                             or _resolve_contained_spec_file(
                                 surv_p, ctx.eidos_res, ctx.root_res, eidos_dir=ctx.index.eidos_dir
@@ -431,8 +441,7 @@ def _build_spec_fts_fields(
         jtbd_parts.append(model.intent.motivation)
     jtbd_or_rule = " ".join(jtbd_parts)
 
-    body_no_attrs = _ASCIIDOC_ATTR_LINE_RE.sub(" ", doc_body or "")
-    body_clean = re.sub(r"[{}\[\]=:#*`]", " ", body_no_attrs)
+    body_clean = re.sub(r"[{}\[\]=:#*`]", " ", doc_body or "")
     decision_ids: list[str] = []
     decision_texts: list[str] = []
     for dec in model.all_decisions():
@@ -1134,18 +1143,14 @@ def _discover_and_sync_test_files(ctx: _SyncWriteContext) -> None:
 def _finalize_sync_metadata_and_cochange(ctx: _SyncWriteContext) -> None:
     """Phase 7: Persist metadata markers, prune dangling rows, reconcile invariant coverage, and sync co-change."""
     conn = ctx.conn
-    conn.execute("INSERT OR REPLACE INTO metadata (key, value) VALUES ('test_imports_indexed', '1');")
-    conn.execute(
-        "INSERT OR REPLACE INTO metadata (key, value) VALUES ('repo_config_sha256', ?);",
-        (ctx.current_cfg_sha,),
-    )
-    conn.execute(
-        "INSERT OR REPLACE INTO metadata (key, value) VALUES ('php_composer_manifests_sha256', ?);",
-        (ctx.current_composer_sha,),
-    )
-    conn.execute(
-        "INSERT OR REPLACE INTO metadata (key, value) VALUES ('polyglot_manifests_sha256', ?);",
-        (ctx.current_manifests_sha,),
+    conn.executemany(
+        "INSERT OR REPLACE INTO metadata (key, value) VALUES (?, ?);",
+        [
+            ("test_imports_indexed", "1"),
+            ("repo_config_sha256", ctx.current_cfg_sha),
+            ("php_composer_manifests_sha256", ctx.current_composer_sha),
+            ("polyglot_manifests_sha256", ctx.current_manifests_sha),
+        ],
     )
 
     _resolve_and_prune_dangling_spec_edges(conn)

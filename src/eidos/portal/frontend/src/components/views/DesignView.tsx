@@ -9,7 +9,7 @@ import {
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Sheet } from "@/components/ui/sheet";
-import { AsciiDocRenderer } from "@/components/ui/AsciiDocRenderer";
+import { MarkdownRenderer } from "@/components/ui/MarkdownRenderer";
 import { getSpecPathById, hasSpecBodyOrChunk } from "@/lib/specChunks";
 import {
   findEntityById,
@@ -498,7 +498,7 @@ export function DesignView({
         maxWidth="6xl"
       >
         <div className="space-y-3">
-          <AsciiDocRenderer
+          <MarkdownRenderer
             specId={inspectingItem?.id}
             sourcePath={
               inspectingItem?.path || getSpecPathById(inspectingItem?.id, data.specs)

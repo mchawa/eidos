@@ -62,11 +62,11 @@ def _reset_portal_handler_caches() -> None:
 def _make_minimal_eidos(repo: Path, title: str = "Demo System") -> Path:
     eidos_dir = repo / "eidos"
     (eidos_dir / "architecture" / "containers").mkdir(parents=True, exist_ok=True)
-    (eidos_dir / "system.adoc").write_text(
+    (eidos_dir / "system.md").write_text(
         f"---\ntype: product/system\nid: SYS-DEMO\ntitle: {title}\n---\n= {title}\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "containers" / "app.adoc").write_text(
+    (eidos_dir / "architecture" / "containers" / "app.md").write_text(
         "---\n"
         "type: tech/container\n"
         "id: CNT-APP\n"
@@ -75,7 +75,7 @@ def _make_minimal_eidos(repo: Path, title: str = "Demo System") -> Path:
         "runtime: Python 3.12\n"
         "source_path: src\n"
         "---\n"
-        "= App Service\n",
+        "# App Service\n",
         encoding="utf-8",
     )
     (repo / "src").mkdir(parents=True, exist_ok=True)
@@ -309,7 +309,7 @@ def test_bug_65_drift_includes_memory_files_and_governed_dirs_brace_and_bracket_
     eidos_dir = _make_minimal_eidos(repo)
     mem_dir = eidos_dir / "memory"
     mem_dir.mkdir(parents=True)
-    mem_file = mem_dir / "mem-ops-note.adoc"
+    mem_file = mem_dir / "mem-ops-note.md"
     mem_file.write_text(
         "---\n"
         "type: agent/memory\n"
@@ -320,7 +320,7 @@ def test_bug_65_drift_includes_memory_files_and_governed_dirs_brace_and_bracket_
         "summary: Initial ops guidance.\n"
         "verified_at: '2026-12-01'\n"
         "---\n"
-        "= Ops Note\n\n== Guidance\nInitial guidance.\n",
+        "# Ops Note\n\n## Guidance\nInitial guidance.\n",
         encoding="utf-8",
     )
     _init_git_repo(repo)
@@ -339,7 +339,7 @@ def test_bug_65_drift_includes_memory_files_and_governed_dirs_brace_and_bracket_
         handler.eidos_dir = eidos_dir
         drift_payload = handler._get_cached_drift()
         assert "error" not in drift_payload, drift_payload
-        assert "eidos/memory/mem-ops-note.adoc" in drift_payload["changed_files"]
+        assert "eidos/memory/mem-ops-note.md" in drift_payload["changed_files"]
     finally:
         EidosPortalHandler.eidos_dir = prev_eidos
         _reset_portal_handler_caches()
@@ -493,77 +493,77 @@ def test_bug_59_source_file_path_resolution_client_refs_and_colliding_screen_ste
     ):
         (eidos_dir / rel).mkdir(parents=True, exist_ok=True)
 
-    (eidos_dir / "system.adoc").write_text(
-        "---\ntype: product/system\nid: SYS-MULTI\ntitle: Multi-Client Suite\n---\n= Multi-Client Suite\n",
+    (eidos_dir / "system.md").write_text(
+        "---\ntype: product/system\nid: SYS-MULTI\ntitle: Multi-Client Suite\n---\n# Multi-Client Suite\n",
         encoding="utf-8",
     )
-    (eidos_dir / "domains" / "billing" / "domain.adoc").write_text(
-        "---\ntype: product/domain\nid: DOM-BILLING\ntitle: Billing Domain\n---\n= Billing Domain\n",
+    (eidos_dir / "domains" / "billing" / "domain.md").write_text(
+        "---\ntype: product/domain\nid: DOM-BILLING\ntitle: Billing Domain\n---\n# Billing Domain\n",
         encoding="utf-8",
     )
-    (eidos_dir / "domains" / "identity" / "domain.adoc").write_text(
-        "---\ntype: product/domain\nid: DOM-IDENTITY\ntitle: Identity Domain\n---\n= Identity Domain\n",
+    (eidos_dir / "domains" / "identity" / "domain.md").write_text(
+        "---\ntype: product/domain\nid: DOM-IDENTITY\ntitle: Identity Domain\n---\n# Identity Domain\n",
         encoding="utf-8",
     )
-    (eidos_dir / "domains" / "billing" / "capabilities" / "invoice.adoc").write_text(
-        "---\ntype: product/capability\nid: CAP-BILL-INV\ntitle: Invoicing\ndomain: ../domain.adoc\n---\n= Invoicing\n",
+    (eidos_dir / "domains" / "billing" / "capabilities" / "invoice.md").write_text(
+        "---\ntype: product/capability\nid: CAP-BILL-INV\ntitle: Invoicing\ndomain: ../domain.md\n---\n# Invoicing\n",
         encoding="utf-8",
     )
-    (eidos_dir / "domains" / "identity" / "capabilities" / "login.adoc").write_text(
-        "---\ntype: product/capability\nid: CAP-ID-LOGIN\ntitle: Login\ndomain: ../domain.adoc\n---\n= Login\n",
+    (eidos_dir / "domains" / "identity" / "capabilities" / "login.md").write_text(
+        "---\ntype: product/capability\nid: CAP-ID-LOGIN\ntitle: Login\ndomain: ../domain.md\n---\n# Login\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "containers" / "web.adoc").write_text(
+    (eidos_dir / "architecture" / "containers" / "web.md").write_text(
         "---\n"
         "type: tech/container\n"
         "id: CNT-WEB\n"
         "title: Web Container\n"
         "container_type: web_app\n"
         "runtime: TypeScript\n"
-        "domain: ../../domains/billing/domain.adoc\n"
+        "domain: ../../domains/billing/domain.md\n"
         "contracts:\n"
         "  provides:\n"
-        "    - ../contracts/web-api.adoc\n"
+        "    - ../contracts/web-api.md\n"
         "---\n"
-        "= Web Container\n",
+        "# Web Container\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "contracts" / "web-api.adoc").write_text(
+    (eidos_dir / "architecture" / "contracts" / "web-api.md").write_text(
         "---\n"
         "type: tech/contract\n"
         "id: CTR-WEB-API\n"
         "title: Web API\n"
         "protocol: rest_http\n"
-        "container: ../containers/web.adoc\n"
+        "container: ../containers/web.md\n"
         "---\n"
-        "= Web API\n",
+        "# Web API\n",
         encoding="utf-8",
     )
-    (eidos_dir / "design" / "systems" / "web" / "system.adoc").write_text(
-        "---\ntype: design/system\nid: DS-WEB\ntitle: Web Design System\nstatus: active\n---\n= Web DS\n",
+    (eidos_dir / "design" / "systems" / "web" / "system.md").write_text(
+        "---\ntype: design/system\nid: DS-WEB\ntitle: Web Design System\nstatus: active\n---\n# Web DS\n",
         encoding="utf-8",
     )
-    (eidos_dir / "design" / "systems" / "mobile" / "system.adoc").write_text(
-        "---\ntype: design/system\nid: DS-MOBILE\ntitle: Mobile Design System\nstatus: active\n---\n= Mobile DS\n",
+    (eidos_dir / "design" / "systems" / "mobile" / "system.md").write_text(
+        "---\ntype: design/system\nid: DS-MOBILE\ntitle: Mobile Design System\nstatus: active\n---\n# Mobile DS\n",
         encoding="utf-8",
     )
-    (eidos_dir / "design" / "systems" / "web" / "components" / "button.adoc").write_text(
-        "---\ntype: design/ui-component\nid: UIC-WEB-BTN\ntitle: Web Button\ndesign_system: ../system.adoc\n---\n= Web Button\n",
+    (eidos_dir / "design" / "systems" / "web" / "components" / "button.md").write_text(
+        "---\ntype: design/ui-component\nid: UIC-WEB-BTN\ntitle: Web Button\ndesign_system: ../system.md\n---\n# Web Button\n",
         encoding="utf-8",
     )
-    (eidos_dir / "design" / "systems" / "mobile" / "components" / "button.adoc").write_text(
-        "---\ntype: design/ui-component\nid: UIC-MOBILE-BTN\ntitle: Mobile Button\ndesign_system: ../system.adoc\n---\n= Mobile Button\n",
+    (eidos_dir / "design" / "systems" / "mobile" / "components" / "button.md").write_text(
+        "---\ntype: design/ui-component\nid: UIC-MOBILE-BTN\ntitle: Mobile Button\ndesign_system: ../system.md\n---\n# Mobile Button\n",
         encoding="utf-8",
     )
-    (eidos_dir / "design" / "clients" / "web" / "screens" / "settings.adoc").write_text(
-        "---\ntype: design/screen\nid: SCR-WEB-SETTINGS\ntitle: Web Settings\nroute: /settings\n---\n= Web Settings\n",
+    (eidos_dir / "design" / "clients" / "web" / "screens" / "settings.md").write_text(
+        "---\ntype: design/screen\nid: SCR-WEB-SETTINGS\ntitle: Web Settings\nroute: /settings\n---\n# Web Settings\n",
         encoding="utf-8",
     )
-    (eidos_dir / "design" / "clients" / "mobile" / "screens" / "settings.adoc").write_text(
-        "---\ntype: design/screen\nid: SCR-MOBILE-SETTINGS\ntitle: Mobile Settings\nroute: /mobile/settings\n---\n= Mobile Settings\n",
+    (eidos_dir / "design" / "clients" / "mobile" / "screens" / "settings.md").write_text(
+        "---\ntype: design/screen\nid: SCR-MOBILE-SETTINGS\ntitle: Mobile Settings\nroute: /mobile/settings\n---\n# Mobile Settings\n",
         encoding="utf-8",
     )
-    (eidos_dir / "design" / "clients" / "web" / "flows" / "manage.adoc").write_text(
+    (eidos_dir / "design" / "clients" / "web" / "flows" / "manage.md").write_text(
         "---\n"
         "type: design/flow\n"
         "id: FLOW-WEB-MANAGE\n"
@@ -572,13 +572,13 @@ def test_bug_59_source_file_path_resolution_client_refs_and_colliding_screen_ste
         "steps:\n"
         "  - step: 1\n"
         "    title: Open Settings\n"
-        "    screen: ../screens/settings.adoc\n"
+        "    screen: ../screens/settings.md\n"
         "    action: Click gear\n"
         "---\n"
-        "= Web Manage Flow\n",
+        "# Web Manage Flow\n",
         encoding="utf-8",
     )
-    (eidos_dir / "design" / "clients" / "mobile" / "flows" / "manage.adoc").write_text(
+    (eidos_dir / "design" / "clients" / "mobile" / "flows" / "manage.md").write_text(
         "---\n"
         "type: design/flow\n"
         "id: FLOW-MOBILE-MANAGE\n"
@@ -587,41 +587,41 @@ def test_bug_59_source_file_path_resolution_client_refs_and_colliding_screen_ste
         "steps:\n"
         "  - step: 1\n"
         "    title: Open Settings\n"
-        "    screen: ../screens/settings.adoc\n"
+        "    screen: ../screens/settings.md\n"
         "    action: Tap gear\n"
         "---\n"
-        "= Mobile Manage Flow\n",
+        "# Mobile Manage Flow\n",
         encoding="utf-8",
     )
-    (eidos_dir / "design" / "clients" / "web" / "client.adoc").write_text(
+    (eidos_dir / "design" / "clients" / "web" / "client.md").write_text(
         "---\n"
         "type: design/client\n"
         "id: CLT-WEB\n"
         "title: Web App\n"
         "platform: web\n"
-        "design_system: ../../systems/web/system.adoc\n"
-        "container: ../../../architecture/containers/web.adoc\n"
+        "design_system: ../../systems/web/system.md\n"
+        "container: ../../../architecture/containers/web.md\n"
         "screens:\n"
-        "  - ./screens/settings.adoc\n"
+        "  - ./screens/settings.md\n"
         "flows:\n"
-        "  - ./flows/manage.adoc\n"
+        "  - ./flows/manage.md\n"
         "---\n"
-        "= Web App\n",
+        "# Web App\n",
         encoding="utf-8",
     )
-    (eidos_dir / "design" / "clients" / "mobile" / "client.adoc").write_text(
+    (eidos_dir / "design" / "clients" / "mobile" / "client.md").write_text(
         "---\n"
         "type: design/client\n"
         "id: CLT-MOBILE\n"
         "title: Mobile App\n"
         "platform: ios\n"
-        "design_system: ../../systems/mobile/system.adoc\n"
+        "design_system: ../../systems/mobile/system.md\n"
         "screens:\n"
-        "  - ./screens/settings.adoc\n"
+        "  - ./screens/settings.md\n"
         "flows:\n"
-        "  - ./flows/manage.adoc\n"
+        "  - ./flows/manage.md\n"
         "---\n"
-        "= Mobile App\n",
+        "# Mobile App\n",
         encoding="utf-8",
     )
 
@@ -662,7 +662,7 @@ def test_bug_66_exploration_col0_exit_criteria_dash_recommendation_and_persona_d
     """Bug 66: Unbulleted Exit Criteria column-0 bullets, dash Recommendation bullets, and product/persona decisions."""
     # 1. Unbulleted **Exit Criteria**: with column-0 * bullets must stop before sibling * **Recommendation**:
     body_star = (
-        "= Spike\n\n"
+        "# Spike\n\n"
         "**Exit Criteria**:\n"
         "* Latency below 25ms\n"
         "* Zero schema regressions\n"
@@ -674,7 +674,7 @@ def test_bug_66_exploration_col0_exit_criteria_dash_recommendation_and_persona_d
 
     # 2. Unbulleted *Exit Criteria*: with blank line + column-0 - bullets and - **Recommendation**:
     body_dash = (
-        "= Spike 2\n\n"
+        "# Spike 2\n\n"
         "*Exit Criteria*:\n\n"
         "- Bundle stays under 4 MiB\n"
         "- Passes all Vitest checks\n"
@@ -687,7 +687,7 @@ def test_bug_66_exploration_col0_exit_criteria_dash_recommendation_and_persona_d
 
     # 3. Bulleted * **Exit Criteria**: must NOT swallow sibling top-level * **Other**: items
     body_bulleted = (
-        "= Spike 3\n\n"
+        "# Spike 3\n\n"
         "* **Exit Criteria**: Complete benchmark in 2 days.\n"
         "* **Other**: Sibling bullet should not be consumed.\n"
         "- *Decision*: Proceed with rollout.\n"
@@ -699,7 +699,7 @@ def test_bug_66_exploration_col0_exit_criteria_dash_recommendation_and_persona_d
     # 4. product/persona decisions collected in get_portal_data()["decisions"]
     eidos_dir = _make_minimal_eidos(tmp_path)
     (eidos_dir / "personas").mkdir(parents=True, exist_ok=True)
-    (eidos_dir / "personas" / "buyer.adoc").write_text(
+    (eidos_dir / "personas" / "buyer.md").write_text(
         "---\n"
         "type: product/persona\n"
         "id: PER-BUYER\n"
@@ -711,7 +711,7 @@ def test_bug_66_exploration_col0_exit_criteria_dash_recommendation_and_persona_d
         "    decision: Mandate SAML 2.0 for enterprise buyers.\n"
         "    rationale: Security compliance.\n"
         "---\n"
-        "= Enterprise Buyer\n",
+        "# Enterprise Buyer\n",
         encoding="utf-8",
     )
     portal_data: dict[str, Any] = get_portal_data(eidos_dir)

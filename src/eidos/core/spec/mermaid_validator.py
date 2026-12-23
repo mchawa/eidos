@@ -1,10 +1,11 @@
 """Fast in-process QuickJS Mermaid diagram syntax validator (CMP-MERMAID-VALIDATOR).
 
-Extracts `[mermaid]` and `[source,mermaid]` blocks from AsciiDoc specification bodies and validates
-them via `mermaid.parse()` (`securityLevel: 'strict'`) inside a dedicated, lock-serialized
-`quickjs-ng` worker thread backed by pinned `assets/mermaid/mermaid.min.js.gz` and a stateless
-SHA-256 SQLite cache (`mermaid_validation_cache`). Degrades cleanly to a conservative pure-Python
-structural validator (`structural-v1`) when `quickjs-ng` is unavailable.
+Extracts CommonMark fenced ``mermaid`` blocks (`` ```mermaid `` / ``~~~mermaid``) from Markdown
+specification bodies and validates them via ``mermaid.parse()`` (``securityLevel: 'strict'``)
+inside a dedicated, lock-serialized ``quickjs-ng`` worker thread backed by pinned
+``assets/mermaid/mermaid.min.js.gz`` and a stateless SHA-256 SQLite cache
+(``mermaid_validation_cache``). Degrades cleanly to a conservative pure-Python structural
+validator (``structural-v1``) when ``quickjs-ng`` is unavailable.
 """
 
 from __future__ import annotations
@@ -23,11 +24,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from markdown_it import MarkdownIt
+
 from eidos.core.spec.mermaid_syntax import (
     split_mermaid_statements,
     strip_mermaid_leading_bom_and_frontmatter,
 )
-from eidos.core.spec.parser import match_markdown_fence_open
+from eidos.core.spec.parser import resolve_spec_line_offset
 from eidos.core.workspace.assets import get_mermaid_bundle_path
 from eidos.core.workspace.safe_fs import safe_mkdir, safe_write_bytes
 
@@ -42,23 +45,7 @@ _MERMAID_STACK_LIMIT_BYTES = 4 * 1024 * 1024
 _MERMAID_WORKER_STACK_BYTES = 8 * 1024 * 1024
 _MERMAID_TIME_LIMIT_SECONDS = 5
 
-_MERMAID_ATTR_RE = re.compile(
-    r"^\[\s*(?:(mermaid)(?:[#.][A-Za-z0-9_.-]+)*(?:\s*,[^\]]*)?|(source)?\s*,\s*mermaid(?:\s*,[^\]]*)?)\s*\]$",
-    re.IGNORECASE,
-)
-_FENCE_RE = re.compile(r"^(-{4,}|\.{4,})$")
-_COMMENT_FENCE_RE = re.compile(r"^(/{4,})$")
-_PASSTHROUGH_FENCE_RE = re.compile(r"^(\+{4,})$")
-_BLOCK_META_LINE_RE = re.compile(
-    r"^(?:"
-    r"\.[^.\s].*"
-    r"|\[\[[^\]]+\]\]"
-    r"|\[[#.%][^\]]*\]"
-    r"|\[(?:id|role|opts|options|title|caption|align|float|width|height|format)\s*=[^\]]*\]"
-    r"|:[A-Za-z0-9_-]+:.*"
-    r")$",
-    re.IGNORECASE,
-)
+_MD_MERMAID_PARSER = MarkdownIt("commonmark", {"html": True}).enable(["table", "strikethrough"])
 
 _RECOGNIZED_MERMAID_HEADERS: tuple[str, ...] = (
     "flowchart",
@@ -428,7 +415,7 @@ globalThis.__eidos_parse = function(code) {
 
 @dataclass(frozen=True)
 class MermaidBlock:
-    """An extracted `[mermaid]` or `[source,mermaid]` AsciiDoc block."""
+    """An extracted CommonMark fenced ``mermaid`` block."""
 
     code: str
     body_line: int
@@ -452,148 +439,53 @@ class MermaidValidationResult:
 
 
 def extract_mermaid_blocks(body: str) -> list[MermaidBlock]:
-    """Extract `[mermaid]` and `[source,mermaid]` AsciiDoc blocks from a spec body.
+    """Extract CommonMark fenced ``mermaid`` blocks (`` ```mermaid `` / ``~~~mermaid``) from a Markdown body.
 
-    Handles optional block attributes, variable-length matched `----` / `....` fences,
-    skips `////` comment blocks, single-line `//` comments, and non-mermaid delimited listing
-    or passthrough blocks, preserves empty blocks for explicit validation errors, and records
+    Ignores blocks inside HTML comments (``<!-- ... -->``) and nested inside non-mermaid fences,
+    preserves empty and unclosed mermaid blocks for explicit validation errors, and records
     1-based body line numbers.
     """
     if not body or "mermaid" not in body.lower():
         return []
 
-    lines = body.splitlines()
+    normalized = body.replace("\r\n", "\n").replace("\r", "\n")
+    lines = normalized.split("\n")
+    from eidos.core.spec.parser import neutralize_inline_tilde_spans
+
+    tokens = _MD_MERMAID_PARSER.parse(neutralize_inline_tilde_spans(normalized))
     blocks: list[MermaidBlock] = []
-    idx = 0
-    total = len(lines)
 
-    while idx < total:
-        stripped = lines[idx].strip()
-
-        # Skip AsciiDoc block comments (//// ... ////) only when closed (matches spec/parser.py)
-        m_comment = _COMMENT_FENCE_RE.match(stripped)
-        if m_comment:
-            fence = m_comment.group(1)
-            close_idx = idx + 1
-            while close_idx < total and lines[close_idx].strip() != fence:
-                close_idx += 1
-            if close_idx < total:
-                idx = close_idx + 1
-                continue
-            idx += 1
+    for tok in tokens:
+        if tok.type != "fence" or tok.map is None:
             continue
-
-        # Skip single-line AsciiDoc comments
-        if stripped.startswith("//"):
-            idx += 1
+        info = (tok.info or "").strip()
+        lang = info.split(None, 1)[0].lower() if info else ""
+        if lang != "mermaid":
             continue
-
-        # Skip Markdown fenced code blocks (``` / ~~~) via canonical parser primitive
-        md_fence = match_markdown_fence_open(lines[idx])
-        if md_fence is not None:
-            md_ch, md_len, _info = md_fence
-            close_idx = idx + 1
-            while close_idx < total:
-                s_ln = lines[close_idx].strip()
-                if len(s_ln) >= md_len and s_ln == md_ch * len(s_ln):
-                    break
-                close_idx += 1
-            if close_idx < total:
-                idx = close_idx + 1
-                continue
-            idx += 1
-            continue
-
-        # Skip non-mermaid delimited listing/literal/passthrough blocks so embedded examples aren't parsed
-        m_other_fence = _FENCE_RE.match(stripped) or _PASSTHROUGH_FENCE_RE.match(stripped)
-        if m_other_fence:
-            fence = m_other_fence.group(1)
-            close_idx = idx + 1
-            while close_idx < total and lines[close_idx].strip() != fence:
-                close_idx += 1
-            if close_idx < total:
-                idx = close_idx + 1
-                continue
-            idx += 1
-            continue
-
-        m_attr = _MERMAID_ATTR_RE.match(stripped)
-        if not m_attr:
-            idx += 1
-            continue
-
-        header_kind = "mermaid" if m_attr.group(1) else "source,mermaid"
-        attr_line_1based = idx + 1
-        scan = idx + 1
-        # Allow optional AsciiDoc block title (`.Title`), comments (`//` or closed `////...////`), or block metadata lines before opening fence
-        while scan < total:
-            s_scan = lines[scan].strip()
-            if len(s_scan) >= 4 and s_scan == "/" * len(s_scan):
-                delim = s_scan
-                close_c = scan + 1
-                while close_c < total and lines[close_c].strip() != delim:
-                    close_c += 1
-                if close_c < total:
-                    scan = close_c + 1
-                    continue
-                break
-            if s_scan.startswith("//") or _BLOCK_META_LINE_RE.match(s_scan):
-                scan += 1
-                continue
-            break
-        if scan >= total:
-            idx += 1
-            continue
-
-        m_open = _FENCE_RE.match(lines[scan].strip())
-        if not m_open:
-            idx += 1
-            continue
-
-        fence = m_open.group(1)
-        content_start = scan + 1
-        content_end = content_start
-        closed = False
-        while content_end < total:
-            if lines[content_end].strip() == fence:
-                closed = True
-                break
-            content_end += 1
-
-        raw_code = "\n".join(lines[content_start:content_end])
+        start_line, end_line = tok.map
+        fence_char = tok.markup[0] if tok.markup else "`"
+        fence_len = len(tok.markup) if tok.markup else 3
+        end_idx = end_line - 1
+        end_text = lines[end_idx].strip() if 0 <= end_idx < len(lines) else ""
+        # Strip leading blockquote markers when the fence lives inside a blockquote
+        if tok.level > 0:
+            end_text = re.sub(r"^(?:>\s*)+", "", end_text).strip()
+        closed = (end_line - start_line >= 2) and len(end_text) >= fence_len and set(end_text) == {fence_char}
+        raw_code = tok.content[:-1] if tok.content.endswith("\n") else tok.content
+        body_line = start_line + 2 if (closed or start_line + 1 < len(lines)) else start_line + 1
         blocks.append(
             MermaidBlock(
                 code=raw_code,
-                body_line=content_start + 1 if closed or content_start < total else attr_line_1based,
-                header_kind=header_kind,
+                body_line=body_line,
+                header_kind="mermaid",
                 unclosed=not closed,
             )
         )
-        idx = content_end + 1 if closed else total
 
     return blocks
 
 
-def resolve_adoc_line_offset(file_path: Path | None, body_line: int) -> int:
-    """Lazily resolve a 1-based body line number to its 1-based line number in ``file_path``.
-
-    Called only when a Mermaid validation failure occurs so valid documents incur zero extra disk I/O.
-    """
-    if file_path is None:
-        return body_line
-    try:
-        raw_text = file_path.read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return body_line
-
-    from eidos.core.spec.parser import split_frontmatter_and_body
-
-    raw_yaml, body = split_frontmatter_and_body(raw_text)
-    if raw_yaml is None:
-        return body_line
-
-    prefix = raw_text[: len(raw_text) - len(body)]
-    return len(prefix.splitlines()) + body_line
+resolve_markdown_line_offset = resolve_spec_line_offset
 
 
 def _is_quickjs_available() -> bool:
@@ -982,7 +874,7 @@ def validate_mermaid_blocks(
                 MermaidValidationResult(
                     block=blk,
                     is_valid=False,
-                    error_message="Unclosed AsciiDoc Mermaid block fence.",
+                    error_message="Unclosed Markdown Mermaid code fence.",
                     from_cache=False,
                 )
             )

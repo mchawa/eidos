@@ -687,17 +687,18 @@ def resolve_cli_eidos_dir(
 def _is_portal_spec_root(cand: Path) -> bool:
     """Return True when ``cand`` is a true Eidos spec root (matching ``resolve_spec_and_repo_roots``)."""
     from eidos.core.workspace.project import _SPEC_SUBDIRS
+    from eidos.core.workspace.project_paths import _has_eidos_spec_frontmatter
 
     if cand.name == ".spec":
         return True
     if cand.name == "eidos":
         return has_eidos_markers(cand)
-    if (cand / "system.adoc").is_file() and cand.parent.name != "systems":
+    if (cand / "system.md").is_file() and cand.parent.name != "systems":
         return True
     arch = cand / "architecture"
     if arch.is_dir() and (
         any((arch / sub).is_dir() for sub in ("containers", "components", "contracts"))
-        or any(arch.glob("*.adoc"))
+        or any(p.name.lower() != "readme.md" and _has_eidos_spec_frontmatter(p) for p in arch.glob("*.md"))
         or any((cand / sub).is_dir() for sub in _SPEC_SUBDIRS - {"architecture"})
     ):
         return True

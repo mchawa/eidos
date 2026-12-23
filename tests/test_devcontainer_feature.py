@@ -24,7 +24,7 @@ def test_devcontainer_feature_manifest_and_installer_conformance(tmp_path: Path)
     manifest = orjson.loads(manifest_path.read_bytes())
 
     assert manifest["id"] == "eidos"
-    assert manifest["version"] == "1.0.2"
+    assert manifest["version"] == "1.1.0"
     assert manifest["name"] == "Eidos CLI (eidos-ai)"
     assert "options" in manifest
 
@@ -38,7 +38,7 @@ def test_devcontainer_feature_manifest_and_installer_conformance(tmp_path: Path)
     assert options["pythonVersion"]["default"] == "3.14"
 
     vscode_exts = manifest.get("customizations", {}).get("vscode", {}).get("extensions", [])
-    assert "asciidoctor.asciidoctor-vscode" in vscode_exts
+    assert "bierner.markdown-mermaid" in vscode_exts
     assert "redhat.vscode-yaml" in vscode_exts
 
     installs_after = manifest.get("installsAfter", [])

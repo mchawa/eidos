@@ -56,7 +56,7 @@ def _write_minimal_eidos(root: Path) -> Path:
     (eidos_dir / "architecture" / "containers").mkdir(parents=True, exist_ok=True)
     (eidos_dir / "architecture" / "components").mkdir(parents=True, exist_ok=True)
     (eidos_dir / "domains" / "core" / "capabilities").mkdir(parents=True, exist_ok=True)
-    (eidos_dir / "system.adoc").write_text(
+    (eidos_dir / "system.md").write_text(
         "---\n"
         "type: product/system\n"
         "id: SYS-APP\n"
@@ -65,10 +65,10 @@ def _write_minimal_eidos(root: Path) -> Path:
         "version: 1.0.0\n"
         "archetypes: [service]\n"
         "---\n"
-        "= Sample App\n",
+        "# Sample App\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "system-architecture.adoc").write_text(
+    (eidos_dir / "architecture" / "system-architecture.md").write_text(
         "---\n"
         "type: tech/architecture\n"
         "id: ARCH-APP\n"
@@ -78,10 +78,10 @@ def _write_minimal_eidos(root: Path) -> Path:
         "  actors: []\n"
         "  external_systems: []\n"
         "---\n"
-        "= Architecture\n",
+        "# Architecture\n",
         encoding="utf-8",
     )
-    (eidos_dir / "domains" / "core" / "domain.adoc").write_text(
+    (eidos_dir / "domains" / "core" / "domain.md").write_text(
         "---\n"
         "type: product/domain\n"
         "id: DOM-CORE\n"
@@ -89,7 +89,7 @@ def _write_minimal_eidos(root: Path) -> Path:
         "status: active\n"
         "classification: core\n"
         "---\n"
-        "= Core Domain\n",
+        "# Core Domain\n",
         encoding="utf-8",
     )
     return eidos_dir
@@ -315,8 +315,8 @@ def test_bug_5_snapshot_post_verification_neutralizes_multihop_and_eloop_as_dang
     os.symlink("../..", repo / "sub" / "deep" / "hop")
 
     # ELOOP cycle inside eidos/
-    os.symlink("loop_b.adoc", eidos_dir / "loop_a.adoc")
-    os.symlink("loop_a.adoc", eidos_dir / "loop_b.adoc")
+    os.symlink("loop_b.md", eidos_dir / "loop_a.md")
+    os.symlink("loop_a.md", eidos_dir / "loop_b.md")
 
     # Valid in-repo symlink must remain working
     os.symlink("../README.md", repo / "docs" / "valid_link.txt")
@@ -348,7 +348,7 @@ def test_bug_5_snapshot_post_verification_neutralizes_multihop_and_eloop_as_dang
         assert any("symbolic link" in err for err in cfg_errs), f"expected symlink error, got: {cfg_errs}"
 
         # ELOOP cycle symlinks must be neutralized into non-looping dangling symlinks
-        for loop_name in ("loop_a.adoc", "loop_b.adoc"):
+        for loop_name in ("loop_a.md", "loop_b.md"):
             loop_p = snap_res / "eidos" / loop_name
             assert loop_p.is_symlink() is True
             assert os.readlink(loop_p) == "__eidos_outside_symlink__"
@@ -358,9 +358,9 @@ def test_bug_5_snapshot_post_verification_neutralizes_multihop_and_eloop_as_dang
             assert resolved_loop is not None
             assert resolved_loop.is_relative_to(snap_res)
 
-        # SpecValidator skips dangling .adoc symlinks cleanly instead of parsing placeholder text
+        # SpecValidator skips dangling .md symlinks cleanly instead of parsing placeholder text
         report = SpecValidator().validate_directory(snap_res / "eidos")
-        assert not any("loop_a.adoc" in k or "loop_b.adoc" in k for k in report.schema_errors)
+        assert not any("loop_a.md" in k or "loop_b.md" in k for k in report.schema_errors)
         assert any("eidos.yaml" in k for k in report.schema_errors)
 
         # Legitimate in-repo relative symlink stays intact and resolves inside snapshot
@@ -766,7 +766,7 @@ def test_bug_55_snapshot_and_head_tree_symlink_handle_non_utf8_and_non_locale_pa
     assert snap_tmp is not None
     try:
         snap_res = Path(snap_tmp.name).resolve()
-        assert (snap_res / "eidos" / "system.adoc").is_file()
+        assert (snap_res / "eidos" / "system.md").is_file()
         assert (snap_res / "docs" / "日本語.txt").is_file()
         assert (snap_res / "portal" / "日本語").is_symlink()
         assert os.readlink(snap_res / "portal" / "日本語") == "__eidos_outside_symlink__"

@@ -27,6 +27,7 @@ from eidos.core.spec.boundary_validator import (
 from eidos.core.spec.contracts.cli import _parse_python_ast as _parse_python_ast
 from eidos.core.spec.contracts.parity import ContractParityValidator
 from eidos.core.spec.design_validation import VALID_DTCG_TYPES, validate_design_systems
+from eidos.core.spec.markdown_dialect import lint_markdown_dialect
 from eidos.core.spec.models import (
     ENTITY_ID_PREFIXES,
     TYPE_TO_SCHEMA_NAME,
@@ -36,6 +37,7 @@ from eidos.core.spec.models import (
 from eidos.core.spec.parser import (
     YamlError,
     is_root_system_spec_file,
+    resolve_spec_line_offset,
     safe_load_yaml,
 )
 from eidos.core.spec.references import (
@@ -51,7 +53,7 @@ from eidos.core.spec.references import (
     check_dict_references,
     check_eidos_ref,
     index_catalog_and_sibling_entities,
-    resolve_contained_adoc_ref,
+    resolve_contained_spec_ref,
     resolve_raw_config_roots,
     schema_error_key,
     validate_architectural_invariants,
@@ -174,8 +176,9 @@ class SpecValidator:
         root_dir: Path | None = None,
         *,
         check_mermaid: bool = True,
+        check_markdown_dialect: bool = True,
     ) -> list[str]:
-        """Validate a single parsed document against its schema, document-local invariants, and optional Mermaid blocks."""
+        """Validate a single parsed document against its schema, document-local invariants, Markdown dialect, and optional Mermaid blocks."""
         if not doc.frontmatter:
             return doc.errors
 
@@ -200,10 +203,19 @@ class SpecValidator:
             if err_msg not in doc.errors:
                 doc.errors.append(err_msg)
         self._validate_architectural_invariants(doc, doc.frontmatter, report=None, root_dir=root_dir)
+        if (
+            check_markdown_dialect
+            and doc.body
+            and not (doc.doc_type == "delta/mutation" and (doc.model.status or "").lower() in ("applied", "rejected"))
+        ):
+            for violation in lint_markdown_dialect(doc.body):
+                line_no = resolve_spec_line_offset(doc.file_path, violation.body_line)
+                msg = f"Markdown dialect error [{violation.rule}] at line {line_no}: {violation.message}"
+                if msg not in doc.errors:
+                    doc.errors.append(msg)
         if check_mermaid and doc.body and "mermaid" in doc.body.lower():
             from eidos.core.spec.mermaid_validator import (
                 extract_mermaid_blocks,
-                resolve_adoc_line_offset,
                 validate_mermaid_blocks,
             )
 
@@ -217,7 +229,7 @@ class SpecValidator:
                 results, _ = validate_mermaid_blocks(blocks, cache_dir=cache_dir)
                 for res in results:
                     if not res.is_valid:
-                        line_no = resolve_adoc_line_offset(doc.file_path, res.block.body_line)
+                        line_no = resolve_spec_line_offset(doc.file_path, res.block.body_line)
                         msg = f"Mermaid syntax error in [{res.block.header_kind}] block at line {line_no}: {res.error_message}"
                         if msg not in doc.errors:
                             doc.errors.append(msg)
@@ -306,7 +318,7 @@ class SpecValidator:
                 blocked_target = norm_root_dir
         if spec_sym_parent is None and not is_valid_git_repo_root:
             for anc in norm_root_dir.parents:
-                if anc.name in ("eidos", ".spec", "specs", "spec") or (anc / "system.adoc").is_file():
+                if anc.name in ("eidos", ".spec", "specs", "spec") or (anc / "system.md").is_file():
                     anc_sym = find_symlink_ancestor(norm_root_dir / CONFIG_FILENAME, repo_root=anc)
                     if anc_sym is not None:
                         spec_sym_parent = anc_sym
@@ -349,7 +361,7 @@ class SpecValidator:
     def _load_and_validate_directory_docs(
         self,
         root_dir: Path,
-        adoc_files: list[Path],
+        spec_files: list[Path],
         report: ValidationReport,
         *,
         resolved_root: Path,
@@ -357,7 +369,7 @@ class SpecValidator:
         resolved_repo_root: Path,
         effective_schema_hash: str,
     ) -> set[str]:
-        """Load, schema-validate, and persist cached per-document verdicts across ``adoc_files``."""
+        """Load, schema-validate, and persist cached per-document verdicts across ``spec_files``."""
         db_path = spec_root / ".cache" / "index.db"
         cached_rows: dict[str, sqlite3.Row] = {}
         from eidos.core.index.graph.storage import (
@@ -383,7 +395,7 @@ class SpecValidator:
             return str(res_fp).replace("\\", "/")
 
         def _load_or_validate(fp: Path) -> SpecDocument | None:
-            if fp.name.lower() == "readme.adoc" or fp.name.startswith("_") or fp.is_symlink():
+            if fp.name.lower() == "readme.md" or fp.name.startswith("_") or fp.is_symlink():
                 return None
             try:
                 rel_fp_parts = fp.resolve().relative_to(spec_root).parts
@@ -396,7 +408,7 @@ class SpecValidator:
                 st = fp.stat()
             except OSError:
                 return None
-            is_root_system = rel_fp_parts == ("system.adoc",) and is_root_system_spec_file(fp)
+            is_root_system = rel_fp_parts == ("system.md",) and is_root_system_spec_file(fp)
             if st.st_size == 0 and is_root_system:
                 return None
 
@@ -451,7 +463,7 @@ class SpecValidator:
                         fast_pathed_applied_deltas.add(str(fp.resolve()))
                     return doc
             parse_errs = list(doc.errors)
-            self.validate_document(doc, root_dir=root_dir, check_mermaid=False)
+            self.validate_document(doc, root_dir=root_dir, check_mermaid=False, check_markdown_dialect=False)
             schema_errs = list(doc.errors)
             doc_payload = {
                 "doc_id": doc.doc_id,
@@ -477,7 +489,7 @@ class SpecValidator:
             )
             return doc
 
-        for file_path in adoc_files:
+        for file_path in spec_files:
             doc = _load_or_validate(file_path)
             if doc is None:
                 continue
@@ -490,6 +502,40 @@ class SpecValidator:
         if spec_root.exists() and (to_upsert or deleted_keys):
             save_spec_validation_cache(db_path, to_upsert, deleted_keys)
         return fast_pathed_applied_deltas
+
+    def _validate_directory_markdown_dialect(
+        self,
+        root_dir: Path,
+        report: ValidationReport,
+        *,
+        resolved_repo_root: Path,
+        checks: DriftChecksConfig,
+    ) -> None:
+        """Enforce strict Eidos Markdown (CommonMark/GFM) dialect rules across active specifications."""
+        if checks.markdown_dialect == "off":
+            return
+        for doc in report.documents:
+            if doc.doc_type == "delta/mutation" and (doc.model.status or "").lower() in ("applied", "rejected"):
+                continue
+            if not doc.body:
+                continue
+            violations = lint_markdown_dialect(doc.body)
+            if not violations:
+                continue
+            err_key = self._schema_error_key(doc.file_path, root_dir=root_dir, repo_root=resolved_repo_root)
+            for violation in violations:
+                line_no = resolve_spec_line_offset(doc.file_path, violation.body_line)
+                msg = f"Markdown dialect error [{violation.rule}] at line {line_no}: {violation.message}"
+                if checks.markdown_dialect == "warn":
+                    warn_msg = f"{err_key}: {msg}"
+                    if warn_msg not in report.warnings:
+                        report.warnings.append(warn_msg)
+                else:
+                    if msg not in doc.errors:
+                        doc.errors.append(msg)
+                    bucket = report.schema_errors.setdefault(err_key, [])
+                    if msg not in bucket:
+                        bucket.append(msg)
 
     def _validate_directory_mermaid_blocks(
         self,
@@ -521,7 +567,6 @@ class SpecValidator:
         )
         from eidos.core.spec.mermaid_validator import (
             get_mermaid_engine_version,
-            resolve_adoc_line_offset,
             validate_mermaid_blocks,
         )
 
@@ -537,7 +582,7 @@ class SpecValidator:
             save_mermaid_validation_cache(db_path, new_mermaid_rows)
         for (doc, _blk), m_res in zip(mermaid_pairs, mermaid_results, strict=True):
             if not m_res.is_valid:
-                line_no = resolve_adoc_line_offset(doc.file_path, m_res.block.body_line)
+                line_no = resolve_spec_line_offset(doc.file_path, m_res.block.body_line)
                 msg = f"Mermaid syntax error in [{m_res.block.header_kind}] block at line {line_no}: {m_res.error_message}"
                 err_key = self._schema_error_key(doc.file_path, root_dir=root_dir, repo_root=resolved_repo_root)
                 if checks.mermaid == "warn":
@@ -571,7 +616,7 @@ class SpecValidator:
             for d in report.documents
         }
         for v in violations:
-            spec_key = str(v.get("spec_path") or "eidos/architecture/system-architecture.adoc")
+            spec_key = str(v.get("spec_path") or "eidos/architecture/system-architecture.md")
             ev_list = v.get("evidence") or []
             ev_sample = f" (e.g. {ev_list[0]})" if ev_list else ""
             max_imp = int(v.get("max_imports") or 0)
@@ -601,7 +646,7 @@ class SpecValidator:
         repo_config: EidosConfig | None = None,
         workspace: WorkspaceContext | None = None,
     ) -> ValidationReport:
-        """Scan a directory for .adoc files, parse, and validate each against its schema."""
+        """Scan a directory for .md files, parse, and validate each against its schema."""
         report = ValidationReport()
 
         effective_schema_hash = (
@@ -619,15 +664,21 @@ class SpecValidator:
         )
         if dir_blocked:
             return report
-        adoc_files = sorted(root_dir.rglob("*.adoc"))
+        spec_files = sorted(root_dir.rglob("*.md"))
         fast_pathed_applied_deltas = self._load_and_validate_directory_docs(
             root_dir,
-            adoc_files,
+            spec_files,
             report,
             resolved_root=resolved_root,
             spec_root=spec_root,
             resolved_repo_root=resolved_repo_root,
             effective_schema_hash=effective_schema_hash,
+        )
+        self._validate_directory_markdown_dialect(
+            root_dir,
+            report,
+            resolved_repo_root=resolved_repo_root,
+            checks=checks,
         )
         self._validate_directory_mermaid_blocks(
             root_dir,
@@ -797,13 +848,13 @@ class SpecValidator:
         return resolve_raw_config_roots(root_dir, spec_root, resolved_repo_root)
 
     @staticmethod
-    def _resolve_contained_adoc_ref(
+    def _resolve_contained_spec_ref(
         val: str,
         source_file: Path,
         root_dir: Path,
     ) -> tuple[Path | None, bool]:
-        """Resolve an ``.adoc`` reference strictly inside ``repo_root`` without reading file contents."""
-        return resolve_contained_adoc_ref(val, source_file, root_dir)
+        """Resolve a ``.md`` reference strictly inside ``repo_root`` without reading file contents."""
+        return resolve_contained_spec_ref(val, source_file, root_dir)
 
     @staticmethod
     def _schema_error_key(doc_path: Path, root_dir: Path | None = None, repo_root: Path | None = None) -> str:
@@ -831,15 +882,15 @@ class SpecValidator:
         report: ValidationReport,
         doc_type: str | None = None,
     ) -> None:
-        """Recursively check string fields ending in .adoc to verify they exist."""
+        """Recursively check string fields ending in .md to verify they exist."""
         check_dict_references(val, source_file, root_dir, report, doc_type=doc_type)
 
     def _resolve_all_source_paths(self, repo_root: Path, root_dir: Path, raw_path: str) -> list[Path]:
-        """Resolve a non-.adoc source path or glob pattern (including {a,b} brace globs) to all matching paths."""
+        """Resolve a non-spec source path or glob pattern (including {a,b} brace globs) to all matching paths."""
         return resolve_all_source_paths(repo_root, root_dir, raw_path)
 
     def _resolve_source_path(self, repo_root: Path, root_dir: Path, raw_path: str) -> Path | None:
-        """Resolve a non-.adoc source path or glob pattern (including {a,b} brace globs) against repo_root or root_dir."""
+        """Resolve a non-spec source path or glob pattern (including {a,b} brace globs) against repo_root or root_dir."""
         return resolve_source_path(repo_root, root_dir, raw_path)
 
     _TEST_SYMBOL_CACHE: ClassVar[dict[tuple[str, int, str], tuple[set[str], set[str]]]] = TEST_SYMBOL_CACHE
@@ -901,8 +952,8 @@ class SpecValidator:
         ContractParityValidator()._verify_cli_contract_commands(doc, cli_file, report)
 
     @staticmethod
-    def _strip_asciidoc_comments(body: str) -> str:
-        return ContractParityValidator._strip_asciidoc_comments(body)
+    def _strip_markdown_comments(body: str) -> str:
+        return ContractParityValidator._strip_markdown_comments(body)
 
     def _verify_python_protocol_contract(self, doc: SpecDocument, spec_file: Path, report: ValidationReport) -> None:
         ContractParityValidator()._verify_python_protocol_contract(doc, spec_file, report)

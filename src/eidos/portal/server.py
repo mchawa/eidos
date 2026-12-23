@@ -123,22 +123,22 @@ def _discover_governed_roots(eidos_path: Path, repo_root: Path) -> list[Path]:
     src_dir = repo_root / "src"
     tests_dir = repo_root / "tests"
 
-    adoc_paths: list[Path] = []
-    max_adoc_mtime = 0
+    spec_paths: list[Path] = []
+    max_spec_mtime = 0
     for arch_sub in ("containers", "components"):
         sub_dir = eidos_resolved / "architecture" / arch_sub
         if not sub_dir.is_dir():
             continue
         with contextlib.suppress(OSError), os.scandir(sub_dir) as it:
             for entry in it:
-                if entry.name.endswith(".adoc") and entry.is_file(follow_symlinks=False):
-                    adoc_paths.append(Path(entry.path))
+                if entry.name.endswith(".md") and entry.is_file(follow_symlinks=False):
+                    spec_paths.append(Path(entry.path))
                     with contextlib.suppress(OSError):
                         mtime_ns = entry.stat(follow_symlinks=False).st_mtime_ns
-                        if mtime_ns > max_adoc_mtime:
-                            max_adoc_mtime = mtime_ns
+                        if mtime_ns > max_spec_mtime:
+                            max_spec_mtime = mtime_ns
 
-    sig = (len(adoc_paths), max_adoc_mtime, int(src_dir.is_dir()), int(tests_dir.is_dir()))
+    sig = (len(spec_paths), max_spec_mtime, int(src_dir.is_dir()), int(tests_dir.is_dir()))
     with _GOVERNED_ROOTS_LOCK:
         cached = _GOVERNED_ROOTS_CACHE.get(eidos_resolved)
         if cached is not None and cached[0] == sig and all(p.exists() for p in cached[1]):
@@ -150,14 +150,14 @@ def _discover_governed_roots(eidos_path: Path, repo_root: Path) -> list[Path]:
     if tests_dir.is_dir():
         candidates.append(tests_dir)
 
-    for adoc_file in adoc_paths:
-        doc, _, _ = get_cached_spec_document(adoc_file)
+    for spec_file in spec_paths:
+        doc, _, _ = get_cached_spec_document(spec_file)
         if doc is not None and isinstance(doc.frontmatter, dict):
             for pat in extract_entity_paths(doc.frontmatter):
                 candidates.extend(_resolve_governed_candidate_dirs(pat, repo_root))
             continue
         try:
-            head = adoc_file.read_text(encoding="utf-8", errors="ignore")[:4096]
+            head = spec_file.read_text(encoding="utf-8", errors="ignore")[:4096]
         except OSError:
             continue
         for m in re.finditer(r"source_path\s*:\s*(.+)", head):

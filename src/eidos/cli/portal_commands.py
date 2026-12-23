@@ -27,7 +27,7 @@ def serve_cmd(
         None,
         "--path",
         "-p",
-        help="Path to directory containing .adoc specifications (defaults to ./eidos).",
+        help="Path to directory containing .md specifications (defaults to ./eidos).",
     ),
     host: str = typer.Option(
         "127.0.0.1",
@@ -66,7 +66,7 @@ def build_site_cmd(
         None,
         "--path",
         "-p",
-        help="Path to directory containing .adoc specifications (defaults to ./eidos).",
+        help="Path to directory containing .md specifications (defaults to ./eidos).",
     ),
     out_dir: Path = typer.Option(
         Path("site"),

@@ -21,7 +21,7 @@ Eidos is **agent-agnostic** and **model-agnostic**. It provides a cohesive **5-s
                                          ▼
                     ┌─────────────────────────────────────────┐
                     │          Living Specifications          │
-                    │      (eidos/*.adoc in Git repo)         │
+                    │      (eidos/*.md in Git repo)         │
                     └─────────────────────────────────────────┘
 ```
 
@@ -145,7 +145,7 @@ Select your AI coding assistant below for step-by-step setup instructions and co
         ├── eidos-ops/
         │   └── SKILL.md              # Greenfield init, brownfield extraction & Living Web Portal
         └── eidos-memory/
-            └── SKILL.md              # Git-native team operational memory (eidos/memory/mem-*.adoc)
+            └── SKILL.md              # Git-native team operational memory (eidos/memory/mem-*.md)
     ```
 
     ### 2. How Antigravity Uses Eidos
@@ -225,14 +225,14 @@ AI agents execute Eidos CLI commands directly from terminal / subshell tools. Al
 | `eidos spec delete` | `<id_or_path> [--force]` | Safely deletes a living specification with cross-reference safety checks. |
 | `eidos delta create` | `[id] --title <title> [--kind <feature\|enabler\|bug>] [--slug]` | Scaffolds a new collision-free SpecDelta mutation document (`DLT-*`) for Planned Mode. |
 | `eidos delta list` | `--status <status>`, `--include-archived`, `--json` | Lists SpecDeltas in flat `eidos/deltas/` (and `archive/` when requested). |
-| `eidos delta show` | `<id>`, `--json` | Displays any active or archived SpecDelta's frontmatter, composable `mutations`, and AsciiDoc body. |
+| `eidos delta show` | `<id>`, `--json` | Displays any active or archived SpecDelta's frontmatter, composable `mutations`, and Markdown body. |
 | `eidos delta status` | `[id] [new_status]`, `--json` | Displays SpecDelta status summary or transitions a delta's lifecycle status. |
 | `eidos delta verify` | `<id>`, `--json` | Verifies that all declared mutations and closed-schema `expect:` post-conditions (including dot-paths) hold in the spec catalog. |
 | `eidos delta audit` | `<id>`, `--strict`, `--json` | Audits removed/deprecated entities via `file_tokens_fts` for dangling references vs. approved tombstones. |
 | `eidos delta apply` | `<id>`, `--verify/--no-verify`, `--json` | Verifies declared mutations by default (`--verify`), validates the SpecDelta, and reconciles it in-place (`status: applied`). |
 | `eidos delta archive` | `--keep-recent <n>`, `--dry-run`, `--json` | Partitions and slims older terminal SpecDeltas and Explorations into `archive/` subdirectories. |
 | `eidos delta changelog` | `--stdout`, `--output <file>` | Compiles Keep a Changelog release notes from Git tags and applied SpecDeltas. |
-| `eidos init` | `[PATH]`, `--title <title>`, `--force` | Bootstraps a repository with the 12-directory Eidos specification skeleton (including `memory/`), `eidos/.gitignore`, and `eidos/system.adoc`. |
+| `eidos init` | `[PATH]`, `--title <title>`, `--force` | Bootstraps a repository with the 12-directory Eidos specification skeleton (including `memory/`), `eidos/.gitignore`, and `eidos/system.md`. |
 
 ---
 
@@ -259,8 +259,8 @@ When agents pass `--json`, Eidos outputs structured JSON payloads designed for p
   "drift_detected": false,
   "workflow_mode": "planned",
   "code_files": ["src/eidos/cli/main.py"],
-  "spec_files": ["eidos/architecture/containers/cli.adoc"],
-  "delta_files": ["eidos/deltas/dlt-2026-016.adoc"],
+  "spec_files": ["eidos/architecture/containers/cli.md"],
+  "delta_files": ["eidos/deltas/dlt-2026-016.md"],
   "test_files": ["tests/test_cli_json.py"],
   "touched_components": ["CNT-EIDOS-CLI"],
   "unmapped_code_files": [],
@@ -325,10 +325,10 @@ When agents pass `--json`, Eidos outputs structured JSON payloads designed for p
 Eidos embeds eight non-negotiable architectural guardrails in its master skill `skills/eidos/SKILL.md`. When working in an Eidos repository, every AI assistant is instructed to obey them:
 
 ### 1. Single Source of Truth
-All product domains, capabilities, personas, C4 architecture containers/components, interface contracts, design systems, and policies live inside `eidos/` as structured AsciiDoc (`.adoc`) files with YAML frontmatter.
+All product domains, capabilities, personas, C4 architecture containers/components, interface contracts, design systems, and policies live inside `eidos/` as structured Markdown (`.md`) files with YAML frontmatter.
 
 ### 2. Zero ADRs
-Standalone Architecture Decision Records (`docs/adr/`, `eidos/adr/`, or `ADR-*.md`) are strictly prohibited. Current architectural state lives in `eidos/architecture/`, durable design rationale and rejected alternatives are recorded in-place under the `decisions:` (`DEC-*`) frontmatter block of the owning specification, and transitions are governed by **SpecDeltas** (`eidos/deltas/dlt-*.adoc`).
+Standalone Architecture Decision Records (`docs/adr/`, `eidos/adr/`, or `ADR-*.md`) are strictly prohibited. Current architectural state lives in `eidos/architecture/`, durable design rationale and rejected alternatives are recorded in-place under the `decisions:` (`DEC-*`) frontmatter block of the owning specification, and transitions are governed by **SpecDeltas** (`eidos/deltas/dlt-*.md`).
 
 ### 3. Dual Workflow Mode Selection
 Every task operates in either **Direct Mode** (fast, in-place co-evolution of code, tests, and owning specs for localized edits) or **Planned Mode** (formal SpecDelta `DLT-*` lifecycle for cross-container or breaking changes). Agents classify the workflow mode *before* writing code.
@@ -358,7 +358,7 @@ Installing `mchawa/eidos` via `npx skills add mchawa/eidos --all` or `uvx npx-sk
 * **`eidos-spec` (`skills/eidos-spec/SKILL.md`)**: Unified authoring reference for Product domains (`DOM-*`), capabilities (`CAP-*`), personas (`PER-*`), Arc42/C4 architecture (`CNT-*`, standalone `CMP-*`, `CTR-*`, embedded `decisions:`), Multi-Design Systems (`DS-*`, W3C Design Tokens, `UIC-*`, `CLT-*`, `SCR-*`, `FLOW-*`), and system policies/invariants (`POL-*`, `INV-*` with polyglot `file::func` test bindings).
 * **`eidos-plan` (`skills/eidos-plan/SKILL.md`)**: Technical feasibility spikes (`EXP-*`), the SpecDelta mutation lifecycle (`DLT-*`, `create`, `verify`, `audit`, `apply`, `changelog`), and 5-dimension Staff Systems Architect reviews.
 * **`eidos-ops` (`skills/eidos-ops/SKILL.md`)**: Greenfield repository initialization (`eidos init`), systematic reverse-engineering of brownfield codebases into living specifications, index health/eval/semantic operations, and Living Web Portal operations (`eidos portal serve`, `eidos portal build`).
-* **`eidos-memory` (`skills/eidos-memory/SKILL.md`)**: Shared Git-native team operational memory (`eidos/memory/mem-*.adoc`) — automatic capture with explicit disclosure, freshness verification, non-blocking audits, and promotion into formal `DEC-*`/`INV-*`/`POL-*` specs (`eidos memory`).
+* **`eidos-memory` (`skills/eidos-memory/SKILL.md`)**: Shared Git-native team operational memory (`eidos/memory/mem-*.md`) — automatic capture with explicit disclosure, freshness verification, non-blocking audits, and promotion into formal `DEC-*`/`INV-*`/`POL-*` specs (`eidos memory`).
 
 ---
 

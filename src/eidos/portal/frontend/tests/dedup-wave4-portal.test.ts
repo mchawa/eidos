@@ -60,53 +60,53 @@ function makeGenericPortalFixture(): PortalData {
         id: "SYS-ACME",
         title: "Acme Commerce Platform",
         type: "product/system",
-        path: "eidos/system.adoc",
+        path: "eidos/system.md",
         is_valid: true,
-        body: "= Acme Commerce Platform\n\nSee xref:domains/commerce/capabilities/invoicing.html#rules[Invoicing].\n",
+        body: "# Acme Commerce Platform\n\nSee [Invoicing](domains/commerce/capabilities/invoicing.md#rules).\n",
       },
       {
         id: "CAP-INVOICING",
         title: "Automated Invoicing",
         type: "product/capability",
-        path: "eidos/domains/commerce/capabilities/invoicing.adoc",
+        path: "eidos/domains/commerce/capabilities/invoicing.md",
         is_valid: true,
         frontmatter: { domain: "DOM-COMMERCE" },
-        body: "= Automated Invoicing\n\nSee xref:../../../policies/compliance.adoc[Compliance Policy].\n",
+        body: "# Automated Invoicing\n\nSee [Compliance Policy](../../../policies/compliance.md).\n",
       },
       {
         id: "POL-COMPLIANCE",
         title: "Tax Compliance Policy",
         type: "product/policy",
-        path: "eidos/policies/compliance.adoc",
+        path: "eidos/policies/compliance.md",
         is_valid: true,
         frontmatter: { category: "compliance" },
-        body: "= Tax Compliance Policy\n\n== Mandate\nRetain tax records for 7 years.\n",
+        body: "# Tax Compliance Policy\n\n## Mandate\nRetain tax records for 7 years.\n",
       },
       {
         id: "CNT-BILLING",
         title: "Billing Service",
         type: "tech/container",
-        path: "eidos/architecture/containers/billing.adoc",
+        path: "eidos/architecture/containers/billing.md",
         is_valid: true,
-        body: "= Container: Billing Service\n\n== Architectural Boundary\nProcesses invoices.\n",
+        body: "# Container: Billing Service\n\n## Architectural Boundary\nProcesses invoices.\n",
       },
       {
         id: "CMP-LEDGER",
         title: "Ledger Engine",
         type: "tech/component",
-        path: "eidos/architecture/components/ledger.adoc",
+        path: "eidos/architecture/components/ledger.md",
         is_valid: true,
         frontmatter: { container: "CNT-BILLING" },
-        body: "= Component: Ledger Engine\n\n== Responsibility\nAppends immutable double-entry rows.\n",
+        body: "# Component: Ledger Engine\n\n## Responsibility\nAppends immutable double-entry rows.\n",
       },
       {
         id: "MEM-CACHE-1234",
         title: "Avoid Stale Ledger Cache",
         type: "agent/memory",
-        path: "eidos/memory/mem-cache-1234.adoc",
+        path: "eidos/memory/mem-cache-1234.md",
         is_valid: true,
         frontmatter: { status: "promoted", category: "feedback" },
-        body: "= Avoid Stale Ledger Cache\n\nInvalidate cache keys on write.\n",
+        body: "# Avoid Stale Ledger Cache\n\nInvalidate cache keys on write.\n",
       },
     ],
     components: [
@@ -118,7 +118,7 @@ function makeGenericPortalFixture(): PortalData {
         source_path: "src/billing",
         domain: "DOM-COMMERCE",
         responsibility: "Processes invoices.",
-        description: "= Container: Billing Service\n\n== Architectural Boundary\nProcesses invoices.\n",
+        description: "# Container: Billing Service\n\n## Architectural Boundary\nProcesses invoices.\n",
         internal_components: [
           {
             id: "CMP-LEDGER",
@@ -126,7 +126,7 @@ function makeGenericPortalFixture(): PortalData {
             responsibility: "Appends immutable double-entry rows.",
             source_path: "src/billing/ledger.py",
             description:
-              "= Component: Ledger Engine\n\n== Responsibility\nAppends immutable double-entry rows.\n",
+              "# Component: Ledger Engine\n\n## Responsibility\nAppends immutable double-entry rows.\n",
           },
         ],
         dependencies: {
@@ -154,7 +154,7 @@ function makeGenericPortalFixture(): PortalData {
         title: "Billing HTTP API",
         protocol: "rest_http",
         container: "CNT-BILLING",
-        description: "= Contract: Billing HTTP API\n\n== Endpoints\nPOST /v1/invoices.\n",
+        description: "# Contract: Billing HTTP API\n\n## Endpoints\nPOST /v1/invoices.\n",
       },
     ],
     domains: [
@@ -429,12 +429,15 @@ describe("INV-PORTAL-UNIFIED-STAGE-DRAWER-AND-SELECTION: Wave 4 Portal SPA Conso
 
       const drawer = document.getElementById("c4InspectorDrawer")!;
       expect(drawer).not.toBeNull();
-      // Leading `= Component: Ledger Engine` and `= Container: Billing Service` H1s must be suppressed inside AsciiDocRenderer
-      expect(drawer.querySelectorAll(".asciidoc-prose h1")).toHaveLength(0);
+      // Leading `# Component: Ledger Engine` and `# Container: Billing Service` H1s must be suppressed via .md-hide-leading-h1
+      const drawerMdBodies = Array.from(drawer.querySelectorAll<HTMLElement>(".md-body"));
+      expect(drawerMdBodies.length).toBeGreaterThan(0);
+      expect(drawer.querySelectorAll(".md-body:not(.md-hide-leading-h1) > h1")).toHaveLength(0);
+      expect(drawer.querySelectorAll(".md-body.md-hide-leading-h1 > h1:first-child").length).toBeGreaterThan(0);
       expect(drawer.textContent).toContain("Appends immutable double-entry rows.");
       expect(drawer.textContent).toContain("Processes invoices.");
 
-      // Also verify contract drawer suppresses `= Contract: Billing HTTP API` leading H1
+      // Also verify contract drawer suppresses `# Contract: Billing HTTP API` leading H1
       await React.act(async () => {
         mountedRoot!.render(
           React.createElement(
@@ -450,7 +453,8 @@ describe("INV-PORTAL-UNIFIED-STAGE-DRAWER-AND-SELECTION: Wave 4 Portal SPA Conso
         await new Promise((r) => setTimeout(r, 40));
       });
       expect(document.body.textContent).toContain("POST /v1/invoices.");
-      expect(document.querySelectorAll(".asciidoc-prose h1")).toHaveLength(0);
+      expect(document.querySelectorAll(".md-body:not(.md-hide-leading-h1) > h1")).toHaveLength(0);
+      expect(document.querySelectorAll(".md-body.md-hide-leading-h1 > h1:first-child").length).toBeGreaterThan(0);
 
       // Direct unit check on OpenInReaderButton + DrawerSpecDocumentSection
       const btnContainer = document.createElement("div");
@@ -464,7 +468,7 @@ describe("INV-PORTAL-UNIFIED-STAGE-DRAWER-AND-SELECTION: Wave 4 Portal SPA Conso
             React.createElement(OpenInReaderButton, { specId: "POL-COMPLIANCE", compact: true }),
             React.createElement(DrawerSpecDocumentSection, {
               specId: "POL-COMPLIANCE",
-              content: "= Tax Compliance Policy\n\n== Mandate\nRetain records.",
+              content: "# Tax Compliance Policy\n\n## Mandate\nRetain records.",
               heading: "Policy Specification",
             })
           )
@@ -473,7 +477,8 @@ describe("INV-PORTAL-UNIFIED-STAGE-DRAWER-AND-SELECTION: Wave 4 Portal SPA Conso
       });
       btnContainer.querySelector("button")!.click();
       expect(navEvents).toContainEqual({ target: "POL-COMPLIANCE", mode: "reader" });
-      expect(btnContainer.querySelectorAll(".asciidoc-prose h1")).toHaveLength(0);
+      expect(btnContainer.querySelectorAll(".md-body:not(.md-hide-leading-h1) > h1")).toHaveLength(0);
+      expect(btnContainer.querySelectorAll(".md-body.md-hide-leading-h1 > h1:first-child")).toHaveLength(1);
       expect(resolvePrecomputedTitle("Billing Service", "CNT-BILLING", labelIndex, "Area")).toBe(
         "Billing Service"
       );
@@ -529,21 +534,21 @@ describe("INV-PORTAL-UNIFIED-STAGE-DRAWER-AND-SELECTION: Wave 4 Portal SPA Conso
     });
 
     expect(
-      isArchivedSpecItem({ path: "eidos/memory/mem-1.adoc", status: "promoted" }, "memory/archive/", [
+      isArchivedSpecItem({ path: "eidos/memory/mem-1.md", status: "promoted" }, "memory/archive/", [
         "promoted",
       ])
     ).toBe(true);
     expect(
-      isArchivedSpecItem({ path: "eidos/deltas/archive/dlt-1.adoc", status: "applied" }, "deltas/archive/")
+      isArchivedSpecItem({ path: "eidos/deltas/archive/dlt-1.md", status: "applied" }, "deltas/archive/")
     ).toBe(true);
-    expect(extractHeadingSearchText("= Title\nProse\n== Section One")).toBe(
-      "= Title == Section One"
+    expect(extractHeadingSearchText("# Title\nProse\n## Section One")).toBe(
+      "# Title ## Section One"
     );
     expect(
       renderToStaticMarkup(React.createElement(MemoryFreshnessIcon, { freshness: "stale" }))
     ).toContain("svg");
 
-    // Mount CatalogView: verify promoted memory stays in "Archived & Promoted Notes" and .html / ../ xrefs resolve cleanly
+    // Mount CatalogView: verify promoted memory stays in "Archived & Promoted Notes" and .md / ../ links resolve cleanly
     const catContainer = await mount(
       React.createElement(
         EntityLabelProvider,
@@ -556,11 +561,11 @@ describe("INV-PORTAL-UNIFIED-STAGE-DRAWER-AND-SELECTION: Wave 4 Portal SPA Conso
     });
     expect(catContainer.textContent).toContain("Archived & Promoted Notes");
 
-    // Click .html#rules xref inside SYS-ACME -> opens CAP-INVOICING inside CatalogView
-    const htmlXref = catContainer.querySelector<HTMLAnchorElement>(
-      'a[data-spec-ref="domains/commerce/capabilities/invoicing.html#rules"]'
+    // Click .md#rules link inside SYS-ACME -> opens CAP-INVOICING inside CatalogView
+    const mdXref = catContainer.querySelector<HTMLAnchorElement>(
+      'a[data-spec-ref="domains/commerce/capabilities/invoicing.md#rules"]'
     );
-    expect(htmlXref).not.toBeNull();
+    expect(mdXref).not.toBeNull();
 
     // Re-render CatalogView with relative ../../../ path focusSpecId to verify resolveSpecTarget delegation
     await React.act(async () => {
@@ -570,7 +575,7 @@ describe("INV-PORTAL-UNIFIED-STAGE-DRAWER-AND-SELECTION: Wave 4 Portal SPA Conso
           { data: fixture },
           React.createElement(CatalogView, {
             data: fixture,
-            focusSpecId: "../../../policies/compliance.adoc",
+            focusSpecId: "../../../policies/compliance.md",
             focusNonce: 10,
           })
         )
@@ -587,7 +592,7 @@ describe("INV-PORTAL-UNIFIED-STAGE-DRAWER-AND-SELECTION: Wave 4 Portal SPA Conso
       id: "POL-RETENTION",
       title: "Data Retention Policy",
       type: "product/policy",
-      path: "eidos/policies/retention.adoc",
+      path: "eidos/policies/retention.md",
       is_valid: true,
       frontmatter: { category: "compliance" },
       body: "",
@@ -649,7 +654,7 @@ describe("INV-PORTAL-UNIFIED-STAGE-DRAWER-AND-SELECTION: Wave 4 Portal SPA Conso
           ok: true,
           json: async () => ({
             id: "POL-RETENTION",
-            body: "= Data Retention Policy\n\n== Ephemeral Purge Window\nPurge ephemeral audit buffers after 90 days.\n",
+            body: "# Data Retention Policy\n\n## Ephemeral Purge Window\nPurge ephemeral audit buffers after 90 days.\n",
             frontmatter: { severity: "blocking" },
           }),
         } as Response);

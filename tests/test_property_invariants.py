@@ -256,7 +256,7 @@ def test_prop_check_not_symlink_rejects_any_symlink_along_path(
         # 1. Clean nested path under root must succeed
         clean_dir = root.joinpath(*dirs)
         clean_dir.mkdir(parents=True, exist_ok=True)
-        clean_file = clean_dir / f"{leaf}.adoc"
+        clean_file = clean_dir / f"{leaf}.md"
         clean_file.write_text("ok", encoding="utf-8")
         check_not_symlink(clean_file, root=root)
 
@@ -269,13 +269,13 @@ def test_prop_check_not_symlink_rejects_any_symlink_along_path(
             cur = cur / dirs[idx]
             cur.mkdir(exist_ok=True)
         if depth == len(dirs):
-            sym_target = cur / f"{leaf}.adoc"
+            sym_target = cur / f"{leaf}.md"
             sym_target.symlink_to(outside / "secret.txt")
             check_target = sym_target
         else:
             sym_dir = cur / dirs[depth]
             sym_dir.symlink_to(outside)
-            check_target = sym_dir.joinpath(*dirs[depth + 1 :], f"{leaf}.adoc")
+            check_target = sym_dir.joinpath(*dirs[depth + 1 :], f"{leaf}.md")
 
         raised = False
         try:
@@ -365,11 +365,11 @@ def test_prop_build_spec_path_resolver_unambiguous_and_rejects_ambiguous_bare(
     ensure_cache_schema(conn)
     folder_a = f"a_{dir_a}"
     folder_b = f"b_{dir_b}"
-    path_a = f"eidos/domains/{folder_a}/{stem_a}.adoc"
-    path_b = f"eidos/domains/{folder_b}/{stem_b}.adoc"
+    path_a = f"eidos/domains/{folder_a}/{stem_a}.md"
+    path_b = f"eidos/domains/{folder_b}/{stem_b}.md"
     # Also insert two colliding basenames in different folders
-    dup_1 = f"eidos/domains/{folder_a}/shared.adoc"
-    dup_2 = f"eidos/domains/{folder_b}/shared.adoc"
+    dup_1 = f"eidos/domains/{folder_a}/shared.md"
+    dup_2 = f"eidos/domains/{folder_b}/shared.md"
     for eid, fp in (
         ("CAP-ALPHA", path_a),
         ("CAP-BETA", path_b),
@@ -389,9 +389,9 @@ def test_prop_build_spec_path_resolver_unambiguous_and_rejects_ambiguous_bare(
     rel = posixpath.relpath(path_b, posixpath.dirname(path_a))
     assert resolve(rel, source_file_path=path_a) == "CAP-BETA"
     # 3. Bare ambiguous basename NEVER fabricates an arbitrary ID
-    assert resolve("shared.adoc") == "shared.adoc"
-    # 4. Source-relative reference from dup_1 to ./shared.adoc disambiguates cleanly
-    assert resolve("./shared.adoc", source_file_path=dup_1) == "CAP-DUP-ONE"
+    assert resolve("shared.md") == "shared.md"
+    # 4. Source-relative reference from dup_1 to ./shared.md disambiguates cleanly
+    assert resolve("./shared.md", source_file_path=dup_1) == "CAP-DUP-ONE"
     conn.close()
 
 

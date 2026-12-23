@@ -26,6 +26,7 @@
   "type": "module",
   "devDependencies": {
     "@tailwindcss/vite": "^4.3.3",
+    "@types/markdown-it": "^14.1.2",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.1.2",
@@ -38,12 +39,12 @@
     "vitest": "^5.0.4"
   },
   "dependencies": {
-    "@asciidoctor/core": "4.4.0",
     "@fontsource/geist": "5.3.1",
     "@fontsource/geist-mono": "5.3.1",
     "clsx": "^2.1.1",
     "dompurify": "3.5.1",
     "lucide-react": "^1.55.0",
+    "markdown-it": "^14.1.0",
     "mermaid": "12.4.1",
     "react": "^19.3.0",
     "react-dom": "^19.3.0",

@@ -21,7 +21,7 @@ def test_cli_init_command_idempotency_and_path_normalization(tmp_path: Path) -> 
     (cache_repo / "eidos" / ".cache" / "index.db").write_bytes(b"")
     res_cache = runner.invoke(app, ["init", str(cache_repo), "--title", "Cache Repo"])
     assert res_cache.exit_code == 0, res_cache.output
-    sys_adoc = cache_repo / "eidos" / "system.adoc"
+    sys_adoc = cache_repo / "eidos" / "system.md"
     assert sys_adoc.is_file()
     assert "Cache Repo" in sys_adoc.read_text(encoding="utf-8")
     assert (cache_repo / "AGENTS.md").is_file()
@@ -38,7 +38,7 @@ def test_cli_init_command_idempotency_and_path_normalization(tmp_path: Path) -> 
     assert res_dup.exit_code == 1
     assert sys_adoc.read_text(encoding="utf-8") == orig_system_text
 
-    # 3. --force without --title preserves existing system.adoc content and overwrites hand-edited AGENTS.md block
+    # 3. --force without --title preserves existing system.md content and overwrites hand-edited AGENTS.md block
     edited_agents = (cache_repo / "AGENTS.md").read_text(encoding="utf-8").replace("Living specs", "Hand edited")
     (cache_repo / "AGENTS.md").write_text(edited_agents, encoding="utf-8")
     res_force = runner.invoke(app, ["init", str(cache_repo), "--force"])
@@ -51,7 +51,7 @@ def test_cli_init_command_idempotency_and_path_normalization(tmp_path: Path) -> 
     norm_repo.mkdir()
     res_norm = runner.invoke(app, ["init", str(norm_repo / "eidos"), "--title", "Normalized Repo"])
     assert res_norm.exit_code == 0, res_norm.output
-    assert (norm_repo / "eidos" / "system.adoc").is_file()
+    assert (norm_repo / "eidos" / "system.md").is_file()
     assert not (norm_repo / "eidos" / "eidos").exists()
     assert (norm_repo / "AGENTS.md").is_file()
 
@@ -69,7 +69,7 @@ def test_cli_init_command_idempotency_and_path_normalization(tmp_path: Path) -> 
     (no_agents_repo / ".claude").mkdir()
     res_no_agents = runner.invoke(app, ["init", str(no_agents_repo), "--no-agents-md"])
     assert res_no_agents.exit_code == 0, res_no_agents.output
-    assert (no_agents_repo / "eidos" / "system.adoc").is_file()
+    assert (no_agents_repo / "eidos" / "system.md").is_file()
     assert not (no_agents_repo / "AGENTS.md").exists()
     assert not (no_agents_repo / "CLAUDE.md").exists()
 
@@ -129,9 +129,9 @@ def test_cli_delta_commands_lifecycle_guards_and_json_envelope(tmp_path: Path) -
 
     # 1. Create a living component spec and verify show/delete reject non-delta living specs
     (eidos_dir / "architecture" / "components").mkdir(parents=True, exist_ok=True)
-    comp_spec = eidos_dir / "architecture" / "components" / "sample.adoc"
+    comp_spec = eidos_dir / "architecture" / "components" / "sample.md"
     comp_spec.write_text(
-        "---\ntype: tech/component\nid: CMP-SAMPLE\ntitle: Sample\ncontainer: CNT-APP\nstatus: active\n---\n= Sample\n",
+        "---\ntype: tech/component\nid: CMP-SAMPLE\ntitle: Sample\ncontainer: CNT-APP\nstatus: active\n---\n# Sample\n",
         encoding="utf-8",
     )
 
@@ -162,7 +162,7 @@ def test_cli_delta_commands_lifecycle_guards_and_json_envelope(tmp_path: Path) -
     # 3. Create an active SpecDelta with an unsatisfied mutation -> verify-gated apply exits 1
     deltas_dir = eidos_dir / "deltas"
     deltas_dir.mkdir(parents=True, exist_ok=True)
-    active_delta = deltas_dir / "dlt-2026-001.adoc"
+    active_delta = deltas_dir / "dlt-2026-001.md"
     active_delta.write_text(
         "---\n"
         "type: delta/mutation\n"
@@ -176,7 +176,7 @@ def test_cli_delta_commands_lifecycle_guards_and_json_envelope(tmp_path: Path) -
         "  - operation: add\n"
         "    target: CMP-NOT-YET-CREATED\n"
         '    details: "Unimplemented component"\n'
-        "---\n= SpecDelta: Add Missing Target\n",
+        "---\n# SpecDelta: Add Missing Target\n",
         encoding="utf-8",
     )
 
@@ -205,8 +205,8 @@ def test_cli_delta_commands_lifecycle_guards_and_json_envelope(tmp_path: Path) -
     assert orjson.loads(res_still_proposed.output)["status"] == "proposed"
 
     # Satisfy the declared mutation -> apply succeeds and marks status applied
-    (eidos_dir / "architecture" / "components" / "new-comp.adoc").write_text(
-        "---\ntype: tech/component\nid: CMP-NOT-YET-CREATED\ntitle: Created\ncontainer: CNT-APP\nstatus: active\n---\n= Created\n",
+    (eidos_dir / "architecture" / "components" / "new-comp.md").write_text(
+        "---\ntype: tech/component\nid: CMP-NOT-YET-CREATED\ntitle: Created\ncontainer: CNT-APP\nstatus: active\n---\n# Created\n",
         encoding="utf-8",
     )
     res_apply_ok = runner.invoke(app, ["delta", "apply", "DLT-2026-001", "--path", str(eidos_dir)])
@@ -218,7 +218,7 @@ def test_cli_delta_commands_lifecycle_guards_and_json_envelope(tmp_path: Path) -
     # 4. Archived SpecDelta under eidos/deltas/archive/ is inspectable by both show and status
     arch_dir = deltas_dir / "archive"
     arch_dir.mkdir(parents=True, exist_ok=True)
-    arch_delta = arch_dir / "dlt-2025-001.adoc"
+    arch_delta = arch_dir / "dlt-2025-001.md"
     arch_delta.write_text(
         "---\n"
         "type: delta/mutation\n"
@@ -228,7 +228,7 @@ def test_cli_delta_commands_lifecycle_guards_and_json_envelope(tmp_path: Path) -
         "intent:\n"
         "  kind: enabler\n"
         '  motivation: "Archived record."\n'
-        "---\n= SpecDelta: Historical Archived Delta\n",
+        "---\n# SpecDelta: Historical Archived Delta\n",
         encoding="utf-8",
     )
 

@@ -120,51 +120,51 @@ function buildGenericPortalData(): PortalData {
         id: "DOM-COMMERCE",
         title: "Commerce Operations",
         type: "product/domain",
-        path: "eidos/domains/commerce/domain.adoc",
+        path: "eidos/domains/commerce/domain.md",
         status: "active",
         is_valid: true,
         frontmatter: { id: "DOM-COMMERCE", title: "Commerce Operations" },
-        body: "= Commerce Operations\n",
+        body: "# Commerce Operations\n",
       },
       {
         id: "CAP-INVOICE",
         title: "Invoice Export",
         type: "product/capability",
-        path: "eidos/domains/commerce/capabilities/invoice.adoc",
+        path: "eidos/domains/commerce/capabilities/invoice.md",
         status: "active",
         is_valid: true,
         frontmatter: { id: "CAP-INVOICE", title: "Invoice Export", domain: "DOM-COMMERCE" },
-        body: "= Invoice Export\n",
+        body: "# Invoice Export\n",
       },
       {
         id: "CAP-REFUND",
         title: "Refund Processing",
         type: "product/capability",
-        path: "eidos/domains/commerce/capabilities/refund.adoc",
+        path: "eidos/domains/commerce/capabilities/refund.md",
         status: "beta",
         is_valid: true,
         frontmatter: { id: "CAP-REFUND", title: "Refund Processing", domain: "DOM-COMMERCE" },
-        body: "= Refund Processing\n",
+        body: "# Refund Processing\n",
       },
       {
         id: "DOM-IDENTITY",
         title: "Identity Access",
         type: "product/domain",
-        path: "eidos/domains/identity/domain.adoc",
+        path: "eidos/domains/identity/domain.md",
         status: "active",
         is_valid: true,
         frontmatter: { id: "DOM-IDENTITY", title: "Identity Access" },
-        body: "= Identity Access\n",
+        body: "# Identity Access\n",
       },
       {
         id: "CAP-SSO",
         title: "Single Sign-On",
         type: "product/capability",
-        path: "eidos/domains/identity/capabilities/sso.adoc",
+        path: "eidos/domains/identity/capabilities/sso.md",
         status: "active",
         is_valid: true,
         frontmatter: { id: "CAP-SSO", title: "Single Sign-On", domain: "DOM-IDENTITY" },
-        body: "= Single Sign-On\n",
+        body: "# Single Sign-On\n",
       },
     ],
     domains: [
@@ -174,7 +174,7 @@ function buildGenericPortalData(): PortalData {
         mission: "Handles order settlement and accounting workflows.",
         classification: "core",
         capabilities: ["CAP-INVOICE", "CAP-REFUND"],
-        path: "eidos/domains/commerce/domain.adoc",
+        path: "eidos/domains/commerce/domain.md",
       },
       {
         id: "DOM-IDENTITY",
@@ -182,7 +182,7 @@ function buildGenericPortalData(): PortalData {
         mission: "Controls user authentication and tenant sessions.",
         classification: "supporting",
         capabilities: ["CAP-SSO"],
-        path: "eidos/domains/identity/domain.adoc",
+        path: "eidos/domains/identity/domain.md",
       },
     ],
     capabilities: [
@@ -217,7 +217,7 @@ function buildGenericPortalData(): PortalData {
         title: "Core Auth Policy",
         category: "security",
         severity: "blocking",
-        path: "eidos/policies/pol-auth.adoc",
+        path: "eidos/policies/pol-auth.md",
         invariants: [],
       },
       {
@@ -225,7 +225,7 @@ function buildGenericPortalData(): PortalData {
         title: "Session Timeout Policy",
         category: "security",
         severity: "blocking",
-        path: "eidos/policies/pol-auth-session.adoc",
+        path: "eidos/policies/pol-auth-session.md",
         invariants: [],
       },
     ],
@@ -668,17 +668,17 @@ describe("v0.41 Portal Frontend Regression Suite (Bugs 7.1 - 7.8)", () => {
 
   test("Bug 7.8: BusinessView policy-to-capability matching uses token boundaries and never falsely binds POL-AUTH to POL-AUTH-SESSION", async () => {
     // Pure helper unit assertions
-    const polAuth = { id: "POL-AUTH", path: "eidos/policies/pol-auth.adoc" };
-    const polAuthSession = { id: "POL-AUTH-SESSION", path: "eidos/policies/pol-auth-session.adoc" };
+    const polAuth = { id: "POL-AUTH", path: "eidos/policies/pol-auth.md" };
+    const polAuthSession = { id: "POL-AUTH-SESSION", path: "eidos/policies/pol-auth-session.md" };
 
     expect(matchesEntityRef("POL-AUTH", polAuth)).toBe(true);
     expect(matchesEntityRef("POL-AUTH-SESSION", polAuth)).toBe(false);
     expect(matchesEntityRef("POL-AUTH_V2", polAuth)).toBe(false);
-    expect(matchesEntityRef("../../policies/pol-auth-session.adoc", polAuth)).toBe(false);
-    expect(matchesEntityRef("../../policies/pol-auth.adoc", polAuth)).toBe(true);
+    expect(matchesEntityRef("../../policies/pol-auth-session.md", polAuth)).toBe(false);
+    expect(matchesEntityRef("../../policies/pol-auth.md", polAuth)).toBe(true);
     expect(matchesEntityRef("POL-AUTH (blocking)", polAuth)).toBe(true);
     expect(matchesEntityRef("POL-AUTH-SESSION", polAuthSession)).toBe(true);
-    expect(matchesEntityRef("../../policies/pol-auth-session.adoc", polAuthSession)).toBe(true);
+    expect(matchesEntityRef("../../policies/pol-auth-session.md", polAuthSession)).toBe(true);
 
     // Component rendering & drawer assertions
     const data = buildGenericPortalData();

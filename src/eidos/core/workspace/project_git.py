@@ -14,6 +14,7 @@ from eidos.core.workspace.project_paths import (
     _REPO_MARKERS,
     _SPEC_SUBDIRS,
     STANDARD_EXCLUDED_DIRS,
+    _has_eidos_spec_frontmatter,
     _has_excluded_dir_part,
     _is_dir_excluded_by_patterns,
     _is_symlink_or_junction,
@@ -78,10 +79,11 @@ def _has_eidos_markers(cand: Path) -> bool:
     """Return True if cand is an initialized Eidos specification directory (ignoring cache-only directories)."""
     if not cand.is_dir():
         return False
-    if (cand / "system.adoc").is_file() or any((cand / sub).is_dir() for sub in _SPEC_SUBDIRS):
+    if (cand / "system.md").is_file() or any((cand / sub).is_dir() for sub in _SPEC_SUBDIRS):
         return True
     return any(
-        p.is_file() and not p.name.startswith("_") and p.name.lower() != "readme.adoc" for p in cand.glob("*.adoc")
+        p.is_file() and not p.name.startswith("_") and p.name.lower() != "readme.md" and _has_eidos_spec_frontmatter(p)
+        for p in cand.glob("*.md")
     )
 
 

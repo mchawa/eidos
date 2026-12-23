@@ -20,19 +20,19 @@ Traditional software engineering teams frequently use ADRs to capture architectu
 
 ## Structure of Living Specs
 
-All living specifications are authored in **AsciiDoc (`.adoc`)** with structured **YAML frontmatter**. This allows them to be human-readable, Git-mergeable, and programmatically validated against canonical JSON/YAML schemas (`assets/schemas/v1/`).
+All living specifications are authored in **strict portable Eidos Markdown (`.md`)** with structured **YAML frontmatter**. This allows them to render natively on GitHub, GitLab, VS Code, and the Living Web Portal while remaining Git-mergeable and programmatically validated against canonical JSON/YAML schemas (`assets/schemas/v1/`) plus a deterministic Markdown dialect linter (`drift.checks.markdown_dialect`).
 
 ```text
 eidos/
-├── system.adoc                   # Root system descriptor (SYS-*, C4 Level 1)
+├── system.md                     # Root system descriptor (SYS-*, C4 Level 1)
 ├── architecture/                 # Technical architecture (Arc42 + C4)
-│   ├── system-architecture.adoc  # Global architecture & C4 Container topology (ARCH-*, L1 & L2)
+│   ├── system-architecture.md    # Global architecture & C4 Container topology (ARCH-*, L1 & L2)
 │   ├── containers/               # Container manifests (CNT-*, C4 Level 2)
 │   ├── components/               # Standalone component manifests (CMP-*, C4 Level 3)
 │   └── contracts/                # Interface protocol contracts (CTR-*: OpenAPI, gRPC, CLI)
 ├── domains/                      # DDD bounded contexts & capability trees
 │   └── <domain-name>/
-│       ├── domain.adoc           # Bounded context manifest (DOM-*)
+│       ├── domain.md             # Bounded context manifest (DOM-*)
 │       └── capabilities/         # Product capabilities & invariants (CAP-*, INV-*)
 ├── personas/                     # Human & AI actor roles (PER-*)
 ├── policies/                     # Inviolable system governance policies (POL-*)
@@ -41,20 +41,37 @@ eidos/
 │   ├── systems/<system>/         # Design systems (DS-*), W3C DTCG tokens & UI components (UIC-*)
 │   ├── clients/<client>/         # Client apps (CLT-*), client screens (SCR-*) & flows (FLOW-*)
 │   └── flows/                    # Omnichannel cross-client interaction flows (FLOW-*)
+├── memory/                       # Shared Git-native team operational memory (MEM-*) & archive/
 └── deltas/                       # Active & recent SpecDelta mutations (DLT-*) & archive/
 ```
 
 ---
 
+## Strict Eidos Markdown Dialect
+
+To combine universal Markdown ergonomics (native previews on GitHub, GitLab, VS Code, and AI coding tools) with zero multi-flavour drift, Eidos enforces a single canonical Markdown subset during `eidos validate` and `eidos drift` (governed by `drift.checks.markdown_dialect: error | warn | off`, default `error`):
+
+| Allowed (Portable Eidos Markdown) | Rejected by `markdown_dialect` |
+| :--- | :--- |
+| CommonMark 0.31.2 headings (`#` / `##` / `###`), lists, emphasis, blockquotes, thematic breaks | Setext headings (`Title\n===` / `Title\n---`), 4-space indented code blocks |
+| GFM pipe tables (`\| Col \|`) and strikethrough (`~~text~~`) | Raw HTML / JSX tags (only pure `<!-- ... -->` HTML comments are allowed) |
+| Fenced code blocks (```` ```lang ```` / `~~~lang`) and embedded ```` ```mermaid ```` diagrams | Obsidian `[[wikilinks]]` / `![[embeds]]` and alert folding (`[!NOTE]+`) |
+| Top-level GitHub/GitLab 5 Alerts (`> [!NOTE]`, `TIP`, `IMPORTANT`, `WARNING`, `CAUTION`) | MkDocs `!!!` / `???` admonitions, Pandoc `:::` fenced divs & `{#id .class}` attribute lists |
+| Standard relative Markdown links (`[label](./other.md)`) and entity anchors (`#SPEC-ID`) | GitLab `>>>` multiline blockquotes, footnotes (`[^id]`), and AsciiDoc syntax (`= Title`, `\|===`, `xref:...[]`, `include::`) |
+
+Both the Python CLI (`markdown-it-py`) and the Living Web Portal (`markdown-it`, `html: false`) share identical parser rules, guaranteeing that every validated `.md` spec renders consistently everywhere.
+
+---
+
 ## The Five Living Specification Layers
 
-Eidos models software across five interconnected layers across **16 canonical document schemas**:
+Eidos models software across five interconnected layers across **17 canonical document schemas**:
 
 1. **Product & Governance Layer**: Defines strategic archetypes ([`SYS-*`](schema-glossary.md#productsystem)), bounded contexts ([`DOM-*`](schema-glossary.md#productdomain)), capabilities ([`CAP-*`](schema-glossary.md#productcapability)), actor personas ([`PER-*`](schema-glossary.md#productpersona)), and non-negotiable policies ([`POL-*`](schema-glossary.md#productpolicy)).
 2. **Exploration & Discovery Layer**: Formalizes hypothesis-driven technical spikes and prototypes ([`EXP-*`](explorations.md)) before committing to architectural baselines.
 3. **Technical Architecture Layer**: Codifies Arc42 system context ([`ARCH-*`](schema-glossary.md#techarchitecture)), C4 containers ([`CNT-*`](schema-glossary.md#techcontainer)), C4 components ([`CMP-*`](schema-glossary.md#techcomponent)), protocol contracts ([`CTR-*`](schema-glossary.md#techcontract)), and embedded design decisions (`DEC-*`) without ADRs.
 4. **Experience & Design Layer**: Governs multi-brand themes ([`DS-*`](design.md)), official W3C Design Tokens, UI component contracts ([`UIC-*`](design.md#4-ui-component-manifests-uic-)), client surfaces ([`CLT-*`](design.md#6-client-applications-clt-)), screen state machines ([`SCR-*`](design.md#5-screen-state-machines-scr-)), and user flows ([`FLOW-*`](design.md#7-interaction-flows-flow-)).
-5. **Evolution & Mutation Layer**: Orchestrates planned architectural changes through auditable SpecDeltas ([`DLT-*`](specdeltas.md)).
+5. **Evolution & Operational Memory Layer**: Orchestrates planned architectural changes through auditable SpecDeltas ([`DLT-*`](specdeltas.md)) and captures Git-native team memories (`MEM-*`).
 
 ---
 
@@ -67,7 +84,7 @@ Validated via the shared `$defs/decision` schema (`assets/schemas/v1/common/defs
 * **`title` & `decision`**: Concise summary and normative architectural choice.
 * **`rationale`**: Why this design was chosen.
 * **`rejected_alternatives`**: Options that were evaluated and rejected (with `option` and `reason_rejected`), preserving negative architectural knowledge so future engineers and AI agents never re-introduce rejected designs.
-* **`graduated_from`**: Optional link to the Exploration (`EXP-*`) or SpecDelta (`DLT-*`) that validated the decision.
+* **`graduated_from`**: Optional link to the Exploration (`EXP-*`), SpecDelta (`DLT-*`), or Memory (`MEM-*`) that validated the decision.
 
 ```yaml
 decisions:
@@ -103,9 +120,9 @@ Eidos solves this by treating spikes as **Explorations (`EXP-*`)**:
 
 ## Anatomy of a Living Specification
 
-Here is an example of a Container manifest (`eidos/architecture/containers/core.adoc`):
+Here is an example of a Container manifest (`eidos/architecture/containers/core.md`):
 
-```asciidoc
+```markdown
 ---
 type: tech/container
 id: CNT-EIDOS-CORE
@@ -120,7 +137,7 @@ contracts:
     - "CTR-EIDOS-CLI"
   consumes: []
 ---
-= Container: Eidos Core Engine
+# Container: Eidos Core Engine
 
 The Core Engine provides schema validation, specification parsing,
 and AST graph generation for all Eidos operations.
@@ -128,9 +145,9 @@ and AST graph generation for all Eidos operations.
 
 ### Key Elements:
 * **`type`**: Canonical specification type matching the Eidos schema taxonomy (from which the JSON Schema path in `assets/schemas/v1/` is derived automatically).
-* **`id`**: Globally unique document identifier (`SYS-*`, `DOM-*`, `CAP-*`, `POL-*`, `PER-*`, `EXP-*`, `ARCH-*`, `CNT-*`, `CMP-*`, `CTR-*`, `DS-*`, `UIC-*`, `SCR-*`, `CLT-*`, `FLOW-*`, `DLT-*`).
+* **`id`**: Globally unique document identifier (`SYS-*`, `DOM-*`, `CAP-*`, `POL-*`, `PER-*`, `EXP-*`, `ARCH-*`, `CNT-*`, `CMP-*`, `CTR-*`, `DS-*`, `UIC-*`, `SCR-*`, `CLT-*`, `FLOW-*`, `MEM-*`, `DLT-*`).
 * **Frontmatter Metadata**: Strongly-typed architectural properties (contracts, invariants, decisions, tokens).
-* **Body text**: Rich AsciiDoc documentation that evolves continuously with the code.
+* **Body text**: Strict portable Eidos Markdown documentation that evolves continuously with the code.
 
 ---
 
@@ -142,11 +159,11 @@ Eidos enforces a strict, first-principles mapping to the canonical **C4 Architec
 | :--- | :--- | :--- | :--- |
 | **Level 1** | **System Context** | Root System Spec (`SYS-*`) & Architecture (`ARCH-*`) | System boundaries, human/AI personas (`PER-*`), and external systems |
 | **Level 2** | **Container** | Container Manifests (`CNT-*`, `type: tech/container`) | **Process / Deployable / Package boundary** (CLI app, service, library, SPA, database) |
-| **Level 3** | **Component** | In-Process Modules (`CMP-*` in `eidos/architecture/components/*.adoc` with `container: CNT-*`) | **In-Process / Memory boundary** (internal modules, engines, services, validators) |
+| **Level 3** | **Component** | In-Process Modules (`CMP-*` in `eidos/architecture/components/*.md` with `container: CNT-*`) | **In-Process / Memory boundary** (internal modules, engines, services, validators) |
 | **Level 4** | **Code** | Source Code & AST Symbols (`source_path`) | Classes, functions, methods, and signatures indexed in `eidos/.cache/index.db` |
 
 ### Centralized C4 Level 3 Architecture
-* **Standalone Component Specs**: Every C4 Level 3 component receives a standalone `type: tech/component` specification residing centrally in `eidos/architecture/components/<component>.adoc` (linking to implementation files via `source_path` and binding bottom-up to its parent container via `container: CNT-*`).
+* **Standalone Component Specs**: Every C4 Level 3 component receives a standalone `type: tech/component` specification residing centrally in `eidos/architecture/components/<component>.md` (linking to implementation files via `source_path` and binding bottom-up to its parent container via `container: CNT-*`).
 * **Strict Centralization Mandate (`INV-COMPONENT-CENTRALIZATION-MANDATE`)**: Component manifests must always reside centrally under `eidos/architecture/components/` (never inline inside container manifests or inside source code directories `src/`, `packages/`) so implementation trees remain 100% pure.
 * **Interface Boundary Governance (`INV-INTERFACE-BOUNDARY-GOVERNANCE`) & AST Dependency Derivation**: Containers (`CNT-*`) own cross-process Boundary Protocol Contracts (`CTR-*`), while intra-container component dependencies (`consumes_api`) and inter-container dependencies (`depends_on`) are derived automatically from AST source file imports (`extract_imports`).
 * **CLI Automation**: Inspect v1 schemas with `eidos spec schema [type]` and scaffold components with `eidos spec create component <ID> --title <TITLE>`.

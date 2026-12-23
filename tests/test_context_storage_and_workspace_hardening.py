@@ -66,7 +66,7 @@ def test_x1_readonly_memory_freshness_never_writes_to_index_db(tmp_path: Path, m
 
     mem_dir = eidos_dir / "memory"
     mem_dir.mkdir(parents=True, exist_ok=True)
-    (mem_dir / "mem-2026-001.adoc").write_text(
+    (mem_dir / "mem-2026-001.md").write_text(
         "---\n"
         "type: agent/memory\n"
         "id: MEM-2026-001\n"
@@ -80,8 +80,8 @@ def test_x1_readonly_memory_freshness_never_writes_to_index_db(tmp_path: Path, m
         "  paths:\n"
         "    - src/app.py\n"
         "---\n"
-        "= Memory: App memory\n\n"
-        "== Guidance\nAlways check app.py.\n",
+        "# Memory: App memory\n\n"
+        "## Guidance\nAlways check app.py.\n",
         encoding="utf-8",
     )
 
@@ -199,7 +199,7 @@ def test_x3_cap_owned_direct_invariant_populates_components_at_anchor(tmp_path: 
     init_repository(repo, force=True)
     eidos_dir = repo / "eidos"
 
-    cnt = eidos_dir / "architecture" / "containers" / "billing.adoc"
+    cnt = eidos_dir / "architecture" / "containers" / "billing.md"
     cnt.parent.mkdir(parents=True, exist_ok=True)
     cnt.write_text(
         "---\n"
@@ -211,11 +211,11 @@ def test_x3_cap_owned_direct_invariant_populates_components_at_anchor(tmp_path: 
         "runtime: Python\n"
         "source_path: src/billing/\n"
         "---\n"
-        "= Container: Billing Service\n",
+        "# Container: Billing Service\n",
         encoding="utf-8",
     )
     sample_inv_id = "-".join(("INV", "SAMPLE", "INVOICE", "RULE"))
-    cap = eidos_dir / "capabilities" / "invoicing.adoc"
+    cap = eidos_dir / "capabilities" / "invoicing.md"
     cap.parent.mkdir(parents=True, exist_ok=True)
     cap.write_text(
         "---\n"
@@ -232,7 +232,7 @@ def test_x3_cap_owned_direct_invariant_populates_components_at_anchor(tmp_path: 
         "      rule: Invoices must be immutable once finalized.\n"
         "      test_binding: tests/test_invoice.py::test_immutable\n"
         "---\n"
-        "= Capability: Invoicing\n",
+        "# Capability: Invoicing\n",
         encoding="utf-8",
     )
     (repo / "tests").mkdir(exist_ok=True)
@@ -289,14 +289,14 @@ def test_x4_concurrent_corruption_recovery_waits_and_retries(tmp_path: Path, mon
 
 
 def test_x5_hotspots_resolves_relative_adoc_boundary_and_ratchet_refs(tmp_path: Path) -> None:
-    """X5: hotspots.py threads source_file_path so relative ./container.adoc refs resolve in ratchets & shadow checks."""
+    """X5: hotspots.py threads source_file_path so relative ./container.md refs resolve in ratchets & shadow checks."""
     repo = tmp_path / "repo"
     _init_git_repo(repo)
     init_repository(repo, force=True)
     eidos_dir = repo / "eidos"
 
     (eidos_dir / "architecture" / "containers").mkdir(parents=True, exist_ok=True)
-    (eidos_dir / "architecture" / "containers" / "alpha.adoc").write_text(
+    (eidos_dir / "architecture" / "containers" / "alpha.md").write_text(
         "---\n"
         "type: tech/container\n"
         "id: CNT-ALPHA\n"
@@ -307,13 +307,13 @@ def test_x5_hotspots_resolves_relative_adoc_boundary_and_ratchet_refs(tmp_path: 
         "source_path: src/alpha/\n"
         "import_boundary:\n"
         "  deny:\n"
-        "    - ./beta.adoc\n"
-        "    - ./gamma.adoc\n"
+        "    - ./beta.md\n"
+        "    - ./gamma.md\n"
         "---\n"
-        "= Container: Alpha\n",
+        "# Container: Alpha\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "containers" / "beta.adoc").write_text(
+    (eidos_dir / "architecture" / "containers" / "beta.md").write_text(
         "---\n"
         "type: tech/container\n"
         "id: CNT-BETA\n"
@@ -324,12 +324,12 @@ def test_x5_hotspots_resolves_relative_adoc_boundary_and_ratchet_refs(tmp_path: 
         "source_path: src/beta/\n"
         "import_boundary:\n"
         "  deny:\n"
-        "    - ./alpha.adoc\n"
+        "    - ./alpha.md\n"
         "---\n"
-        "= Container: Beta\n",
+        "# Container: Beta\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "containers" / "gamma.adoc").write_text(
+    (eidos_dir / "architecture" / "containers" / "gamma.md").write_text(
         "---\n"
         "type: tech/container\n"
         "id: CNT-GAMMA\n"
@@ -340,13 +340,13 @@ def test_x5_hotspots_resolves_relative_adoc_boundary_and_ratchet_refs(tmp_path: 
         "source_path: src/gamma/\n"
         "import_boundary:\n"
         "  deny:\n"
-        "    - ./alpha.adoc\n"
+        "    - ./alpha.md\n"
         "---\n"
-        "= Container: Gamma\n",
+        "# Container: Gamma\n",
         encoding="utf-8",
     )
     (eidos_dir / "architecture" / "components").mkdir(parents=True, exist_ok=True)
-    (eidos_dir / "architecture" / "components" / "alpha-svc.adoc").write_text(
+    (eidos_dir / "architecture" / "components" / "alpha-svc.md").write_text(
         "---\n"
         "type: tech/component\n"
         "id: CMP-ALPHA-SVC\n"
@@ -355,10 +355,10 @@ def test_x5_hotspots_resolves_relative_adoc_boundary_and_ratchet_refs(tmp_path: 
         "status: active\n"
         "source_path: src/alpha/svc.py\n"
         "---\n"
-        "= Component: Alpha Svc\n",
+        "# Component: Alpha Svc\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "arch.adoc").write_text(
+    (eidos_dir / "architecture" / "arch.md").write_text(
         "---\n"
         "type: tech/architecture\n"
         "id: ARCH-MAIN\n"
@@ -366,11 +366,11 @@ def test_x5_hotspots_resolves_relative_adoc_boundary_and_ratchet_refs(tmp_path: 
         "status: active\n"
         "import_boundaries:\n"
         "  ratchet_baseline:\n"
-        "    - source: ./containers/alpha.adoc\n"
-        "      target: ./containers/beta.adoc\n"
+        "    - source: ./containers/alpha.md\n"
+        "      target: ./containers/beta.md\n"
         "      max_imports: 3\n"
         "---\n"
-        "= Architecture: Main\n",
+        "# Architecture: Main\n",
         encoding="utf-8",
     )
     (repo / "src" / "alpha").mkdir(parents=True, exist_ok=True)
@@ -388,7 +388,7 @@ def test_x5_hotspots_resolves_relative_adoc_boundary_and_ratchet_refs(tmp_path: 
     by_id = {h["entity_id"]: h for h in hotspots}
     assert by_id["CMP-ALPHA-SVC"]["ratchet_debt_count"] == 3
 
-    # Verify relative ./gamma.adoc & ./alpha.adoc deny rules detect shadow boundary violation when cochange exists
+    # Verify relative ./gamma.md & ./alpha.md deny rules detect shadow boundary violation when cochange exists
     # (while CNT-ALPHA <-> CNT-BETA is excluded because its relative ratchet_baseline entry also resolved!)
     conn.execute(
         "INSERT OR REPLACE INTO git_cochange_state (key, value) VALUES ('status', 'ok'), ('total_weighted_commits', '10.0');"

@@ -1,6 +1,6 @@
 {
   "id": "eidos",
-  "version": "1.0.2",
+  "version": "1.1.0",
   "name": "Eidos CLI (eidos-ai)",
   "documentationURL": "https://mchawa.github.io/eidos/getting-started/installation/",
   "licenseURL": "https://github.com/mchawa/eidos/blob/main/LICENSE",
@@ -11,7 +11,7 @@
     "architecture",
     "c4-model",
     "arc42",
-    "asciidoc",
+    "markdown",
     "ai-agents",
     "living-documentation"
   ],
@@ -44,7 +44,7 @@
   "customizations": {
     "vscode": {
       "extensions": [
-        "asciidoctor.asciidoctor-vscode",
+        "bierner.markdown-mermaid",
         "redhat.vscode-yaml"
       ]
     }

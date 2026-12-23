@@ -94,7 +94,7 @@ CONFIG_ENV_VARS: tuple[dict[str, str], ...] = (
 _ENV_VAR_NAMES: frozenset[str] = frozenset(item["env_var"] for item in CONFIG_ENV_VARS)
 
 STARTER_CONFIG_YAML = """# Optional project-scoped Eidos engine and workflow configuration.
-# Living specifications under eidos/*.adoc remain the single source of architectural truth.
+# Living specifications under eidos/*.md remain the single source of architectural truth.
 # Precedence: CLI flags > EIDOS_* env vars > eidos/eidos.yaml > built-in defaults.
 # Run `eidos config schema` to inspect all supported keys, constraints, and EIDOS_* env vars.
 version: 1
@@ -117,6 +117,7 @@ version: 1
 #   structural_globs: []           # opt-in IaC/YAML globs for structural drift (e.g. charts/**/values*.yaml, .gitlab/ci/*.yml)
 #   checks:
 #     mermaid: error               # error | warn | off
+#     markdown_dialect: error      # error | warn | off
 #     import_boundaries: error     # error | warn | off
 #     public_surface: error        # error | warn | off
 #     contract_parity: error       # error | warn | off
@@ -212,6 +213,7 @@ class DriftChecksConfig:
     """Per-check enforcement severities ('error', 'warn', or 'off')."""
 
     mermaid: str = "error"
+    markdown_dialect: str = "error"
     import_boundaries: str = "error"
     public_surface: str = "error"
     contract_parity: str = "error"
@@ -220,6 +222,7 @@ class DriftChecksConfig:
     def to_dict(self) -> dict[str, Any]:
         return {
             "mermaid": self.mermaid,
+            "markdown_dialect": self.markdown_dialect,
             "import_boundaries": self.import_boundaries,
             "public_surface": self.public_surface,
             "contract_parity": self.contract_parity,
@@ -478,6 +481,7 @@ _ALL_LEAF_KEYS: tuple[str, ...] = (
     "drift.ignore_paths",
     "drift.structural_globs",
     "drift.checks.mermaid",
+    "drift.checks.markdown_dialect",
     "drift.checks.import_boundaries",
     "drift.checks.public_surface",
     "drift.checks.contract_parity",

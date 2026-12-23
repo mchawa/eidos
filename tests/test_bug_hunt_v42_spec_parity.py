@@ -10,10 +10,10 @@ import pytest
 from eidos.core.spec.contracts.cli import verify_cli_contract_commands
 from eidos.core.spec.contracts.parity import ContractParityValidator
 from eidos.core.spec.contracts.schema import (
-    _parse_asciidoc_cols_count,
     check_forward_and_reverse_symbols,
-    iter_asciidoc_section_rows,
+    iter_markdown_section_rows,
     iter_section_lines_with_auth_column,
+    split_markdown_table_cells,
     strip_c_comments,
     verify_sql_ddl_contract,
     verify_wsdl_contract,
@@ -55,7 +55,7 @@ def _make_contract_doc(
     body: str,
 ) -> SpecDocument:
     return SpecDocument(
-        file_path=tmp_path / f"{doc_id.lower()}.adoc",
+        file_path=tmp_path / f"{doc_id.lower()}.md",
         doc_id=doc_id,
         doc_type="tech/contract",
         frontmatter={
@@ -171,26 +171,15 @@ def test_bug_02_source_path_traversal_and_symlink_containment(tmp_path: Path) ->
 
 
 def test_bug_03_multiline_asciidoc_tables_across_protocols(tmp_path: Path) -> None:
-    """Bug 3: Canonical multi-line AsciiDoc tables work across shared parity, OpenAPI, REST HTTP, JSON-RPC, WSDL, SQL, and WebSocket."""
-    # 1. Low-level iter_asciidoc_section_rows edge cases: [cols=...], escaped \|, a| code blocks, multi-line header, headerless
+    """Bug 3: GFM pipe tables work across shared parity, OpenAPI, REST HTTP, JSON-RPC, WSDL, SQL, and WebSocket."""
+    # 1. Low-level iter_markdown_section_rows edge cases: escaped \|, backtick code, GFM tables
     complex_tbl = (
-        '[cols="1,2,1", options="header"]\n'
-        "|===\n"
-        "| Method | Path | Auth\n\n"
-        "| `GET`\n"
-        "| `/items`\n"
-        "| Required\n\n"
-        "| `POST`\n"
-        "| `/items`\n"
-        "a|\n"
-        "[source,json]\n"
-        "----\n"
-        "| not_a_cell |\n"
-        "----\n"
-        "Admin \\| Owner\n"
-        "|===\n"
+        "| Method | Path | Auth |\n"
+        "| --- | --- | --- |\n"
+        "| `GET` | `/items` | Required |\n"
+        "| `POST` | `/items` | Admin \\| Owner |\n"
     )
-    rows = [(cells, in_d, is_first) for _, cells, in_d, is_first in iter_asciidoc_section_rows(complex_tbl) if cells]
+    rows = [(cells, in_d, is_first) for _, cells, in_d, is_first in iter_markdown_section_rows(complex_tbl) if cells]
     assert rows == [
         (["Method", "Path", "Auth"], True, True),
         (["GET", "/items", "Required"], True, False),
@@ -198,15 +187,15 @@ def test_bug_03_multiline_asciidoc_tables_across_protocols(tmp_path: Path) -> No
     ]
 
     # Single-line row with inline escaped `\|` must stay 3 cells without splitting on `\|`
-    escaped_single = "|===\n| Method | Path | Notes\n| `GET` | `/items` | Accepts a \\| b values |\n|===\n"
-    esc_rows = [cells for _, cells, _, _ in iter_asciidoc_section_rows(escaped_single) if cells]
+    escaped_single = "| Method | Path | Notes |\n| --- | --- | --- |\n| `GET` | `/items` | Accepts a \\| b values |\n"
+    esc_rows = [cells for _, cells, _, _ in iter_markdown_section_rows(escaped_single) if cells]
     assert esc_rows == [["Method", "Path", "Notes"], ["GET", "/items", "Accepts a | b values"]]
 
-    # Multi-line header row + blank line + multi-line data rows without [cols]
+    # Standard 2-column GFM table
     ml_hdr_tbl = (
-        "|===\n| Operation\n| Description\n\n| `CreateOrder`\n| Creates order\n\n| `GhostOp`\n| Removed\n|===\n"
+        "| Operation | Description |\n| --- | --- |\n| `CreateOrder` | Creates order |\n| `GhostOp` | Removed |\n"
     )
-    hdr_rows = [cells for _, cells, _, _ in iter_asciidoc_section_rows(ml_hdr_tbl) if cells]
+    hdr_rows = [cells for _, cells, _, _ in iter_markdown_section_rows(ml_hdr_tbl) if cells]
     assert hdr_rows == [
         ["Operation", "Description"],
         ["CreateOrder", "Creates order"],
@@ -226,45 +215,37 @@ def test_bug_03_multiline_asciidoc_tables_across_protocols(tmp_path: Path) -> No
         "CTR-WSDL-ML",
         "wsdl",
         "svc.wsdl",
-        "= Order WSDL\n\n== Operations\n"
-        '[cols="1,2"]\n'
-        "|===\n"
-        "| Operation | Notes\n\n"
-        "| `OrderService`\n"
-        "| Root SOAP service\n\n"
-        "| `CreateOrder`\n"
-        "| Creates an order\n\n"
-        "| `PhantomSoapOp`\n"
-        "| Stale entry\n"
-        "|===\n",
+        "# Order WSDL\n\n## Operations\n"
+        "| Operation | Notes |\n"
+        "| --- | --- |\n"
+        "| `OrderService` | Root SOAP service |\n"
+        "| `CreateOrder` | Creates an order |\n"
+        "| `PhantomSoapOp` | Stale entry |\n",
     )
     wsdl_rep = ValidationReport()
     verify_wsdl_contract(wsdl_doc, wsdl, wsdl_rep)
     assert any("PhantomSoapOp" in e for e in wsdl_rep.broken_references)
     assert not any("CreateOrder" in e for e in wsdl_rep.broken_references)
 
-    # SQL DDL with multi-line table (no blank lines between multi-line rows, inferred from header cols)
+    # SQL DDL with GFM table
     sql = _write(tmp_path / "schema.sql", "CREATE TABLE orders (id INT);\n")
     sql_doc = _make_contract_doc(
         tmp_path,
         "CTR-SQL-ML",
         "sql_ddl",
         "schema.sql",
-        "= DB Schema\n\n== Tables\n"
-        "|===\n"
-        "| Table | Purpose\n\n"
-        "| `orders`\n"
-        "| Stores orders\n"
-        "| `ghost_table`\n"
-        "| Removed table\n"
-        "|===\n",
+        "# DB Schema\n\n## Tables\n"
+        "| Table | Purpose |\n"
+        "| --- | --- |\n"
+        "| `orders` | Stores orders |\n"
+        "| `ghost_table` | Removed table |\n",
     )
     sql_rep = ValidationReport()
     verify_sql_ddl_contract(sql_doc, sql, sql_rep)
     assert any("ghost_table" in e for e in sql_rep.broken_references)
     assert not any("'orders'" in e for e in sql_rep.broken_references)
 
-    # 3. OpenAPI multi-line table catches phantom route
+    # 3. OpenAPI GFM table catches phantom route
     openapi = _write(
         tmp_path / "openapi.yaml",
         "openapi: 3.0.0\ninfo:\n  title: API\n  version: 1.0.0\npaths:\n  /users:\n    get:\n      summary: List\n",
@@ -274,55 +255,40 @@ def test_bug_03_multiline_asciidoc_tables_across_protocols(tmp_path: Path) -> No
         "CTR-OAS-ML",
         "openapi",
         "openapi.yaml",
-        "= API\n\n== Endpoints\n"
-        '[cols="1,2,2"]\n'
-        "|===\n"
-        "| Method | Path | Summary\n\n"
-        "| `GET`\n"
-        "| `/users`\n"
-        "| List users\n\n"
-        "| `DELETE`\n"
-        "| `/phantom`\n"
-        "| Removed\n"
-        "|===\n",
+        "# API\n\n## Endpoints\n"
+        "| Method | Path | Summary |\n"
+        "| --- | --- | --- |\n"
+        "| `GET` | `/users` | List users |\n"
+        "| `DELETE` | `/phantom` | Removed |\n",
     )
     oas_rep = ValidationReport()
     ContractParityValidator()._verify_rest_openapi_contract(oas_doc, openapi, oas_rep)
     assert any("/phantom" in e for e in oas_rep.broken_references)
     assert not any("/users" in e for e in oas_rep.broken_references)
 
-    # 4. REST HTTP multi-line table preserves auth column
+    # 4. REST HTTP GFM table preserves auth column
     routes = ContractParityValidator()._extract_documented_rest_http_routes(
-        "== Endpoints\n"
-        '[cols="1,2,1"]\n'
-        "|===\n"
-        "| Method | Path | Auth\n\n"
-        "| `GET`\n"
-        "| `/orders`\n"
-        '| `[Authorize(Roles = "Admin")]`\n\n'
-        "| `GET`\n"
-        "| `/health`\n"
-        "| Public\n"
-        "|===\n"
+        "## Endpoints\n"
+        "| Method | Path | Auth |\n"
+        "| --- | --- | --- |\n"
+        '| `GET` | `/orders` | `[Authorize(Roles = "Admin")]` |\n'
+        "| `GET` | `/health` | Public |\n"
     )
     assert routes[("GET", "/orders")] == ("authorize", (), ("Admin",))
     assert routes[("GET", "/health")] == ("allow_anonymous", (), ())
 
-    # 5. JSON-RPC multi-line table catches phantom method
+    # 5. JSON-RPC GFM table catches phantom method
     rpc_manifest = _write(tmp_path / "openrpc.json", '{"methods": [{"name": "ledger.balance"}]}\n')
     rpc_doc = _make_contract_doc(
         tmp_path,
         "CTR-RPC-ML",
         "json_rpc_stdio",
         "openrpc.json",
-        "= RPC\n\n== Methods\n"
-        "|===\n"
-        "| Method | Description\n\n"
-        "| `ledger.balance`\n"
-        "| Returns balance\n\n"
-        "| `ledger.ghost`\n"
-        "| Stale RPC\n"
-        "|===\n",
+        "# RPC\n\n## Methods\n"
+        "| Method | Description |\n"
+        "| --- | --- |\n"
+        "| `ledger.balance` | Returns balance |\n"
+        "| `ledger.ghost` | Stale RPC |\n",
     )
     rpc_rep = ValidationReport()
     ContractParityValidator()._verify_json_rpc_stdio_contract(rpc_doc, rpc_manifest, rpc_rep)
@@ -334,7 +300,7 @@ def test_bug_03_multiline_asciidoc_tables_across_protocols(tmp_path: Path) -> No
     check_forward_and_reverse_symbols(
         wsdl_doc,
         "svc.wsdl",
-        "|===\n| Operation | Notes\n\n| `CreateOrder`\n| Ok\n|===\n",
+        "| Operation | Notes |\n| --- | --- |\n| `CreateOrder` | Ok |\n",
         ["CreateOrder"],
         entity_label="WSDL symbol",
         table_header_re=r"\boperation\b",
@@ -346,9 +312,7 @@ def test_bug_03_multiline_asciidoc_tables_across_protocols(tmp_path: Path) -> No
 
 def test_bug_04_headerless_table_row1_and_auth_column_not_poisoned() -> None:
     """Bug 4: Headerless tables keep row 1 and never assign auth_col_idx from row 1 description containing auth/security/access."""
-    headerless_body = (
-        "|===\n| `GET` | `/api/auth/login` | User auth login |\n| `POST` | `/api/keys` | Public key rotation |\n|===\n"
-    )
+    headerless_body = "| `GET` | `/api/auth/login` | User auth login |\n| --- | --- | --- |\n| `POST` | `/api/keys` | Public key rotation |\n"
     rows = list(
         iter_section_lines_with_auth_column(
             headerless_body,
@@ -367,16 +331,11 @@ def test_bug_04_headerless_table_row1_and_auth_column_not_poisoned() -> None:
     assert routes[("GET", "/api/auth/login")] is None
     assert routes[("POST", "/api/keys")] is None
 
-    # Multi-line headerless table with "security" / "authorization" in row 1 description
+    # Headerless GFM table with "security" / "authorization" in row 1 description
     ml_headerless = (
-        "|===\n"
-        "| `GET`\n"
-        "| `/api/auth/login`\n"
-        "| User authorization and security flow\n\n"
-        "| `POST`\n"
-        "| `/api/tokens`\n"
-        "| Public token exchange\n"
-        "|===\n"
+        "| `GET` | `/api/auth/login` | User authorization and security flow |\n"
+        "| --- | --- | --- |\n"
+        "| `POST` | `/api/tokens` | Public token exchange |\n"
     )
     ml_routes = ContractParityValidator()._extract_documented_rest_http_routes(ml_headerless)
     assert ("GET", "/api/auth/login") in ml_routes and ml_routes[("GET", "/api/auth/login")] is None
@@ -401,7 +360,7 @@ def test_bug_05_json_rpc_stdio_strips_comments_from_handlers(tmp_path: Path) -> 
         "CTR-RPC-PY",
         "json_rpc_stdio",
         "rpc_server.py",
-        "= Py RPC\n\n* `method live_py_rpc`\n",
+        "# Py RPC\n\n* `method live_py_rpc`\n",
     )
     py_rep = ValidationReport()
     ContractParityValidator()._verify_json_rpc_stdio_contract(py_doc, py_handler, py_rep)
@@ -419,7 +378,7 @@ def test_bug_05_json_rpc_stdio_strips_comments_from_handlers(tmp_path: Path) -> 
         "CTR-RPC-TS",
         "json_rpc_stdio",
         "rpc_server.ts",
-        "= TS RPC\n\n* `method live_ts_rpc`\n",
+        "# TS RPC\n\n* `method live_ts_rpc`\n",
     )
     ts_rep = ValidationReport()
     ContractParityValidator()._verify_json_rpc_stdio_contract(ts_doc, ts_handler, ts_rep)
@@ -455,18 +414,17 @@ def test_bug_06_graphql_inline_descriptions_multifield_and_reverse_hygiene(tmp_p
         "CTR-GQL-OK",
         "graphql",
         "api.graphql",
-        "= GraphQL API\n\n"
-        "== Operations\n"
+        "# GraphQL API\n\n"
+        "## Operations\n"
         "* `user`, `health`, `version`, `createOrder`\n"
         "* Example client query: `query GetUser($id: ID!) { user(id: $id) { id } }`\n"
         "* Example header only: `query ListAll($limit: Int)` and `query QuickPing { health }`\n"
         "* Nested field on User: `posts(limit: Int): [Post!]!` and interface field `nodeKey(prefix: String): ID!`\n"
         "* Unlike `query legacyOp`, this contract only exposes v2 operations.\n\n"
-        "[source,graphql]\n"
-        "----\n"
+        "```graphql\n"
         "`query FencedGhostOp`\n"
-        "----\n\n"
-        "== Out of Scope\n"
+        "```\n\n"
+        "## Out of Scope\n"
         "* `query billingAdminOp`\n",
     )
     clean_rep = ValidationReport()
@@ -479,7 +437,7 @@ def test_bug_06_graphql_inline_descriptions_multifield_and_reverse_hygiene(tmp_p
         "CTR-GQL-DRIFT",
         "graphql",
         "api.graphql",
-        "= GraphQL API\n\n== Operations\n* `health`\n* `query ghostRootOp`\n* `phantomField(id: ID!): String`\n",
+        "# GraphQL API\n\n## Operations\n* `health`\n* `query ghostRootOp`\n* `phantomField(id: ID!): String`\n",
     )
     drift_rep = ValidationReport()
     ContractParityValidator()._verify_graphql_contract(drift_doc, sdl, drift_rep)
@@ -515,7 +473,7 @@ def test_bug_07_ts_and_ruby_polyglot_base_classes(tmp_path: Path) -> None:
     ed = repo / "eidos"
     _write(repo / "src" / "ctrl.rb", rb_src)
     cmp_doc = SpecDocument(
-        file_path=ed / "architecture" / "components" / "cmp-rb.adoc",
+        file_path=ed / "architecture" / "components" / "cmp-rb.md",
         frontmatter={
             "type": "tech/component",
             "id": "CMP-RB",
@@ -524,7 +482,7 @@ def test_bug_07_ts_and_ruby_polyglot_base_classes(tmp_path: Path) -> None:
             "status": "active",
             "source_path": "src/ctrl.rb",
         },
-        body="= Ruby Controller\n\n== Public Surface\n* `UserCtrl.show`\n* `UserCtrl.render`\n",
+        body="# Ruby Controller\n\n## Public Surface\n* `UserCtrl.show`\n* `UserCtrl.render`\n",
         doc_type="tech/component",
         doc_id="CMP-RB",
     )
@@ -557,7 +515,7 @@ def test_bug_08_strip_c_comments_go_raw_text_blocks_and_rust_br_cr(tmp_path: Pat
         "CTR-GO",
         "code_interface",
         "store.go",
-        "= Go Store\n\n* `interface Store`\n* `method Load`\n",
+        "# Go Store\n\n* `interface Store`\n* `method Load`\n",
     )
     go_rep = ValidationReport()
     verify_code_interface_contract(go_doc, go_file, go_rep)
@@ -625,8 +583,8 @@ def test_bug_09_rust_clap_cli_custom_long_parens_and_intervening_attrs(tmp_path:
         "CTR-CLAP-OK",
         "cli_args",
         "cli.rs",
-        "= Rust CLI\n\n"
-        "== Commands\n"
+        "# Rust CLI\n\n"
+        "## Commands\n"
         "* `command deploy-release`\n"
         "* `command check-status`\n"
         "* Flags: `--output-format`, `--verbose-logs`\n",
@@ -641,7 +599,7 @@ def test_bug_09_rust_clap_cli_custom_long_parens_and_intervening_attrs(tmp_path:
         "CTR-CLAP-BAD",
         "cli_args",
         "cli.rs",
-        "= Rust CLI\n\n== Commands\n* `command deploy-release`\n* Flags: `--fmt`\n",
+        "# Rust CLI\n\n## Commands\n* `command deploy-release`\n* Flags: `--fmt`\n",
     )
     bad_rep = ValidationReport()
     verify_polyglot_cli_contract(bad_doc, clap_rs, bad_rep)
@@ -674,12 +632,11 @@ def test_bug_10_signalr_sealed_primary_ctor_and_additive_authorize(tmp_path: Pat
         "CTR-SIG-OK",
         "websocket",
         "AdminHub.cs",
-        "= Admin Hub\n\n== Hub Methods\n"
-        "|===\n"
-        "| Method | Auth\n"
-        '| `BroadcastAlert` | `[Authorize(Policy = "AuthenticatedUser", Roles = "Admin")]`\n'
-        "| `Ping` | `[AllowAnonymous]`\n"
-        "|===\n",
+        "# Admin Hub\n\n## Hub Methods\n"
+        "| Method | Auth |\n"
+        "| --- | --- |\n"
+        '| `BroadcastAlert` | `[Authorize(Policy = "AuthenticatedUser", Roles = "Admin")]` |\n'
+        "| `Ping` | `[AllowAnonymous]` |\n",
     )
     ok_rep = ValidationReport()
     verify_websocket_contract(
@@ -692,12 +649,11 @@ def test_bug_10_signalr_sealed_primary_ctor_and_additive_authorize(tmp_path: Pat
         "CTR-SIG-BAD",
         "websocket",
         "AdminHub.cs",
-        "= Admin Hub\n\n== Hub Methods\n"
-        "|===\n"
-        "| Method | Auth\n"
-        '| `BroadcastAlert` | `[Authorize(Policy = "WrongPolicy", Roles = "Admin")]`\n'
-        "| `Ping` | `[Authorize]`\n"
-        "|===\n",
+        "# Admin Hub\n\n## Hub Methods\n"
+        "| Method | Auth |\n"
+        "| --- | --- |\n"
+        '| `BroadcastAlert` | `[Authorize(Policy = "WrongPolicy", Roles = "Admin")]` |\n'
+        "| `Ping` | `[Authorize]` |\n",
     )
     bad_rep = ValidationReport()
     verify_websocket_contract(
@@ -736,7 +692,7 @@ def test_bug_11_trpc_v11_nested_plain_object_routers(tmp_path: Path) -> None:
         "CTR-TRPC-LEAF",
         "trpc",
         "appRouter.ts",
-        "= App tRPC\n\n* `query health`\n* `query getById`\n* `mutation update`\n* `query getAvatar`\n",
+        "# App tRPC\n\n* `query health`\n* `query getById`\n* `mutation update`\n* `query getAvatar`\n",
     )
     leaf_rep = ValidationReport()
     verify_trpc_contract(leaf_doc, router_ts, leaf_rep)
@@ -748,13 +704,13 @@ def test_bug_11_trpc_v11_nested_plain_object_routers(tmp_path: Path) -> None:
         "CTR-TRPC-DOTTED",
         "trpc",
         "appRouter.ts",
-        "= App tRPC\n\n"
-        "|===\n| Procedure | Kind\n"
-        "| `health` | query\n"
-        "| `user.getById` | query\n"
-        "| `user.update` | mutation\n"
-        "| `user.profile.getAvatar` | query\n"
-        "|===\n",
+        "# App tRPC\n\n"
+        "| Procedure | Kind |\n"
+        "| --- | --- |\n"
+        "| `health` | query |\n"
+        "| `user.getById` | query |\n"
+        "| `user.update` | mutation |\n"
+        "| `user.profile.getAvatar` | query |\n",
     )
     dotted_rep = ValidationReport()
     verify_trpc_contract(dotted_doc, router_ts, dotted_rep)
@@ -766,7 +722,7 @@ def test_bug_11_trpc_v11_nested_plain_object_routers(tmp_path: Path) -> None:
         "CTR-TRPC-DRIFT",
         "trpc",
         "appRouter.ts",
-        "= App tRPC\n\n* `query health`\n* `query user.nonExistent`\n",
+        "# App tRPC\n\n* `query health`\n* `query user.nonExistent`\n",
     )
     drift_rep = ValidationReport()
     verify_trpc_contract(drift_doc, router_ts, drift_rep)
@@ -795,7 +751,7 @@ def test_bug_12_code_interface_cs_verbatim_strings_and_ts_nested_generics(tmp_pa
         "CTR-CS-OK",
         "code_interface",
         "IFileStore.cs",
-        "= File Store\n\n* `interface IFileStore`\n* `method Read`\n* `method DefaultRoot`\n* `method Write`\n",
+        "# File Store\n\n* `interface IFileStore`\n* `method Read`\n* `method DefaultRoot`\n* `method Write`\n",
     )
     cs_rep = ValidationReport()
     verify_code_interface_contract(cs_doc, cs_iface, cs_rep)
@@ -807,7 +763,7 @@ def test_bug_12_code_interface_cs_verbatim_strings_and_ts_nested_generics(tmp_pa
         "CTR-CS-MISS",
         "code_interface",
         "IFileStore.cs",
-        "= File Store\n\n* `interface IFileStore`\n* `method Read`\n* `method DefaultRoot`\n",
+        "# File Store\n\n* `interface IFileStore`\n* `method Read`\n* `method DefaultRoot`\n",
     )
     cs_miss_rep = ValidationReport()
     verify_code_interface_contract(cs_miss_doc, cs_iface, cs_miss_rep)
@@ -825,7 +781,7 @@ def test_bug_12_code_interface_cs_verbatim_strings_and_ts_nested_generics(tmp_pa
         "CTR-TS-MISS",
         "code_interface",
         "CacheStore.ts",
-        "= Cache Store\n\n* `interface CacheStore`\n",
+        "# Cache Store\n\n* `interface CacheStore`\n",
     )
     ts_miss_rep = ValidationReport()
     verify_code_interface_contract(ts_miss_doc, ts_iface, ts_miss_rep)
@@ -837,7 +793,7 @@ def test_bug_12_code_interface_cs_verbatim_strings_and_ts_nested_generics(tmp_pa
         "CTR-TS-OK",
         "code_interface",
         "CacheStore.ts",
-        "= Cache Store\n\n* `interface CacheStore`\n* `method get`\n* `method transform`\n",
+        "# Cache Store\n\n* `interface CacheStore`\n* `method get`\n* `method transform`\n",
     )
     ts_ok_rep = ValidationReport()
     verify_code_interface_contract(ts_ok_doc, ts_iface, ts_ok_rep)
@@ -863,10 +819,10 @@ def test_bug_13_python_cli_options_placeholder_and_posonly_args(tmp_path: Path) 
         "CTR-CLI-OK",
         "cli_args",
         "app.py",
-        "= My CLI\n\n"
-        "=== `mycli status [OPTIONS]`\n"
+        "# My CLI\n\n"
+        "### `mycli status [OPTIONS]`\n"
         "Check status.\n\n"
-        "=== `mycli deploy [FLAGS] <ENV> [REGION]`\n"
+        "### `mycli deploy [FLAGS] <ENV> [REGION]`\n"
         "Deploy release.\n",
     )
     ok_rep = ValidationReport()
@@ -879,7 +835,7 @@ def test_bug_13_python_cli_options_placeholder_and_posonly_args(tmp_path: Path) 
         "CTR-CLI-BAD",
         "cli_args",
         "app.py",
-        "= My CLI\n\n=== `mycli status [OPTS]`\nCheck status.\n\n=== `mycli deploy [OPTIONS]`\nDeploy release.\n",
+        "# My CLI\n\n### `mycli status [OPTS]`\nCheck status.\n\n### `mycli deploy [OPTIONS]`\nDeploy release.\n",
     )
     bad_rep = ValidationReport()
     verify_cli_contract_commands(bad_doc, cli_py, bad_rep)
@@ -962,7 +918,7 @@ def test_bug_15_decorator_explicit_name_ignores_nested_description_strings(tmp_p
         "CTR-MCP-DESC",
         "mcp",
         "server.py",
-        "= MCP\n\n* `tool search_items`\n",
+        "# MCP\n\n* `tool search_items`\n",
     )
     mcp_rep = ValidationReport()
     verify_mcp_contract(mcp_doc, mcp_py, mcp_rep)
@@ -972,13 +928,12 @@ def test_bug_15_decorator_explicit_name_ignores_nested_description_strings(tmp_p
 def test_bug_16_rest_http_table_backtick_routes_with_qualifiers_and_multiple_routes() -> None:
     """Bug 16: _extract_documented_rest_http_routes extracts backticked routes in table rows with qualifiers or multiple routes."""
     body = (
-        "== Endpoints\n"
-        "|===\n"
-        "| Route | Description | Auth\n"
-        '| `GET /users` (paginated) | Unlike `GET /legacy`, lists users | `[Authorize(Roles = "Reader")]`\n'
-        "| `GET /items`, `POST /items` | Manage items | Required\n"
-        "| `GET /health?full=true` | Health probe | Public\n"
-        "|===\n"
+        "## Endpoints\n"
+        "| Route | Description | Auth |\n"
+        "| --- | --- | --- |\n"
+        '| `GET /users` (paginated) | Unlike `GET /legacy`, lists users | `[Authorize(Roles = "Reader")]` |\n'
+        "| `GET /items`, `POST /items` | Manage items | Required |\n"
+        "| `GET /health?full=true` | Health probe | Public |\n"
     )
     routes = ContractParityValidator()._extract_documented_rest_http_routes(body)
     assert routes[("GET", "/users")] == ("authorize", (), ("Reader",))
@@ -990,57 +945,57 @@ def test_bug_16_rest_http_table_backtick_routes_with_qualifiers_and_multiple_rou
 
 def test_bug_17_infer_entity_type_from_path_subdir_precedence() -> None:
     """Bug 17: infer_entity_type_from_path anchors on top-level Eidos directory and first child subdir."""
-    assert infer_entity_type_from_path("eidos/architecture/components/flows/worker.adoc") == (
+    assert infer_entity_type_from_path("eidos/architecture/components/flows/worker.md") == (
         "CMP-",
         "tech/component",
         "CMP-WORKER",
     )
-    assert infer_entity_type_from_path("eidos/architecture/components/systems/foo.adoc") == (
+    assert infer_entity_type_from_path("eidos/architecture/components/systems/foo.md") == (
         "CMP-",
         "tech/component",
         "CMP-FOO",
     )
-    assert infer_entity_type_from_path("eidos/design/clients/systems/client.adoc") == (
+    assert infer_entity_type_from_path("eidos/design/clients/systems/client.md") == (
         "CLT-",
         "design/client",
         "CLT-SYSTEMS",
     )
-    assert infer_entity_type_from_path("eidos/design/clients/systems/screens/home.adoc") == (
+    assert infer_entity_type_from_path("eidos/design/clients/systems/screens/home.md") == (
         "SCR-",
         "design/screen",
         "SCR-HOME",
     )
-    assert infer_entity_type_from_path("eidos/design/systems/flows/system.adoc") == (
+    assert infer_entity_type_from_path("eidos/design/systems/flows/system.md") == (
         "DS-",
         "design/system",
         "DS-FLOWS",
     )
-    assert infer_entity_type_from_path("eidos/design/systems/flows/components/card.adoc") == (
+    assert infer_entity_type_from_path("eidos/design/systems/flows/components/card.md") == (
         "UIC-",
         "design/ui-component",
         "UIC-CARD",
     )
-    assert infer_entity_type_from_path("eidos/design/flows/systems/checkout.adoc") == (
+    assert infer_entity_type_from_path("eidos/design/flows/systems/checkout.md") == (
         "FLOW-",
         "design/flow",
         "FLOW-CHECKOUT",
     )
-    assert infer_entity_type_from_path("eidos/design/clients/screens/client.adoc") == (
+    assert infer_entity_type_from_path("eidos/design/clients/screens/client.md") == (
         "CLT-",
         "design/client",
         "CLT-SCREENS",
     )
-    assert infer_entity_type_from_path("eidos/architecture/containers/flows/api.adoc") == (
+    assert infer_entity_type_from_path("eidos/architecture/containers/flows/api.md") == (
         "CNT-",
         "tech/container",
         "CNT-API",
     )
-    assert infer_entity_type_from_path("eidos/architecture/contracts/clients/v1.adoc") == (
+    assert infer_entity_type_from_path("eidos/architecture/contracts/clients/v1.md") == (
         "CTR-",
         "tech/contract",
         "CTR-V1",
     )
-    assert infer_entity_type_from_path("/workspaces/myrepo/specs/architecture/components/memory/worker.adoc") == (
+    assert infer_entity_type_from_path("/workspaces/myrepo/specs/architecture/components/memory/worker.md") == (
         "CMP-",
         "tech/component",
         "CMP-WORKER",
@@ -1055,33 +1010,33 @@ def test_bug_02_resolve_all_source_paths_nonexistent_roots(tmp_path: Path) -> No
 
 
 def test_review_finding_01_client_scoped_flows_entity_inference() -> None:
-    """Finding 1: design/clients/<slug>/flows/*.adoc resolves to FLOW-* while clients/flows/client.adoc stays CLT-FLOWS."""
-    assert infer_entity_type_from_path("eidos/design/clients/web-portal/flows/spec-exploration.adoc") == (
+    """Finding 1: design/clients/<slug>/flows/*.md resolves to FLOW-* while clients/flows/client.md stays CLT-FLOWS."""
+    assert infer_entity_type_from_path("eidos/design/clients/web-portal/flows/spec-exploration.md") == (
         "FLOW-",
         "design/flow",
         "FLOW-SPEC-EXPLORATION",
     )
-    assert infer_entity_type_from_path("eidos/design/clients/flows/client.adoc") == (
+    assert infer_entity_type_from_path("eidos/design/clients/flows/client.md") == (
         "CLT-",
         "design/client",
         "CLT-FLOWS",
     )
-    assert infer_entity_type_from_path("eidos/design/clients/flows/checkout.adoc") == (
+    assert infer_entity_type_from_path("eidos/design/clients/flows/checkout.md") == (
         "FLOW-",
         "design/flow",
         "FLOW-CHECKOUT",
     )
-    assert infer_entity_type_from_path("eidos/design/clients/systems/screens/home.adoc") == (
+    assert infer_entity_type_from_path("eidos/design/clients/systems/screens/home.md") == (
         "SCR-",
         "design/screen",
         "SCR-HOME",
     )
-    assert infer_entity_type_from_path("eidos/design/clients/flows/screens/home.adoc") == (
+    assert infer_entity_type_from_path("eidos/design/clients/flows/screens/home.md") == (
         "SCR-",
         "design/screen",
         "SCR-HOME",
     )
-    assert infer_entity_type_from_path("eidos/design/clients/screens/flows/checkout.adoc") == (
+    assert infer_entity_type_from_path("eidos/design/clients/screens/flows/checkout.md") == (
         "FLOW-",
         "design/flow",
         "FLOW-CHECKOUT",
@@ -1089,24 +1044,18 @@ def test_review_finding_01_client_scoped_flows_entity_inference() -> None:
 
 
 def test_review_finding_02_asciidoc_empty_trailing_cells_and_semicolon_cols(tmp_path: Path) -> None:
-    """Finding 2: Empty trailing AsciiDoc cells stay separate rows (never merged) and [cols='1;2;3'] parses semicolon specs."""
-    assert _parse_asciidoc_cols_count('[cols="1;2;3"]') == 3
-    assert _parse_asciidoc_cols_count("[cols=1;2;3]") == 3
-    assert _parse_asciidoc_cols_count('[cols="2*1;1"]') == 3
+    """Finding 2: Empty trailing GFM table cells stay separate rows (never merged) and closing pipes strip cleanly."""
+    assert split_markdown_table_cells("| `realMethod` |  |") == ["`realMethod`", ""]
+    assert split_markdown_table_cells("| `GET` | `/a` |  |") == ["`GET`", "`/a`", ""]
 
-    # Standard 2-column AsciiDoc table where rows have empty 2nd cell (trailing `|`) must NOT merge rows
-    empty_trailing_tbl = "|===\n| Method | Description\n| `realMethod` |\n| `phantomMethod` |\n|===\n"
-    parsed_rows = [cells for _, cells, _, _ in iter_asciidoc_section_rows(empty_trailing_tbl) if cells]
+    # Standard 2-column GFM table where rows have empty 2nd cell must NOT merge rows
+    empty_trailing_tbl = "| Method | Description |\n| --- | --- |\n| `realMethod` |  |\n| `phantomMethod` |  |\n"
+    parsed_rows = [cells for _, cells, _, _ in iter_markdown_section_rows(empty_trailing_tbl) if cells]
     assert parsed_rows == [
         ["Method", "Description"],
         ["realMethod", ""],
         ["phantomMethod", ""],
     ]
-
-    # Same with explicit semicolon [cols="1;2"]
-    semicolon_tbl = '[cols="1;2"]\n|===\n| `realMethod` |\n| `phantomMethod` |\n|===\n'
-    semi_rows = [cells for _, cells, _, _ in iter_asciidoc_section_rows(semicolon_tbl) if cells]
-    assert semi_rows == [["realMethod", ""], ["phantomMethod", ""]]
 
     # End-to-end check_forward_and_reverse_symbols catches phantomMethod instead of merging it into Description
     doc = _make_contract_doc(tmp_path, "CTR-EMPTY-CELL", "wsdl", "svc.wsdl", empty_trailing_tbl)
@@ -1124,30 +1073,31 @@ def test_review_finding_02_asciidoc_empty_trailing_cells_and_semicolon_cols(tmp_
     assert any("phantomMethod" in e for e in rep.broken_references)
 
     # Markdown-style closing pipes on all rows still strip the single closing pipe cleanly
-    md_pipe_tbl = "|===\n| Method | Path | Notes |\n| `GET` | `/items` | Lists items |\n| `POST` | `/items` | |\n|===\n"
-    md_rows = [cells for _, cells, _, _ in iter_asciidoc_section_rows(md_pipe_tbl) if cells]
+    md_pipe_tbl = (
+        "| Method | Path | Notes |\n| --- | --- | --- |\n| `GET` | `/items` | Lists items |\n| `POST` | `/items` |  |\n"
+    )
+    md_rows = [cells for _, cells, _, _ in iter_markdown_section_rows(md_pipe_tbl) if cells]
     assert md_rows == [
         ["Method", "Path", "Notes"],
         ["GET", "/items", "Lists items"],
         ["POST", "/items", ""],
     ]
 
-    # Headerless 3-column AsciiDoc where row 1 has empty 3rd cell and row 2 has filled 3rd cell
-    hdrless_3col = "|===\n| `GET` | `/a` |\n| `POST` | `/b` | Required\n|===\n"
-    hdrless_rows = [cells for _, cells, _, _ in iter_asciidoc_section_rows(hdrless_3col) if cells]
+    # Headerless 3-column GFM table where row 1 has empty 3rd cell and row 2 has filled 3rd cell
+    hdrless_3col = "| `GET` | `/a` |  |\n| --- | --- | --- |\n| `POST` | `/b` | Required |\n"
+    hdrless_rows = [cells for _, cells, _, _ in iter_markdown_section_rows(hdrless_3col) if cells]
     assert hdrless_rows == [["GET", "/a", ""], ["POST", "/b", "Required"]]
 
 
 def test_review_finding_03_query_string_route_cells_in_rest_and_openapi(tmp_path: Path) -> None:
     """Finding 3: Cell-level query-string routes are captured (path before '?') in both REST HTTP and OpenAPI parity."""
     body = (
-        "== Endpoints\n"
-        "|===\n"
-        "| Method | Path | Auth\n"
-        "| `GET` | `/items?page=1&limit=20` | Required\n"
-        "| GET | /health?full=true | Public\n"
-        "| POST /search?q=abc | Search items | Public\n"
-        "|===\n"
+        "## Endpoints\n"
+        "| Method | Path | Auth |\n"
+        "| --- | --- | --- |\n"
+        "| `GET` | `/items?page=1&limit=20` | Required |\n"
+        "| GET | /health?full=true | Public |\n"
+        "| POST /search?q=abc | Search items | Public |\n"
     )
     routes = ContractParityValidator()._extract_documented_rest_http_routes(body)
     assert routes[("GET", "/items")] == ("authorize", (), ())
@@ -1163,13 +1113,12 @@ def test_review_finding_03_query_string_route_cells_in_rest_and_openapi(tmp_path
         "CTR-OAS-QS",
         "openapi",
         "openapi.yaml",
-        "= API\n\n== Endpoints\n"
-        "|===\n"
-        "| Method | Path | Summary\n"
-        "| `GET` | `/users?active=true` | Active users\n"
-        "| `GET` | `/phantom?page=1` | Stale route\n"
-        "| GET /ghost?v=2 | Removed route | Old\n"
-        "|===\n",
+        "# API\n\n## Endpoints\n"
+        "| Method | Path | Summary |\n"
+        "| --- | --- | --- |\n"
+        "| `GET` | `/users?active=true` | Active users |\n"
+        "| `GET` | `/phantom?page=1` | Stale route |\n"
+        "| GET /ghost?v=2 | Removed route | Old |\n",
     )
     oas_rep = ValidationReport()
     ContractParityValidator()._verify_rest_openapi_contract(oas_doc, openapi, oas_rep)
@@ -1240,7 +1189,7 @@ def test_review_finding_04_triple_quoted_and_cs_raw_string_scanning(tmp_path: Pa
         "CTR-CS-RAW",
         "code_interface",
         "ITemplateStore.cs",
-        "= Template Store\n\n* `interface ITemplateStore`\n* `method Render`\n",
+        "# Template Store\n\n* `interface ITemplateStore`\n* `method Render`\n",
     )
     cs_rep = ValidationReport()
     verify_code_interface_contract(cs_miss, cs_iface, cs_rep)
@@ -1259,7 +1208,7 @@ def test_review_finding_04_triple_quoted_and_cs_raw_string_scanning(tmp_path: Pa
         "CTR-KT-RAW",
         "code_interface",
         "PathProvider.kt",
-        "= Path Provider\n\n* `interface PathProvider`\n* `method defaultDir`\n",
+        "# Path Provider\n\n* `interface PathProvider`\n* `method defaultDir`\n",
     )
     kt_rep = ValidationReport()
     verify_code_interface_contract(kt_miss, kt_iface, kt_rep)
@@ -1285,7 +1234,7 @@ def test_review_finding_05_trpc_colliding_leaf_names_preserve_forward_drift(tmp_
         "CTR-TRPC-PARTIAL",
         "trpc",
         "collidingRouter.ts",
-        "= App tRPC\n\n* `query users.list`\n",
+        "# App tRPC\n\n* `query users.list`\n",
     )
     partial_rep = ValidationReport()
     verify_trpc_contract(partial_doc, router_ts, partial_rep)
@@ -1298,7 +1247,7 @@ def test_review_finding_05_trpc_colliding_leaf_names_preserve_forward_drift(tmp_
         "CTR-TRPC-BOTH",
         "trpc",
         "collidingRouter.ts",
-        "= App tRPC\n\n* `query users.list`\n* `query orders.list`\n",
+        "# App tRPC\n\n* `query users.list`\n* `query orders.list`\n",
     )
     both_rep = ValidationReport()
     verify_trpc_contract(both_doc, router_ts, both_rep)
@@ -1310,7 +1259,7 @@ def test_review_finding_05_trpc_colliding_leaf_names_preserve_forward_drift(tmp_
         "CTR-TRPC-BARE",
         "trpc",
         "collidingRouter.ts",
-        "= App tRPC\n\n* `query list`\n",
+        "# App tRPC\n\n* `query list`\n",
     )
     bare_rep = ValidationReport()
     verify_trpc_contract(bare_doc, router_ts, bare_rep)

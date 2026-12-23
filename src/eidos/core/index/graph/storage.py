@@ -1366,7 +1366,7 @@ NON_AST_SYMBOL_KINDS: frozenset[str] = frozenset(
 
 
 def build_spec_path_resolver(conn: sqlite3.Connection) -> Any:
-    """Build a callable resolving relative .adoc paths (with or without 'eidos/' prefix) to canonical entity IDs."""
+    """Build a callable resolving relative .md paths (with or without 'eidos/' prefix) to canonical entity IDs."""
     import posixpath
 
     from eidos.core.workspace.project import normalize_rel_path
@@ -1389,7 +1389,7 @@ def build_spec_path_resolver(conn: sqlite3.Connection) -> Any:
         raw_slash = val.replace("\\", "/")
         is_explicit_relative = raw_slash.startswith(("./", "../")) or ".." in raw_slash.split("/")
         norm = normalize_rel_path(val).lower()
-        if source_file_path and ("/" in norm or norm.endswith(".adoc")):
+        if source_file_path and ("/" in norm or norm.endswith(".md")):
             base_dir = posixpath.dirname(normalize_rel_path(str(source_file_path)).lower())
             joined = posixpath.normpath(posixpath.join(base_dir, norm)) if base_dir else posixpath.normpath(norm)
             if joined in path_to_id:
@@ -1401,7 +1401,7 @@ def build_spec_path_resolver(conn: sqlite3.Connection) -> Any:
         rel_tail = norm
         while rel_tail.startswith("../"):
             rel_tail = rel_tail[3:]
-        if rel_tail and ("/" in rel_tail or rel_tail.endswith(".adoc")):
+        if rel_tail and ("/" in rel_tail or rel_tail.endswith(".md")):
             matched_ids = {
                 cand_id
                 for cand_path, cand_id in path_to_id.items()

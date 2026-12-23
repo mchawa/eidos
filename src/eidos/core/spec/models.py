@@ -643,7 +643,7 @@ class FrontmatterModel(_SpecBaseModel):
 
 @dataclass
 class SpecDocument:
-    """Represents a parsed AsciiDoc document with its YAML frontmatter metadata."""
+    """Represents a parsed Markdown specification document with its YAML frontmatter metadata."""
 
     file_path: Path
     frontmatter: dict[str, Any]

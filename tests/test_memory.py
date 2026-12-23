@@ -26,7 +26,7 @@ from eidos.core.lifecycle.memory import (
     list_memories,
     promote_memory,
     resolve_promotion_target,
-    sanitize_memory_asciidoc_body,
+    sanitize_memory_markdown_body,
     search_memories,
     show_memory,
     update_memory,
@@ -54,11 +54,11 @@ def _setup_memory_repo(tmp_path: Path, name: str = "mem_cli_repo") -> tuple[Path
     (eidos_dir / "architecture" / "components").mkdir(parents=True, exist_ok=True)
     (eidos_dir / "policies").mkdir(parents=True, exist_ok=True)
 
-    (eidos_dir / "domains" / "core" / "domain.adoc").write_text(
-        "---\ntype: product/domain\nid: DOM-CORE\ntitle: Core Domain\nstatus: active\n---\n= Core Domain\n",
+    (eidos_dir / "domains" / "core" / "domain.md").write_text(
+        "---\ntype: product/domain\nid: DOM-CORE\ntitle: Core Domain\nstatus: active\n---\n# Core Domain\n",
         encoding="utf-8",
     )
-    (eidos_dir / "policies" / "pol-zero-ai.adoc").write_text(
+    (eidos_dir / "policies" / "pol-zero-ai.md").write_text(
         "---\n"
         "type: product/policy\n"
         "id: POL-CORE-ZERO-AI\n"
@@ -69,10 +69,10 @@ def _setup_memory_repo(tmp_path: Path, name: str = "mem_cli_repo") -> tuple[Path
         "invariants:\n"
         "  - id: INV-FIXTURE-ZERO-AI\n"  # eidos:fixture
         '    rule: "Never invoke remote OpenAI Anthropic or Gemini LLM APIs from deterministic offline CLI commands."\n'
-        "---\n= Zero Remote AI Policy\n",
+        "---\n# Zero Remote AI Policy\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "containers" / "cnt-core.adoc").write_text(
+    (eidos_dir / "architecture" / "containers" / "cnt-core.md").write_text(
         "---\n"
         "type: tech/container\n"
         "id: CNT-CORE\n"
@@ -87,10 +87,10 @@ def _setup_memory_repo(tmp_path: Path, name: str = "mem_cli_repo") -> tuple[Path
         '    title: "Use Real SQLite DBs In Tests"\n'
         '    decision: "Always construct real temporary SQLite databases via tmp_path in storage tests."\n'
         '    rationale: "Mocked cursors hide FTS5 trigger regressions."\n'
-        "---\n= Core Container\n",
+        "---\n# Core Container\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "components" / "cmp-db.adoc").write_text(
+    (eidos_dir / "architecture" / "components" / "cmp-db.md").write_text(
         "---\n"
         "type: tech/component\n"
         "id: CMP-CORE-DB\n"
@@ -98,10 +98,10 @@ def _setup_memory_repo(tmp_path: Path, name: str = "mem_cli_repo") -> tuple[Path
         "container: CNT-CORE\n"
         "status: active\n"
         "source_path: src/core/db.py\n"
-        "---\n= CoreStorage\n",
+        "---\n# CoreStorage\n",
         encoding="utf-8",
     )
-    (eidos_dir / "domains" / "core" / "capabilities" / "cap-core.adoc").write_text(
+    (eidos_dir / "domains" / "core" / "capabilities" / "cap-core.md").write_text(
         "---\n"
         "type: product/capability\n"
         "id: CAP-CORE-001\n"
@@ -114,7 +114,7 @@ def _setup_memory_repo(tmp_path: Path, name: str = "mem_cli_repo") -> tuple[Path
         "  invariants:\n"
         "    - id: INV-FIXTURE-DB-WAL\n"  # eidos:fixture
         '      rule: "SQLite storage tests must use real tmp_path WAL databases rather than mocked cursors."\n'
-        "---\n= Core Storage Reliability\n",
+        "---\n# Core Storage Reliability\n",
         encoding="utf-8",
     )
     (repo / "src" / "core").mkdir(parents=True, exist_ok=True)
@@ -133,15 +133,15 @@ def test_memory_lifecycle_sanitizer_overlap_and_promotion(tmp_path: Path, monkey
         "Never mock SQLite database cursors in integration tests for FTS5 indexing engines"
     )
     assert mid_long.startswith("MEM-")
-    assert fn_long.startswith("mem-") and fn_long.endswith(".adoc")
-    assert len(fn_long.removeprefix("mem-").removesuffix(".adoc")) <= 36 + 5
+    assert fn_long.startswith("mem-") and fn_long.endswith(".md")
+    assert len(fn_long.removeprefix("mem-").removesuffix(".md")) <= 36 + 5
     mid_empty, _ = generate_memory_id("!!!   ---")
     assert mid_empty.startswith("MEM-NOTE-")
 
     # 2. Zero-warning AsciiDoc body sanitizer on adversarial agent inputs
     raw_adv = (
         "## Do Not Mock SQLite\r\n"
-        "==== Skipped Level 4\r\n"
+        "#### Skipped Level 4\r\n"
         "Before\r\n---\r\nAfter\r\n"
         "include::/etc/passwd[]\r\n"
         "Items:\r\n"
@@ -155,22 +155,22 @@ def test_memory_lifecycle_sanitizer_overlap_and_promotion(tmp_path: Path, monkey
         "```\r\n"
         "plain block\r\n"
     )
-    san = sanitize_memory_asciidoc_body(raw_adv)
-    assert "*Do Not Mock SQLite*" in san
-    assert "*Skipped Level 4*" in san
-    assert "'''" in san
+    san = sanitize_memory_markdown_body(raw_adv)
+    assert "**Do Not Mock SQLite**" in san
+    assert "**Skipped Level 4**" in san
+    assert "\n---\n" in san
     assert "`include::/etc/passwd[]`" in san
-    assert "* Top item" in san
-    assert "** Deep jump clamped" in san
-    assert "[source,python]\n----" in san
-    assert "[source,text]\n----" in san
-    assert san.count("----") == 4  # closed both fenced blocks cleanly
+    assert "- Top item" in san
+    assert "  - Deep jump clamped" in san
+    assert "```python\ndef test_ok(tmp_path):" in san
+    assert "```text\nplain block\n```" in san
+    assert san.count("```") == 4  # closed both fenced blocks cleanly
     assert "##" not in san and "====" not in san
 
-    # Native AsciiDoc listing block (----) is preserved intact instead of rewritten to '''
-    native_adoc = sanitize_memory_asciidoc_body("[source,bash]\n----\nuv run pytest\n----\n")
-    assert "[source,bash]\n----\nuv run pytest\n----" in native_adoc
-    assert "'''" not in native_adoc
+    # Markdown fenced code block is preserved intact
+    native_md = sanitize_memory_markdown_body("```bash\nuv run pytest\n```\n")
+    assert "```bash\nuv run pytest\n```" in native_md
+    assert "'''" not in native_md
 
     # 3. Hermetic repository lifecycle
     repo, eidos_dir, head_sha = _setup_memory_repo(tmp_path)
@@ -302,7 +302,7 @@ def test_memory_lifecycle_sanitizer_overlap_and_promotion(tmp_path: Path, monkey
     assert detail["freshness"] == "fresh"
 
     # Reject non-memory spec file passed to show/verify/archive/promote
-    dom_path = eidos_dir / "domains" / "core" / "domain.adoc"
+    dom_path = eidos_dir / "domains" / "core" / "domain.md"
     with pytest.raises(ValueError, match="not 'agent/memory'"):
         show_memory(eidos_dir, str(dom_path))
 
@@ -346,7 +346,7 @@ def test_memory_lifecycle_sanitizer_overlap_and_promotion(tmp_path: Path, monkey
     assert "/memory/archive/" in f"/{arch_res['relative_path']}"
     assert Path(arch_res["path"]).is_file()
     assert not Path(res_dup["path"]).exists()
-    assert "== Archive Note" in Path(arch_res["path"]).read_text(encoding="utf-8")
+    assert "## Archive Note" in Path(arch_res["path"]).read_text(encoding="utf-8")
 
     # Promotion target resolution: standalone POL-*, child INV-*, embedded DEC-*, and negative checks
     assert resolve_promotion_target(eidos_dir, "POL-CORE-ZERO-AI", kind="policy")["kind"] == "product/policy"
@@ -420,23 +420,23 @@ def test_memory_lifecycle_sanitizer_overlap_and_promotion(tmp_path: Path, monkey
     # Auto-summary falls back to title when guidance is empty or code-block-only; auto_entities=False skips inference
     from eidos.core.lifecycle.memory import _derive_memory_summary, _extract_raw_memory_sections
 
-    assert _derive_memory_summary("T", "[source,bash]\n----\necho hi\n----\n\n## Heading summary") == "Heading summary"
-    assert _derive_memory_summary("T", "---\n== Adoc Heading") == "Adoc Heading"
+    assert _derive_memory_summary("T", "```bash\necho hi\n```\n\n## Heading summary") == "Heading summary"
+    assert _derive_memory_summary("T", "---\n## Markdown Heading") == "Markdown Heading"
     assert _derive_memory_summary("T", "1. Ordered step one.") == "Ordered step one."
-    assert _derive_memory_summary("T", ". Adoc ordered step.") == "Adoc ordered step."
+    assert _derive_memory_summary("T", "2. Second ordered step.") == "Second ordered step."
     assert _derive_memory_summary("T", "Pass flags (e.g. --no-cov) to pytest for fast runs. Second.") == (
         "Pass flags (e.g. --no-cov) to pytest for fast runs."
     )
     assert _derive_memory_summary("T", "Use pnpm vs. npm in frontend. Second.") == "Use pnpm vs. npm in frontend."
-    assert _derive_memory_summary("T", "[IMPORTANT]\n// internal comment\n----\n** Always run pnpm build.") == (
+    assert _derive_memory_summary("T", "> [!IMPORTANT]\n<!-- internal comment -->\n---\n- Always run pnpm build.") == (
         "Always run pnpm build."
     )
     assert _extract_raw_memory_sections("Plain body with no h2") == ("Plain body with no h2", "", "", "Why", [])
     assert _extract_raw_memory_sections(
-        "= Memory: Demo\n:toc: left\n\nPreamble line.\n\n== Guidance\n[source,asciidoc]\n----\n== Public Surface\n* foo()\n----\n\n== Rationale\nKeep why heading.\n\n== Extra Notes\nKeep Y\n"
+        "# Memory: Demo\n\nPreamble line.\n\n## Guidance\n```markdown\n## Public Surface\n* foo()\n```\n\n## Rationale\nKeep why heading.\n\n## Extra Notes\nKeep Y\n"
     ) == (
         "Preamble line.",
-        "[source,asciidoc]\n----\n== Public Surface\n* foo()\n----",
+        "```markdown\n## Public Surface\n* foo()\n```",
         "Keep why heading.",
         "Rationale",
         [("Extra Notes", "Keep Y")],
@@ -454,7 +454,7 @@ def test_memory_lifecycle_sanitizer_overlap_and_promotion(tmp_path: Path, monkey
     assert res_norm["targets"]["paths"] == ["src/core/db.py"]
 
     # update_memory preserves preamble, AsciiDoc listing block containing '== Public Surface', and '== Rationale' heading
-    code_mem_path = eidos_dir / "memory" / "mem-code-block-preserve-7c1d.adoc"
+    code_mem_path = eidos_dir / "memory" / "mem-code-block-preserve-7c1d.md"
     code_mem_path.write_text(
         "---\n"
         "type: agent/memory\n"
@@ -465,24 +465,22 @@ def test_memory_lifecycle_sanitizer_overlap_and_promotion(tmp_path: Path, monkey
         'summary: "Do not split H2 inside listing blocks."\n'
         'verified_at: "2026-11-25"\n'
         "---\n"
-        "= Memory: Preserve code block headings\n"
-        ":toc: left\n\n"
+        "# Memory: Preserve code block headings\n\n"
         "Important preamble note.\n\n"
-        "== Guidance\n\n"
-        "[source,asciidoc]\n"
-        "----\n"
-        "== Public Surface\n"
+        "## Guidance\n\n"
+        "```markdown\n"
+        "## Public Surface\n"
         "* `run()`\n"
-        "----\n\n"
-        "== Rationale\n\n"
+        "```\n\n"
+        "## Rationale\n\n"
         "Original rationale.\n",
         encoding="utf-8",
     )
     update_memory(eidos_dir, "MEM-CODE-BLOCK-PRESERVE-7C1D", summary="Updated summary only.", use_semantic=False)
     updated_code_text = code_mem_path.read_text(encoding="utf-8")
     assert "Important preamble note." in updated_code_text
-    assert "[source,asciidoc]\n----\n== Public Surface\n* `run()`\n----" in updated_code_text
-    assert "== Rationale\n\nOriginal rationale." in updated_code_text
+    assert "```markdown\n## Public Surface\n* `run()`\n```" in updated_code_text
+    assert "## Rationale\n\nOriginal rationale." in updated_code_text
     code_mem_path.unlink()
     Path(res_norm["path"]).unlink()
 
@@ -512,8 +510,8 @@ def test_memory_lifecycle_sanitizer_overlap_and_promotion(tmp_path: Path, monkey
     assert upd_preserve["verified_at"] == (today + timedelta(days=1)).isoformat()
     assert upd_preserve["freshness"] == "fresh"
     preserved_text = Path(upd_preserve["path"]).read_text(encoding="utf-8")
-    assert "[source,bash]\n----\nuv run pytest\n----" in preserved_text
-    assert "== Why\n\nCPU ONNX loading adds 30s per worker." in preserved_text
+    assert "```bash\nuv run pytest\n```" in preserved_text
+    assert "## Why\n\nCPU ONNX loading adds 30s per worker." in preserved_text
 
     # Merge new path + auto-infer CNT-CORE alongside existing CMP-CORE-DB
     upd_merge = update_memory(
@@ -981,9 +979,9 @@ def test_doctor_team_memories_advisory_nonblocking(tmp_path: Path, monkeypatch: 
     eidos_dir = repo / "eidos"
     (repo / "src" / "core").mkdir(parents=True, exist_ok=True)
     (repo / "src" / "core" / "db.py").write_text("def open_db():\n    return True\n", encoding="utf-8")
-    (eidos_dir / "architecture" / "containers" / "cnt-core.adoc").write_text(
+    (eidos_dir / "architecture" / "containers" / "cnt-core.md").write_text(
         "---\ntype: tech/container\nid: CNT-CORE\ntitle: Core\nstatus: active\n"
-        "container_type: library\nruntime: Python 3.12\nsource_path: src/core\n---\n= Core\n",
+        "container_type: library\nruntime: Python 3.12\nsource_path: src/core\n---\n# Core\n",
         encoding="utf-8",
     )
     _git(repo, "add", "-A")
@@ -1042,7 +1040,7 @@ def test_doctor_team_memories_advisory_nonblocking(tmp_path: Path, monkeypatch: 
         expires_at="2020-01-01",
         use_semantic=False,
     )
-    unver_file = eidos_dir / "memory" / "mem-unverifiable-sha-9a1b.adoc"
+    unver_file = eidos_dir / "memory" / "mem-unverifiable-sha-9a1b.md"
     unver_file.write_text(
         "---\n"
         "type: agent/memory\n"
@@ -1055,7 +1053,7 @@ def test_doctor_team_memories_advisory_nonblocking(tmp_path: Path, monkeypatch: 
         "  paths: [src/core/db.py]\n"
         'verified_at: "2026-11-25"\n'
         'verified_commit: "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"\n'
-        "---\n= Memory: Unreachable commit note\n",
+        "---\n# Memory: Unreachable commit note\n",
         encoding="utf-8",
     )
 
@@ -1116,7 +1114,7 @@ def test_memory_deep_review_hardening_regressions(tmp_path: Path) -> None:
         find_memory_by_id_or_path,
         list_memories,
         promote_memory,
-        sanitize_memory_asciidoc_body,
+        sanitize_memory_markdown_body,
         search_memories,
         show_memory,
         verify_memory,
@@ -1139,7 +1137,7 @@ def test_memory_deep_review_hardening_regressions(tmp_path: Path) -> None:
     (repo / "tests").mkdir(parents=True, exist_ok=True)
     (repo / "tests" / "test_core.py").write_text("def test_run() -> None:\n    assert True\n", encoding="utf-8")
 
-    (eidos_dir / "architecture" / "containers" / "cnt-core.adoc").write_text(
+    (eidos_dir / "architecture" / "containers" / "cnt-core.md").write_text(
         "---\n"
         "type: tech/container\n"
         "id: CNT-CORE\n"
@@ -1149,10 +1147,10 @@ def test_memory_deep_review_hardening_regressions(tmp_path: Path) -> None:
         "runtime: Python 3.12\n"
         "source_path: src\n"
         "---\n"
-        "= Core Service\n",
+        "# Core Service\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "components" / "cmp-core.adoc").write_text(
+    (eidos_dir / "architecture" / "components" / "cmp-core.md").write_text(
         "---\n"
         "type: tech/component\n"
         "id: CMP-CORE\n"
@@ -1161,11 +1159,11 @@ def test_memory_deep_review_hardening_regressions(tmp_path: Path) -> None:
         "status: active\n"
         "source_path: src/core.py\n"
         "---\n"
-        "= Core Runner\n\n== Public Surface\n* `run()`\n",
+        "# Core Runner\n\n## Public Surface\n* `run()`\n",
         encoding="utf-8",
     )
     inv_pfx = "INV"
-    (eidos_dir / "policies" / "pol-base.adoc").write_text(
+    (eidos_dir / "policies" / "pol-base.md").write_text(
         "---\n"
         "type: product/policy\n"
         "id: POL-BASE\n"
@@ -1178,7 +1176,7 @@ def test_memory_deep_review_hardening_regressions(tmp_path: Path) -> None:
         "    rule: Keep runtime deterministic.\n"
         "    test_binding: tests/test_core.py::test_run\n"
         "---\n"
-        "= Base Policy\n",
+        "# Base Policy\n",
         encoding="utf-8",
     )
 
@@ -1189,16 +1187,16 @@ def test_memory_deep_review_hardening_regressions(tmp_path: Path) -> None:
     subprocess.run(["git", "commit", "-m", "init"], cwd=repo, check=True, capture_output=True)
 
     # 1. Path traversal & symlink escape blocked BEFORE reading/mutating external files
-    external_mem = tmp_path / "external-secret-mem.adoc"
+    external_mem = tmp_path / "external-secret-mem.md"
     external_mem.write_text(
         "---\ntype: agent/memory\nid: MEM-EXT-1111\ntitle: External\ncategory: feedback\n"
-        "status: active\nsummary: External file.\nverified_at: '2026-11-24'\n---\n= External\n",
+        "status: active\nsummary: External file.\nverified_at: '2026-11-24'\n---\n# External\n",
         encoding="utf-8",
     )
     with pytest.raises(ValueError, match="not 'agent/memory'"):
         find_memory_by_id_or_path(eidos_dir, str(external_mem))
     (eidos_dir / "memory").mkdir(parents=True, exist_ok=True)
-    sym_mem = eidos_dir / "memory" / "mem-sym-1111.adoc"
+    sym_mem = eidos_dir / "memory" / "mem-sym-1111.md"
     os.symlink(external_mem, sym_mem)
     with pytest.raises(ValueError, match="symlink"):
         find_memory_by_id_or_path(eidos_dir, str(sym_mem))
@@ -1208,7 +1206,7 @@ def test_memory_deep_review_hardening_regressions(tmp_path: Path) -> None:
     # 2. Phase 1 fixes: Windows backslash diff, eidos/memory/deltas/ isolation, infer_entity_type_from_path,
     #    calendar date validation, placement validation, list_specs/delete_spec guards
     win_cls = classify_changed_files(
-        [r"eidos\memory\mem-win.adoc", "eidos/memory/deltas/mem-nested.adoc"],
+        [r"eidos\memory\mem-win.md", "eidos/memory/deltas/mem-nested.md"],
         repo_root=repo,
         eidos_dir=eidos_dir,
         package_paths=[],
@@ -1217,14 +1215,14 @@ def test_memory_deep_review_hardening_regressions(tmp_path: Path) -> None:
     assert win_cls.delta_files == []
     assert win_cls.other_files == []
 
-    assert infer_entity_type_from_path("eidos/memory/deltas/mem-x.adoc")[0] == "MEM-"  # type: ignore[index]
+    assert infer_entity_type_from_path("eidos/memory/deltas/mem-x.md")[0] == "MEM-"  # type: ignore[index]
     assert infer_entity_type_from_path("eidos/memory") is None
-    assert infer_entity_type_from_path("eidos/domains/eidos/memory/domain.adoc")[0] == "DOM-"  # type: ignore[index]
+    assert infer_entity_type_from_path("eidos/domains/eidos/memory/domain.md")[0] == "DOM-"  # type: ignore[index]
 
-    bad_date_file = eidos_dir / "memory" / "mem-baddate.adoc"
+    bad_date_file = eidos_dir / "memory" / "mem-baddate.md"
     bad_date_file.write_text(
         "---\ntype: agent/memory\nid: MEM-BADDATE-1111\ntitle: Bad date\ncategory: project\n"
-        "status: active\nsummary: Invalid date.\nverified_at: '2026-02-31'\npromoted_to: DEC-FOO\n---\n= Bad\n",
+        "status: active\nsummary: Invalid date.\nverified_at: '2026-02-31'\npromoted_to: DEC-FOO\n---\n# Bad\n",
         encoding="utf-8",
     )
     bad_errs = SpecValidator().validate_document(parse_spec_file(bad_date_file), root_dir=eidos_dir)
@@ -1232,10 +1230,10 @@ def test_memory_deep_review_hardening_regressions(tmp_path: Path) -> None:
     assert any("promoted_to" in e for e in bad_errs)
     bad_date_file.unlink()
 
-    stray_mem = eidos_dir / "architecture" / "mem-stray.adoc"
+    stray_mem = eidos_dir / "architecture" / "mem-stray.md"
     stray_mem.write_text(
         "---\ntype: agent/memory\nid: MEM-STRAY-1111\ntitle: Stray\ncategory: feedback\n"
-        "status: active\nsummary: Misplaced.\nverified_at: '2026-11-24'\n---\n= Stray\n",
+        "status: active\nsummary: Misplaced.\nverified_at: '2026-11-24'\n---\n# Stray\n",
         encoding="utf-8",
     )
     stray_errs = SpecValidator().validate_document(parse_spec_file(stray_mem), root_dir=eidos_dir)
@@ -1249,7 +1247,7 @@ def test_memory_deep_review_hardening_regressions(tmp_path: Path) -> None:
 
     # 3. Sanitizer hardening (multiline title, preprocessor directives in fences, ---- inside fences, ordered lists,
     #    native AsciiDoc blocks, standalone dividers, callouts, c#/f# langs)
-    sanitized = sanitize_memory_asciidoc_body(
+    sanitized = sanitize_memory_markdown_body(
         '```python title="demo.py"\ninclude::/etc/passwd[]\nifdef::env[]\n----\nprint(1)\n```\n\n'
         "```c#\nvar x = 1;\n```\n\n```f#\nlet y = 2\n```\n\n"
         "----\ninclude::/etc/hosts[]\necho hi\n----\n\n"
@@ -1258,13 +1256,13 @@ def test_memory_deep_review_hardening_regressions(tmp_path: Path) -> None:
         "|===\n\n"
         "1. first\n3. third\n\n<1> callout item\n\nHeading\n=======\n"
     )
-    assert "\\include::/etc/passwd[]" in sanitized
-    assert "\\ifdef::env[]" in sanitized
-    assert "[source,csharp]" in sanitized and "[source,fsharp]" in sanitized
-    assert "-----" in sanitized
+    assert "```python\ninclude::/etc/passwd[]\nifdef::env[]\n----\nprint(1)\n```" in sanitized
+    assert "```csharp\nvar x = 1;\n```" in sanitized
+    assert "```fsharp\nlet y = 2\n```" in sanitized
+    assert "`include::/etc/hosts[]`" in sanitized
+    assert "echo hi" in sanitized
     assert "`include::/etc/shadow[]`" in sanitized
-    assert "====\n`include::/etc/shadow[]`\ninside example\n====" in sanitized
-    assert ". first" in sanitized and ". third" in sanitized
+    assert "1. first" in sanitized and "1. third" in sanitized
     assert "\\<1> callout item" in sanitized
     assert "`|===`" in sanitized
     assert "=======" not in sanitized
@@ -1339,7 +1337,7 @@ def test_memory_deep_review_hardening_regressions(tmp_path: Path) -> None:
     collision_file = arch_dir / m2_path.name
     collision_content = (
         "---\ntype: agent/memory\nid: MEM-OLD-ARCHIVED-0001\ntitle: Old Archived\ncategory: feedback\n"
-        "status: archived\nsummary: Existing archived file.\nverified_at: '2026-01-01'\n---\n= Old\n"
+        "status: archived\nsummary: Existing archived file.\nverified_at: '2026-01-01'\n---\n# Old\n"
     )
     collision_file.write_text(collision_content, encoding="utf-8")
     arch_res = archive_memory(eidos_dir, m2["id"], reason="Retired note")
@@ -1361,14 +1359,14 @@ def test_memory_deep_review_hardening_regressions(tmp_path: Path) -> None:
     assert m2["id"] not in walk  # archived m2 must not leak
 
     # Two deltas touching CMP-CORE & CNT-CORE don't false-conflict on shared memory anchor
-    (eidos_dir / "deltas" / "dlt-a.adoc").write_text(
+    (eidos_dir / "deltas" / "dlt-a.md").write_text(
         "---\ntype: delta/mutation\nid: DLT-2026-991\ntitle: A\nstatus: proposed\n"
-        "intent:\n  kind: feature\n  motivation: A\nmutations:\n  - operation: modify\n    target: CMP-CORE\n---\n= A\n",
+        "intent:\n  kind: feature\n  motivation: A\nmutations:\n  - operation: modify\n    target: CMP-CORE\n---\n# A\n",
         encoding="utf-8",
     )
-    (eidos_dir / "deltas" / "dlt-b.adoc").write_text(
+    (eidos_dir / "deltas" / "dlt-b.md").write_text(
         "---\ntype: delta/mutation\nid: DLT-2026-992\ntitle: B\nstatus: proposed\n"
-        "intent:\n  kind: feature\n  motivation: B\nmutations:\n  - operation: modify\n    target: POL-BASE\n---\n= B\n",
+        "intent:\n  kind: feature\n  motivation: B\nmutations:\n  - operation: modify\n    target: POL-BASE\n---\n# B\n",
         encoding="utf-8",
     )
     conflicts = detect_delta_conflicts(eidos_dir)
@@ -1423,11 +1421,11 @@ def test_memory_deep_review_hardening_regressions(tmp_path: Path) -> None:
     )
 
     # 9. Malformed targets frontmatter never crashes list_memories, audit_memories, or get_portal_data
-    malformed = eidos_dir / "memory" / "mem-malformed-targets.adoc"
+    malformed = eidos_dir / "memory" / "mem-malformed-targets.md"
     malformed.write_text(
         "---\ntype: agent/memory\nid: MEM-MALFORMED-9999\ntitle: Malformed targets\ncategory: feedback\n"
         "status: active\nsummary: Non-list targets.\ntargets:\n  entities: 123\n  paths: true\n"
-        "verified_at: '2026-11-24'\n---\n= Malformed\n",
+        "verified_at: '2026-11-24'\n---\n# Malformed\n",
         encoding="utf-8",
     )
     audit_res = audit_memories(eidos_dir, check_overlaps=True, use_semantic=False)
@@ -1465,9 +1463,9 @@ def test_untargeted_memory_advisory_in_audit_doctor_and_cli(tmp_path: Path, monk
     eidos_dir = repo / "eidos"
     (repo / "src" / "harbor").mkdir(parents=True, exist_ok=True)
     (repo / "src" / "harbor" / "registry.py").write_text("REGISTRY = 'harbor'\n", encoding="utf-8")
-    (eidos_dir / "architecture" / "containers" / "cnt-harbor.adoc").write_text(
+    (eidos_dir / "architecture" / "containers" / "cnt-harbor.md").write_text(
         "---\ntype: tech/container\nid: CNT-HARBOR\ntitle: Harbor\nstatus: active\n"
-        "container_type: service\nruntime: Python 3.12\nsource_path: src/harbor\n---\n= Harbor\n",
+        "container_type: service\nruntime: Python 3.12\nsource_path: src/harbor\n---\n# Harbor\n",
         encoding="utf-8",
     )
     _git(repo, "add", "-A")

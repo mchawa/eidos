@@ -48,7 +48,7 @@ def test_s1_boundary_validator_mixed_cnt_cmp_ratchets_and_shrink_counts(tmp_path
     eidos_dir = repo / "eidos"
 
     (eidos_dir / "architecture" / "containers").mkdir(parents=True, exist_ok=True)
-    (eidos_dir / "architecture" / "containers" / "web.adoc").write_text(
+    (eidos_dir / "architecture" / "containers" / "web.md").write_text(
         "---\n"
         "type: tech/container\n"
         "id: CNT-WEB\n"
@@ -61,10 +61,10 @@ def test_s1_boundary_validator_mixed_cnt_cmp_ratchets_and_shrink_counts(tmp_path
         "  deny:\n"
         "    - CNT-DB\n"
         "---\n"
-        "= Container: Web\n",
+        "# Container: Web\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "containers" / "db.adoc").write_text(
+    (eidos_dir / "architecture" / "containers" / "db.md").write_text(
         "---\n"
         "type: tech/container\n"
         "id: CNT-DB\n"
@@ -74,11 +74,11 @@ def test_s1_boundary_validator_mixed_cnt_cmp_ratchets_and_shrink_counts(tmp_path
         "runtime: Python\n"
         "source_path: src/db/\n"
         "---\n"
-        "= Container: DB\n",
+        "# Container: DB\n",
         encoding="utf-8",
     )
     (eidos_dir / "architecture" / "components").mkdir(parents=True, exist_ok=True)
-    (eidos_dir / "architecture" / "components" / "web-api.adoc").write_text(
+    (eidos_dir / "architecture" / "components" / "web-api.md").write_text(
         "---\n"
         "type: tech/component\n"
         "id: CMP-WEB-API\n"
@@ -87,10 +87,10 @@ def test_s1_boundary_validator_mixed_cnt_cmp_ratchets_and_shrink_counts(tmp_path
         "status: active\n"
         "source_path: src/web/api.py\n"
         "---\n"
-        "= Component: Web API\n",
+        "# Component: Web API\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "components" / "db-legacy.adoc").write_text(
+    (eidos_dir / "architecture" / "components" / "db-legacy.md").write_text(
         "---\n"
         "type: tech/component\n"
         "id: CMP-DB-LEGACY\n"
@@ -99,10 +99,10 @@ def test_s1_boundary_validator_mixed_cnt_cmp_ratchets_and_shrink_counts(tmp_path
         "status: active\n"
         "source_path: src/db/legacy.py\n"
         "---\n"
-        "= Component: DB Legacy\n",
+        "# Component: DB Legacy\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "arch.adoc").write_text(
+    (eidos_dir / "architecture" / "arch.md").write_text(
         "---\n"
         "type: tech/architecture\n"
         "id: ARCH-MAIN\n"
@@ -115,7 +115,7 @@ def test_s1_boundary_validator_mixed_cnt_cmp_ratchets_and_shrink_counts(tmp_path
         "      max_imports: 2\n"
         "      reason: Legacy migration\n"
         "---\n"
-        "= Architecture: Main\n",
+        "# Architecture: Main\n",
         encoding="utf-8",
     )
 
@@ -141,7 +141,7 @@ def test_s1_boundary_validator_mixed_cnt_cmp_ratchets_and_shrink_counts(tmp_path
     assert shrinks[0]["action"] == "lower max_imports to 1"
 
     # Shared (CMP-WEB-API, CNT-DB) ratchet across both CMP-WEB-API.deny and CNT-WEB.deny must count ALL 3 imports
-    (eidos_dir / "architecture" / "components" / "db-other.adoc").write_text(
+    (eidos_dir / "architecture" / "components" / "db-other.md").write_text(
         "---\n"
         "type: tech/component\n"
         "id: CMP-DB-OTHER\n"
@@ -152,10 +152,10 @@ def test_s1_boundary_validator_mixed_cnt_cmp_ratchets_and_shrink_counts(tmp_path
         "  - src/db/other.py\n"
         "  - src/db/extra.py\n"
         "---\n"
-        "= Component: DB Other\n",
+        "# Component: DB Other\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "components" / "web-api.adoc").write_text(
+    (eidos_dir / "architecture" / "components" / "web-api.md").write_text(
         "---\n"
         "type: tech/component\n"
         "id: CMP-WEB-API\n"
@@ -167,10 +167,10 @@ def test_s1_boundary_validator_mixed_cnt_cmp_ratchets_and_shrink_counts(tmp_path
         "  deny:\n"
         "    - CMP-DB-LEGACY\n"
         "---\n"
-        "= Component: Web API\n",
+        "# Component: Web API\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "arch.adoc").write_text(
+    (eidos_dir / "architecture" / "arch.md").write_text(
         "---\n"
         "type: tech/architecture\n"
         "id: ARCH-MAIN\n"
@@ -183,7 +183,7 @@ def test_s1_boundary_validator_mixed_cnt_cmp_ratchets_and_shrink_counts(tmp_path
         "      max_imports: 2\n"
         "      reason: Shared CMP->CNT ceiling\n"
         "---\n"
-        "= Architecture: Main\n",
+        "# Architecture: Main\n",
         encoding="utf-8",
     )
     (repo / "src" / "db" / "other.py").write_text("def other_a() -> int:\n    return 2\n", encoding="utf-8")
@@ -209,7 +209,7 @@ def test_s2_s8_delta_verifier_deprecate_missing_and_body_triple_dash(tmp_path: P
     init_repository(repo, force=True)
     eidos_dir = repo / "eidos"
 
-    cap_path = eidos_dir / "capabilities" / "demo.adoc"
+    cap_path = eidos_dir / "capabilities" / "demo.md"
     cap_path.parent.mkdir(parents=True, exist_ok=True)
     cap_path.write_text(
         "---\n"
@@ -219,7 +219,7 @@ def test_s2_s8_delta_verifier_deprecate_missing_and_body_triple_dash(tmp_path: P
         "status: active\n"
         "domain: DOM-CORE\n"
         "---\n"
-        "= Capability: Demo\n",
+        "# Capability: Demo\n",
         encoding="utf-8",
     )
     _git(repo, "add", ".")
@@ -235,8 +235,8 @@ def test_s2_s8_delta_verifier_deprecate_missing_and_body_triple_dash(tmp_path: P
         "domain: DOM-CORE\n"
         "---\n"
         "---\n"
-        "= Capability: Demo\n"
-        "// commented out needle\n"
+        "# Capability: Demo\n"
+        "<!-- commented out needle -->\n"
         "```python\n"
         "# keep_hash_inside_code\n"
         "```\n",
@@ -244,7 +244,7 @@ def test_s2_s8_delta_verifier_deprecate_missing_and_body_triple_dash(tmp_path: P
     )
 
     # S2: deprecate on a nonexistent target MUST fail with MISSING (never ABSENT_AS_EXPECTED)
-    delta_dep = eidos_dir / "deltas" / "dlt-2026-001-dep.adoc"
+    delta_dep = eidos_dir / "deltas" / "dlt-2026-001-dep.md"
     delta_dep.write_text(
         "---\n"
         "type: delta/mutation\n"
@@ -259,7 +259,7 @@ def test_s2_s8_delta_verifier_deprecate_missing_and_body_triple_dash(tmp_path: P
         "    operation: deprecate\n"
         "    details: Should fail missing\n"
         "---\n"
-        "= Delta: Deprecate nonexistent\n",
+        "# Delta: Deprecate nonexistent\n",
         encoding="utf-8",
     )
     ok_dep, _msg_dep, rep_dep = verify_delta_mutations(eidos_dir, str(delta_dep), git_repo_root=repo)
@@ -268,7 +268,7 @@ def test_s2_s8_delta_verifier_deprecate_missing_and_body_triple_dash(tmp_path: P
     assert rep_dep.mutations[0].status == "MISSING"
 
     # S8: body starting with '---' must strip AsciiDoc '//' comments and preserve '#' lines inside code blocks
-    delta_body = eidos_dir / "deltas" / "dlt-2026-002-body.adoc"
+    delta_body = eidos_dir / "deltas" / "dlt-2026-002-body.md"
     delta_body.write_text(
         "---\n"
         "type: delta/mutation\n"
@@ -287,7 +287,7 @@ def test_s2_s8_delta_verifier_deprecate_missing_and_body_triple_dash(tmp_path: P
         "        contains: '# keep_hash_inside_code'\n"
         "        not_contains: 'commented out needle'\n"
         "---\n"
-        "= Delta: Verify triple-dash body\n",
+        "# Delta: Verify triple-dash body\n",
         encoding="utf-8",
     )
     ok_body, _msg_body, rep_body = verify_delta_mutations(eidos_dir, str(delta_body), git_repo_root=repo)
@@ -300,7 +300,7 @@ def test_s3_s11_delta_and_system_schema_hardening(tmp_path: Path) -> None:
     validator = SpecValidator()
 
     # S3: null and list[str] on typed expect.frontmatter keys pass schema validation
-    delta_file = tmp_path / "dlt-2026-099-schema.adoc"
+    delta_file = tmp_path / "dlt-2026-099-schema.md"
     delta_file.write_text(
         "---\n"
         "type: delta/mutation\n"
@@ -328,7 +328,7 @@ def test_s3_s11_delta_and_system_schema_hardening(tmp_path: Path) -> None:
         "        test_binding:\n"
         "          - tests/test_demo.py::test_parity\n"
         "---\n"
-        "= Delta: Schema parity test\n",
+        "# Delta: Schema parity test\n",
         encoding="utf-8",
     )
     delta_doc = parse_spec_file(delta_file)
@@ -343,7 +343,7 @@ def test_s3_s11_delta_and_system_schema_hardening(tmp_path: Path) -> None:
         "  /etc/passwd",
         "  C:\\secret.json",
     ):
-        ds_file = tmp_path / "ds-bad.adoc"
+        ds_file = tmp_path / "ds-bad.md"
         ds_file.write_text(
             "---\n"
             "type: design/system\n"
@@ -354,7 +354,7 @@ def test_s3_s11_delta_and_system_schema_hardening(tmp_path: Path) -> None:
             "  spec_format: w3c_design_tokens\n"
             f"  manifest: {json.dumps(bad_manifest)}\n"
             "---\n"
-            "= Design System: Bad DS\n",
+            "# Design System: Bad DS\n",
             encoding="utf-8",
         )
         ds_doc = parse_spec_file(ds_file)
@@ -411,7 +411,7 @@ def test_s4_s5_polyglot_test_bindings_rust_mod_ts_describe_colons_and_pytest_par
     inv_ts_suite = "-".join(("INV", "TEST", "TS", "SUITE"))
     inv_ts_plain = "-".join(("INV", "TEST", "TS", "COLON"))
     inv_py_param = "-".join(("INV", "TEST", "PY", "PARAM"))
-    spec_path = repo / "eidos" / "architecture" / "components" / "sample.adoc"
+    spec_path = repo / "eidos" / "architecture" / "components" / "sample.md"
     spec_path.parent.mkdir(parents=True, exist_ok=True)
     spec_doc = SpecDocument(
         file_path=spec_path,
@@ -440,7 +440,7 @@ def test_s4_s5_polyglot_test_bindings_rust_mod_ts_describe_colons_and_pytest_par
                 },
             ],
         },
-        body="= Sample\n",
+        body="# Sample\n",
         doc_type="tech/component",
         doc_id="CMP-SAMPLE",
     )
@@ -469,7 +469,7 @@ def test_s6_s7_design_validation_dtcg_null_root_value_and_active_client(tmp_path
         ),
         encoding="utf-8",
     )
-    (eidos_dir / "design" / "systems" / "ds-app.adoc").write_text(
+    (eidos_dir / "design" / "systems" / "ds-app.md").write_text(
         "---\n"
         "type: design/system\n"
         "id: DS-APP\n"
@@ -479,14 +479,14 @@ def test_s6_s7_design_validation_dtcg_null_root_value_and_active_client(tmp_path
         "  spec_format: w3c_design_tokens\n"
         "  manifest: tokens.json\n"
         "---\n"
-        "= Design System: App DS\n",
+        "# Design System: App DS\n",
         encoding="utf-8",
     )
 
     # S7: Retired design/client claiming active design/screen MUST NOT satisfy INV-DESIGN-SCREEN-CLIENT-OWNERSHIP
     clt_dir = eidos_dir / "design" / "clients" / "web"
     (clt_dir / "screens").mkdir(parents=True, exist_ok=True)
-    (clt_dir / "client.adoc").write_text(
+    (clt_dir / "client.md").write_text(
         "---\n"
         "type: design/client\n"
         "id: CLT-WEB\n"
@@ -497,11 +497,11 @@ def test_s6_s7_design_validation_dtcg_null_root_value_and_active_client(tmp_path
         "screens:\n"
         "  - SCR-HOME\n"
         "---\n"
-        "= Client: Web\n",
+        "# Client: Web\n",
         encoding="utf-8",
     )
-    (clt_dir / "screens" / "home.adoc").write_text(
-        "---\ntype: design/screen\nid: SCR-HOME\ntitle: Home\nstatus: active\nroute: /\n---\n= Screen: Home\n",
+    (clt_dir / "screens" / "home.md").write_text(
+        "---\ntype: design/screen\nid: SCR-HOME\ntitle: Home\nstatus: active\nroute: /\n---\n# Screen: Home\n",
         encoding="utf-8",
     )
 
@@ -547,7 +547,7 @@ def test_s10_initializer_polyglot_markers_named_eidos(tmp_path: Path) -> None:
 
         ok, _msg, _created = init_repository(proj, title="Demo", force=True, ci="github")
         assert ok is True
-        assert (proj / "eidos" / "system.adoc").is_file()
+        assert (proj / "eidos" / "system.md").is_file()
         assert (proj / ".github" / "workflows" / "eidos-drift.yml").is_file()
         assert not (parent / ".github").exists()
 
@@ -561,7 +561,7 @@ def test_bonus_changelog_diff_relative_isolation(tmp_path: Path) -> None:
     init_repository(sub, title="App", force=True)
     eidos_dir = sub / "eidos"
 
-    committed_delta = eidos_dir / "deltas" / "dlt-2026-001-released.adoc"
+    committed_delta = eidos_dir / "deltas" / "dlt-2026-001-released.md"
     committed_delta.write_text(
         "---\n"
         "type: delta/mutation\n"
@@ -576,10 +576,10 @@ def test_bonus_changelog_diff_relative_isolation(tmp_path: Path) -> None:
         "    operation: modify\n"
         "    details: Released\n"
         "---\n"
-        "= Delta: Released change\n",
+        "# Delta: Released change\n",
         encoding="utf-8",
     )
-    dirty_delta = eidos_dir / "deltas" / "dlt-2026-002-dirty.adoc"
+    dirty_delta = eidos_dir / "deltas" / "dlt-2026-002-dirty.md"
     dirty_delta.write_text(
         "---\n"
         "type: delta/mutation\n"
@@ -594,7 +594,7 @@ def test_bonus_changelog_diff_relative_isolation(tmp_path: Path) -> None:
         "    operation: modify\n"
         "    details: Dirty\n"
         "---\n"
-        "= Delta: Unreleased dirty change\n",
+        "# Delta: Unreleased dirty change\n",
         encoding="utf-8",
     )
     _git(repo, "add", ".")

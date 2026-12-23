@@ -1,15 +1,22 @@
-"""Parser for AsciiDoc files containing YAML frontmatter."""
+"""Parser for Markdown specification files containing YAML frontmatter (CMP-SPEC-PARSER)."""
+
+from __future__ import annotations
 
 import re
 from pathlib import Path
 from typing import Any, cast
 
 import fast_yaml
+from markdown_it import MarkdownIt
+from markdown_it.token import Token
 
 from eidos.core.spec.models import TYPE_TO_SCHEMA_NAME, SpecDocument
 
 _OPENING_DELIMITER_RE = re.compile(r"\A---[ \t]*(?:\r?\n|\Z)")
 _CLOSING_DELIMITER_RE = re.compile(r"^---[ \t]*(?:\r?\n|\Z)", re.MULTILINE)
+_MARKDOWN_TILDE_TICK_FENCE_RE = re.compile(r"^([ \t]*)(`{3,}|~{3,})([^\r\n]*)$")
+
+_MD_PARSER = MarkdownIt("commonmark", {"html": False}).enable(["table", "strikethrough"])
 
 
 class YamlError(ValueError):
@@ -59,10 +66,10 @@ def safe_dump_yaml(data: Any, stream: Any = None, **kwargs: Any) -> str:
 
 
 def split_frontmatter_and_body(content: str) -> tuple[str | None, str]:
-    """Split an AsciiDoc specification into (raw_frontmatter_yaml_or_None, body_text).
+    """Split a Markdown specification into ``(raw_frontmatter_yaml_or_None, body_text)``.
 
     Anchored strictly at file start (after optional UTF-8 BOM) and ignores indented
-    '---' lines inside YAML block scalars or multiline strings.
+    ``---`` lines inside YAML block scalars or multiline strings.
     """
     if not content:
         return None, ""
@@ -97,14 +104,14 @@ def split_frontmatter_and_body(content: str) -> tuple[str | None, str]:
 
 
 def dump_spec_document(frontmatter: dict[str, Any], body: str) -> str:
-    """Serialize a frontmatter mapping with safe_dump_yaml and wrap it with an AsciiDoc body."""
+    """Serialize a frontmatter mapping with ``safe_dump_yaml`` and wrap it with a Markdown body."""
     fm_yaml = safe_dump_yaml(frontmatter)
     clean_body = body.lstrip("\r\n")
     return f"---\n{fm_yaml}---\n{clean_body}"
 
 
 def parse_spec_file(path: Path) -> SpecDocument:
-    """Parse an .adoc specification file with YAML frontmatter."""
+    """Parse a ``.md`` specification file with YAML frontmatter."""
     try:
         content = path.read_text(encoding="utf-8")
     except UnicodeDecodeError as exc:
@@ -128,6 +135,13 @@ def parse_spec_file(path: Path) -> SpecDocument:
     return _parse_spec_content(path, content)
 
 
+def parse_markdown_tokens(text: str) -> list[Token]:
+    """Parse CommonMark + GFM Markdown body text into ``markdown-it-py`` AST tokens."""
+    if not text:
+        return []
+    return _MD_PARSER.parse(text)
+
+
 _NON_ROOT_SPEC_SUBDIRS = (
     "systems",
     "design",
@@ -147,32 +161,10 @@ _NON_ROOT_SPEC_SUBDIRS = (
     "memory",
 )
 
-_H2_HEADING_RE = re.compile(r"^==[ \t]+(.+?)[ \t]*$")
-_MD_FENCE_LINE_RE = re.compile(r"^(`{3,}|~{3,})")
-_ADOC_BLOCK_DELIM_RE = re.compile(r"^(?:-{4,}|={4,}|\.{4,}|\+{4,}|/{4,}|\*{4,}|_{4,})$")
-_ADOC_TABLE_DELIM_RE = re.compile(r"^\|={3,}$")
-_ADOC_VERBATIM_DELIM_RE = re.compile(r"^(?:-{4,}|\.{4,}|\+{4,})$")
-_ADOC_COMMENT_DELIM_RE = re.compile(r"^/{4,}$")
-_ADOC_ATTR_LINE_RE = re.compile(r"^:!?[A-Za-z0-9_.-]+!?:.*$")
-_ADOC_BLOCK_ATTR_RE = re.compile(r"^\[[^\]\r\n]+\]$")
-
-
-def _match_open_md_fence(lines: list[str], idx: int, stripped: str) -> tuple[str, int] | None:
-    """Return ``(fence_char, fence_len)`` when ``stripped`` opens a closed multi-line Markdown code fence."""
-    opened = match_markdown_fence_open(stripped)
-    if opened is None:
-        return None
-    ch, flen, _ = opened
-    for scan in range(idx + 1, len(lines)):
-        cand = lines[scan].strip()
-        if len(cand) >= flen and cand == ch * len(cand):
-            return ch, flen
-    return None
-
 
 def is_root_system_spec_file(file_path: Path) -> bool:
-    """Return True when ``file_path`` is a root ``system.adoc`` rather than a nested spec or design system."""
-    if file_path.name.lower() != "system.adoc":
+    """Return True when ``file_path`` is a root ``system.md`` rather than a nested spec or design system."""
+    if file_path.name.lower() != "system.md":
         return False
     parents = list(file_path.parents)
     parent = parents[0] if parents else Path(".")
@@ -212,125 +204,267 @@ def is_root_system_spec_file(file_path: Path) -> bool:
     return True
 
 
-def strip_asciidoc_comments(text: str) -> str:
-    """Strip AsciiDoc ``/{4,}`` block comments and ``^//`` line comments outside verbatim fences without corrupting ``https://`` URLs."""
-    if not text or "//" not in text:
+def resolve_spec_line_offset(file_path: Path | None, body_line: int) -> int:
+    """Lazily resolve a 1-based body line number to its 1-based line number in ``file_path``."""
+    if file_path is None:
+        return body_line
+    try:
+        raw_text = file_path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return body_line
+
+    raw_yaml, body = split_frontmatter_and_body(raw_text)
+    if raw_yaml is None:
+        return body_line
+
+    prefix = raw_text[: len(raw_text) - len(body)]
+    return len(prefix.splitlines()) + body_line
+
+
+def match_markdown_fence_open(line: str, *, max_indent: int | None = None) -> tuple[str, int, str] | None:
+    """Return ``(fence_char, fence_len, info)`` when ``line`` opens a CommonMark fenced code block.
+
+    Rejects backtick fences containing backticks in the info string (CommonMark §4.5) and
+    inline tilde spans like ``~~~foo~~~`` that carry a matching closing tilde run on the same line.
+    """
+    m_md = _MARKDOWN_TILDE_TICK_FENCE_RE.match(line)
+    if not m_md:
+        return None
+    indent, fence, info = m_md.group(1), m_md.group(2), m_md.group(3)
+    if max_indent is not None and len(indent.expandtabs(4)) > max_indent:
+        return None
+    fence_char = fence[0]
+    fence_len = len(fence)
+    if fence_char == "`" and "`" in info:
+        return None
+    if fence_char == "~" and ("~" * fence_len) in info:
+        return None
+    return fence_char, fence_len, info
+
+
+def _is_matching_fence_close(line: str, fence_char: str, min_len: int) -> bool:
+    stripped = line.strip()
+    return len(stripped) >= min_len and set(stripped) == {fence_char}
+
+
+def strip_markdown_comments(text: str) -> str:
+    """Strip HTML comments (``<!-- ... -->``) outside fenced code blocks and inline code spans."""
+    if not text or "<!--" not in text:
         return text
     lines = text.splitlines(keepends=True)
-    total = len(lines)
     out: list[str] = []
     in_fence_char: str | None = None
     in_fence_len = 0
-    verbatim_delim: str | None = None
-    block_delim: str | None = None
-    for idx, raw_line in enumerate(lines):
-        stripped = raw_line.strip()
+    in_comment = False
+
+    for raw_line in lines:
+        line_no_nl = raw_line.rstrip("\r\n")
+        nl = raw_line[len(line_no_nl) :]
+
         if in_fence_char is not None:
-            if len(stripped) >= in_fence_len and stripped == in_fence_char * len(stripped):
+            if _is_matching_fence_close(line_no_nl, in_fence_char, in_fence_len):
                 in_fence_char = None
                 in_fence_len = 0
             out.append(raw_line)
             continue
-        if verbatim_delim is not None:
-            if stripped == verbatim_delim:
-                verbatim_delim = None
+
+        if not in_comment:
+            fence = match_markdown_fence_open(line_no_nl, max_indent=3)
+            if fence is not None:
+                in_fence_char, in_fence_len, _ = fence
+                out.append(raw_line)
+                continue
+
+        if not in_comment and "<!--" not in line_no_nl:
             out.append(raw_line)
             continue
-        if block_delim is not None:
-            if stripped == block_delim:
-                block_delim = None
+
+        buf: list[str] = []
+        i = 0
+        n = len(line_no_nl)
+        saw_comment = in_comment
+        while i < n:
+            if in_comment:
+                close_pos = line_no_nl.find("-->", i)
+                if close_pos == -1:
+                    i = n
+                    break
+                in_comment = False
+                i = close_pos + 3
+                continue
+            if line_no_nl[i] == "`":
+                j = i
+                while j < n and line_no_nl[j] == "`":
+                    j += 1
+                ticks = line_no_nl[i:j]
+                close_code = line_no_nl.find(ticks, j)
+                if close_code != -1:
+                    buf.append(line_no_nl[i : close_code + len(ticks)])
+                    i = close_code + len(ticks)
+                else:
+                    buf.append(ticks)
+                    i = j
+                continue
+            if line_no_nl.startswith("<!--", i):
+                saw_comment = True
+                close_pos = line_no_nl.find("-->", i + 4)
+                if close_pos == -1:
+                    in_comment = True
+                    i = n
+                    break
+                i = close_pos + 3
+                continue
+            buf.append(line_no_nl[i])
+            i += 1
+
+        rendered = "".join(buf)
+        if saw_comment and not rendered.strip():
             continue
-        fence = _match_open_md_fence(lines, idx, stripped)
-        if fence is not None:
-            in_fence_char, in_fence_len = fence
+        out.append(rendered + nl)
+
+    return "".join(out)
+
+
+def _is_inline_tilde_span_line(line: str) -> bool:
+    """Return True for lines like ``~~~strike~~~`` that CommonMark would misparse as a tilde code fence."""
+    m = _MARKDOWN_TILDE_TICK_FENCE_RE.match(line)
+    if not m:
+        return False
+    indent, fence, info = m.group(1), m.group(2), m.group(3)
+    return len(indent.expandtabs(4)) <= 3 and fence[0] == "~" and fence in info
+
+
+def neutralize_inline_tilde_spans(text: str) -> str:
+    """Escape leading inline tilde spans (``~~~foo~~~``) outside real fences so CommonMark never opens a fence."""
+    if not text or "~~~" not in text:
+        return text
+    lines = text.splitlines(keepends=True)
+    out: list[str] = []
+    in_fence_char: str | None = None
+    in_fence_len = 0
+    for raw_line in lines:
+        line_no_nl = raw_line.rstrip("\r\n")
+        if in_fence_char is not None:
+            if _is_matching_fence_close(line_no_nl, in_fence_char, in_fence_len):
+                in_fence_char = None
+                in_fence_len = 0
             out.append(raw_line)
             continue
-        if _ADOC_VERBATIM_DELIM_RE.fullmatch(stripped):
-            if any(lines[s].strip() == stripped for s in range(idx + 1, total)):
-                verbatim_delim = stripped
+        fence_open = match_markdown_fence_open(line_no_nl, max_indent=3)
+        if fence_open is not None:
+            in_fence_char, in_fence_len, _ = fence_open
             out.append(raw_line)
             continue
-        if _ADOC_COMMENT_DELIM_RE.fullmatch(stripped):
-            if any(lines[s].strip() == stripped for s in range(idx + 1, total)):
-                block_delim = stripped
-            continue
-        if raw_line.lstrip(" \t").startswith("//"):
+        if _is_inline_tilde_span_line(line_no_nl):
+            tilde_pos = raw_line.find("~")
+            out.append(raw_line[:tilde_pos] + "\\" + raw_line[tilde_pos:])
             continue
         out.append(raw_line)
     return "".join(out)
 
 
-def scan_asciidoc_h2_sections(body: str) -> tuple[list[tuple[str, str]], bool]:
-    """Scan top-level AsciiDoc ``== Heading`` sections ignoring headings inside fenced or delimited blocks.
+def _neutralize_unclosed_fences(text: str) -> str:
+    """Replace lone unclosed fence delimiters and inline tilde spans so draft specs never swallow trailing sections."""
+    if not text or ("```" not in text and "~~~" not in text):
+        return text
+    lines = text.splitlines(keepends=True)
+    out: list[str] = []
+    idx = 0
+    total = len(lines)
+    while idx < total:
+        raw_line = lines[idx]
+        line_no_nl = raw_line.rstrip("\r\n")
+        fence_open = match_markdown_fence_open(line_no_nl, max_indent=3)
+        if fence_open is not None:
+            fence_char, min_len, _info = fence_open
+            close_idx = idx + 1
+            while close_idx < total:
+                if _is_matching_fence_close(lines[close_idx], fence_char, min_len):
+                    break
+                close_idx += 1
+            if close_idx < total:
+                out.extend(lines[idx : close_idx + 1])
+                idx = close_idx + 1
+            else:
+                out.append("\n" if raw_line.endswith("\n") else "")
+                idx += 1
+            continue
+        if _is_inline_tilde_span_line(line_no_nl):
+            tilde_pos = raw_line.find("~")
+            out.append(raw_line[:tilde_pos] + "\\" + raw_line[tilde_pos:])
+            idx += 1
+            continue
+        out.append(raw_line)
+        idx += 1
+    return "".join(out)
+
+
+def strip_markdown_fenced_blocks(text: str) -> str:
+    """Strip CommonMark fenced code blocks (`` ``` `` and ``~~~``) from Markdown text."""
+    if not text or ("```" not in text and "~~~" not in text):
+        return text
+    lines = text.splitlines(keepends=True)
+    out: list[str] = []
+    idx = 0
+    total = len(lines)
+    while idx < total:
+        raw_line = lines[idx]
+        line_no_nl = raw_line.rstrip("\r\n")
+        fence_open = match_markdown_fence_open(line_no_nl, max_indent=3)
+        if fence_open is not None:
+            fence_char, min_len, _info = fence_open
+            close_idx = idx + 1
+            while close_idx < total:
+                if _is_matching_fence_close(lines[close_idx], fence_char, min_len):
+                    break
+                close_idx += 1
+            if close_idx < total:
+                idx = close_idx + 1
+                continue
+        out.append(raw_line)
+        idx += 1
+    return "".join(out)
+
+
+def scan_markdown_h2_sections(body: str) -> tuple[list[tuple[str, str]], bool]:
+    """Scan top-level Markdown ``## Heading`` sections via ``markdown-it-py`` AST tokens.
 
     Returns ``(sections, has_h2)`` where ``sections`` is an ordered list of ``(heading, content)`` tuples
-    (with an initial ``("", preamble)`` tuple when non-header prose precedes the first H2 or no H2 exists).
+    (with an initial ``("", preamble)`` tuple when non-title prose precedes the first H2 or no H2 exists).
     """
-    lines = (body or "").replace("\r\n", "\n").replace("\r", "\n").splitlines()
-    total = len(lines)
-    in_fence_char: str | None = None
-    in_fence_len = 0
-    in_adoc_delim: str | None = None
+    normalized = strip_markdown_comments((body or "").replace("\r\n", "\n").replace("\r", "\n"))
+    if not normalized.strip():
+        return [], False
 
-    preamble_lines: list[str] = []
-    h2_sections: list[tuple[str, list[str]]] = []
-    in_doc_header = True
+    lines = normalized.split("\n")
+    tokens = _MD_PARSER.parse(_neutralize_unclosed_fences(normalized))
 
-    for idx, line in enumerate(lines):
-        stripped = line.strip()
+    h2_positions: list[tuple[int, int, str]] = []
+    leading_h1_end = 0
+    saw_non_h1_block = False
 
-        if in_fence_char is not None:
-            if len(stripped) >= in_fence_len and stripped == in_fence_char * len(stripped):
-                in_fence_char = None
-                in_fence_len = 0
-            if not in_adoc_delim or not _ADOC_COMMENT_DELIM_RE.fullmatch(in_adoc_delim):
-                (h2_sections[-1][1] if h2_sections else preamble_lines).append(line)
+    for idx, tok in enumerate(tokens):
+        if tok.level != 0 or tok.map is None:
             continue
+        if tok.type == "heading_open" and tok.tag == "h2":
+            inline_tok = tokens[idx + 1] if idx + 1 < len(tokens) else None
+            heading_text = inline_tok.content.strip() if inline_tok is not None else ""
+            h2_positions.append((tok.map[0], tok.map[1], heading_text))
+            saw_non_h1_block = True
+        elif not h2_positions and not saw_non_h1_block and tok.type == "heading_open" and tok.tag == "h1":
+            leading_h1_end = tok.map[1]
+        elif tok.nesting >= 0 and tok.type not in ("heading_close",):
+            saw_non_h1_block = True
 
-        if in_adoc_delim is not None:
-            is_comment_block = bool(_ADOC_COMMENT_DELIM_RE.fullmatch(in_adoc_delim))
-            if stripped == in_adoc_delim:
-                in_adoc_delim = None
-            if not is_comment_block:
-                (h2_sections[-1][1] if h2_sections else preamble_lines).append(line)
-            continue
+    first_h2_start = h2_positions[0][0] if h2_positions else len(lines)
+    preamble = "\n".join(lines[leading_h1_end:first_h2_start]).strip()
 
-        if _ADOC_COMMENT_DELIM_RE.fullmatch(stripped):
-            if any(lines[scan].strip() == stripped for scan in range(idx + 1, total)):
-                in_adoc_delim = stripped
-            continue
+    rendered_h2: list[tuple[str, str]] = []
+    for pos_idx, (_start, end, heading) in enumerate(h2_positions):
+        next_start = h2_positions[pos_idx + 1][0] if pos_idx + 1 < len(h2_positions) else len(lines)
+        section_body = "\n".join(lines[end:next_start]).strip()
+        rendered_h2.append((heading, section_body))
 
-        if not h2_sections and in_doc_header:
-            if not stripped:
-                continue
-            if stripped.startswith("= ") and not stripped.startswith("== "):
-                continue
-            if _ADOC_ATTR_LINE_RE.match(stripped):
-                continue
-            in_doc_header = False
-
-        fence = _match_open_md_fence(lines, idx, stripped)
-        if fence is not None:
-            in_fence_char, in_fence_len = fence
-            (h2_sections[-1][1] if h2_sections else preamble_lines).append(line)
-            continue
-
-        if _ADOC_BLOCK_DELIM_RE.match(stripped) or _ADOC_TABLE_DELIM_RE.match(stripped):
-            has_close = any(lines[scan].strip() == stripped for scan in range(idx + 1, total))
-            if has_close:
-                in_adoc_delim = stripped
-            (h2_sections[-1][1] if h2_sections else preamble_lines).append(line)
-            continue
-
-        m_h2 = _H2_HEADING_RE.match(line)
-        if m_h2:
-            h2_sections.append((m_h2.group(1).strip(), []))
-            continue
-
-        (h2_sections[-1][1] if h2_sections else preamble_lines).append(line)
-
-    preamble = "\n".join(preamble_lines).strip()
-    rendered_h2 = [(heading, "\n".join(buf).strip()) for heading, buf in h2_sections]
     has_h2 = bool(rendered_h2)
     if preamble:
         return [("", preamble), *rendered_h2], has_h2
@@ -338,73 +472,44 @@ def scan_asciidoc_h2_sections(body: str) -> tuple[list[tuple[str, str]], bool]:
 
 
 def _first_prose_paragraph(section_text: str) -> str:
-    """Extract and collapse the first non-empty prose paragraph or bullet from an AsciiDoc section."""
-    lines = section_text.splitlines()
-    total = len(lines)
-    para: list[str] = []
-    in_fence_char: str | None = None
-    in_fence_len = 0
-    in_adoc_delim: str | None = None
-
-    for idx, raw_line in enumerate(lines):
-        stripped = raw_line.strip()
-        if in_fence_char is not None:
-            if len(stripped) >= in_fence_len and stripped == in_fence_char * len(stripped):
-                in_fence_char = None
-                in_fence_len = 0
+    """Extract and collapse the first non-empty prose paragraph or bullet item from a Markdown section."""
+    tokens = _MD_PARSER.parse(_neutralize_unclosed_fences(section_text))
+    skip_depth = 0
+    in_paragraph = False
+    for tok in tokens:
+        if tok.type in ("table_open", "heading_open"):
+            skip_depth += 1
             continue
-        if in_adoc_delim is not None:
-            if stripped == in_adoc_delim:
-                in_adoc_delim = None
+        if tok.type in ("table_close", "heading_close"):
+            skip_depth = max(0, skip_depth - 1)
             continue
-        if not stripped:
-            if para:
-                break
+        if skip_depth > 0:
             continue
-        fence = _match_open_md_fence(lines, idx, stripped)
-        if fence is not None:
-            if para:
-                break
-            in_fence_char, in_fence_len = fence
+        if tok.type == "paragraph_open":
+            in_paragraph = True
             continue
-        if re.fullmatch(r"`{3,}|~{3,}", stripped):
-            if para:
-                break
+        if tok.type == "paragraph_close":
+            in_paragraph = False
             continue
-        if _ADOC_BLOCK_DELIM_RE.match(stripped) or _ADOC_TABLE_DELIM_RE.match(stripped):
-            if para:
-                break
-            close_tok = stripped
-            if any(lines[scan].strip() == close_tok for scan in range(idx + 1, total)):
-                in_adoc_delim = close_tok
-            continue
-        if _ADOC_BLOCK_ATTR_RE.match(stripped) or stripped.startswith("//"):
-            continue
-        if stripped.startswith("="):
-            if para:
-                break
-            continue
-        para.append(stripped)
-
-    if not para:
-        return ""
-    if len(para) == 1:
-        para[0] = re.sub(r"^\*+[ \t]+", "", para[0]).strip()
-    return " ".join(" ".join(para).split())
+        if in_paragraph and tok.type == "inline":
+            collapsed = " ".join(tok.content.split()).strip()
+            if collapsed:
+                return collapsed
+    return ""
 
 
-def extract_asciidoc_section_summary(
+def extract_markdown_section_summary(
     body: str,
     heading_pattern: str,
     *,
     bullet_label_pattern: str | None = None,
     first_paragraph_only: bool = True,
 ) -> str:
-    """Extract a fence/comment-aware H2 section summary or ``*Label:*`` / ``* *Label*:`` bullet fallback."""
+    """Extract a comment/fence-aware H2 section summary or ``**Label**:`` bullet fallback from Markdown."""
     if not body:
         return ""
-    clean_body = strip_asciidoc_comments(body)
-    sections, _has_h2 = scan_asciidoc_h2_sections(clean_body)
+    clean_body = strip_markdown_comments(body)
+    sections, _has_h2 = scan_markdown_h2_sections(clean_body)
     heading_re = re.compile(rf"(?:{heading_pattern})", re.IGNORECASE)
 
     for heading, content in sections:
@@ -414,37 +519,9 @@ def extract_asciidoc_section_summary(
                 return extracted
 
     if bullet_label_pattern:
-        # Mask fenced/delimited code blocks before searching for inline `*Label:*` / `* *Label*:` bullets
-        unmasked_lines: list[str] = []
-        raw_lines = clean_body.replace("\r\n", "\n").replace("\r", "\n").splitlines()
-        total = len(raw_lines)
-        in_fence_char: str | None = None
-        in_fence_len = 0
-        in_adoc_delim: str | None = None
-        for idx, rline in enumerate(raw_lines):
-            st = rline.strip()
-            if in_fence_char is not None:
-                if len(st) >= in_fence_len and st == in_fence_char * len(st):
-                    in_fence_char = None
-                    in_fence_len = 0
-                continue
-            if in_adoc_delim is not None:
-                if st == in_adoc_delim:
-                    in_adoc_delim = None
-                continue
-            fence = _match_open_md_fence(raw_lines, idx, st)
-            if fence is not None:
-                in_fence_char, in_fence_len = fence
-                continue
-            if (_ADOC_BLOCK_DELIM_RE.match(st) or _ADOC_TABLE_DELIM_RE.match(st)) and any(
-                raw_lines[s].strip() == st for s in range(idx + 1, total)
-            ):
-                in_adoc_delim = st
-                continue
-            unmasked_lines.append(rline)
-        prose_only = "\n".join(unmasked_lines)
+        prose_only = strip_markdown_fenced_blocks(clean_body.replace("\r\n", "\n").replace("\r", "\n"))
         inline_m = re.search(
-            rf"^[ \t]*(?:\*(?:{bullet_label_pattern}):\*|\*[ \t]*\*(?:{bullet_label_pattern}):?\*:?)[ \t]*(?:\n+[ \t]*\*?[ \t]*)?(.+?)(?=\n[ \t]*\n|\n[ \t]*\*[ \t]*\*|\n==+[ \t]+|\Z)",
+            rf"^[ \t]*(?:[-*+][ \t]+)?\*\*(?:{bullet_label_pattern}):?\*\*:?[ \t]*(?:\n+[ \t]*[-*+]?[ \t]*)?(.+?)(?=\n[ \t]*\n|\n[ \t]*[-*+][ \t]+\*\*|\n#+[ \t]+|\Z)",
             prose_only,
             re.MULTILINE | re.DOTALL | re.IGNORECASE,
         )
@@ -544,7 +621,7 @@ def resolve_local_schema_ref(node: dict[str, Any], defs: dict[str, Any]) -> dict
 
 
 def _parse_spec_content(path: Path, content: str) -> SpecDocument:
-    """Parse an .adoc specification from pre-read content."""
+    """Parse a ``.md`` specification from pre-read content."""
     if not content.strip():
         if is_root_system_spec_file(path):
             return SpecDocument(
@@ -608,66 +685,3 @@ def extract_frontmatter(content: str) -> tuple[dict | None, str, str | None]:
         return data, body, None
     except YamlError as exc:
         return None, body, str(exc)
-
-
-_ASCIIDOC_VERBATIM_FENCE_RE = re.compile(r"^[ \t]*(-{4,}|\.{4,}|\+{4,})[ \t]*$")
-_MARKDOWN_TILDE_TICK_FENCE_RE = re.compile(r"^([ \t]*)(`{3,}|~{3,})([^\r\n]*)$")
-
-
-def match_markdown_fence_open(line: str, *, max_indent: int | None = None) -> tuple[str, int, str] | None:
-    """Return ``(fence_char, fence_len, info)`` when ``line`` opens a CommonMark fenced code block.
-
-    Rejects backtick fences containing backticks in the info string (CommonMark §4.5) and
-    inline tilde spans like ``~~~foo~~~`` that carry a matching closing tilde run on the same line.
-    """
-    m_md = _MARKDOWN_TILDE_TICK_FENCE_RE.match(line)
-    if not m_md:
-        return None
-    indent, fence, info = m_md.group(1), m_md.group(2), m_md.group(3)
-    if max_indent is not None and len(indent.expandtabs(4)) > max_indent:
-        return None
-    fence_char = fence[0]
-    fence_len = len(fence)
-    if fence_char == "`" and "`" in info:
-        return None
-    if fence_char == "~" and ("~" * fence_len) in info:
-        return None
-    return fence_char, fence_len, info
-
-
-def strip_asciidoc_fenced_blocks(text: str) -> str:
-    """Strip matched AsciiDoc verbatim (``----``, ``....``, ``++++``) and Markdown fenced (`` ``` ``, ``~~~``) blocks."""
-    if not text or not any(tok in text for tok in ("----", "....", "++++", "```", "~~~")):
-        return text
-    lines = text.splitlines(keepends=True)
-    out: list[str] = []
-    idx = 0
-    total = len(lines)
-    while idx < total:
-        raw_line = lines[idx]
-        line_no_nl = raw_line.rstrip("\r\n")
-        m_ad = _ASCIIDOC_VERBATIM_FENCE_RE.match(line_no_nl)
-        if m_ad:
-            fence = m_ad.group(1)
-            close_idx = idx + 1
-            while close_idx < total and lines[close_idx].strip() != fence:
-                close_idx += 1
-            if close_idx < total:
-                idx = close_idx + 1
-                continue
-        else:
-            fence_open = match_markdown_fence_open(line_no_nl)
-            if fence_open is not None:
-                fence_char, min_len, _info = fence_open
-                close_idx = idx + 1
-                while close_idx < total:
-                    cand = lines[close_idx].strip()
-                    if len(cand) >= min_len and set(cand) == {fence_char}:
-                        break
-                    close_idx += 1
-                if close_idx < total:
-                    idx = close_idx + 1
-                    continue
-        out.append(raw_line)
-        idx += 1
-    return "".join(out)

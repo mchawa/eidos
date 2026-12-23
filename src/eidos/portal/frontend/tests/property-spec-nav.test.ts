@@ -13,10 +13,10 @@ const FC_OPTS = { seed: 20260410, numRuns: 100 } as const;
 
 const segArb = fc.stringMatching(/^[a-z][a-z0-9_-]{0,10}$/);
 const stemArb = fc.stringMatching(/^[a-z][a-z0-9_-]{1,12}$/);
-const extArb = fc.constantFrom(".adoc", ".html");
+const extArb = fc.constant(".md");
 
 describe("INV-PORTAL-CANONICAL-SPEC-PATH-RESOLUTION: fast-check property tests for specNav & presentation", () => {
-  test("resolveRelativeSpecPath normalizes separators, strips fragments, converts .html -> .adoc, and never emits ..", () => {
+  test("resolveRelativeSpecPath normalizes separators, strips fragments, preserves .md, and never emits ..", () => {
     fc.assert(
       fc.property(
         fc.array(segArb, { minLength: 1, maxLength: 3 }),
@@ -26,7 +26,7 @@ describe("INV-PORTAL-CANONICAL-SPEC-PATH-RESOLUTION: fast-check property tests f
         fc.option(segArb, { nil: undefined }),
         fc.boolean(),
         (dirs, srcStem, targetStem, ext, frag, useBackslash) => {
-          const sourcePosix = `eidos/${dirs.join("/")}/${srcStem}.adoc`;
+          const sourcePosix = `eidos/${dirs.join("/")}/${srcStem}.md`;
           const targetPosix = `./${targetStem}${ext}${frag ? `#${frag}` : ""}`;
           const sourceInput = useBackslash ? sourcePosix.replaceAll("/", "\\") : sourcePosix;
           const targetInput = useBackslash ? targetPosix.replaceAll("/", "\\") : targetPosix;
@@ -35,7 +35,7 @@ describe("INV-PORTAL-CANONICAL-SPEC-PATH-RESOLUTION: fast-check property tests f
           const resolvedPosix = resolveRelativeSpecPath(targetPosix, sourcePosix);
 
           expect(resolved).toBe(resolvedPosix);
-          expect(resolved).toBe(`eidos/${dirs.join("/")}/${targetStem}.adoc`);
+          expect(resolved).toBe(`eidos/${dirs.join("/")}/${targetStem}.md`);
           expect(resolved).not.toContain("..");
           expect(resolved).not.toContain("\\");
           expect(resolved).not.toContain("#");
@@ -53,13 +53,13 @@ describe("INV-PORTAL-CANONICAL-SPEC-PATH-RESOLUTION: fast-check property tests f
         stemArb,
         fc.integer({ min: 1, max: 3 }),
         (dirs, srcStem, targetStem, extraUps) => {
-          const source = `eidos/${dirs.join("/")}/${srcStem}.adoc`;
+          const source = `eidos/${dirs.join("/")}/${srcStem}.md`;
           // Number of parent directory segments is dirs.length + 1 (including "eidos")
           const ups = "../".repeat(dirs.length + 1 + extraUps);
-          expect(resolveRelativeSpecPath(`${ups}${targetStem}.adoc`, source)).toBeNull();
-          expect(resolveRelativeSpecPath(`/${targetStem}.adoc`, source)).toBeNull();
-          expect(resolveRelativeSpecPath(`https://example.com/${targetStem}.adoc`, source)).toBeNull();
-          expect(resolveRelativeSpecPath(`./${targetStem}.adoc`, "")).toBeNull();
+          expect(resolveRelativeSpecPath(`${ups}${targetStem}.md`, source)).toBeNull();
+          expect(resolveRelativeSpecPath(`/${targetStem}.md`, source)).toBeNull();
+          expect(resolveRelativeSpecPath(`https://example.com/${targetStem}.md`, source)).toBeNull();
+          expect(resolveRelativeSpecPath(`./${targetStem}.md`, "")).toBeNull();
         }
       ),
       FC_OPTS
@@ -72,7 +72,7 @@ describe("INV-PORTAL-CANONICAL-SPEC-PATH-RESOLUTION: fast-check property tests f
         fc.array(segArb, { minLength: 1, maxLength: 3 }),
         stemArb,
         (dirs, stem) => {
-          const bare = [...dirs, `${stem}.adoc`];
+          const bare = [...dirs, `${stem}.md`];
           const withEidos = ["eidos", ...bare];
           const upperBare = bare.map((s) => s.toUpperCase());
 
@@ -99,8 +99,8 @@ describe("INV-PORTAL-CANONICAL-SPEC-PATH-RESOLUTION: fast-check property tests f
           const f1 = `a_${d1}`;
           const f2 = `b_${d2}`;
           const specs: SpecLike[] = [
-            { id: "CAP-ONE", path: `eidos/domains/${f1}/${s1}.adoc` },
-            { id: "CAP-TWO", path: `eidos/domains/${f2}/${s2}.adoc` },
+            { id: "CAP-ONE", path: `eidos/domains/${f1}/${s1}.md` },
+            { id: "CAP-TWO", path: `eidos/domains/${f2}/${s2}.md` },
           ];
 
           // Direct ID lookup is invariant to sourcePath
@@ -108,27 +108,27 @@ describe("INV-PORTAL-CANONICAL-SPEC-PATH-RESOLUTION: fast-check property tests f
           expect(resolveSpecTarget(specs, "cap-two")?.id).toBe("CAP-TWO");
 
           // Valid relative traversal from CAP-ONE -> CAP-TWO
-          expect(resolveSpecTarget(specs, `../${f2}/${s2}.adoc`, specs[0].path)?.id).toBe("CAP-TWO");
+          expect(resolveSpecTarget(specs, `../${f2}/${s2}.md`, specs[0].path)?.id).toBe("CAP-TWO");
 
           // Explicit relative path that escapes root must never fall back to suffix match
-          expect(resolveSpecTarget(specs, `../../../../../../${s2}.adoc`, specs[0].path)).toBeUndefined();
+          expect(resolveSpecTarget(specs, `../../../../../../${s2}.md`, specs[0].path)).toBeUndefined();
         }
       ),
       FC_OPTS
     );
   });
 
-  test("resolveEntityTitle resolves source-relative .adoc paths to human titles via buildEntityLabelIndex", () => {
+  test("resolveEntityTitle resolves source-relative .md paths to human titles via buildEntityLabelIndex", () => {
     fc.assert(
       fc.property(segArb, stemArb, (dir, stem) => {
-        const capPath = `eidos/domains/${dir}/${stem}.adoc`;
-        const srcPath = `eidos/domains/${dir}/index.adoc`;
+        const capPath = `eidos/domains/${dir}/${stem}.md`;
+        const srcPath = `eidos/domains/${dir}/index.md`;
         const data = {
           specs: [{ id: "CAP-DEMO", type: "domain/capability", title: "Demo Capability", path: capPath }],
         } as unknown as PortalData;
         const index = buildEntityLabelIndex(data);
 
-        expect(resolveEntityTitle(`./${stem}.adoc`, index, undefined, srcPath)).toBe("Demo Capability");
+        expect(resolveEntityTitle(`./${stem}.md`, index, undefined, srcPath)).toBe("Demo Capability");
         expect(resolveEntityTitle("CAP-DEMO", index)).toBe("Demo Capability");
       }),
       FC_OPTS

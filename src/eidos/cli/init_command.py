@@ -132,7 +132,7 @@ def init_cmd(
             soft_wrap=True,
         )
     console.print("[dim]Next steps:[/dim]")
-    console.print("  • Author your system vision in [cyan]eidos/system.adoc[/cyan].")
+    console.print("  • Author your system vision in [cyan]eidos/system.md[/cyan].")
     console.print(
         "  • Create specifications using [cyan]eidos spec create <type> <id> --title <title>[/cyan] or AI agent skills."
     )

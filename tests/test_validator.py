@@ -78,31 +78,31 @@ def test_validate_eidos_specifications(validator, tmp_path):
     (ib_repo / "src" / "ui").mkdir(parents=True)
     (ib_repo / "src" / "core" / "svc.py").write_text("from ui.view import render\n", encoding="utf-8")
     (ib_repo / "src" / "ui" / "view.py").write_text("def render():\n    return 'ok'\n", encoding="utf-8")
-    (ib_eidos / "personas" / "dev.adoc").write_text(
-        "---\ntype: product/persona\nid: PER-DEV\ntitle: Dev\nstatus: active\nrole_type: human_engineer\n---\n= Dev\n",
+    (ib_eidos / "personas" / "dev.md").write_text(
+        "---\ntype: product/persona\nid: PER-DEV\ntitle: Dev\nstatus: active\nrole_type: human_engineer\n---\n# Dev\n",
         encoding="utf-8",
     )
-    (ib_eidos / "architecture" / "containers" / "core.adoc").write_text(
+    (ib_eidos / "architecture" / "containers" / "core.md").write_text(
         "---\ntype: tech/container\nid: CNT-CORE\ntitle: Core\nstatus: active\ncontainer_type: library\n"
         "runtime: Python 3.12\nsource_path: src/core\ntier: core\n"
-        "import_boundary:\n  allow: [CNT-UI]\n  deny: [CNT-UI, CMP-CORE-MOD]\n---\n= Core\n",
+        "import_boundary:\n  allow: [CNT-UI]\n  deny: [CNT-UI, CMP-CORE-MOD]\n---\n# Core\n",
         encoding="utf-8",
     )
-    (ib_eidos / "architecture" / "containers" / "ui.adoc").write_text(
+    (ib_eidos / "architecture" / "containers" / "ui.md").write_text(
         "---\ntype: tech/container\nid: CNT-UI\ntitle: UI\nstatus: active\ncontainer_type: web_app\n"
-        "runtime: Python 3.12\nsource_path: src/ui\ntier: presentation\n---\n= UI\n",
+        "runtime: Python 3.12\nsource_path: src/ui\ntier: presentation\n---\n# UI\n",
         encoding="utf-8",
     )
-    (ib_eidos / "architecture" / "components" / "core-mod.adoc").write_text(
+    (ib_eidos / "architecture" / "components" / "core-mod.md").write_text(
         "---\ntype: tech/component\nid: CMP-CORE-MOD\ntitle: Core Mod\ncontainer: CNT-CORE\nstatus: active\n"
-        "source_path: src/core/svc.py\nimport_boundary:\n  allow: [CNT-UI]\n  deny: [CNT-UI]\n---\n= Core Mod\n",
+        "source_path: src/core/svc.py\nimport_boundary:\n  allow: [CNT-UI]\n  deny: [CNT-UI]\n---\n# Core Mod\n",
         encoding="utf-8",
     )
-    (ib_eidos / "architecture" / "system-architecture.adoc").write_text(
+    (ib_eidos / "architecture" / "system-architecture.md").write_text(
         "---\ntype: tech/architecture\nid: ARCH-IB-001\ntitle: IB Arch\nstatus: active\n"
         "c4_context:\n  actors: [PER-DEV]\n  external_systems: []\n"
         "import_boundaries:\n  tier_rules:\n    core:\n      allow: [presentation]\n      deny: [presentation, ghost_tier]\n"
-        "    unassigned_tier:\n      deny: [presentation]\n---\n= IB Arch\n",
+        "    unassigned_tier:\n      deny: [presentation]\n---\n# IB Arch\n",
         encoding="utf-8",
     )
     ib_rep = validator.validate_directory(ib_eidos)
@@ -117,20 +117,20 @@ def test_validate_eidos_specifications(validator, tmp_path):
     assert "unresolved tier 'unassigned_tier'" in flat_errs
 
     # Fix declaration errors -> cold-cache validate_directory still catches forbidden core -> presentation import!
-    (ib_eidos / "architecture" / "containers" / "core.adoc").write_text(
+    (ib_eidos / "architecture" / "containers" / "core.md").write_text(
         "---\ntype: tech/container\nid: CNT-CORE\ntitle: Core\nstatus: active\ncontainer_type: library\n"
-        "runtime: Python 3.12\nsource_path: src/core\ntier: core\n---\n= Core\n",
+        "runtime: Python 3.12\nsource_path: src/core\ntier: core\n---\n# Core\n",
         encoding="utf-8",
     )
-    (ib_eidos / "architecture" / "components" / "core-mod.adoc").write_text(
+    (ib_eidos / "architecture" / "components" / "core-mod.md").write_text(
         "---\ntype: tech/component\nid: CMP-CORE-MOD\ntitle: Core Mod\ncontainer: CNT-CORE\nstatus: active\n"
-        "source_path: src/core/svc.py\n---\n= Core Mod\n",
+        "source_path: src/core/svc.py\n---\n# Core Mod\n",
         encoding="utf-8",
     )
-    (ib_eidos / "architecture" / "system-architecture.adoc").write_text(
+    (ib_eidos / "architecture" / "system-architecture.md").write_text(
         "---\ntype: tech/architecture\nid: ARCH-IB-001\ntitle: IB Arch\nstatus: active\n"
         "c4_context:\n  actors: [PER-DEV]\n  external_systems: []\n"
-        "import_boundaries:\n  tier_rules:\n    core:\n      deny: [presentation]\n---\n= IB Arch\n",
+        "import_boundaries:\n  tier_rules:\n    core:\n      deny: [presentation]\n---\n# IB Arch\n",
         encoding="utf-8",
     )
     ib_rep2 = validator.validate_directory(ib_eidos)
@@ -155,7 +155,7 @@ def test_delta_affects_validation_broken_references(tmp_path, validator):
     comps_dir.mkdir(parents=True)
 
     # Valid component
-    (comps_dir / "core.adoc").write_text(
+    (comps_dir / "core.md").write_text(
         "---\n"
         "type: tech/component\n"
         "id: CMP-TEST-CORE\n"
@@ -163,11 +163,11 @@ def test_delta_affects_validation_broken_references(tmp_path, validator):
         "container: CNT-CORE\n"
         "source_path: src/core\n"
         "---\n"
-        "= Core\n"
+        "# Core\n"
     )
 
     # Delta with 1 valid existing component, 1 newly added component, and 3 broken references on modify
-    (deltas_dir / "dlt-test.adoc").write_text(
+    (deltas_dir / "dlt-test.md").write_text(
         "---\n"
         "type: delta/mutation\n"
         "id: DLT-2026-TEST\n"
@@ -188,7 +188,7 @@ def test_delta_affects_validation_broken_references(tmp_path, validator):
         "  - operation: modify\n"
         "    target: POL-NONEXISTENT\n"
         "---\n"
-        "= Delta\n"
+        "# Delta\n"
     )
 
     report = validator.validate_directory(eidos_dir)
@@ -210,7 +210,7 @@ def test_capability_semantic_references_broken(tmp_path, validator):
     comps_dir.mkdir(parents=True)
 
     # Valid component
-    (comps_dir / "core.adoc").write_text(
+    (comps_dir / "core.md").write_text(
         "---\n"
         "type: tech/component\n"
         "id: CMP-TEST-CORE\n"
@@ -218,10 +218,10 @@ def test_capability_semantic_references_broken(tmp_path, validator):
         "container: CNT-CORE\n"
         "source_path: src/core\n"
         "---\n"
-        "= Core\n"
+        "# Core\n"
     )
 
-    (caps_dir / "cap-test.adoc").write_text(
+    (caps_dir / "cap-test.md").write_text(
         "---\n"
         "type: product/capability\n"
         "id: CAP-TEST-001\n"
@@ -241,7 +241,7 @@ def test_capability_semantic_references_broken(tmp_path, validator):
         "    - CTR-GHOST-1\n"
         "    - CTR-GHOST-2\n"
         "---\n"
-        "= Cap\n"
+        "# Cap\n"
     )
 
     report = validator.validate_directory(eidos_dir)
@@ -263,7 +263,7 @@ def test_component_semantic_references_broken(tmp_path, validator):
     cnts_dir.mkdir(parents=True)
     comps_dir.mkdir(parents=True)
 
-    (cnts_dir / "cli.adoc").write_text(
+    (cnts_dir / "cli.md").write_text(
         "---\n"
         "type: tech/container\n"
         "id: CNT-TEST-CLI\n"
@@ -278,10 +278,10 @@ def test_component_semantic_references_broken(tmp_path, validator):
         "  consumes:\n"
         "    - CTR-MISSING-REQ\n"
         "---\n"
-        "= CLI\n"
+        "# CLI\n"
     )
 
-    (comps_dir / "comp.adoc").write_text(
+    (comps_dir / "comp.md").write_text(
         "---\n"
         "type: tech/component\n"
         "id: CMP-TEST-PARSER\n"
@@ -290,7 +290,7 @@ def test_component_semantic_references_broken(tmp_path, validator):
         "status: planned\n"
         "domain: DOM-MISSING-PEER\n"
         "---\n"
-        "= Parser\n"
+        "# Parser\n"
     )
 
     report = validator.validate_directory(eidos_dir)
@@ -314,7 +314,7 @@ def test_contract_and_domain_semantic_references(tmp_path, validator):
     explorations_dir.mkdir(parents=True)
 
     # 1. Contract with non-existent owning container
-    (contracts_dir / "broken_contract.adoc").write_text(
+    (contracts_dir / "broken_contract.md").write_text(
         "---\n"
         "type: tech/contract\n"
         "id: CTR-TEST-API\n"
@@ -323,11 +323,11 @@ def test_contract_and_domain_semantic_references(tmp_path, validator):
         "container: CNT-NONEXISTENT-OWNER\n"
         "specification_file: contracts/api.yaml\n"
         "---\n"
-        "= Contract\n"
+        "# Contract\n"
     )
 
     # 2. Domain with non-existent exploration in decisions.graduated_from
-    (domains_dir / "domain.adoc").write_text(
+    (domains_dir / "domain.md").write_text(
         "---\n"
         "type: product/domain\n"
         "id: DOM-SUB-001\n"
@@ -340,11 +340,11 @@ def test_contract_and_domain_semantic_references(tmp_path, validator):
         "    rationale: Clear boundary\n"
         "    graduated_from: EXP-GHOST-SPIKE\n"
         "---\n"
-        "= Domain\n"
+        "# Domain\n"
     )
 
     # 3. Exploration with non-existent resulting delta
-    (explorations_dir / "exp.adoc").write_text(
+    (explorations_dir / "exp.md").write_text(
         "---\n"
         "type: product/exploration\n"
         "id: EXP-2026-TEST\n"
@@ -355,7 +355,7 @@ def test_contract_and_domain_semantic_references(tmp_path, validator):
         "  resulting_deltas:\n"
         "    - DLT-NONEXISTENT-DELTA\n"
         "---\n"
-        "= Spike\n"
+        "# Spike\n"
     )
 
     report = validator.validate_directory(eidos_dir)
@@ -372,7 +372,7 @@ def test_duplicate_entity_id_detection(tmp_path, validator):
     comps_dir = eidos_dir / "architecture" / "components"
     comps_dir.mkdir(parents=True)
 
-    (comps_dir / "comp1.adoc").write_text(
+    (comps_dir / "comp1.md").write_text(
         "---\n"
         "type: tech/component\n"
         "id: CMP-DUPLICATE-ID\n"
@@ -380,10 +380,10 @@ def test_duplicate_entity_id_detection(tmp_path, validator):
         "container: CNT-A\n"
         "source_path: src/first\n"
         "---\n"
-        "= First\n"
+        "# First\n"
     )
 
-    (comps_dir / "comp2.adoc").write_text(
+    (comps_dir / "comp2.md").write_text(
         "---\n"
         "type: tech/component\n"
         "id: CMP-DUPLICATE-ID\n"
@@ -391,7 +391,7 @@ def test_duplicate_entity_id_detection(tmp_path, validator):
         "container: CNT-A\n"
         "source_path: src/second\n"
         "---\n"
-        "= Second\n"
+        "# Second\n"
     )
 
     report = validator.validate_directory(eidos_dir)
@@ -410,7 +410,7 @@ def test_client_and_flow_semantic_validation(tmp_path, validator):
     screens_dir.mkdir(parents=True)
 
     # Broken client referencing non-existent design system and container
-    (clients_dir / "client.adoc").write_text(
+    (clients_dir / "client.md").write_text(
         "---\n"
         "type: design/client\n"
         "id: CLT-TEST-WEB\n"
@@ -420,11 +420,11 @@ def test_client_and_flow_semantic_validation(tmp_path, validator):
         "design_system: DS-NONEXISTENT\n"
         "container: CMP-NONEXISTENT\n"
         "---\n"
-        "= Client\n"
+        "# Client\n"
     )
 
     # Broken flow referencing non-existent client in steps
-    (flows_dir / "flow.adoc").write_text(
+    (flows_dir / "flow.md").write_text(
         "---\n"
         "type: design/flow\n"
         "id: FLOW-TEST-EXP\n"
@@ -437,7 +437,7 @@ def test_client_and_flow_semantic_validation(tmp_path, validator):
         "    client: CLT-GHOST-CLIENT\n"
         "    action: Action\n"
         "---\n"
-        "= Flow\n"
+        "# Flow\n"
     )
 
     report = validator.validate_directory(eidos_dir)
@@ -468,7 +468,7 @@ def test_strict_schemas_reject_unknown_fields_and_enforce_enums_and_patterns(tmp
                 assert len(status_enum) >= 4, f"Schema {schema_key} status enum missing values: {status_enum}"
 
     # 2. Verify 'status: planned' is accepted on capability, component, design, exploration, and delta
-    cap_file = tmp_path / "cap_planned.adoc"
+    cap_file = tmp_path / "cap_planned.md"
     cap_file.write_text(
         "---\n"
         "type: product/capability\n"
@@ -487,7 +487,7 @@ def test_strict_schemas_reject_unknown_fields_and_enforce_enums_and_patterns(tmp
         "      rule: Must validate\n"
         "      test_binding: tests/test_validator.py::test_strict_schemas\n"
         "---\n"
-        "= Planned Capability\n",
+        "# Planned Capability\n",
         encoding="utf-8",
     )
     from eidos.core.spec.parser import parse_spec_file
@@ -496,7 +496,7 @@ def test_strict_schemas_reject_unknown_fields_and_enforce_enums_and_patterns(tmp
     assert validator.validate_document(doc_valid) == []
 
     # 3. Verify unknown property, invalid status, and invalid invariant ID pattern are rejected
-    bad_file = tmp_path / "cap_bad.adoc"
+    bad_file = tmp_path / "cap_bad.md"
     bad_file.write_text(
         "---\n"
         "type: product/capability\n"
@@ -516,7 +516,7 @@ def test_strict_schemas_reject_unknown_fields_and_enforce_enums_and_patterns(tmp
         "      rule: Must fail pattern\n"
         "      test_binding: tests/test_validator.py::test_strict\n"
         "---\n"
-        "= Bad Capability\n",
+        "# Bad Capability\n",
         encoding="utf-8",
     )
     doc_bad = parse_spec_file(bad_file)
@@ -564,7 +564,7 @@ def test_validator_checks_package_path_specification_file_and_cli_contract_parit
         encoding="utf-8",
     )
 
-    (cnts_dir / "cli.adoc").write_text(
+    (cnts_dir / "cli.md").write_text(
         "---\n"
         "type: tech/container\n"
         "id: CNT-CLI\n"
@@ -575,11 +575,11 @@ def test_validator_checks_package_path_specification_file_and_cli_contract_parit
         "  - src/cli\n"
         "  - src/missing_pkg\n"
         "---\n"
-        "= CLI Container\n",
+        "# CLI Container\n",
         encoding="utf-8",
     )
 
-    (ctrs_dir / "cli.adoc").write_text(
+    (ctrs_dir / "cli.md").write_text(
         "---\n"
         "type: tech/contract\n"
         "id: CTR-CLI\n"
@@ -588,12 +588,12 @@ def test_validator_checks_package_path_specification_file_and_cli_contract_parit
         "container: CNT-CLI\n"
         "specification_file: src/cli/main.py\n"
         "---\n"
-        "= CLI Contract\n\n"
-        "=== `documented-cmd`\nDocumented command.\n",
+        "# CLI Contract\n\n"
+        "### `documented-cmd`\nDocumented command.\n",
         encoding="utf-8",
     )
 
-    (ctrs_dir / "missing.adoc").write_text(
+    (ctrs_dir / "missing.md").write_text(
         "---\n"
         "type: tech/contract\n"
         "id: CTR-MISSING\n"
@@ -602,7 +602,7 @@ def test_validator_checks_package_path_specification_file_and_cli_contract_parit
         "container: CNT-CLI\n"
         "specification_file: src/cli/nonexistent_openapi.yaml\n"
         "---\n"
-        "= Missing Contract\n",
+        "# Missing Contract\n",
         encoding="utf-8",
     )
 
@@ -624,12 +624,12 @@ def test_decisions_schema_and_cross_reference_validation(tmp_path, validator):
     comps_dir.mkdir(parents=True)
     exps_dir.mkdir(parents=True)
 
-    (exps_dir / "exp.adoc").write_text(
-        "---\ntype: product/exploration\nid: EXP-2026-001\ntitle: Valid Spike\nstatus: adopted\n---\n= Spike\n",
+    (exps_dir / "exp.md").write_text(
+        "---\ntype: product/exploration\nid: EXP-2026-001\ntitle: Valid Spike\nstatus: adopted\n---\n# Spike\n",
         encoding="utf-8",
     )
 
-    (eidos_dir / "system.adoc").write_text(
+    (eidos_dir / "system.md").write_text(
         "---\n"
         "type: product/system\n"
         "id: SYS-TEST-001\n"
@@ -647,11 +647,11 @@ def test_decisions_schema_and_cross_reference_validation(tmp_path, validator):
         "        reason_rejected: Legacy\n"
         "    graduated_from: EXP-2026-001\n"
         "---\n"
-        "= System\n",
+        "# System\n",
         encoding="utf-8",
     )
 
-    (cnts_dir / "core.adoc").write_text(
+    (cnts_dir / "core.md").write_text(
         "---\n"
         "type: tech/container\n"
         "id: CNT-TEST-CORE\n"
@@ -663,7 +663,7 @@ def test_decisions_schema_and_cross_reference_validation(tmp_path, validator):
         "decisions:\n"
         "  - id: DEC-SHARED-ID\n"
         "    title: Duplicate Decision\n"
-        "    decision: Collides with system.adoc\n"
+        "    decision: Collides with system.md\n"
         "    rationale: Testing duplicate detection\n"
         "  - id: DEC-BROKEN-GRAD\n"
         "    title: Broken Graduated Ref\n"
@@ -671,11 +671,11 @@ def test_decisions_schema_and_cross_reference_validation(tmp_path, validator):
         "    rationale: Testing x-eidos-ref\n"
         "    graduated_from: EXP-9999-999\n"
         "---\n"
-        "= Core\n",
+        "# Core\n",
         encoding="utf-8",
     )
 
-    (comps_dir / "dedicated.adoc").write_text(
+    (comps_dir / "dedicated.md").write_text(
         "---\n"
         "type: tech/component\n"
         "id: CMP-DEDICATED-ONE\n"
@@ -688,11 +688,11 @@ def test_decisions_schema_and_cross_reference_validation(tmp_path, validator):
         "    decision: Keep stateless\n"
         "    rationale: Simplifies testing\n"
         "---\n"
-        "= Dedicated\n",
+        "# Dedicated\n",
         encoding="utf-8",
     )
 
-    (eidos_dir / "architecture" / "system-architecture.adoc").write_text(
+    (eidos_dir / "architecture" / "system-architecture.md").write_text(
         "---\n"
         "type: tech/architecture\n"
         "id: ARCH-TEST-001\n"
@@ -707,7 +707,7 @@ def test_decisions_schema_and_cross_reference_validation(tmp_path, validator):
         "    rationale: Low operational overhead\n"
         "    graduated_from: EXP-2026-001\n"
         "---\n"
-        "= Architecture\n",
+        "# Architecture\n",
         encoding="utf-8",
     )
 
@@ -732,8 +732,8 @@ def test_spec_validation_cache_warm_hit_and_invalidation(tmp_path: Path, monkeyp
     cnt_dir.mkdir(parents=True)
     comp_dir.mkdir(parents=True)
     (tmp_path / "src" / "core").mkdir(parents=True)
-    cnt_file = cnt_dir / "core.adoc"
-    comp_file = comp_dir / "worker.adoc"
+    cnt_file = cnt_dir / "core.md"
+    comp_file = comp_dir / "worker.md"
 
     cnt_file.write_text(
         "---\n"
@@ -745,7 +745,7 @@ def test_spec_validation_cache_warm_hit_and_invalidation(tmp_path: Path, monkeyp
         "runtime: Python\n"
         "source_path: src/core\n"
         "---\n"
-        "= Core\n",
+        "# Core\n",
         encoding="utf-8",
     )
     comp_file.write_text(
@@ -753,10 +753,10 @@ def test_spec_validation_cache_warm_hit_and_invalidation(tmp_path: Path, monkeyp
         "type: tech/component\n"
         "id: CMP-CACHE-WORKER\n"
         "title: CacheWorker\n"
-        "container: eidos/architecture/containers/core.adoc\n"
+        "container: eidos/architecture/containers/core.md\n"
         "status: planned\n"
         "---\n"
-        "= Worker\n",
+        "# Worker\n",
         encoding="utf-8",
     )
 
@@ -780,16 +780,16 @@ def test_spec_validation_cache_warm_hit_and_invalidation(tmp_path: Path, monkeyp
     assert len(warm_report.documents) == 2
     assert validated_docs == []
 
-    # 2. Modify one .adoc file (introduce schema error): only the edited file is re-validated
+    # 2. Modify one .md file (introduce schema error): only the edited file is re-validated
     bad_comp_text = comp_file.read_text(encoding="utf-8").replace("status: planned\n", "status: invalid_status\n")
     comp_file.write_text(bad_comp_text, encoding="utf-8")
     st = comp_file.stat()
     os.utime(comp_file, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))
 
     edited_report = validator.validate_directory(eidos_dir)
-    assert validated_docs == ["worker.adoc"]
+    assert validated_docs == ["worker.md"]
     assert not edited_report.is_clean
-    assert "eidos/architecture/components/worker.adoc" in edited_report.schema_errors
+    assert "eidos/architecture/components/worker.md" in edited_report.schema_errors
 
     # Warm run on invalid document still preserves cached schema_errors without re-running validator
     validated_docs.clear()
@@ -798,21 +798,21 @@ def test_spec_validation_cache_warm_hit_and_invalidation(tmp_path: Path, monkeyp
     assert not warm_invalid_report.is_clean
     assert warm_invalid_report.schema_errors == edited_report.schema_errors
 
-    # 3. Delete core.adoc: cache row is pruned and broken container ref is detected in memory
+    # 3. Delete core.md: cache row is pruned and broken container ref is detected in memory
     cnt_file.unlink()
     after_delete_report = validator.validate_directory(eidos_dir)
     assert validated_docs == []
-    assert any("core.adoc" in br for br in after_delete_report.broken_references)
+    assert any("core.md" in br for br in after_delete_report.broken_references)
     import contextlib
 
     with contextlib.closing(sqlite3.connect(str(db_path))) as conn:
         cached_paths = {r[0] for r in conn.execute("SELECT file_path FROM spec_validation_cache;")}
-    assert not any(p.endswith("core.adoc") for p in cached_paths)
+    assert not any(p.endswith("core.md") for p in cached_paths)
 
     # 4. Bundled schema hash change invalidates spec_validation_cache
     validator.schema_hash = "mutated_bundled_schema_hash"
     validator.validate_directory(eidos_dir)
-    assert validated_docs == ["worker.adoc"]
+    assert validated_docs == ["worker.md"]
 
 
 def test_strict_container_vs_component_target_separation(tmp_path: Path, validator: SpecValidator) -> None:
@@ -831,7 +831,7 @@ def test_strict_container_vs_component_target_separation(tmp_path: Path, validat
         d.mkdir(parents=True)
 
     # Catalog entities: CNT-CORE (tech/container) and CMP-PARSER (tech/component)
-    (cnts_dir / "core.adoc").write_text(
+    (cnts_dir / "core.md").write_text(
         "---\n"
         "type: tech/container\n"
         "id: CNT-CORE\n"
@@ -840,10 +840,10 @@ def test_strict_container_vs_component_target_separation(tmp_path: Path, validat
         "runtime: Python\n"
         "source_path: src/core\n"
         "---\n"
-        "= Core\n",
+        "# Core\n",
         encoding="utf-8",
     )
-    (comps_dir / "parser.adoc").write_text(
+    (comps_dir / "parser.md").write_text(
         "---\n"
         "type: tech/component\n"
         "id: CMP-PARSER\n"
@@ -851,12 +851,12 @@ def test_strict_container_vs_component_target_separation(tmp_path: Path, validat
         "container: CNT-CORE\n"
         "status: planned\n"
         "---\n"
-        "= Parser\n",
+        "# Parser\n",
         encoding="utf-8",
     )
 
     # 1. Capability placing existing CNT-CORE inside technical.components and CMP-PARSER inside technical.containers
-    cap_file = caps_dir / "cap.adoc"
+    cap_file = caps_dir / "cap.md"
     cap_file.write_text(
         "---\n"
         "type: product/capability\n"
@@ -872,12 +872,12 @@ def test_strict_container_vs_component_target_separation(tmp_path: Path, validat
         "  components:\n"
         "    - CNT-CORE\n"
         "---\n"
-        "= Cap\n",
+        "# Cap\n",
         encoding="utf-8",
     )
 
     # 2. Delta misusing legacy action/target_component/target_container rejected by composable schema
-    bad_delta = deltas_dir / "dlt-bad.adoc"
+    bad_delta = deltas_dir / "dlt-bad.md"
     bad_delta.write_text(
         "---\n"
         "type: delta/mutation\n"
@@ -893,7 +893,7 @@ def test_strict_container_vs_component_target_separation(tmp_path: Path, validat
         "  - operation: modify\n"
         "    target: ARCH-CORE-001\n"
         "---\n"
-        "= Bad Delta\n",
+        "# Bad Delta\n",
         encoding="utf-8",
     )
     delta_errs = "\n".join(validator.validate_document(parse_spec_file(bad_delta)))
@@ -901,7 +901,7 @@ def test_strict_container_vs_component_target_separation(tmp_path: Path, validat
     assert "ARCH-CORE-001" not in delta_errs
 
     # 3. Client pointing container to CMP-PARSER
-    (clients_dir / "client.adoc").write_text(
+    (clients_dir / "client.md").write_text(
         "---\n"
         "type: design/client\n"
         "id: CLT-WEB\n"
@@ -911,7 +911,7 @@ def test_strict_container_vs_component_target_separation(tmp_path: Path, validat
         "design_system: DS-CORE\n"
         "container: CMP-PARSER\n"
         "---\n"
-        "= Web\n",
+        "# Web\n",
         encoding="utf-8",
     )
 
@@ -928,7 +928,7 @@ def test_delta_schema_enum_taxonomies(tmp_path, validator):
     """DLT-2026-043 / INV-SPEC-VALIDATION: Verify delta.schema.yaml enforces strict enums on intent.kind, bug_classification, severity, and mutations[].operation."""
     from eidos.core.spec.parser import parse_spec_file
 
-    delta_file = tmp_path / "dlt-enum.adoc"
+    delta_file = tmp_path / "dlt-enum.md"
 
     # 1. Valid enum values pass
     delta_file.write_text(
@@ -946,7 +946,7 @@ def test_delta_schema_enum_taxonomies(tmp_path, validator):
         "  - operation: modify\n"
         "    target: CMP-DELTA-ENGINE\n"
         "---\n"
-        "= Enum Delta\n",
+        "# Enum Delta\n",
         encoding="utf-8",
     )
     assert validator.validate_document(parse_spec_file(delta_file)) == []
@@ -967,7 +967,7 @@ def test_delta_schema_enum_taxonomies(tmp_path, validator):
         "  - operation: custom_unknown_operation\n"
         "    target: CMP-DELTA-ENGINE\n"
         "---\n"
-        "= Invalid Enum Delta\n",
+        "# Invalid Enum Delta\n",
         encoding="utf-8",
     )
     errs = "\n".join(validator.validate_document(parse_spec_file(delta_file)))
@@ -999,9 +999,9 @@ def test_typed_pydantic_frontmatter_models(tmp_path):
         "custom_key": "custom_value",
     }
     doc = SpecDocument(
-        file_path=tmp_path / "test.adoc",
+        file_path=tmp_path / "test.md",
         frontmatter=raw_fm,
-        body="= Test",
+        body="# Test",
         doc_type="tech/container",
         doc_id="CNT-TEST",
     )
@@ -1030,7 +1030,7 @@ def test_custom_spec_root_under_parent_src_and_subdirectory_validation(
     (repo_root / "src" / "app").mkdir(parents=True)
     (repo_root / "src" / "app" / "worker.py").write_text("class Worker:\n    pass\n", encoding="utf-8")
 
-    (cnts_dir / "app.adoc").write_text(
+    (cnts_dir / "app.md").write_text(
         "---\n"
         "type: tech/container\n"
         "id: CNT-CUSTOM-APP\n"
@@ -1040,10 +1040,10 @@ def test_custom_spec_root_under_parent_src_and_subdirectory_validation(
         "runtime: Python 3.12\n"
         "source_path: src/app\n"
         "---\n"
-        "= Custom App\n",
+        "# Custom App\n",
         encoding="utf-8",
     )
-    (comps_dir / "worker.adoc").write_text(
+    (comps_dir / "worker.md").write_text(
         "---\n"
         "type: tech/component\n"
         "id: CMP-CUSTOM-WORKER\n"
@@ -1052,7 +1052,7 @@ def test_custom_spec_root_under_parent_src_and_subdirectory_validation(
         "status: active\n"
         "source_path: src/app/worker.py\n"
         "---\n"
-        "= Custom Worker\n",
+        "# Custom Worker\n",
         encoding="utf-8",
     )
 
@@ -1151,7 +1151,7 @@ def test_scoped_typer_cli_contract_parity_non_typer_and_positional_add_typer(
         encoding="utf-8",
     )
 
-    (cnts_dir / "cli.adoc").write_text(
+    (cnts_dir / "cli.md").write_text(
         "---\n"
         "type: tech/container\n"
         "id: CNT-CLI\n"
@@ -1161,11 +1161,11 @@ def test_scoped_typer_cli_contract_parity_non_typer_and_positional_add_typer(
         "runtime: Python 3.12\n"
         "source_path: src/cli\n"
         "---\n"
-        "= CLI\n",
+        "# CLI\n",
         encoding="utf-8",
     )
 
-    (ctrs_dir / "click_ctr.adoc").write_text(
+    (ctrs_dir / "click_ctr.md").write_text(
         "---\n"
         "type: tech/contract\n"
         "id: CTR-CLICK-CLI\n"
@@ -1175,11 +1175,11 @@ def test_scoped_typer_cli_contract_parity_non_typer_and_positional_add_typer(
         "container: CNT-CLI\n"
         "specification_file: src/cli/click_cli.py\n"
         "---\n"
-        "= Click CLI Contract\n",
+        "# Click CLI Contract\n",
         encoding="utf-8",
     )
 
-    typer_ctr = ctrs_dir / "typer_ctr.adoc"
+    typer_ctr = ctrs_dir / "typer_ctr.md"
     typer_ctr.write_text(
         "---\n"
         "type: tech/contract\n"
@@ -1190,8 +1190,8 @@ def test_scoped_typer_cli_contract_parity_non_typer_and_positional_add_typer(
         "container: CNT-CLI\n"
         "specification_file: src/cli/typer_cli.py\n"
         "---\n"
-        "= Typer CLI Contract\n\n"
-        "=== `run-job`\nRuns job.\n",
+        "# Typer CLI Contract\n\n"
+        "### `run-job`\nRuns job.\n",
         encoding="utf-8",
     )
 
@@ -1205,7 +1205,7 @@ def test_scoped_typer_cli_contract_parity_non_typer_and_positional_add_typer(
 
     # Documenting 'subgrp' makes the report completely clean
     typer_ctr.write_text(
-        typer_ctr.read_text(encoding="utf-8") + "\n=== `subgrp`\nSubcommand group.\n",
+        typer_ctr.read_text(encoding="utf-8") + "\n### `subgrp`\nSubcommand group.\n",
         encoding="utf-8",
     )
     clean_report = validator.validate_directory(eidos_dir)
@@ -1232,7 +1232,7 @@ def test_v1_schema_parity_invariants_decisions_contracts_and_delta_refs(
     # 1. Container with top-level invariants + standalone component invariants
     comps_dir = eidos_dir / "architecture" / "components"
     comps_dir.mkdir(parents=True, exist_ok=True)
-    (cnts_dir / "billing.adoc").write_text(
+    (cnts_dir / "billing.md").write_text(
         "---\n"
         "type: tech/container\n"
         "id: CNT-BILLING\n"
@@ -1246,10 +1246,10 @@ def test_v1_schema_parity_invariants_decisions_contracts_and_delta_refs(
         "    rule: Container must remain stateless.\n"
         "    test_binding: tests/test_billing.py::test_stateless\n"
         "---\n"
-        "= Billing\n",
+        "# Billing\n",
         encoding="utf-8",
     )
-    (comps_dir / "billing-ledger.adoc").write_text(
+    (comps_dir / "billing-ledger.md").write_text(
         "---\n"
         "type: tech/component\n"
         "id: CMP-BILLING-LEDGER\n"
@@ -1262,12 +1262,12 @@ def test_v1_schema_parity_invariants_decisions_contracts_and_delta_refs(
         "    rule: Debits must equal credits.\n"
         "    test_binding: tests/test_billing.py::test_ledger\n"
         "---\n"
-        "= BillingLedger\n",
+        "# BillingLedger\n",
         encoding="utf-8",
     )
 
     # 2. Policy with invariants + decisions
-    (pols_dir / "pol.adoc").write_text(
+    (pols_dir / "pol.md").write_text(
         "---\n"
         "type: product/policy\n"
         "id: POL-001-AUDIT\n"
@@ -1285,12 +1285,12 @@ def test_v1_schema_parity_invariants_decisions_contracts_and_delta_refs(
         "    decision: Store audit log in append-only table.\n"
         "    rationale: Regulatory compliance.\n"
         "---\n"
-        "= Policy\n",
+        "# Policy\n",
         encoding="utf-8",
     )
 
     # 3. Domain with ubiquitous_language, owners, and decisions
-    (dom_dir / "domain.adoc").write_text(
+    (dom_dir / "domain.md").write_text(
         "---\n"
         "type: product/domain\n"
         "id: DOM-BILLING\n"
@@ -1305,12 +1305,12 @@ def test_v1_schema_parity_invariants_decisions_contracts_and_delta_refs(
         "    decision: Use fixed-point decimal representation.\n"
         "    rationale: Prevent floating-point rounding drift.\n"
         "---\n"
-        "= Domain\n",
+        "# Domain\n",
         encoding="utf-8",
     )
 
     # 4. Capability with decisions
-    (caps_dir / "invoicing.adoc").write_text(
+    (caps_dir / "invoicing.md").write_text(
         "---\n"
         "type: product/capability\n"
         "id: CAP-BILLING-001\n"
@@ -1330,12 +1330,12 @@ def test_v1_schema_parity_invariants_decisions_contracts_and_delta_refs(
         "    decision: Generate PDFs asynchronously.\n"
         "    rationale: Keep API latency low.\n"
         "---\n"
-        "= Capability\n",
+        "# Capability\n",
         encoding="utf-8",
     )
 
     # 5. Contract with version and decisions
-    (ctrs_dir / "api.adoc").write_text(
+    (ctrs_dir / "api.md").write_text(
         "---\n"
         "type: tech/contract\n"
         "id: CTR-BILLING-API\n"
@@ -1351,12 +1351,12 @@ def test_v1_schema_parity_invariants_decisions_contracts_and_delta_refs(
         "    decision: Use opaque cursor pagination.\n"
         "    rationale: Stable pagination under concurrent inserts.\n"
         "---\n"
-        "= Contract\n",
+        "# Contract\n",
         encoding="utf-8",
     )
 
     # 6. Proposed SpecDelta with vcs.base_commit and a missing target reference on modify
-    (deltas_dir / "dlt-test.adoc").write_text(
+    (deltas_dir / "dlt-test.md").write_text(
         "---\n"
         "type: delta/mutation\n"
         "id: DLT-2026-001\n"
@@ -1374,7 +1374,7 @@ def test_v1_schema_parity_invariants_decisions_contracts_and_delta_refs(
         "  - operation: modify\n"
         "    target: CMP-MISSING-GHOST\n"
         "---\n"
-        "= Delta\n",
+        "# Delta\n",
         encoding="utf-8",
     )
 
@@ -1387,7 +1387,7 @@ def test_v1_schema_parity_invariants_decisions_contracts_and_delta_refs(
     from eidos.core.spec.parser import _parse_spec_content
 
     valid_semver_doc = _parse_spec_content(
-        ctrs_dir / "semver_ok.adoc",
+        ctrs_dir / "semver_ok.md",
         "---\n"
         "type: product/domain\n"
         "id: DOM-SEMVER\n"
@@ -1396,12 +1396,12 @@ def test_v1_schema_parity_invariants_decisions_contracts_and_delta_refs(
         "version: 2.1.0-alpha.1+build.42\n"
         "classification: core\n"
         "---\n"
-        "= SemVer Domain\n",
+        "# SemVer Domain\n",
     )
     assert validator.validate_document(valid_semver_doc) == []
 
     invalid_semver_doc = _parse_spec_content(
-        ctrs_dir / "semver_bad.adoc",
+        ctrs_dir / "semver_bad.md",
         "---\n"
         "type: product/domain\n"
         "id: DOM-SEMVER-BAD\n"
@@ -1410,7 +1410,7 @@ def test_v1_schema_parity_invariants_decisions_contracts_and_delta_refs(
         "version: v1.2\n"
         "classification: core\n"
         "---\n"
-        "= Bad SemVer Domain\n",
+        "# Bad SemVer Domain\n",
     )
     semver_errs = "\n".join(validator.validate_document(invalid_semver_doc))
     assert "v1.2" in semver_errs and "does not match" in semver_errs
@@ -1433,19 +1433,19 @@ def test_unified_block_scalar_safe_frontmatter_parser_and_extended_models(tmp_pa
         "  ---\n"
         "  Second paragraph after horizontal rule.\n"
         "---\n"
-        "= Policy Title\n\n"
+        "# Policy Title\n\n"
         "Body paragraph.\n"
     )
     raw_yaml, body = split_frontmatter_and_body(spec_text)
     assert raw_yaml is not None
     assert "Second paragraph after horizontal rule." in raw_yaml
-    assert body.startswith("= Policy Title")
+    assert body.startswith("# Policy Title")
 
     fm, parsed_body, err = extract_frontmatter(spec_text)
     assert err is None
     assert fm is not None
     assert "---\nSecond paragraph" in fm["rule"]
-    assert parsed_body.startswith("= Policy Title")
+    assert parsed_body.startswith("# Policy Title")
 
     # catalog.py and structural.py share the exact same splitter
     assert _split_raw_frontmatter(spec_text) == (raw_yaml, body)
@@ -1457,7 +1457,7 @@ def test_unified_block_scalar_safe_frontmatter_parser_and_extended_models(tmp_pa
     assert "Second paragraph after horizontal rule." in _spec_frontmatter(updated)["rule"]
 
     # File without opening delimiter at line 0 must NOT match '---' in the body
-    body_only = "\n= Document Without Frontmatter\n---\nSection\n---\n"
+    body_only = "\n# Document Without Frontmatter\n---\nSection\n---\n"
     assert split_frontmatter_and_body(body_only) == (None, body_only)
     fm_none, _, err_none = extract_frontmatter(body_only)
     assert fm_none is None
@@ -1472,9 +1472,9 @@ def test_unified_block_scalar_safe_frontmatter_parser_and_extended_models(tmp_pa
             "invariants": [{"id": "INV-CNT-1", "rule": "Top rule", "test_binding": "tests/t.py::test_1"}],
             "decisions": [{"id": "DEC-CNT-1", "title": "T1", "decision": "D1", "rationale": "R1"}],
         },
-        "= Container\n",
+        "# Container\n",
     )
-    spec_file = tmp_path / "cnt.adoc"
+    spec_file = tmp_path / "cnt.md"
     spec_file.write_text(dumped, encoding="utf-8")
     from eidos.core.spec.parser import parse_spec_file
 
@@ -1488,23 +1488,23 @@ def test_unified_block_scalar_safe_frontmatter_parser_and_extended_models(tmp_pa
 def test_scoped_empty_system_adoc_exemption_and_non_system_empty_failure(
     tmp_path: Path, validator: SpecValidator
 ) -> None:
-    """DLT-2026-066: Verify 0-byte root system.adoc is permitted as SYS-UNINITIALIZED while any other
-    0-byte or whitespace-only .adoc file fails parse_spec_file and validate_directory."""
+    """DLT-2026-066: Verify 0-byte root system.md is permitted as SYS-UNINITIALIZED while any other
+    0-byte or whitespace-only .md file fails parse_spec_file and validate_directory."""
     from eidos.core.spec.parser import parse_spec_file
 
     eidos_dir = tmp_path / "eidos"
     caps_dir = eidos_dir / "domains" / "core" / "capabilities"
     caps_dir.mkdir(parents=True)
 
-    sys_file = eidos_dir / "system.adoc"
+    sys_file = eidos_dir / "system.md"
     sys_file.write_text("", encoding="utf-8")
     sys_doc = parse_spec_file(sys_file)
     assert sys_doc.is_valid
     assert sys_doc.doc_id == "SYS-UNINITIALIZED"
     assert validator.validate_directory(eidos_dir).is_clean
 
-    # Empty non-system .adoc file must fail both parse_spec_file and validate_directory
-    empty_cap = caps_dir / "empty_cap.adoc"
+    # Empty non-system .md file must fail both parse_spec_file and validate_directory
+    empty_cap = caps_dir / "empty_cap.md"
     empty_cap.write_text("   \n", encoding="utf-8")
     empty_doc = parse_spec_file(empty_cap)
     assert not empty_doc.is_valid
@@ -1512,7 +1512,7 @@ def test_scoped_empty_system_adoc_exemption_and_non_system_empty_failure(
 
     report = validator.validate_directory(eidos_dir)
     assert not report.is_clean
-    assert "eidos/domains/core/capabilities/empty_cap.adoc" in report.schema_errors
+    assert "eidos/domains/core/capabilities/empty_cap.md" in report.schema_errors
 
 
 def test_schema_cache_collision_free_and_functional_cli_parity(tmp_path: Path, validator: SpecValidator) -> None:
@@ -1528,7 +1528,7 @@ def test_schema_cache_collision_free_and_functional_cli_parity(tmp_path: Path, v
     assert validator._schema_cache["product/system.schema.yaml"]["title"] == "SystemSchema"
     assert validator._schema_cache["design/system.schema.yaml"]["title"] == "DesignSystemSchema"
     prod_doc = SpecDocument(
-        file_path=tmp_path / "sys.adoc",
+        file_path=tmp_path / "sys.md",
         frontmatter={},
         body="",
         doc_type="product/system",
@@ -1536,7 +1536,7 @@ def test_schema_cache_collision_free_and_functional_cli_parity(tmp_path: Path, v
         schema_ref="system.schema.yaml",
     )
     ds_doc = SpecDocument(
-        file_path=tmp_path / "ds.adoc",
+        file_path=tmp_path / "ds.md",
         frontmatter={},
         body="",
         doc_type="design/system",
@@ -1578,7 +1578,7 @@ def test_schema_cache_collision_free_and_functional_cli_parity(tmp_path: Path, v
         encoding="utf-8",
     )
 
-    (cnts_dir / "cli.adoc").write_text(
+    (cnts_dir / "cli.md").write_text(
         "---\n"
         "type: tech/container\n"
         "id: CNT-CLI\n"
@@ -1588,10 +1588,10 @@ def test_schema_cache_collision_free_and_functional_cli_parity(tmp_path: Path, v
         "runtime: Python 3.12\n"
         "source_path: src/cli\n"
         "---\n"
-        "= CLI\n",
+        "# CLI\n",
         encoding="utf-8",
     )
-    ctr_file = ctrs_dir / "cli.adoc"
+    ctr_file = ctrs_dir / "cli.md"
     ctr_file.write_text(
         "---\n"
         "type: tech/contract\n"
@@ -1602,8 +1602,8 @@ def test_schema_cache_collision_free_and_functional_cli_parity(tmp_path: Path, v
         "container: CNT-CLI\n"
         "specification_file: src/cli/main.py\n"
         "---\n"
-        "= CLI Contract\n\n"
-        "=== `info`\n",
+        "# CLI Contract\n\n"
+        "### `info`\n",
         encoding="utf-8",
     )
 
@@ -1612,7 +1612,7 @@ def test_schema_cache_collision_free_and_functional_cli_parity(tmp_path: Path, v
     assert "info" not in broken_text
     assert "delegated-cmd" in broken_text
 
-    ctr_file.write_text(ctr_file.read_text(encoding="utf-8") + "\n=== `delegated-cmd`\n", encoding="utf-8")
+    ctr_file.write_text(ctr_file.read_text(encoding="utf-8") + "\n### `delegated-cmd`\n", encoding="utf-8")
     assert validator.validate_directory(eidos_dir).is_clean
 
 
@@ -1636,7 +1636,7 @@ def test_component_source_path_ui_test_bindings_and_invariant_test_binding_valid
     # 1. Container with one valid standalone component source_path and one missing standalone component source_path
     comps_dir = eidos_dir / "architecture" / "components"
     comps_dir.mkdir(parents=True, exist_ok=True)
-    cnt_file = cnts_dir / "app.adoc"
+    cnt_file = cnts_dir / "app.md"
     cnt_file.write_text(
         "---\n"
         "type: tech/container\n"
@@ -1646,10 +1646,10 @@ def test_component_source_path_ui_test_bindings_and_invariant_test_binding_valid
         "runtime: Python 3.12\n"
         "source_path: src/app\n"
         "---\n"
-        "= App\n",
+        "# App\n",
         encoding="utf-8",
     )
-    (comps_dir / "valid.adoc").write_text(
+    (comps_dir / "valid.md").write_text(
         "---\n"
         "type: tech/component\n"
         "id: CMP-VALID\n"
@@ -1658,10 +1658,10 @@ def test_component_source_path_ui_test_bindings_and_invariant_test_binding_valid
         "status: active\n"
         "source_path: src/app/real.py\n"
         "---\n"
-        "= ValidComp\n",
+        "# ValidComp\n",
         encoding="utf-8",
     )
-    (comps_dir / "broken.adoc").write_text(
+    (comps_dir / "broken.md").write_text(
         "---\n"
         "type: tech/component\n"
         "id: CMP-BROKEN-SRC\n"
@@ -1670,12 +1670,12 @@ def test_component_source_path_ui_test_bindings_and_invariant_test_binding_valid
         "status: active\n"
         "source_path: src/app/missing.py\n"
         "---\n"
-        "= BrokenComp\n",
+        "# BrokenComp\n",
         encoding="utf-8",
     )
 
     # 2. UI Component with broken invariant test_binding file
-    uic_file = uic_dir / "btn.adoc"
+    uic_file = uic_dir / "btn.md"
     uic_file.write_text(
         "---\n"
         "type: design/ui-component\n"
@@ -1694,12 +1694,12 @@ def test_component_source_path_ui_test_bindings_and_invariant_test_binding_valid
         "    rule: Button must pass unit test.\n"
         "    test_binding: tests/test_missing_ui.py::test_btn\n"
         "---\n"
-        "= Button\n",
+        "# Button\n",
         encoding="utf-8",
     )
 
     # 3. Policy with one valid INV-* test_binding, one missing file, and one missing symbol
-    pol_file = pols_dir / "pol.adoc"
+    pol_file = pols_dir / "pol.md"
     pol_file.write_text(
         "---\n"
         "type: product/policy\n"
@@ -1719,7 +1719,7 @@ def test_component_source_path_ui_test_bindings_and_invariant_test_binding_valid
         "    rule: Missing symbol\n"
         "    test_binding: tests/test_app.py::test_nonexistent_symbol\n"
         "---\n"
-        "= Policy\n",
+        "# Policy\n",
         encoding="utf-8",
     )
 
@@ -1747,7 +1747,7 @@ def test_design_system_w3c_dtcg_manifest_and_acyclic_inheritance(tmp_path: Path,
         '{"color": {"primary": {"hex": "#ffffff"}}}',
         encoding="utf-8",
     )
-    (ds_a_dir / "system.adoc").write_text(
+    (ds_a_dir / "system.md").write_text(
         "---\n"
         "type: design/system\n"
         "id: DS-BRAND-A\n"
@@ -1758,12 +1758,12 @@ def test_design_system_w3c_dtcg_manifest_and_acyclic_inheritance(tmp_path: Path,
         "  spec_format: w3c_design_tokens\n"
         "  manifest: tokens.json\n"
         "---\n"
-        "= Brand A\n",
+        "# Brand A\n",
         encoding="utf-8",
     )
 
     # DS-B has missing tokens.json and extends DS-A (cycle!)
-    (ds_b_dir / "system.adoc").write_text(
+    (ds_b_dir / "system.md").write_text(
         "---\n"
         "type: design/system\n"
         "id: DS-BRAND-B\n"
@@ -1774,7 +1774,7 @@ def test_design_system_w3c_dtcg_manifest_and_acyclic_inheritance(tmp_path: Path,
         "  spec_format: w3c_design_tokens\n"
         "  manifest: missing_tokens.json\n"
         "---\n"
-        "= Brand B\n",
+        "# Brand B\n",
         encoding="utf-8",
     )
 
@@ -1799,7 +1799,7 @@ def test_pluggable_contract_protocol_verifier_registry(tmp_path: Path, validator
     for d in (cnts_dir, ctrs_dir, src_dir):
         d.mkdir(parents=True)
 
-    (cnts_dir / "api.adoc").write_text(
+    (cnts_dir / "api.md").write_text(
         "---\n"
         "type: tech/container\n"
         "id: CNT-API\n"
@@ -1808,7 +1808,7 @@ def test_pluggable_contract_protocol_verifier_registry(tmp_path: Path, validator
         "runtime: Python 3.12\n"
         "source_path: src/api\n"
         "---\n"
-        "= API\n",
+        "# API\n",
         encoding="utf-8",
     )
 
@@ -1819,7 +1819,7 @@ def test_pluggable_contract_protocol_verifier_registry(tmp_path: Path, validator
         "    def charge_card(self, amount: int) -> bool: ...\n",
         encoding="utf-8",
     )
-    (ctrs_dir / "py_proto.adoc").write_text(
+    (ctrs_dir / "py_proto.md").write_text(
         "---\n"
         "type: tech/contract\n"
         "id: CTR-PY-PROTO\n"
@@ -1828,7 +1828,7 @@ def test_pluggable_contract_protocol_verifier_registry(tmp_path: Path, validator
         "container: CNT-API\n"
         "specification_file: src/api/ports.py\n"
         "---\n"
-        "= PaymentGateway\n",
+        "# PaymentGateway\n",
         encoding="utf-8",
     )
 
@@ -1837,7 +1837,7 @@ def test_pluggable_contract_protocol_verifier_registry(tmp_path: Path, validator
         "openapi: 3.0.0\npaths:\n  /v1/charges:\n    post: {}\n",
         encoding="utf-8",
     )
-    (ctrs_dir / "openapi.adoc").write_text(
+    (ctrs_dir / "openapi.md").write_text(
         "---\n"
         "type: tech/contract\n"
         "id: CTR-OPENAPI\n"
@@ -1846,7 +1846,7 @@ def test_pluggable_contract_protocol_verifier_registry(tmp_path: Path, validator
         "container: CNT-API\n"
         "specification_file: src/api/openapi.yaml\n"
         "---\n"
-        "= Charges REST API\n",
+        "# Charges REST API\n",
         encoding="utf-8",
     )
 
@@ -1855,7 +1855,7 @@ def test_pluggable_contract_protocol_verifier_registry(tmp_path: Path, validator
         '{"type": "object", "required": ["invoice_id"], "properties": {"invoice_id": {"type": "string"}}}',
         encoding="utf-8",
     )
-    (ctrs_dir / "json_schema.adoc").write_text(
+    (ctrs_dir / "json_schema.md").write_text(
         "---\n"
         "type: tech/contract\n"
         "id: CTR-JSON-SCHEMA\n"
@@ -1864,7 +1864,7 @@ def test_pluggable_contract_protocol_verifier_registry(tmp_path: Path, validator
         "container: CNT-API\n"
         "specification_file: src/api/event.schema.json\n"
         "---\n"
-        "= Invoice Event Schema\n",
+        "# Invoice Event Schema\n",
         encoding="utf-8",
     )
 
@@ -1873,7 +1873,7 @@ def test_pluggable_contract_protocol_verifier_registry(tmp_path: Path, validator
         'syntax = "proto3";\nservice LedgerService {\n  rpc RecordEntry (EntryReq) returns (EntryResp);\n}\n',
         encoding="utf-8",
     )
-    (ctrs_dir / "grpc.adoc").write_text(
+    (ctrs_dir / "grpc.md").write_text(
         "---\n"
         "type: tech/contract\n"
         "id: CTR-GRPC\n"
@@ -1882,7 +1882,7 @@ def test_pluggable_contract_protocol_verifier_registry(tmp_path: Path, validator
         "container: CNT-API\n"
         "specification_file: src/api/ledger.proto\n"
         "---\n"
-        "= LedgerService\n",
+        "# LedgerService\n",
         encoding="utf-8",
     )
 
@@ -1891,7 +1891,7 @@ def test_pluggable_contract_protocol_verifier_registry(tmp_path: Path, validator
         "type Query {\n  fetchInvoice(id: ID!): Invoice\n}\n",
         encoding="utf-8",
     )
-    (ctrs_dir / "graphql.adoc").write_text(
+    (ctrs_dir / "graphql.md").write_text(
         "---\n"
         "type: tech/contract\n"
         "id: CTR-GRAPHQL\n"
@@ -1900,7 +1900,7 @@ def test_pluggable_contract_protocol_verifier_registry(tmp_path: Path, validator
         "container: CNT-API\n"
         "specification_file: src/api/schema.graphql\n"
         "---\n"
-        "= GraphQL Schema\n",
+        "# GraphQL Schema\n",
         encoding="utf-8",
     )
 
@@ -1921,7 +1921,7 @@ def test_deep_review_subsystem_1_models_workspace_and_validator_edge_cases(tmp_p
 
     # 1. Non-string frontmatter scalars normalize cleanly and _DictCompatibleModel resolves field aliases
     doc = _parse_spec_content(
-        tmp_path / "num.adoc",
+        tmp_path / "num.md",
         "---\n"
         "type: tech/component\n"
         "id: 42\n"
@@ -1931,7 +1931,7 @@ def test_deep_review_subsystem_1_models_workspace_and_validator_edge_cases(tmp_p
         "status: active\n"
         "domain: DOM-CORE\n"
         "---\n"
-        "= Numeric Component\n",
+        "# Numeric Component\n",
     )
     assert doc.doc_id == "42"
     assert doc.model.type == "tech/component"
@@ -1954,7 +1954,7 @@ def test_deep_review_subsystem_1_models_workspace_and_validator_edge_cases(tmp_p
     dom_dir.mkdir(parents=True)
     cnt_dir.mkdir(parents=True)
     cmp_dir.mkdir(parents=True)
-    (cnt_dir / "svc.adoc").write_text(
+    (cnt_dir / "svc.md").write_text(
         "---\n"
         "type: tech/container\n"
         "id: CNT-BILLING\n"
@@ -1965,10 +1965,10 @@ def test_deep_review_subsystem_1_models_workspace_and_validator_edge_cases(tmp_p
         "source_path: src/billing\n"
         "domain: DOM-BILLING\n"
         "---\n"
-        "= Billing Container\n",
+        "# Billing Container\n",
         encoding="utf-8",
     )
-    (cmp_dir / "core.adoc").write_text(
+    (cmp_dir / "core.md").write_text(
         "---\n"
         "type: tech/component\n"
         "id: CMP-BILLING-CORE\n"
@@ -1978,10 +1978,10 @@ def test_deep_review_subsystem_1_models_workspace_and_validator_edge_cases(tmp_p
         "status: planned\n"
         "domain: DOM-BILLING\n"
         "---\n"
-        "= BillingCore\n",
+        "# BillingCore\n",
         encoding="utf-8",
     )
-    (dom_dir / "billing.adoc").write_text(
+    (dom_dir / "billing.md").write_text(
         "---\n"
         "type: product/domain\n"
         "id: DOM-BILLING\n"
@@ -1989,7 +1989,7 @@ def test_deep_review_subsystem_1_models_workspace_and_validator_edge_cases(tmp_p
         "status: active\n"
         "classification: core\n"
         "---\n"
-        "= Billing Domain\n",
+        "# Billing Domain\n",
         encoding="utf-8",
     )
     validator = SpecValidator()
@@ -2017,7 +2017,7 @@ def test_validator_cache_second_tier_hit_and_parser_dtcg_protocol_edge_cases(tmp
 
     # 1. Parser edge cases: UTF-8 BOM, multiple --- horizontal rules in body, unclosed ---, non-dict YAML
     fm_bom, body_bom, err_bom = extract_frontmatter(
-        "\ufeff---\ntype: product/policy\nid: POL-BOM\n---\n= Title\n\n---\nHorizontal rule\n"
+        "\ufeff---\ntype: product/policy\nid: POL-BOM\n---\n# Title\n\n---\nHorizontal rule\n"
     )
     assert err_bom is None and fm_bom["id"] == "POL-BOM"
     assert "---\nHorizontal rule" in body_bom
@@ -2025,7 +2025,7 @@ def test_validator_cache_second_tier_hit_and_parser_dtcg_protocol_edge_cases(tmp
     _, _, err_unclosed = extract_frontmatter("---\ntype: product/policy\nid: POL-UNCLOSED\n")
     assert err_unclosed is not None and "No closing frontmatter delimiter" in err_unclosed
 
-    _, _, err_list = extract_frontmatter("---\n- item1\n- item2\n---\n= Body\n")
+    _, _, err_list = extract_frontmatter("---\n- item1\n- item2\n---\n# Body\n")
     assert err_list is not None and "dictionary" in err_list
 
     # 2. Workspace helpers: find_repo_root from domains/ or policies/, get_tracked_files, is_generated_or_vendored, assets
@@ -2054,7 +2054,7 @@ def test_validator_cache_second_tier_hit_and_parser_dtcg_protocol_edge_cases(tmp
     for d in (pol_dir, ds_dir, cnt_dir, ctr_dir, src_dir):
         d.mkdir(parents=True, exist_ok=True)
 
-    pol_file = pol_dir / "pol.adoc"
+    pol_file = pol_dir / "pol.md"
     pol_file.write_text(
         "---\n"
         "type: product/policy\n"
@@ -2068,7 +2068,7 @@ def test_validator_cache_second_tier_hit_and_parser_dtcg_protocol_edge_cases(tmp
         "    rule: Validate caching\n"
         "    test_binding: TBD\n"
         "---\n"
-        "= Cache Policy\n",
+        "# Cache Policy\n",
         encoding="utf-8",
     )
     validator = SpecValidator()
@@ -2085,7 +2085,7 @@ def test_validator_cache_second_tier_hit_and_parser_dtcg_protocol_edge_cases(tmp
     import contextlib
 
     with contextlib.closing(sqlite3.connect(cache_db)) as conn:
-        row = conn.execute("SELECT mtime_ns FROM spec_validation_cache WHERE file_path LIKE '%pol.adoc'").fetchone()
+        row = conn.execute("SELECT mtime_ns FROM spec_validation_cache WHERE file_path LIKE '%pol.md'").fetchone()
         assert row is not None and row[0] == pol_file.stat().st_mtime_ns
 
     # 4. Positive & negative W3C DTCG token validation (valid manifest, unsupported $type, empty object)
@@ -2093,7 +2093,7 @@ def test_validator_cache_second_tier_hit_and_parser_dtcg_protocol_edge_cases(tmp
         '{"$schema": "https://tr.designtokens.org/format/", "color": {"$type": "color", "primary": {"$value": "#0055ff"}}}',
         encoding="utf-8",
     )
-    (ds_dir / "system.adoc").write_text(
+    (ds_dir / "system.md").write_text(
         "---\n"
         "type: design/system\n"
         "id: DS-CLEAN\n"
@@ -2103,7 +2103,7 @@ def test_validator_cache_second_tier_hit_and_parser_dtcg_protocol_edge_cases(tmp
         "  spec_format: w3c_design_tokens\n"
         "  manifest: tokens.json\n"
         "---\n"
-        "= Clean DS\n",
+        "# Clean DS\n",
         encoding="utf-8",
     )
     assert validator.validate_directory(eidos_dir).is_clean
@@ -2121,7 +2121,7 @@ def test_validator_cache_second_tier_hit_and_parser_dtcg_protocol_edge_cases(tmp
         '{"color": {"$type": "color", "primary": {"$value": "#0055ff"}}}',
         encoding="utf-8",
     )
-    (cnt_dir / "clean.adoc").write_text(
+    (cnt_dir / "clean.md").write_text(
         "---\n"
         "type: tech/container\n"
         "id: CNT-CLEAN\n"
@@ -2131,7 +2131,7 @@ def test_validator_cache_second_tier_hit_and_parser_dtcg_protocol_edge_cases(tmp
         "runtime: Python 3.12\n"
         "source_path: src/clean\n"
         "---\n"
-        "= Clean Service\n",
+        "# Clean Service\n",
         encoding="utf-8",
     )
     (src_dir / "ports.py").write_text(
@@ -2144,7 +2144,7 @@ def test_validator_cache_second_tier_hit_and_parser_dtcg_protocol_edge_cases(tmp
         "    def health_check(self) -> bool: return True\n",
         encoding="utf-8",
     )
-    (ctr_dir / "clean_proto.adoc").write_text(
+    (ctr_dir / "clean_proto.md").write_text(
         "---\n"
         "type: tech/contract\n"
         "id: CTR-CLEAN-PROTO\n"
@@ -2154,7 +2154,7 @@ def test_validator_cache_second_tier_hit_and_parser_dtcg_protocol_edge_cases(tmp
         "container: CNT-CLEAN\n"
         "specification_file: src/clean/ports.py\n"
         "---\n"
-        "= Clean Protocol\n\n"
+        "# Clean Protocol\n\n"
         "Defines `AsyncRepo` (`fetch_item`) and `BaseService` (`health_check`).\n",
         encoding="utf-8",
     )
@@ -2162,7 +2162,7 @@ def test_validator_cache_second_tier_hit_and_parser_dtcg_protocol_edge_cases(tmp
     assert clean_rep.is_clean, f"Expected clean protocol report, got: {clean_rep.broken_references}"
 
     # 5. Architectural boundary invariants: contract owned by CMP-*, component declaring contracts
-    (ctr_dir / "bad_owner.adoc").write_text(
+    (ctr_dir / "bad_owner.md").write_text(
         "---\n"
         "type: tech/contract\n"
         "id: CTR-BAD-OWNER\n"
@@ -2171,12 +2171,12 @@ def test_validator_cache_second_tier_hit_and_parser_dtcg_protocol_edge_cases(tmp
         "container: CMP-ILLEGAL\n"
         "specification_file: N/A\n"
         "---\n"
-        "= Bad Owner\n",
+        "# Bad Owner\n",
         encoding="utf-8",
     )
     cmp_dir = eidos_dir / "architecture" / "components"
     cmp_dir.mkdir(parents=True, exist_ok=True)
-    (cmp_dir / "cmp_with_ctr.adoc").write_text(
+    (cmp_dir / "cmp_with_ctr.md").write_text(
         "---\n"
         "type: tech/component\n"
         "id: CMP-WITH-CTR\n"
@@ -2188,14 +2188,14 @@ def test_validator_cache_second_tier_hit_and_parser_dtcg_protocol_edge_cases(tmp
         "  provides:\n"
         "    - CTR-CLEAN-PROTO\n"
         "---\n"
-        "= Component With Contracts\n",
+        "# Component With Contracts\n",
         encoding="utf-8",
     )
     inv_rep = validator.validate_directory(eidos_dir)
     all_schema_errs = "\n".join(e for errs in inv_rep.schema_errors.values() for e in errs)
     assert "INV-INTERFACE-BOUNDARY-GOVERNANCE" in all_schema_errs
-    (ctr_dir / "bad_owner.adoc").unlink()
-    (cmp_dir / "cmp_with_ctr.adoc").unlink()
+    (ctr_dir / "bad_owner.md").unlink()
+    (cmp_dir / "cmp_with_ctr.md").unlink()
 
     # 6. _test_symbol_exists with class-qualified Python test symbol and non-Python test file
     tests_dir = tmp_path / "tests"
@@ -2227,7 +2227,7 @@ def test_validator_cache_second_tier_hit_and_parser_dtcg_protocol_edge_cases(tmp
 
     # OpenAPI & JSON Schema contract non-dict roots
     (src_dir / "bad_openapi.yaml").write_text("- item1\n- item2\n", encoding="utf-8")
-    (ctr_dir / "bad_oa.adoc").write_text(
+    (ctr_dir / "bad_oa.md").write_text(
         "---\n"
         "type: tech/contract\n"
         "id: CTR-BAD-OA\n"
@@ -2236,10 +2236,10 @@ def test_validator_cache_second_tier_hit_and_parser_dtcg_protocol_edge_cases(tmp
         "container: CNT-CLEAN\n"
         "specification_file: src/clean/bad_openapi.yaml\n"
         "---\n"
-        "= Bad OpenAPI\n",
+        "# Bad OpenAPI\n",
         encoding="utf-8",
     )
-    (ctr_dir / "bad_js.adoc").write_text(
+    (ctr_dir / "bad_js.md").write_text(
         "---\n"
         "type: tech/contract\n"
         "id: CTR-BAD-JS\n"
@@ -2248,7 +2248,7 @@ def test_validator_cache_second_tier_hit_and_parser_dtcg_protocol_edge_cases(tmp
         "container: CNT-CLEAN\n"
         "specification_file: src/clean/bad_openapi.yaml\n"
         "---\n"
-        "= Bad JSON Schema\n",
+        "# Bad JSON Schema\n",
         encoding="utf-8",
     )
     rep_ctrs = validator.validate_directory(eidos_dir)
@@ -2272,7 +2272,7 @@ def test_validator_cache_second_tier_hit_and_parser_dtcg_protocol_edge_cases(tmp
 
     uic_dir = eidos_dir / "design" / "systems" / "clean" / "components"
     uic_dir.mkdir(parents=True, exist_ok=True)
-    (uic_dir / "btn.adoc").write_text(
+    (uic_dir / "btn.md").write_text(
         "---\n"
         "type: design/ui-component\n"
         "id: UIC-BTN-BAD\n"
@@ -2287,10 +2287,10 @@ def test_validator_cache_second_tier_hit_and_parser_dtcg_protocol_edge_cases(tmp
         "    rule: Accessibility test must exist\n"
         "    test_binding: tests/test_cls.py::TestSuite::missing_fn\n"
         "---\n"
-        "= Bad Button\n",
+        "# Bad Button\n",
         encoding="utf-8",
     )
-    (pol_dir / "pol_bad_bind.adoc").write_text(
+    (pol_dir / "pol_bad_bind.md").write_text(
         "---\n"
         "type: product/policy\n"
         "id: POL-BAD-BIND\n"
@@ -2302,23 +2302,23 @@ def test_validator_cache_second_tier_hit_and_parser_dtcg_protocol_edge_cases(tmp
         "    rule: R\n"
         '    test_binding: "::"\n'
         "---\n"
-        "= Bad Bind\n",
+        "# Bad Bind\n",
         encoding="utf-8",
     )
     ds2_dir = eidos_dir / "design" / "systems" / "sub"
     ds2_dir.mkdir(parents=True, exist_ok=True)
-    (ds2_dir / "system.adoc").write_text(
+    (ds2_dir / "system.md").write_text(
         "---\n"
         "type: design/system\n"
         "id: DS-SUB\n"
         "title: Sub Tokens\n"
         "status: planned\n"
-        "extends: ../clean/system.adoc\n"
+        "extends: ../clean/system.md\n"
         "tokens:\n"
         "  spec_format: w3c_design_tokens\n"
         "  manifest: missing_planned_tokens.json\n"
         "---\n"
-        "= Sub Tokens\n",
+        "# Sub Tokens\n",
         encoding="utf-8",
     )
     rep_more = validator.validate_directory(eidos_dir)
@@ -2329,7 +2329,7 @@ def test_validator_cache_second_tier_hit_and_parser_dtcg_protocol_edge_cases(tmp
     # Also cover component invariants, TBD bindings, and workspace/assets.py CWD fallback (22-26)
     import eidos.core.workspace.assets as ws_assets
 
-    (cmp_dir / "clean-inl.adoc").write_text(
+    (cmp_dir / "clean-inl.md").write_text(
         "---\n"
         "type: tech/component\n"
         "id: CMP-CLEAN-INL\n"
@@ -2345,7 +2345,7 @@ def test_validator_cache_second_tier_hit_and_parser_dtcg_protocol_edge_cases(tmp
         "    rule: TBD binding\n"
         "    test_binding: TBD\n"
         "---\n"
-        "= Clean Component\n",
+        "# Clean Component\n",
         encoding="utf-8",
     )
     rep_inl = validator.validate_directory(eidos_dir)
@@ -2390,7 +2390,7 @@ def test_delta_expect_closed_schema_rejects_unknown_keys(tmp_path):
     from eidos.core.spec.parser import parse_spec_file
 
     validator = SpecValidator()
-    dlt_bad_top = tmp_path / "dlt-bad-top.adoc"
+    dlt_bad_top = tmp_path / "dlt-bad-top.md"
     dlt_bad_top.write_text(
         "---\n"
         "type: delta/mutation\n"
@@ -2406,13 +2406,13 @@ def test_delta_expect_closed_schema_rejects_unknown_keys(tmp_path):
         "    expect:\n"
         "      responsibility: flat_not_allowed\n"
         "---\n"
-        "= Bad Delta\n",
+        "# Bad Delta\n",
         encoding="utf-8",
     )
     errs_top = validator.validate_document(parse_spec_file(dlt_bad_top))
     assert any("responsibility" in e and "Additional properties are not allowed" in e for e in errs_top)
 
-    dlt_bad_nested = tmp_path / "dlt-bad-nested.adoc"
+    dlt_bad_nested = tmp_path / "dlt-bad-nested.md"
     dlt_bad_nested.write_text(
         "---\n"
         "type: delta/mutation\n"
@@ -2429,7 +2429,7 @@ def test_delta_expect_closed_schema_rejects_unknown_keys(tmp_path):
         "      body:\n"
         "        contain: misspelled\n"
         "---\n"
-        "= Bad Nested Delta\n",
+        "# Bad Nested Delta\n",
         encoding="utf-8",
     )
     errs_nested = validator.validate_document(parse_spec_file(dlt_bad_nested))
@@ -2447,7 +2447,7 @@ def test_dlt_2026_082_bidirectional_contract_parity_and_multi_framework_cli(tmp_
     src_dir = tmp_path / "src" / "svc"
     src_dir.mkdir(parents=True)
 
-    (cnts_dir / "svc.adoc").write_text(
+    (cnts_dir / "svc.md").write_text(
         "---\n"
         "type: tech/container\n"
         "id: CNT-SVC\n"
@@ -2456,7 +2456,7 @@ def test_dlt_2026_082_bidirectional_contract_parity_and_multi_framework_cli(tmp_
         "runtime: Python 3.12\n"
         "source_path: src/svc\n"
         "---\n"
-        "= Service\n",
+        "# Service\n",
         encoding="utf-8",
     )
 
@@ -2474,7 +2474,7 @@ def test_dlt_2026_082_bidirectional_contract_parity_and_multi_framework_cli(tmp_
         "    pass\n",
         encoding="utf-8",
     )
-    (ctrs_dir / "cli.adoc").write_text(
+    (ctrs_dir / "cli.md").write_text(
         "---\n"
         "type: tech/contract\n"
         "id: CTR-CLI\n"
@@ -2483,10 +2483,10 @@ def test_dlt_2026_082_bidirectional_contract_parity_and_multi_framework_cli(tmp_
         "container: CNT-SVC\n"
         "specification_file: src/svc/cli.py\n"
         "---\n"
-        "= CLI Contract\n\n"
-        "=== `mybin serve`\nServes app.\n\n"
-        "=== `mybin removed-legacy-cmd`\nDeleted command still in spec.\n\n"
-        "=== `mybin db`\n"
+        "# CLI Contract\n\n"
+        "### `mybin serve`\nServes app.\n\n"
+        "### `mybin removed-legacy-cmd`\nDeleted command still in spec.\n\n"
+        "### `mybin db`\n"
         "* **Sub-commands**:\n"
         "  - `migrate`: Runs migrations.\n"
         "  - `phantom-rollback`: Deleted subcommand.\n",
@@ -2498,7 +2498,7 @@ def test_dlt_2026_082_bidirectional_contract_parity_and_multi_framework_cli(tmp_
         "import click\n\n@click.group()\ndef cli():\n    pass\n\n@cli.command()\ndef sync_users():\n    pass\n",
         encoding="utf-8",
     )
-    (ctrs_dir / "click_ctr.adoc").write_text(
+    (ctrs_dir / "click_ctr.md").write_text(
         "---\n"
         "type: tech/contract\n"
         "id: CTR-CLICK\n"
@@ -2507,8 +2507,8 @@ def test_dlt_2026_082_bidirectional_contract_parity_and_multi_framework_cli(tmp_
         "container: CNT-SVC\n"
         "specification_file: src/svc/click_app.py\n"
         "---\n"
-        "= Click Contract\n\n"
-        "=== `phantom-click-cmd`\n",
+        "# Click Contract\n\n"
+        "### `phantom-click-cmd`\n",
         encoding="utf-8",
     )
 
@@ -2519,7 +2519,7 @@ def test_dlt_2026_082_bidirectional_contract_parity_and_multi_framework_cli(tmp_
         "sub.add_parser('export-report')\n",
         encoding="utf-8",
     )
-    (ctrs_dir / "arg_ctr.adoc").write_text(
+    (ctrs_dir / "arg_ctr.md").write_text(
         "---\n"
         "type: tech/contract\n"
         "id: CTR-ARG\n"
@@ -2528,8 +2528,8 @@ def test_dlt_2026_082_bidirectional_contract_parity_and_multi_framework_cli(tmp_
         "container: CNT-SVC\n"
         "specification_file: src/svc/arg_app.py\n"
         "---\n"
-        "= Argparse Contract\n\n"
-        "=== `old-arg-cmd`\n",
+        "# Argparse Contract\n\n"
+        "### `old-arg-cmd`\n",
         encoding="utf-8",
     )
 
@@ -2538,7 +2538,7 @@ def test_dlt_2026_082_bidirectional_contract_parity_and_multi_framework_cli(tmp_
         "openapi: 3.0.0\npaths:\n  /v1/users:\n    get: {}\n",
         encoding="utf-8",
     )
-    (ctrs_dir / "openapi.adoc").write_text(
+    (ctrs_dir / "openapi.md").write_text(
         "---\n"
         "type: tech/contract\n"
         "id: CTR-OA\n"
@@ -2547,7 +2547,7 @@ def test_dlt_2026_082_bidirectional_contract_parity_and_multi_framework_cli(tmp_
         "container: CNT-SVC\n"
         "specification_file: src/svc/openapi.yaml\n"
         "---\n"
-        "= OpenAPI\n\n"
+        "# OpenAPI\n\n"
         "Exposes `GET /v1/users` and `DELETE /v1/legacy-orders`.\n",
         encoding="utf-8",
     )
@@ -2556,7 +2556,7 @@ def test_dlt_2026_082_bidirectional_contract_parity_and_multi_framework_cli(tmp_
         'syntax = "proto3";\nservice Billing {\n  rpc Charge (Req) returns (Resp);\n}\n',
         encoding="utf-8",
     )
-    (ctrs_dir / "grpc.adoc").write_text(
+    (ctrs_dir / "grpc.md").write_text(
         "---\n"
         "type: tech/contract\n"
         "id: CTR-GRPC\n"
@@ -2565,7 +2565,7 @@ def test_dlt_2026_082_bidirectional_contract_parity_and_multi_framework_cli(tmp_
         "container: CNT-SVC\n"
         "specification_file: src/svc/svc.proto\n"
         "---\n"
-        "= Billing\n\n"
+        "# Billing\n\n"
         "Defines `service Billing`, `rpc Charge`, and `rpc RefundDeleted`.\n",
         encoding="utf-8",
     )
@@ -2574,7 +2574,7 @@ def test_dlt_2026_082_bidirectional_contract_parity_and_multi_framework_cli(tmp_
         "type Query {\n  activeUser(id: ID!): User\n}\n",
         encoding="utf-8",
     )
-    (ctrs_dir / "graphql.adoc").write_text(
+    (ctrs_dir / "graphql.md").write_text(
         "---\n"
         "type: tech/contract\n"
         "id: CTR-GQL\n"
@@ -2583,7 +2583,7 @@ def test_dlt_2026_082_bidirectional_contract_parity_and_multi_framework_cli(tmp_
         "container: CNT-SVC\n"
         "specification_file: src/svc/schema.graphql\n"
         "---\n"
-        "= GraphQL\n\n"
+        "# GraphQL\n\n"
         "Operations: `activeUser(id: ID!)` and `deletedMutation(id: ID!)`.\n",
         encoding="utf-8",
     )
@@ -2592,7 +2592,7 @@ def test_dlt_2026_082_bidirectional_contract_parity_and_multi_framework_cli(tmp_
         "from typing import Protocol\n\nclass StoragePort(Protocol):\n    def save_blob(self, key: str) -> bool: ...\n",
         encoding="utf-8",
     )
-    (ctrs_dir / "proto.adoc").write_text(
+    (ctrs_dir / "proto.md").write_text(
         "---\n"
         "type: tech/contract\n"
         "id: CTR-PROTO\n"
@@ -2601,7 +2601,7 @@ def test_dlt_2026_082_bidirectional_contract_parity_and_multi_framework_cli(tmp_
         "container: CNT-SVC\n"
         "specification_file: src/svc/ports.py\n"
         "---\n"
-        "= StoragePort\n\n"
+        "# StoragePort\n\n"
         "Methods: `save_blob(key: str)` and `purge_deleted_blob(key: str)`.\n",
         encoding="utf-8",
     )
@@ -2637,7 +2637,7 @@ def test_dlt_2026_085_mutations_target_ref_validation_and_schema_rejection(
     deltas_dir.mkdir(parents=True)
     (tmp_path / "src" / "core").mkdir(parents=True)
 
-    (cnts_dir / "core.adoc").write_text(
+    (cnts_dir / "core.md").write_text(
         "---\n"
         "type: tech/container\n"
         "id: CNT-CORE\n"
@@ -2647,10 +2647,10 @@ def test_dlt_2026_085_mutations_target_ref_validation_and_schema_rejection(
         "runtime: Python 3.12\n"
         "source_path: src/core\n"
         "---\n"
-        "= Core\n",
+        "# Core\n",
         encoding="utf-8",
     )
-    (comps_dir / "existing.adoc").write_text(
+    (comps_dir / "existing.md").write_text(
         "---\n"
         "type: tech/component\n"
         "id: CMP-EXISTING\n"
@@ -2659,12 +2659,12 @@ def test_dlt_2026_085_mutations_target_ref_validation_and_schema_rejection(
         "status: active\n"
         "source_path: src/core\n"
         "---\n"
-        "= Existing\n",
+        "# Existing\n",
         encoding="utf-8",
     )
 
     # 1. Legacy affects / blast_radius rejected by JSON Schema
-    legacy_delta = deltas_dir / "dlt-legacy.adoc"
+    legacy_delta = deltas_dir / "dlt-legacy.md"
     legacy_delta.write_text(
         "---\n"
         "type: delta/mutation\n"
@@ -2684,7 +2684,7 @@ def test_dlt_2026_085_mutations_target_ref_validation_and_schema_rejection(
         "  impacted_containers:\n"
         "    - CNT-CORE\n"
         "---\n"
-        "= Legacy\n",
+        "# Legacy\n",
         encoding="utf-8",
     )
     legacy_errs = "\n".join(validator.validate_document(parse_spec_file(legacy_delta)))
@@ -2692,7 +2692,7 @@ def test_dlt_2026_085_mutations_target_ref_validation_and_schema_rejection(
     legacy_delta.unlink()
 
     # 2. Operation-aware catalog existence on mutations[].target
-    (deltas_dir / "dlt-targets.adoc").write_text(
+    (deltas_dir / "dlt-targets.md").write_text(
         "---\n"
         "type: delta/mutation\n"
         "id: DLT-2026-099\n"
@@ -2711,7 +2711,7 @@ def test_dlt_2026_085_mutations_target_ref_validation_and_schema_rejection(
         "  - operation: modify\n"
         "    target: CMP-MISSING-MODIFIED\n"
         "---\n"
-        "= Target Validation\n",
+        "# Target Validation\n",
         encoding="utf-8",
     )
 
@@ -2761,9 +2761,9 @@ def test_dlt_2026_086_fault_tolerant_frontmatter_model_and_cache_isolation(
     assert fm.all_decisions()[0].rejected_alternatives[0].option == "plain-string-alt"
 
     # 2. Cached SpecDocument defensive copy prevents cross-reference errors from mutating cached parse errors
-    spec_file = tmp_path / "sample.adoc"
+    spec_file = tmp_path / "sample.md"
     spec_file.write_text(
-        "---\ntype: product/domain\nid: DOM-ISOLATION\ntitle: Isolation Domain\n---\n= Isolation Domain\n",
+        "---\ntype: product/domain\nid: DOM-ISOLATION\ntitle: Isolation Domain\n---\n# Isolation Domain\n",
         encoding="utf-8",
     )
     doc1, _, _ = get_cached_spec_document(spec_file)
@@ -2794,7 +2794,7 @@ def test_dlt_2026_087_composable_delta_mutation_validation(tmp_path):
         "def test_core_runs():\n    # INV-" + "CORE-001\n    assert True\n", encoding="utf-8"
     )
 
-    (cnt_dir / "core.adoc").write_text(
+    (cnt_dir / "core.md").write_text(
         "---\n"
         "type: tech/container\n"
         "id: CNT-CORE\n"
@@ -2808,10 +2808,10 @@ def test_dlt_2026_087_composable_delta_mutation_validation(tmp_path):
         "    rule: Core must run\n"
         "    test_binding: tests/test_core.py::test_core_runs\n"
         "---\n"
-        "= Core\n",
+        "# Core\n",
         encoding="utf-8",
     )
-    (cmp_dir / "engine.adoc").write_text(
+    (cmp_dir / "engine.md").write_text(
         "---\n"
         "type: tech/component\n"
         "id: CMP-ENGINE\n"
@@ -2820,12 +2820,12 @@ def test_dlt_2026_087_composable_delta_mutation_validation(tmp_path):
         "status: active\n"
         "source_path: src/core/engine.py\n"
         "---\n"
-        "= Engine\n",
+        "# Engine\n",
         encoding="utf-8",
     )
 
     # Valid composable SpecDelta
-    valid_dlt = dlt_dir / "dlt-2026-001.adoc"
+    valid_dlt = dlt_dir / "dlt-2026-001.md"
     valid_dlt.write_text(
         "---\n"
         "type: delta/mutation\n"
@@ -2843,7 +2843,7 @@ def test_dlt_2026_087_composable_delta_mutation_validation(tmp_path):
         "  - operation: add\n"
         "    target: CMP-NEW-WORKER\n"
         "---\n"
-        "= Valid Composable Delta\n",
+        "# Valid Composable Delta\n",
         encoding="utf-8",
     )
 
@@ -2852,7 +2852,7 @@ def test_dlt_2026_087_composable_delta_mutation_validation(tmp_path):
     assert rep_ok.is_clean, f"Expected clean report, got schema={rep_ok.schema_errors}, refs={rep_ok.broken_references}"
 
     # Invalid composable SpecDelta: deprecate on INV-* and missing modify target
-    bad_dlt = dlt_dir / "dlt-2026-002.adoc"
+    bad_dlt = dlt_dir / "dlt-2026-002.md"
     bad_dlt.write_text(
         "---\n"
         "type: delta/mutation\n"
@@ -2868,7 +2868,7 @@ def test_dlt_2026_087_composable_delta_mutation_validation(tmp_path):
         "  - operation: modify\n"
         "    target: CMP-NONEXISTENT\n"
         "---\n"
-        "= Invalid Composable Delta\n",
+        "# Invalid Composable Delta\n",
         encoding="utf-8",
     )
     rep_bad = validator.validate_directory(eidos_dir)
@@ -2945,34 +2945,34 @@ def test_warm_cache_idempotence_duplicate_ids_and_non_src_repo_validation(
     (eidos1 / "deltas").mkdir(parents=True)
 
     # Valid domain, capability (status: deprecated), policy (status: retired), and promoted component (status: active)
-    (eidos1 / "domains" / "core" / "domain.adoc").write_text(
-        "---\ntype: product/domain\nid: DOM-CORE\ntitle: Core\nstatus: active\n---\n= Core\n",
+    (eidos1 / "domains" / "core" / "domain.md").write_text(
+        "---\ntype: product/domain\nid: DOM-CORE\ntitle: Core\nstatus: active\n---\n# Core\n",
         encoding="utf-8",
     )
-    (eidos1 / "domains" / "core" / "capabilities" / "cap.adoc").write_text(
-        "---\ntype: product/capability\nid: CAP-SUNSET-001\ntitle: Sunset Cap\ndomain: DOM-CORE\nstatus: deprecated\nbusiness:\n  personas: []\ntechnical:\n  containers:\n    - CNT-A\n  invariants: []\n---\n= Sunset Cap\n",
+    (eidos1 / "domains" / "core" / "capabilities" / "cap.md").write_text(
+        "---\ntype: product/capability\nid: CAP-SUNSET-001\ntitle: Sunset Cap\ndomain: DOM-CORE\nstatus: deprecated\nbusiness:\n  personas: []\ntechnical:\n  containers:\n    - CNT-A\n  invariants: []\n---\n# Sunset Cap\n",
         encoding="utf-8",
     )
-    (eidos1 / "policies" / "pol.adoc").write_text(
+    (eidos1 / "policies" / "pol.md").write_text(
         "---\ntype: product/policy\nid: POL-REMOVED-001\ntitle: Removed Pol\ncategory: security\nstatus: retired\nseverity: blocking\ninvariants:\n  - id: INV-"
-        + "POL-RET-1\n    rule: Old rule.\n    test_binding: N/A\n---\n= Removed Pol\n",
+        + "POL-RET-1\n    rule: Old rule.\n    test_binding: N/A\n---\n# Removed Pol\n",
         encoding="utf-8",
     )
-    (eidos1 / "architecture" / "components" / "accepted-comp.adoc").write_text(
-        "---\ntype: tech/component\nid: CMP-ACCEPTED-001\ntitle: Accepted Comp\ncontainer: CNT-A\nstatus: active\nsource_path: src/a\n---\n= Accepted Comp\n",
+    (eidos1 / "architecture" / "components" / "accepted-comp.md").write_text(
+        "---\ntype: tech/component\nid: CMP-ACCEPTED-001\ntitle: Accepted Comp\ncontainer: CNT-A\nstatus: active\nsource_path: src/a\n---\n# Accepted Comp\n",
         encoding="utf-8",
     )
-    (eidos1 / "architecture" / "components" / "dup-1.adoc").write_text(
-        "---\ntype: tech/component\nid: CMP-DUP-001\ntitle: Dup One\ncontainer: CNT-A\n---\n= Dup One\n",
+    (eidos1 / "architecture" / "components" / "dup-1.md").write_text(
+        "---\ntype: tech/component\nid: CMP-DUP-001\ntitle: Dup One\ncontainer: CNT-A\n---\n# Dup One\n",
         encoding="utf-8",
     )
-    (eidos1 / "architecture" / "components" / "dup-2.adoc").write_text(
-        "---\ntype: tech/component\nid: CMP-DUP-001\ntitle: Dup Two\ncontainer: CNT-B\n---\n= Dup Two\n",
+    (eidos1 / "architecture" / "components" / "dup-2.md").write_text(
+        "---\ntype: tech/component\nid: CMP-DUP-001\ntitle: Dup Two\ncontainer: CNT-B\n---\n# Dup Two\n",
         encoding="utf-8",
     )
 
     # Two containers declaring duplicate INV-DUP-001
-    (eidos1 / "architecture" / "containers" / "cnt-a.adoc").write_text(
+    (eidos1 / "architecture" / "containers" / "cnt-a.md").write_text(
         "---\n"
         "type: tech/container\n"
         "id: CNT-A\n"
@@ -2983,10 +2983,10 @@ def test_warm_cache_idempotence_duplicate_ids_and_non_src_repo_validation(
         "  - id: INV-DUP-001\n"
         "    rule: First duplicate invariant.\n"
         "    test_binding: tests/test_a.py::test_one\n"
-        "---\n= Container A\n",
+        "---\n# Container A\n",
         encoding="utf-8",
     )
-    (eidos1 / "architecture" / "containers" / "cnt-b.adoc").write_text(
+    (eidos1 / "architecture" / "containers" / "cnt-b.md").write_text(
         "---\n"
         "type: tech/container\n"
         "id: CNT-B\n"
@@ -2997,12 +2997,12 @@ def test_warm_cache_idempotence_duplicate_ids_and_non_src_repo_validation(
         "  - id: INV-DUP-001\n"
         "    rule: Second duplicate invariant.\n"
         "    test_binding: tests/test_b.py::test_two\n"
-        "---\n= Container B\n",
+        "---\n# Container B\n",
         encoding="utf-8",
     )
 
     # Contract with forbidden CMP-* container
-    (eidos1 / "architecture" / "contracts" / "bad-ctr.adoc").write_text(
+    (eidos1 / "architecture" / "contracts" / "bad-ctr.md").write_text(
         "---\n"
         "type: tech/contract\n"
         "id: CTR-BAD-OWNER\n"
@@ -3010,12 +3010,12 @@ def test_warm_cache_idempotence_duplicate_ids_and_non_src_repo_validation(
         "container: CMP-DUP-001\n"
         "protocol: rest_http\n"
         "specification_file: src/api.py\n"
-        "---\n= Bad Owner Contract\n",
+        "---\n# Bad Owner Contract\n",
         encoding="utf-8",
     )
 
     # Applied delta with architectural invariant error (deprecate on INV-DUP-001) and broken reference (CMP-MISSING-999)
-    (eidos1 / "deltas" / "dlt-2026-901.adoc").write_text(
+    (eidos1 / "deltas" / "dlt-2026-901.md").write_text(
         "---\n"
         "type: delta/mutation\n"
         "id: DLT-2026-901\n"
@@ -3029,7 +3029,7 @@ def test_warm_cache_idempotence_duplicate_ids_and_non_src_repo_validation(
         "    target: INV-DUP-001\n"
         "  - operation: modify\n"
         "    target: CMP-MISSING-999\n"
-        "---\n= Broken Applied Delta\n",
+        "---\n# Broken Applied Delta\n",
         encoding="utf-8",
     )
 
@@ -3041,7 +3041,7 @@ def test_warm_cache_idempotence_duplicate_ids_and_non_src_repo_validation(
     assert set(rep_cold.broken_references) == set(rep_warm.broken_references)
 
     # Verify status enum alignment produced zero schema errors on capability, policy, and component
-    for clean_key in ("cap.adoc", "pol.adoc", "accepted-comp.adoc"):
+    for clean_key in ("cap.md", "pol.md", "accepted-comp.md"):
         assert not any(k.endswith(clean_key) for k in rep_cold.schema_errors), rep_cold.schema_errors
 
     # Verify architectural invariant errors persisted across warm cache
@@ -3066,7 +3066,7 @@ def test_warm_cache_idempotence_duplicate_ids_and_non_src_repo_validation(
         'package server\n\nimport "testing"\n\nfunc TestExisting(t *testing.T) {}\n',
         encoding="utf-8",
     )
-    (go_eidos / "architecture" / "containers" / "go-svc.adoc").write_text(
+    (go_eidos / "architecture" / "containers" / "go-svc.md").write_text(
         "---\n"
         "type: tech/container\n"
         "id: CNT-GO-SVC\n"
@@ -3078,7 +3078,7 @@ def test_warm_cache_idempotence_duplicate_ids_and_non_src_repo_validation(
         "  - id: INV-GO-BROKEN-BINDING\n"
         "    rule: Must bind to an existing Go test.\n"
         "    test_binding: pkg/server/server_test.go::TestDoesNotExist\n"
-        "---\n= Go Server\n",
+        "---\n# Go Server\n",
         encoding="utf-8",
     )
 
@@ -3111,15 +3111,15 @@ def test_validator_class_qualified_test_binding_and_nested_scope(tmp_path: Path)
 
 
 def test_adoc_path_reference_target_types_validation(tmp_path: Path, validator: SpecValidator) -> None:
-    """Verify Group 1 (#5): .adoc path references in x-eidos-ref fields enforce target_types."""
+    """Verify Group 1 (#5): .md path references in x-eidos-ref fields enforce target_types."""
     eidos_dir = tmp_path / "eidos"
     (eidos_dir / "domains" / "core" / "capabilities").mkdir(parents=True)
     (eidos_dir / "architecture" / "containers").mkdir(parents=True)
     (eidos_dir / "personas").mkdir(parents=True)
     (tmp_path / "src").mkdir(parents=True)
 
-    # Create a product/domain spec and reference its .adoc path inside business.personas (which requires product/persona)
-    dom_path = eidos_dir / "domains" / "core" / "domain.adoc"
+    # Create a product/domain spec and reference its .md path inside business.personas (which requires product/persona)
+    dom_path = eidos_dir / "domains" / "core" / "domain.md"
     dom_path.write_text(
         "---\n"
         "type: product/domain\n"
@@ -3129,10 +3129,10 @@ def test_adoc_path_reference_target_types_validation(tmp_path: Path, validator: 
         "boundaries:\n"
         "  responsibilities:\n"
         "    - Core logic\n"
-        "---\n= Core\n",
+        "---\n# Core\n",
         encoding="utf-8",
     )
-    cnt_path = eidos_dir / "architecture" / "containers" / "core.adoc"
+    cnt_path = eidos_dir / "architecture" / "containers" / "core.md"
     cnt_path.write_text(
         "---\n"
         "type: tech/container\n"
@@ -3141,10 +3141,10 @@ def test_adoc_path_reference_target_types_validation(tmp_path: Path, validator: 
         "container_type: library\n"
         "runtime: Python\n"
         "source_path: src\n"
-        "---\n= Core\n",
+        "---\n# Core\n",
         encoding="utf-8",
     )
-    cap_path = eidos_dir / "domains" / "core" / "capabilities" / "cap.adoc"
+    cap_path = eidos_dir / "domains" / "core" / "capabilities" / "cap.md"
     cap_path.write_text(
         "---\n"
         "type: product/capability\n"
@@ -3155,19 +3155,19 @@ def test_adoc_path_reference_target_types_validation(tmp_path: Path, validator: 
         "version: '1.0.0'\n"
         "business:\n"
         "  personas:\n"
-        "    - eidos/domains/core/domain.adoc\n"
-        "  jtbd: Test wrong .adoc target type\n"
+        "    - eidos/domains/core/domain.md\n"
+        "  jtbd: Test wrong .md target type\n"
         "technical:\n"
         "  containers:\n"
         "    - CNT-CORE\n"
-        "---\n= Cap\n",
+        "---\n# Cap\n",
         encoding="utf-8",
     )
 
     rep = validator.validate_directory(eidos_dir)
     broken_str = "\n".join(rep.broken_references)
-    assert "Invalid entity reference type in cap.adoc" in broken_str
-    assert "eidos/domains/core/domain.adoc" in broken_str
+    assert "Invalid entity reference type in cap.md" in broken_str
+    assert "eidos/domains/core/domain.md" in broken_str
     assert "product/persona" in broken_str
 
 
@@ -3186,8 +3186,8 @@ def test_group_b_regressions_b1_through_b8(tmp_path: Path, validator: SpecValida
 
     # --- B1: clone_spec_document _model isolation ---
     doc_omitted = _parse_spec_content(
-        tmp_path / "omitted.adoc",
-        "---\ntype: product/domain\nid: DOM-B1\ntitle: Domain B1\n---\n= Domain B1\n",
+        tmp_path / "omitted.md",
+        "---\ntype: product/domain\nid: DOM-B1\ntitle: Domain B1\n---\n# Domain B1\n",
     )
     assert doc_omitted.model.status is None
 
@@ -3198,8 +3198,8 @@ def test_group_b_regressions_b1_through_b8(tmp_path: Path, validator: SpecValida
     assert doc_omitted.model.status is None
 
     # --- B4: is_root_system parent directory check ---
-    # 1) Repo cloned under a path containing 'design' -> eidos/system.adoc is still root system
-    design_clone_sys = tmp_path / "design" / "my_repo" / "eidos" / "system.adoc"
+    # 1) Repo cloned under a path containing 'design' -> eidos/system.md is still root system
+    design_clone_sys = tmp_path / "design" / "my_repo" / "eidos" / "system.md"
     design_clone_sys.parent.mkdir(parents=True, exist_ok=True)
     design_clone_sys.write_text("", encoding="utf-8")
     parsed_root_sys = parse_spec_file(design_clone_sys)
@@ -3208,8 +3208,8 @@ def test_group_b_regressions_b1_through_b8(tmp_path: Path, validator: SpecValida
     cached_root_sys, _, _ = get_cached_spec_document(design_clone_sys)
     assert cached_root_sys is not None and cached_root_sys.doc_id == "SYS-UNINITIALIZED"
 
-    # 2) Empty system.adoc inside eidos/domains/ is NOT root system
-    dom_sys = tmp_path / "design" / "my_repo" / "eidos" / "domains" / "system.adoc"
+    # 2) Empty system.md inside eidos/domains/ is NOT root system
+    dom_sys = tmp_path / "design" / "my_repo" / "eidos" / "domains" / "system.md"
     dom_sys.parent.mkdir(parents=True, exist_ok=True)
     dom_sys.write_text("", encoding="utf-8")
     parsed_dom_sys = parse_spec_file(dom_sys)
@@ -3220,7 +3220,7 @@ def test_group_b_regressions_b1_through_b8(tmp_path: Path, validator: SpecValida
 
     # --- B6: resolve_schema disambiguates schemas/v1/system.schema.yaml for design/system & deduplicates validate_document ---
     ds_ambig = _parse_spec_content(
-        tmp_path / "ds_ambig.adoc",
+        tmp_path / "ds_ambig.md",
         "---\n"
         "type: design/system\n"
         "id: DS-AMBIG\n"
@@ -3229,7 +3229,7 @@ def test_group_b_regressions_b1_through_b8(tmp_path: Path, validator: SpecValida
         "tokens:\n"
         "  spec_format: w3c_design_tokens\n"
         "  manifest: tokens.json\n"
-        "---\n= DS\n",
+        "---\n# DS\n",
     )
     resolved_ds_schema = validator.resolve_schema(ds_ambig)
     assert resolved_ds_schema is not None
@@ -3238,8 +3238,8 @@ def test_group_b_regressions_b1_through_b8(tmp_path: Path, validator: SpecValida
 
     # Calling validate_document twice on an invalid doc does not duplicate errors
     bad_doc = _parse_spec_content(
-        tmp_path / "bad_dup.adoc",
-        "---\ntype: product/domain\nid: INVALID-ID\n---\n= Bad\n",
+        tmp_path / "bad_dup.md",
+        "---\ntype: product/domain\nid: INVALID-ID\n---\n# Bad\n",
     )
     errs_first = list(validator.validate_document(bad_doc))
     errs_second = list(validator.validate_document(bad_doc))
@@ -3261,7 +3261,7 @@ def test_group_b_regressions_b1_through_b8(tmp_path: Path, validator: SpecValida
     (tests_dir / "test_app.py").write_text("def test_valid():\n    assert True\n", encoding="utf-8")
     (src_dir / "__init__.py").write_text("", encoding="utf-8")
 
-    (cnts_dir / "app.adoc").write_text(
+    (cnts_dir / "app.md").write_text(
         "---\n"
         "type: tech/container\n"
         "id: CNT-APP\n"
@@ -3269,7 +3269,7 @@ def test_group_b_regressions_b1_through_b8(tmp_path: Path, validator: SpecValida
         "container_type: service\n"
         "runtime: Python 3.12\n"
         "source_path: src/app\n"
-        "---\n= App\n",
+        "---\n# App\n",
         encoding="utf-8",
     )
 
@@ -3278,7 +3278,7 @@ def test_group_b_regressions_b1_through_b8(tmp_path: Path, validator: SpecValida
         '{"type": "object", "required": true, "properties": {"order_id": {"type": "string"}}}',
         encoding="utf-8",
     )
-    (ctrs_dir / "js_bool.adoc").write_text(
+    (ctrs_dir / "js_bool.md").write_text(
         "---\n"
         "type: tech/contract\n"
         "id: CTR-JS-BOOL\n"
@@ -3286,12 +3286,12 @@ def test_group_b_regressions_b1_through_b8(tmp_path: Path, validator: SpecValida
         "protocol: json_schema\n"
         "container: CNT-APP\n"
         "specification_file: src/app/bool_req.schema.json\n"
-        "---\n= JSON Schema\n\nDocuments `order_id`.\n",
+        "---\n# JSON Schema\n\nDocuments `order_id`.\n",
         encoding="utf-8",
     )
 
     # B3: test_binding with missing symbol + trailing '::' with empty symbol
-    (pols_dir / "pol_b3.adoc").write_text(
+    (pols_dir / "pol_b3.md").write_text(
         "---\n"
         "type: product/policy\n"
         "id: POL-B3\n"
@@ -3305,12 +3305,12 @@ def test_group_b_regressions_b1_through_b8(tmp_path: Path, validator: SpecValida
         "  - id: INV-B3-VERIF\n"  # eidos:fixture
         "    rule: Missing symbol in test_binding.\n"
         '    test_binding: "tests/test_app.py::test_nonexistent_verif"\n'
-        "---\n= Policy B3\n",
+        "---\n# Policy B3\n",
         encoding="utf-8",
     )
 
-    # B5: Delta with non-existent .adoc paths in tombstone, expect, and remove/add mutations
-    (deltas_dir / "dlt_b5.adoc").write_text(
+    # B5: Delta with non-existent .md paths in tombstone, expect, and remove/add mutations
+    (deltas_dir / "dlt_b5.md").write_text(
         "---\n"
         "type: delta/mutation\n"
         "id: DLT-2026-888\n"
@@ -3321,15 +3321,15 @@ def test_group_b_regressions_b1_through_b8(tmp_path: Path, validator: SpecValida
         "  motivation: Test B5 dict reference exemptions.\n"
         "tombstone:\n"
         "  removed_files:\n"
-        "    - eidos/domains/deleted_legacy.adoc\n"
+        "    - eidos/domains/deleted_legacy.md\n"
         "mutations:\n"
         "  - operation: remove\n"
         "    target: CMP-OLD\n"
-        "    details: Removes eidos/architecture/components/removed_comp.adoc\n"
+        "    details: Removes eidos/architecture/components/removed_comp.md\n"
         "    expect:\n"
         "      frontmatter:\n"
-        "        ref: eidos/architecture/components/removed_comp.adoc\n"
-        "---\n= Delta B5\n",
+        "        ref: eidos/architecture/components/removed_comp.md\n"
+        "---\n# Delta B5\n",
         encoding="utf-8",
     )
 
@@ -3344,7 +3344,7 @@ def test_group_b_regressions_b1_through_b8(tmp_path: Path, validator: SpecValida
         "    def missing_once(self) -> None: ...\n",
         encoding="utf-8",
     )
-    (ctrs_dir / "proto_b7.adoc").write_text(
+    (ctrs_dir / "proto_b7.md").write_text(
         "---\n"
         "type: tech/contract\n"
         "id: CTR-PROTO-B7\n"
@@ -3352,9 +3352,9 @@ def test_group_b_regressions_b1_through_b8(tmp_path: Path, validator: SpecValida
         "protocol: python_protocol\n"
         "container: CNT-APP\n"
         "specification_file: src/app/proto_b7.py\n"
-        "---\n= Protocol B7\n\n"
+        "---\n# Protocol B7\n\n"
         "Provides `ReaderA` and `ReaderB` with `read_chunk(size: int)` in `O(1)` time for `len(x)` bytes.\n"
-        "// `def commented_out_phantom(self)`\n"
+        "<!-- `def commented_out_phantom(self)` -->\n"
         "Also documents `def undocumented_proto_fn(self)`.\n",
         encoding="utf-8",
     )
@@ -3364,7 +3364,7 @@ def test_group_b_regressions_b1_through_b8(tmp_path: Path, validator: SpecValida
         "type Query {\n  getItem(id: ID!): Item\n}\ntype Mutation {\n  getItem(id: ID!): Item\n}\n",
         encoding="utf-8",
     )
-    (ctrs_dir / "gql_b7.adoc").write_text(
+    (ctrs_dir / "gql_b7.md").write_text(
         "---\n"
         "type: tech/contract\n"
         "id: CTR-GQL-B7\n"
@@ -3372,7 +3372,7 @@ def test_group_b_regressions_b1_through_b8(tmp_path: Path, validator: SpecValida
         "protocol: graphql\n"
         "container: CNT-APP\n"
         "specification_file: src/app/schema_b7.graphql\n"
-        "---\n= GraphQL B7\n\n"
+        "---\n# GraphQL B7\n\n"
         "Runs `getItem(id: ID!)` in `O(1)` complexity using `helper(x)`.\n",
         encoding="utf-8",
     )
@@ -3393,7 +3393,7 @@ def test_group_b_regressions_b1_through_b8(tmp_path: Path, validator: SpecValida
         "    pass\n",
         encoding="utf-8",
     )
-    (ctrs_dir / "typer_b7.adoc").write_text(
+    (ctrs_dir / "typer_b7.md").write_text(
         "---\n"
         "type: tech/contract\n"
         "id: CTR-TYPER-B7\n"
@@ -3401,9 +3401,9 @@ def test_group_b_regressions_b1_through_b8(tmp_path: Path, validator: SpecValida
         "protocol: cli_args\n"
         "container: CNT-APP\n"
         "specification_file: src/app/typer_b7.py\n"
-        "---\n= Typer B7\n\n"
-        "=== `ping`\nPings server.\n\n"
-        "=== `users`\n"
+        "---\n# Typer B7\n\n"
+        "### `ping`\nPings server.\n\n"
+        "### `users`\n"
         "* **Sub-commands**:\n"
         "  - `list-users`: Lists users.\n",
         encoding="utf-8",
@@ -3427,7 +3427,7 @@ def test_group_b_regressions_b1_through_b8(tmp_path: Path, validator: SpecValida
         "cli.add_command(doctor_check, name='doctor')\n",
         encoding="utf-8",
     )
-    (ctrs_dir / "click_b7.adoc").write_text(
+    (ctrs_dir / "click_b7.md").write_text(
         "---\n"
         "type: tech/contract\n"
         "id: CTR-CLICK-B7\n"
@@ -3435,11 +3435,11 @@ def test_group_b_regressions_b1_through_b8(tmp_path: Path, validator: SpecValida
         "protocol: cli_args\n"
         "container: CNT-APP\n"
         "specification_file: src/app/click_b7.py\n"
-        "---\n= Click B7\n\n"
-        "=== `cache`\n"
+        "---\n# Click B7\n\n"
+        "### `cache`\n"
         "* **Sub-commands**:\n"
         "  - `clear-cache`: Clears cache.\n\n"
-        "=== `doctor`\nRuns doctor.\n",
+        "### `doctor`\nRuns doctor.\n",
         encoding="utf-8",
     )
 
@@ -3452,9 +3452,9 @@ def test_group_b_regressions_b1_through_b8(tmp_path: Path, validator: SpecValida
     # B3: trailing '::' and missing symbol caught
     assert "Malformed test_binding 'tests/test_app.py::' (empty symbol after '::')" in broken_b_text
     assert "test_nonexistent_verif" in broken_b_text
-    # B5: deleted_legacy.adoc and removed_comp.adoc are NOT flagged
-    assert "deleted_legacy.adoc" not in broken_b_text
-    assert "removed_comp.adoc" not in broken_b_text
+    # B5: deleted_legacy.md and removed_comp.md are NOT flagged
+    assert "deleted_legacy.md" not in broken_b_text
+    assert "removed_comp.md" not in broken_b_text
     # B7: Python protocol deduplicated missing_once (exactly 1 error), caught undocumented_proto_fn, ignored O(1)/len(x)/commented_out_phantom
     assert sum(1 for r in broken_b if "missing_once" in r) == 1
     assert "undocumented_proto_fn" in broken_b_text
@@ -3515,16 +3515,16 @@ def test_deep_audit_group_b_b1_through_b10(tmp_path):
     assert fm_min.mutations == []
     assert fm_min.decisions == []
 
-    # --- B1: Nested design system.adoc is not classified as root product/system ---
+    # --- B1: Nested design system.md is not classified as root product/system ---
     repo = tmp_path / "repo_b"
     eidos_dir = repo / "eidos"
     ds_brand_dir = eidos_dir / "design" / "systems" / "brand"
     ds_brand_dir.mkdir(parents=True)
-    (eidos_dir / "system.adoc").write_text(
-        "---\ntype: product/system\nid: SYS-B\ntitle: System B\narchetypes: [service]\n---\n= System B\n",
+    (eidos_dir / "system.md").write_text(
+        "---\ntype: product/system\nid: SYS-B\ntitle: System B\narchetypes: [service]\n---\n# System B\n",
         encoding="utf-8",
     )
-    empty_ds_sys = ds_brand_dir / "system.adoc"
+    empty_ds_sys = ds_brand_dir / "system.md"
     empty_ds_sys.write_text("", encoding="utf-8")
     parsed_empty_ds = parse_spec_file(empty_ds_sys)
     assert parsed_empty_ds.doc_type == "unknown"
@@ -3532,9 +3532,9 @@ def test_deep_audit_group_b_b1_through_b10(tmp_path):
     assert spec_root == eidos_dir.resolve()
     empty_ds_sys.unlink()
 
-    # --- B5: _strip_asciidoc_comments strips block comments with trailing whitespace and empty block comments ---
-    commented_body = "////   \n=== `ghost-cmd`\n////  \n////\n////\n=== `real-cmd`\n"
-    stripped_body = SpecValidator._strip_asciidoc_comments(commented_body)
+    # --- B5: _strip_markdown_comments strips multi-line and empty HTML comments ---
+    commented_body = "<!--   \n### `ghost-cmd`\n-->  \n<!---->\n### `real-cmd`\n"
+    stripped_body = SpecValidator._strip_markdown_comments(commented_body)
     assert "ghost-cmd" not in stripped_body
     assert "real-cmd" in stripped_body
 
@@ -3553,7 +3553,7 @@ def test_deep_audit_group_b_b1_through_b10(tmp_path):
     (tests_dir / "test_app.py").write_text("def test_ok():\n    assert True\n", encoding="utf-8")
     cmp_dir = eidos_dir / "architecture" / "components"
     cmp_dir.mkdir(parents=True, exist_ok=True)
-    (cnt_dir / "app.adoc").write_text(
+    (cnt_dir / "app.md").write_text(
         "---\n"
         "type: tech/container\n"
         "id: CNT-APP\n"
@@ -3561,10 +3561,10 @@ def test_deep_audit_group_b_b1_through_b10(tmp_path):
         "container_type: service\n"
         "runtime: Python\n"
         "source_path: src/app\n"
-        "---\n= App Container\n",
+        "---\n# App Container\n",
         encoding="utf-8",
     )
-    (cmp_dir / "planned.adoc").write_text(
+    (cmp_dir / "planned.md").write_text(
         "---\n"
         "type: tech/component\n"
         "id: CMP-PLANNED\n"
@@ -3575,7 +3575,7 @@ def test_deep_audit_group_b_b1_through_b10(tmp_path):
         "  - id: INV-PLANNED-SKIP\n"
         "    rule: Planned component invariant\n"
         "    test_binding: tests/test_app.py::test_not_written_yet\n"
-        "---\n= Planned Comp\n",
+        "---\n# Planned Comp\n",
         encoding="utf-8",
     )
 
@@ -3591,7 +3591,7 @@ def test_deep_audit_group_b_b1_through_b10(tmp_path):
         "    pass\n",
         encoding="utf-8",
     )
-    (ctrs_dir / "typer_cycle.adoc").write_text(
+    (ctrs_dir / "typer_cycle.md").write_text(
         "---\n"
         "type: tech/contract\n"
         "id: CTR-TYPER-CYCLE\n"
@@ -3599,12 +3599,12 @@ def test_deep_audit_group_b_b1_through_b10(tmp_path):
         "protocol: cli_args\n"
         "container: CNT-APP\n"
         "specification_file: src/app/typer_cycle.py\n"
-        "---\n= Typer Cycle\n\n"
-        "=== `portal`\n"
+        "---\n# Typer Cycle\n\n"
+        "### `portal`\n"
         "* **Sub-commands**:\n"
         "  - `portal serve`: Starts portal.\n"
         "  - `portal ghost-sub`: Nonexistent subcommand.\n\n"
-        "== Implementation Notes\n"
+        "## Implementation Notes\n"
         "- `unrelated-note-token`: Not a subcommand.\n",
         encoding="utf-8",
     )
@@ -3624,7 +3624,7 @@ def test_deep_audit_group_b_b1_through_b10(tmp_path):
         "    pass\n",
         encoding="utf-8",
     )
-    (ctrs_dir / "click_sub.adoc").write_text(
+    (ctrs_dir / "click_sub.md").write_text(
         "---\n"
         "type: tech/contract\n"
         "id: CTR-CLICK-SUB\n"
@@ -3632,19 +3632,19 @@ def test_deep_audit_group_b_b1_through_b10(tmp_path):
         "protocol: cli_args\n"
         "container: CNT-APP\n"
         "specification_file: src/app/click_sub.py\n"
-        "---\n= Click Sub\n\n"
-        "=== `db`\n"
+        "---\n# Click Sub\n\n"
+        "### `db`\n"
         "* **Sub-commands**:\n"
         "  - `migrate`: Runs migrations.\n",
         encoding="utf-8",
     )
 
     # B9: Capability with domain is schema-valid, and contract with component path owner is rejected
-    (dom_dir / "domain.adoc").write_text(
-        "---\ntype: product/domain\nid: DOM-CORE\ntitle: Core\n---\n= Core\n",
+    (dom_dir / "domain.md").write_text(
+        "---\ntype: product/domain\nid: DOM-CORE\ntitle: Core\n---\n# Core\n",
         encoding="utf-8",
     )
-    cap_pdom = cap_dir / "cap_pdom.adoc"
+    cap_pdom = cap_dir / "cap_pdom.md"
     cap_pdom.write_text(
         "---\n"
         "type: product/capability\n"
@@ -3657,27 +3657,27 @@ def test_deep_audit_group_b_b1_through_b10(tmp_path):
         "technical:\n"
         "  containers:\n"
         "    - CNT-APP\n"
-        "---\n= Parent Domain Capability\n",
+        "---\n# Parent Domain Capability\n",
         encoding="utf-8",
     )
     cap_doc = parse_spec_file(cap_pdom)
     assert cap_doc.model.domain == "DOM-CORE"
     assert validator.validate_document(cap_doc, root_dir=eidos_dir) == []
 
-    bad_ctr_cmp = ctrs_dir / "bad_cmp_owner.adoc"
+    bad_ctr_cmp = ctrs_dir / "bad_cmp_owner.md"
     bad_ctr_cmp.write_text(
         "---\n"
         "type: tech/contract\n"
         "id: CTR-BAD-OWNER\n"
         "title: Bad Owner\n"
         "protocol: openapi\n"
-        "container: eidos/architecture/components/cmp-auth.adoc\n"
-        "---\n= Bad Owner\n",
+        "container: eidos/architecture/components/cmp-auth.md\n"
+        "---\n# Bad Owner\n",
         encoding="utf-8",
     )
 
-    # B6: Delta with .adoc targets for deprecate (INV) and modify on missing .adoc
-    (deltas_dir / "dlt_b6.adoc").write_text(
+    # B6: Delta with .md targets for deprecate (INV) and modify on missing .md
+    (deltas_dir / "dlt_b6.md").write_text(
         "---\n"
         "type: delta/mutation\n"
         "id: DLT-2026-960\n"
@@ -3688,15 +3688,15 @@ def test_deep_audit_group_b_b1_through_b10(tmp_path):
         "  motivation: Test B6 path invariants\n"
         "mutations:\n"
         "  - operation: deprecate\n"
-        "    target: INV-DEPRECATED.adoc\n"
+        "    target: INV-DEPRECATED.md\n"
         "  - operation: modify\n"
-        "    target: eidos/architecture/containers/missing_parent.adoc\n"
-        "---\n= Delta B6\n",
+        "    target: eidos/architecture/containers/missing_parent.md\n"
+        "---\n# Delta B6\n",
         encoding="utf-8",
     )
 
     # B7: Double colons in test_binding
-    (pol_dir / "pol_b7.adoc").write_text(
+    (pol_dir / "pol_b7.md").write_text(
         "---\n"
         "type: product/policy\n"
         "id: POL-B7\n"
@@ -3707,7 +3707,7 @@ def test_deep_audit_group_b_b1_through_b10(tmp_path):
         "  - id: INV-B7-DBL\n"
         "    rule: Double colons\n"
         "    test_binding: tests/test_app.py::::test_ok\n"
-        "---\n= Policy B7\n",
+        "---\n# Policy B7\n",
         encoding="utf-8",
     )
 
@@ -3724,7 +3724,7 @@ def test_deep_audit_group_b_b1_through_b10(tmp_path):
             }
         )
     )
-    (ds_a_dir / "system.adoc").write_text(
+    (ds_a_dir / "system.md").write_text(
         "---\n"
         "type: design/system\n"
         "id: DS-A\n"
@@ -3734,11 +3734,11 @@ def test_deep_audit_group_b_b1_through_b10(tmp_path):
         "tokens:\n"
         "  manifest: tokens.json\n"
         "  spec_format: w3c_design_tokens\n"
-        "---\n= Design A\n",
+        "---\n# Design A\n",
         encoding="utf-8",
     )
-    (ds_b_dir / "system.adoc").write_text(
-        "---\ntype: design/system\nid: DS-B\ntitle: Design B\nstatus: draft\nextends: DS-A\n---\n= Design B\n",
+    (ds_b_dir / "system.md").write_text(
+        "---\ntype: design/system\nid: DS-B\ntitle: Design B\nstatus: draft\nextends: DS-A\n---\n# Design B\n",
         encoding="utf-8",
     )
 
@@ -3752,9 +3752,9 @@ def test_deep_audit_group_b_b1_through_b10(tmp_path):
     assert "unrelated-note-token" not in broken_text
     # B3: Click subcommand migrate under db accepted cleanly
     assert "CTR-CLICK-SUB" not in broken_text
-    # B6: .adoc path invariants and broken target reference caught
+    # B6: .md path invariants and broken target reference caught
     assert "operation 'deprecate' is not supported for INV-* targets" in schema_err_text
-    assert "cannot locate 'eidos/architecture/containers/missing_parent.adoc'" in broken_text
+    assert "cannot locate 'eidos/architecture/containers/missing_parent.md'" in broken_text
     # B7: Double colons caught, and planned inline component invariant skipped
     assert "Malformed test_binding 'tests/test_app.py::::test_ok'" in broken_text
     assert "INV-PLANNED-SKIP" not in broken_text
@@ -3786,7 +3786,7 @@ def test_dlt_2026_113_component_public_surface_symbol_validation(tmp_path: Path,
         encoding="utf-8",
     )
 
-    (cnts_dir / "pkg.adoc").write_text(
+    (cnts_dir / "pkg.md").write_text(
         "---\n"
         "type: tech/container\n"
         "id: CNT-PKG\n"
@@ -3796,10 +3796,10 @@ def test_dlt_2026_113_component_public_surface_symbol_validation(tmp_path: Path,
         "runtime: Python 3.12\n"
         "source_path: src/pkg\n"
         "---\n"
-        "= Container: Package\n",
+        "# Container: Package\n",
         encoding="utf-8",
     )
-    cmp_path = comps_dir / "engine.adoc"
+    cmp_path = comps_dir / "engine.md"
     cmp_path.write_text(
         "---\n"
         "type: tech/component\n"
@@ -3809,8 +3809,8 @@ def test_dlt_2026_113_component_public_surface_symbol_validation(tmp_path: Path,
         "status: active\n"
         "source_path: src/pkg/engine.py\n"
         "---\n"
-        "= Component: Engine\n\n"
-        "== Public Surface\n"
+        "# Component: Engine\n\n"
+        "## Public Surface\n"
         "* `DEFAULT_LIMIT`\n"
         "* `SubEngine.execute() -> int`\n"
         "* `SubEngine.shared_run() -> bool`\n"
@@ -3835,8 +3835,8 @@ def test_dlt_2026_113_component_public_surface_symbol_validation(tmp_path: Path,
         "status: active\n"
         "source_path: src/pkg/engine.py\n"
         "---\n"
-        "= Component: Engine\n\n"
-        "== Public Surface\n"
+        "# Component: Engine\n\n"
+        "## Public Surface\n"
         "* `DEFAULT_LIMIT`\n"
         "* `SubEngine.execute() -> int`\n"
         "* `SubEngine.shared_run() -> bool`\n",
@@ -3868,7 +3868,7 @@ def test_dlt_2026_114_cli_contract_positional_placeholder_alignment(tmp_path: Pa
         "    pass\n",
         encoding="utf-8",
     )
-    (cnts_dir / "cli.adoc").write_text(
+    (cnts_dir / "cli.md").write_text(
         "---\n"
         "type: tech/container\n"
         "id: CNT-CLI\n"
@@ -3877,10 +3877,10 @@ def test_dlt_2026_114_cli_contract_positional_placeholder_alignment(tmp_path: Pa
         "container_type: cli\n"
         "runtime: Python 3.12\n"
         "source_path: src/cli\n"
-        "---\n= CLI\n",
+        "---\n# CLI\n",
         encoding="utf-8",
     )
-    ctr_path = ctrs_dir / "cli.adoc"
+    ctr_path = ctrs_dir / "cli.md"
     ctr_path.write_text(
         "---\n"
         "type: tech/contract\n"
@@ -3890,8 +3890,8 @@ def test_dlt_2026_114_cli_contract_positional_placeholder_alignment(tmp_path: Pa
         "protocol: cli_args\n"
         "container: CNT-CLI\n"
         "specification_file: src/cli/main.py\n"
-        "---\n= CLI Contract\n\n"
-        "=== `eidos index`\n"
+        "---\n# CLI Contract\n\n"
+        "### `eidos index`\n"
         "* **Sub-commands**:\n"
         "  - `blast-radius <symbol_or_path>`: Computes blast radius.\n",
         encoding="utf-8",
@@ -3930,8 +3930,8 @@ def test_dlt_2026_114_cli_contract_positional_placeholder_alignment(tmp_path: Pa
         "protocol: cli_args\n"
         "container: CNT-CLI\n"
         "specification_file: src/cli/main.py\n"
-        "---\n= CLI Contract\n\n"
-        "=== `eidos index`\n"
+        "---\n# CLI Contract\n\n"
+        "### `eidos index`\n"
         "* **Sub-commands**:\n"
         "  - `eidos index blast-radius <symbol_or_path>`: Computes blast radius.\n"
         "  - `eidos index sync [target]`: Syncs index.\n"
@@ -3964,7 +3964,7 @@ def test_dlt_132_134_136_tokens_containment_active_bindings_and_strict_schemas(t
     # 1. Symlinked tokens.manifest escaping repo_root must fail containment check
     escape_link = ds_dir / "escape_tokens.json"
     escape_link.symlink_to(outside_tokens)
-    ds_spec = ds_dir / "system.adoc"
+    ds_spec = ds_dir / "system.md"
     ds_spec.write_text(
         "---\n"
         "type: design/system\n"
@@ -3974,14 +3974,14 @@ def test_dlt_132_134_136_tokens_containment_active_bindings_and_strict_schemas(t
         "tokens:\n"
         "  spec_format: w3c_design_tokens\n"
         "  manifest: escape_tokens.json\n"
-        "---\n= Brand\n",
+        "---\n# Brand\n",
         encoding="utf-8",
     )
     rep_escape = validator.validate_directory(eidos_dir)
     assert any("outside repository root" in r for r in rep_escape.broken_references)
 
     # Schema also rejects ../ traversal and absolute paths in tokens.manifest
-    ds_traversal = ds_dir / "traversal.adoc"
+    ds_traversal = ds_dir / "traversal.md"
     ds_traversal.write_text(
         "---\n"
         "type: design/system\n"
@@ -3991,7 +3991,7 @@ def test_dlt_132_134_136_tokens_containment_active_bindings_and_strict_schemas(t
         "tokens:\n"
         "  spec_format: w3c_design_tokens\n"
         "  manifest: ../../outside_tokens.json\n"
-        "---\n= Traversal\n",
+        "---\n# Traversal\n",
         encoding="utf-8",
     )
     trav_errs = validator.validate_document(parse_spec_file(ds_traversal))
@@ -4003,7 +4003,7 @@ def test_dlt_132_134_136_tokens_containment_active_bindings_and_strict_schemas(t
         ds_spec.read_text(encoding="utf-8").replace("escape_tokens.json", "tokens.json"),
         encoding="utf-8",
     )
-    (clt_dir / "client.adoc").write_text(
+    (clt_dir / "client.md").write_text(
         "---\n"
         "type: design/client\n"
         "id: CLT-CLI-APP\n"
@@ -4011,12 +4011,12 @@ def test_dlt_132_134_136_tokens_containment_active_bindings_and_strict_schemas(t
         "platform: cli\n"
         "design_system: DS-BRAND\n"
         "status: active\n"
-        "---\n= CLI Client\n",
+        "---\n# CLI Client\n",
         encoding="utf-8",
     )
 
     # 2. Active UIC-* and POL-* invariants reject N/A, TBD, NONE, and bare file paths lacking ::
-    uic_spec = uic_dir / "button.adoc"
+    uic_spec = uic_dir / "button.md"
     uic_spec.write_text(
         "---\n"
         "type: design/ui-component\n"
@@ -4028,10 +4028,10 @@ def test_dlt_132_134_136_tokens_containment_active_bindings_and_strict_schemas(t
         "  - id: INV-" + "UIC-BTN-1\n"
         "    rule: Button must expose accessible label.\n"
         "    test_binding: TBD\n"
-        "---\n= Button\n",
+        "---\n# Button\n",
         encoding="utf-8",
     )
-    pol_spec = pol_dir / "pol-strict.adoc"
+    pol_spec = pol_dir / "pol-strict.md"
     pol_spec.write_text(
         "---\n"
         "type: product/policy\n"
@@ -4046,7 +4046,7 @@ def test_dlt_132_134_136_tokens_containment_active_bindings_and_strict_schemas(t
         "  - id: INV-" + "POL-BARE\n"
         "    rule: Bare path rejected.\n"
         "    test_binding: tests/test_ui.py\n"
-        "---\n= Policy\n",
+        "---\n# Policy\n",
         encoding="utf-8",
     )
     (tests_dir / "test_ui.py").write_text(
@@ -4074,17 +4074,17 @@ def test_dlt_132_134_136_tokens_containment_active_bindings_and_strict_schemas(t
     assert rep_clean.is_clean, f"Unexpected errors: {rep_clean.schema_errors} / {rep_clean.broken_references}"
 
     # 3. Non-empty strings, minItems: 1 code_paths, delta expect test_binding N/A removal, and tombstone pattern
-    bad_blank = pol_dir / "blank.adoc"
+    bad_blank = pol_dir / "blank.md"
     bad_blank.write_text(
-        "---\ntype: product/policy\nid: POL-BLANK\ntitle: '   '\nstatus: draft\ncategory: quality\n---\n= Blank\n",
+        "---\ntype: product/policy\nid: POL-BLANK\ntitle: '   '\nstatus: draft\ncategory: quality\n---\n# Blank\n",
         encoding="utf-8",
     )
     rep_blank = validator.validate_directory(eidos_dir)
-    assert "eidos/policies/blank.adoc" in rep_blank.schema_errors
+    assert "eidos/policies/blank.md" in rep_blank.schema_errors
     assert rep_blank.schema_errors.get(str(bad_blank))
     bad_blank.unlink()
 
-    bad_cnt = eidos_dir / "architecture" / "containers" / "empty-paths.adoc"
+    bad_cnt = eidos_dir / "architecture" / "containers" / "empty-paths.md"
     bad_cnt.parent.mkdir(parents=True, exist_ok=True)
     bad_cnt.write_text(
         "---\n"
@@ -4094,13 +4094,13 @@ def test_dlt_132_134_136_tokens_containment_active_bindings_and_strict_schemas(t
         "container_type: service\n"
         "runtime: Python\n"
         "source_path: []\n"
-        "---\n= Empty\n",
+        "---\n# Empty\n",
         encoding="utf-8",
     )
     assert validator.validate_document(parse_spec_file(bad_cnt))
     bad_cnt.unlink()
 
-    dlt_na = dlt_dir / "dlt-na.adoc"
+    dlt_na = dlt_dir / "dlt-na.md"
     dlt_na.write_text(
         "---\n"
         "type: delta/mutation\n"
@@ -4116,7 +4116,7 @@ def test_dlt_132_134_136_tokens_containment_active_bindings_and_strict_schemas(t
         "    expect:\n"
         "      frontmatter:\n"
         "        test_binding: N/A\n"
-        "---\n= Delta\n",
+        "---\n# Delta\n",
         encoding="utf-8",
     )
     assert any("N/A" in e or "test_binding" in e for e in validator.validate_document(parse_spec_file(dlt_na)))
@@ -4151,14 +4151,14 @@ def test_dlt_132_134_136_tokens_containment_active_bindings_and_strict_schemas(t
     # Verify $ref: "#/$defs/non_empty_string" + sibling x-eidos-ref both enforce on flow.schema.yaml steps[].screen
     flow_dir = eidos_dir / "design" / "flows"
     flow_dir.mkdir(parents=True, exist_ok=True)
-    flow_ws = flow_dir / "flow-blank-screen.adoc"
+    flow_ws = flow_dir / "flow-blank-screen.md"
     flow_ws.write_text(
-        "---\ntype: design/flow\nid: FLOW-CHECK\ntitle: Flow Check\nstatus: draft\nsteps:\n  - step: 1\n    title: Open\n    screen: '   '\n---\n= Flow\n",
+        "---\ntype: design/flow\nid: FLOW-CHECK\ntitle: Flow Check\nstatus: draft\nsteps:\n  - step: 1\n    title: Open\n    screen: '   '\n---\n# Flow\n",
         encoding="utf-8",
     )
     assert validator.validate_document(parse_spec_file(flow_ws))
     flow_ws.write_text(
-        "---\ntype: design/flow\nid: FLOW-CHECK\ntitle: Flow Check\nstatus: draft\nsteps:\n  - step: 1\n    title: Open\n    screen: SCR-MISSING\n---\n= Flow\n",
+        "---\ntype: design/flow\nid: FLOW-CHECK\ntitle: Flow Check\nstatus: draft\nsteps:\n  - step: 1\n    title: Open\n    screen: SCR-MISSING\n---\n# Flow\n",
         encoding="utf-8",
     )
     rep_flow = validator.validate_directory(eidos_dir)
@@ -4181,29 +4181,29 @@ def test_dlt_135_contract_parity_public_surface_parser_models_and_brace_globs(tm
     with pytest.raises(YamlError, match="multiple documents"):
         safe_load_yaml("a: 1\n---\nb: 2\n")
 
-    bad_utf8 = tmp_path / "corrupt.adoc"
+    bad_utf8 = tmp_path / "corrupt.md"
     bad_utf8.write_bytes(b"\xff\xfe---\nid: POL-BAD\n---\n")
     corrupt_doc = parse_spec_file(bad_utf8)
     assert not corrupt_doc.is_valid
     assert any("Invalid UTF-8 encoding" in err for err in corrupt_doc.parse_errors)
 
-    # 2. Models: canonical parent directories take precedence over stem prefixes (e.g. flow-engine.adoc)
-    assert infer_entity_type_from_path(Path("eidos/architecture/components/flow-engine.adoc")) == (
+    # 2. Models: canonical parent directories take precedence over stem prefixes (e.g. flow-engine.md)
+    assert infer_entity_type_from_path(Path("eidos/architecture/components/flow-engine.md")) == (
         "CMP-",
         "tech/component",
         "CMP-FLOW-ENGINE",
     )
-    assert infer_entity_type_from_path(Path("eidos/architecture/containers/scr-worker.adoc")) == (
+    assert infer_entity_type_from_path(Path("eidos/architecture/containers/scr-worker.md")) == (
         "CNT-",
         "tech/container",
         "CNT-SCR-WORKER",
     )
-    assert infer_entity_type_from_path(Path("eidos/architecture/contracts/cap-gateway.adoc")) == (
+    assert infer_entity_type_from_path(Path("eidos/architecture/contracts/cap-gateway.md")) == (
         "CTR-",
         "tech/contract",
         "CTR-CAP-GATEWAY",
     )
-    assert infer_entity_type_from_path(Path("eidos/design/systems/core/components/dom-card.adoc")) == (
+    assert infer_entity_type_from_path(Path("eidos/design/systems/core/components/dom-card.md")) == (
         "UIC-",
         "design/ui-component",
         "UIC-DOM-CARD",
@@ -4265,7 +4265,7 @@ def test_dlt_135_contract_parity_public_surface_parser_models_and_brace_globs(tm
         encoding="utf-8",
     )
 
-    (cnt_dir / "core.adoc").write_text(
+    (cnt_dir / "core.md").write_text(
         "---\n"
         "type: tech/container\n"
         "id: CNT-CORE\n"
@@ -4274,12 +4274,12 @@ def test_dlt_135_contract_parity_public_surface_parser_models_and_brace_globs(tm
         "container_type: service\n"
         "runtime: Polyglot\n"
         "source_path: 'src/{alpha,beta}/*'\n"
-        "---\n= Core\n",
+        "---\n# Core\n",
         encoding="utf-8",
     )
 
     # Public Surface: valid ::, generics, Go receiver, pub async fn, and inherited method pass; ClassA.method_b and RenderGraph::Missing fail
-    cmp_surface = cmp_dir / "surface.adoc"
+    cmp_surface = cmp_dir / "surface.md"
     cmp_surface.write_text(
         "---\n"
         "type: tech/component\n"
@@ -4288,8 +4288,8 @@ def test_dlt_135_contract_parity_public_surface_parser_models_and_brace_globs(tm
         "container: CNT-CORE\n"
         "status: active\n"
         "source_path: 'src/{alpha,beta}/*'\n"
-        "---\n= Surface\n\n"
-        "== Public Surface\n"
+        "---\n# Surface\n\n"
+        "## Public Surface\n"
         "* `crate::beta::parse<T>(input: T)`\n"
         "* `RenderGraph::execute()`\n"
         "* `RenderGraph::DoesNotExist()`\n"
@@ -4309,7 +4309,7 @@ def test_dlt_135_contract_parity_public_surface_parser_models_and_brace_globs(tm
         'syntax = "proto3";\nservice OrderService {\n  rpc CreateOrder (OrderReq) returns (OrderResp);\n}\n',
         encoding="utf-8",
     )
-    ctr_proto = ctr_dir / "events.adoc"
+    ctr_proto = ctr_dir / "events.md"
     ctr_proto.write_text(
         "---\n"
         "type: tech/contract\n"
@@ -4319,11 +4319,11 @@ def test_dlt_135_contract_parity_public_surface_parser_models_and_brace_globs(tm
         "protocol: protobuf\n"
         "container: CNT-CORE\n"
         "specification_file: proto/events.proto\n"
-        "---\n= Events\n\n"
+        "---\n# Events\n\n"
         "Defines `message UserEvent`, `enum EventKind`, and `message GhostEvent`.\n",
         encoding="utf-8",
     )
-    ctr_grpc = ctr_dir / "grpc.adoc"
+    ctr_grpc = ctr_dir / "grpc.md"
     ctr_grpc.write_text(
         "---\n"
         "type: tech/contract\n"
@@ -4333,7 +4333,7 @@ def test_dlt_135_contract_parity_public_surface_parser_models_and_brace_globs(tm
         "protocol: protobuf\n"
         "container: CNT-CORE\n"
         "specification_file: proto/svc.proto\n"
-        "---\n= Order gRPC\n\n"
+        "---\n# Order gRPC\n\n"
         "The service layer handles rpc retries for `service OrderService` and `rpc CreateOrder`.\n",
         encoding="utf-8",
     )
@@ -4343,7 +4343,7 @@ def test_dlt_135_contract_parity_public_surface_parser_models_and_brace_globs(tm
         "openapi: 3.1.0\npaths:\n  /users:\n    get:\n      summary: Users\n  /v2/users:\n    get:\n      summary: V2 Users\n",
         encoding="utf-8",
     )
-    ctr_rest = ctr_dir / "rest.adoc"
+    ctr_rest = ctr_dir / "rest.md"
     ctr_rest.write_text(
         "---\n"
         "type: tech/contract\n"
@@ -4353,7 +4353,7 @@ def test_dlt_135_contract_parity_public_surface_parser_models_and_brace_globs(tm
         "protocol: openapi\n"
         "container: CNT-CORE\n"
         "specification_file: api/openapi.yaml\n"
-        "---\n= REST\n\n"
+        "---\n# REST\n\n"
         "Reads `/etc/eidos/config.yaml` and exposes `GET /v2/users` and `POST /v1/ghost`.\n",
         encoding="utf-8",
     )
@@ -4383,7 +4383,7 @@ def test_dlt_135_contract_parity_public_surface_parser_models_and_brace_globs(tm
         "app.add_typer(extra_app, name='extra')\nsibling_cmds.register(app)\n",
         encoding="utf-8",
     )
-    ctr_click = ctr_dir / "click.adoc"
+    ctr_click = ctr_dir / "click.md"
     ctr_click.write_text(
         "---\n"
         "type: tech/contract\n"
@@ -4393,10 +4393,10 @@ def test_dlt_135_contract_parity_public_surface_parser_models_and_brace_globs(tm
         "protocol: cli_args\n"
         "container: CNT-CORE\n"
         "specification_file: cli/click_cli.py\n"
-        "---\n= Click CLI\nDocuments `cli` entrypoint.\n",
+        "---\n# Click CLI\nDocuments `cli` entrypoint.\n",
         encoding="utf-8",
     )
-    ctr_typer = ctr_dir / "typer.adoc"
+    ctr_typer = ctr_dir / "typer.md"
     ctr_typer.write_text(
         "---\n"
         "type: tech/contract\n"
@@ -4406,10 +4406,10 @@ def test_dlt_135_contract_parity_public_surface_parser_models_and_brace_globs(tm
         "protocol: cli_args\n"
         "container: CNT-CORE\n"
         "specification_file: cli/typer_main.py\n"
-        "---\n= Typer CLI\n\n"
-        "=== `mycli health`\nHealth check.\n\n"
-        "=== `mycli extra`\n* **Sub-commands**:\n  - `mycli extra pong`: Pong.\n\n"
-        "=== `mycli sub`\n* **Sub-commands**:\n  - `mycli sub bogus`: Bogus.\n",
+        "---\n# Typer CLI\n\n"
+        "### `mycli health`\nHealth check.\n\n"
+        "### `mycli extra`\n* **Sub-commands**:\n  - `mycli extra pong`: Pong.\n\n"
+        "### `mycli sub`\n* **Sub-commands**:\n  - `mycli sub bogus`: Bogus.\n",
         encoding="utf-8",
     )
 
@@ -4450,12 +4450,12 @@ def test_dlt_135_contract_parity_public_surface_parser_models_and_brace_globs(tm
     ctr_rest.write_text(
         ctr_rest.read_text(encoding="utf-8").replace(
             "exposes `GET /v2/users` and `POST /v1/ghost`.",
-            "exposes `GET /v2/users`.\n\n|===\n| Method | Path\n| GET | `/users`\n|===\n",
+            "exposes `GET /v2/users`.\n\n| Method | Path |\n| --- | --- |\n| GET | `/users` |\n",
         ),
         encoding="utf-8",
     )
     ctr_click.write_text(
-        ctr_click.read_text(encoding="utf-8") + "\n=== `cli serve`\nServes requests.\n",
+        ctr_click.read_text(encoding="utf-8") + "\n### `cli serve`\nServes requests.\n",
         encoding="utf-8",
     )
     ctr_typer.write_text(
@@ -4475,11 +4475,11 @@ def test_dlt_135_contract_parity_public_surface_parser_models_and_brace_globs(tm
     assert validator.validate_directory(eidos_dir).is_clean
 
     # Verify `eidos spec show DLT-*` directs callers to `eidos delta show`
-    dlt_sample = eidos_dir / "deltas" / "dlt-2026-001-sample.adoc"
+    dlt_sample = eidos_dir / "deltas" / "dlt-2026-001-sample.md"
     dlt_sample.parent.mkdir(parents=True, exist_ok=True)
     dlt_sample.write_text(
         "---\ntype: delta/mutation\nid: DLT-2026-001\ntitle: Sample\nstatus: proposed\n"
-        "intent:\n  kind: bug\n  motivation: Test redirect.\nmutations:\n  - operation: modify\n    target: CNT-CORE\n---\n= Sample\n",
+        "intent:\n  kind: bug\n  motivation: Test redirect.\nmutations:\n  - operation: modify\n    target: CNT-CORE\n---\n# Sample\n",
         encoding="utf-8",
     )
     cli_runner = CliRunner()
@@ -4544,48 +4544,48 @@ def test_group_e_parser_models_project_and_spec_cli_branches(tmp_path, validator
     dumped = safe_dump_yaml({"alpha": "beta"}, stream=buf)
     assert "alpha: beta" in dumped and buf.getvalue() == dumped
     assert split_frontmatter_and_body("") == (None, "")
-    raw_fm, body_txt = split_frontmatter_and_body("---\nnote: 'a\n---\nb'\n---\n= Title\n")
-    assert raw_fm is not None and "note:" in raw_fm and "= Title" in body_txt
-    missing_doc = parse_spec_file(tmp_path / "does_not_exist.adoc")
+    raw_fm, body_txt = split_frontmatter_and_body("---\nnote: 'a\n---\nb'\n---\n# Title\n")
+    assert raw_fm is not None and "note:" in raw_fm and "# Title" in body_txt
+    missing_doc = parse_spec_file(tmp_path / "does_not_exist.md")
     assert not missing_doc.is_valid and any("Failed to read" in e for e in missing_doc.parse_errors)
-    empty_sys = _parse_spec_content(tmp_path / "eidos" / "system.adoc", "")
+    empty_sys = _parse_spec_content(tmp_path / "eidos" / "system.md", "")
     assert empty_sys.doc_id == "SYS-UNINITIALIZED"
-    no_fm_doc = _parse_spec_content(tmp_path / "plain.adoc", "---\n---\n= Plain\n")
+    no_fm_doc = _parse_spec_content(tmp_path / "plain.md", "---\n---\n# Plain\n")
     assert not no_fm_doc.is_valid
 
     # 2. Models & path inference edge cases
     assert infer_entity_type_from_path("") is None
-    assert infer_entity_type_from_path("eidos/design/systems/brand/system.adoc") == ("DS-", "design/system", "DS-BRAND")
-    assert infer_entity_type_from_path("eidos/screens/login.adoc") == ("SCR-", "design/screen", "SCR-LOGIN")
-    assert infer_entity_type_from_path("eidos/flows/signup.adoc") == ("FLOW-", "design/flow", "FLOW-SIGNUP")
-    assert infer_entity_type_from_path("eidos/design/clients/mobile/client.adoc") == (
+    assert infer_entity_type_from_path("eidos/design/systems/brand/system.md") == ("DS-", "design/system", "DS-BRAND")
+    assert infer_entity_type_from_path("eidos/screens/login.md") == ("SCR-", "design/screen", "SCR-LOGIN")
+    assert infer_entity_type_from_path("eidos/flows/signup.md") == ("FLOW-", "design/flow", "FLOW-SIGNUP")
+    assert infer_entity_type_from_path("eidos/design/clients/mobile/client.md") == (
         "CLT-",
         "design/client",
         "CLT-MOBILE",
     )
-    assert infer_entity_type_from_path("eidos/architecture/system-architecture.adoc") == (
+    assert infer_entity_type_from_path("eidos/architecture/system-architecture.md") == (
         "ARCH-",
         "tech/architecture",
         "ARCH-SYSTEM-ARCHITECTURE",
     )
-    assert infer_entity_type_from_path("eidos/capabilities/billing.adoc") == (
+    assert infer_entity_type_from_path("eidos/capabilities/billing.md") == (
         "CAP-",
         "product/capability",
         "CAP-BILLING",
     )
-    assert infer_entity_type_from_path("eidos/policies/pol-sec.adoc") == ("POL-", "product/policy", "POL-SEC")
-    assert infer_entity_type_from_path("eidos/personas/admin.adoc") == ("PER-", "product/persona", "PER-ADMIN")
-    assert infer_entity_type_from_path("eidos/explorations/exp-01.adoc") == ("EXP-", "product/exploration", "EXP-01")
-    assert infer_entity_type_from_path("eidos/deltas/dlt-01.adoc") == ("DLT-", "delta/mutation", "DLT-01")
-    assert infer_entity_type_from_path("eidos/domains/payments/domain.adoc") == (
+    assert infer_entity_type_from_path("eidos/policies/pol-sec.md") == ("POL-", "product/policy", "POL-SEC")
+    assert infer_entity_type_from_path("eidos/personas/admin.md") == ("PER-", "product/persona", "PER-ADMIN")
+    assert infer_entity_type_from_path("eidos/explorations/exp-01.md") == ("EXP-", "product/exploration", "EXP-01")
+    assert infer_entity_type_from_path("eidos/deltas/dlt-01.md") == ("DLT-", "delta/mutation", "DLT-01")
+    assert infer_entity_type_from_path("eidos/domains/payments/domain.md") == (
         "DOM-",
         "product/domain",
         "DOM-PAYMENTS",
     )
-    assert infer_entity_type_from_path("eidos/system.adoc") == ("SYS-", "product/system", "SYS-SYSTEM")
-    assert infer_entity_type_from_path("cap-solo.adoc") == ("CAP-", "product/capability", "CAP-SOLO")
-    assert infer_entity_type_from_path("dlt-solo.adoc") == ("DLT-", "delta/mutation", "DLT-SOLO")
-    assert infer_entity_type_from_path("unrecognized.adoc") is None
+    assert infer_entity_type_from_path("eidos/system.md") == ("SYS-", "product/system", "SYS-SYSTEM")
+    assert infer_entity_type_from_path("cap-solo.md") == ("CAP-", "product/capability", "CAP-SOLO")
+    assert infer_entity_type_from_path("dlt-solo.md") == ("DLT-", "delta/mutation", "DLT-SOLO")
+    assert infer_entity_type_from_path("unrecognized.md") is None
 
     assert RejectedAlternativeModel.model_validate("Manual SQL").option == "Manual SQL"
     assert RejectedAlternativeModel.model_validate(99).option == ""
@@ -4597,15 +4597,15 @@ def test_group_e_parser_models_project_and_spec_cli_branches(tmp_path, validator
     assert DeltaMutationModel.model_validate(99).operation == ""
     assert FrontmatterModel.model_validate(99).source_paths() == []
     assert FrontmatterModel.model_validate({"source_path": None}).source_paths() == []
-    err_map = _SchemaErrorsMap({"eidos/policies/a.adoc": ["bad"]})
-    assert err_map.get("/workspace/repo/eidos/policies/a.adoc") == ["bad"]
-    assert err_map.get("/workspace/repo/other.adoc") is None
+    err_map = _SchemaErrorsMap({"eidos/policies/a.md": ["bad"]})
+    assert err_map.get("/workspace/repo/eidos/policies/a.md") == ["bad"]
+    assert err_map.get("/workspace/repo/other.md") is None
 
     # 3. Workspace project.py branches: nested subprojects, gitattributes, globs, polyglot tests, root resolution
     g_repo = tmp_path / "git_ws"
     (g_repo / "eidos").mkdir(parents=True)
-    (g_repo / "eidos" / "system.adoc").write_text(
-        "---\ntype: product/system\nid: SYS-GIT-WS\ntitle: Git WS\nstatus: active\narchetypes:\n  - cli_tool\n---\n= Git WS\n",
+    (g_repo / "eidos" / "system.md").write_text(
+        "---\ntype: product/system\nid: SYS-GIT-WS\ntitle: Git WS\nstatus: active\narchetypes:\n  - cli_tool\n---\n# Git WS\n",
         encoding="utf-8",
     )
     (g_repo / "src").mkdir(parents=True)
@@ -4626,10 +4626,10 @@ def test_group_e_parser_models_project_and_spec_cli_branches(tmp_path, validator
     (g_repo / ".gitattributes").write_text("src/gen.py linguist-generated=true\n", encoding="utf-8")
     (g_repo / ".gitignore").write_text("ignored_dir/\n", encoding="utf-8")
     (g_repo / "ignored_dir" / "eidos").mkdir(parents=True)
-    (g_repo / "ignored_dir" / "eidos" / "system.adoc").write_text("---\nid: SYS-IGN\n---\n", encoding="utf-8")
+    (g_repo / "ignored_dir" / "eidos" / "system.md").write_text("---\nid: SYS-IGN\n---\n", encoding="utf-8")
     sub_proj = g_repo / "packages" / "sub"
     (sub_proj / "eidos").mkdir(parents=True)
-    (sub_proj / "eidos" / "system.adoc").write_text("---\nid: SYS-SUB\n---\n", encoding="utf-8")
+    (sub_proj / "eidos" / "system.md").write_text("---\nid: SYS-SUB\n---\n", encoding="utf-8")
     (sub_proj / "sub_code.py").write_text("y = 2\n", encoding="utf-8")
     subprocess.run(["git", "init", "-b", "main"], cwd=g_repo, check=True, capture_output=True)
     subprocess.run(["git", "config", "user.email", "t@example.com"], cwd=g_repo, check=True, capture_output=True)
@@ -4656,7 +4656,7 @@ def test_group_e_parser_models_project_and_spec_cli_branches(tmp_path, validator
     (nongit / "src").mkdir(parents=True)
     (nongit / "src" / "a.py").write_text("a = 1\n", encoding="utf-8")
     (nongit / "nested" / "eidos").mkdir(parents=True)
-    (nongit / "nested" / "eidos" / "system.adoc").write_text("---\nid: SYS-N\n---\n", encoding="utf-8")
+    (nongit / "nested" / "eidos" / "system.md").write_text("---\nid: SYS-N\n---\n", encoding="utf-8")
     (nongit / "nested" / "skip.py").write_text("b = 2\n", encoding="utf-8")
     assert get_tracked_files(nongit) == ["src/a.py"]
 
@@ -4702,17 +4702,17 @@ def test_group_e_parser_models_project_and_spec_cli_branches(tmp_path, validator
         '{"type": "object", "required": ["order_id"], "properties": {"order_id": {"type": "string"}}}\n',
         encoding="utf-8",
     )
-    (g_repo / "eidos" / "architecture" / "containers" / "app.adoc").write_text(
-        "---\ntype: tech/container\nid: CNT-APP\ntitle: App\nstatus: active\ncontainer_type: service\nruntime: Python\nsource_path: src/main.py\n---\n= App\n",
+    (g_repo / "eidos" / "architecture" / "containers" / "app.md").write_text(
+        "---\ntype: tech/container\nid: CNT-APP\ntitle: App\nstatus: active\ncontainer_type: service\nruntime: Python\nsource_path: src/main.py\n---\n# App\n",
         encoding="utf-8",
     )
-    (g_repo / "eidos" / "architecture" / "components" / "widget.adoc").write_text(
+    (g_repo / "eidos" / "architecture" / "components" / "widget.md").write_text(
         "---\ntype: tech/component\nid: CMP-WIDGET\ntitle: Widget\ncontainer: CNT-APP\nstatus: active\nsource_path: src/main.py\n---\n"
-        "= Widget\n\n== Public Surface\n* `Widget.count`\n* `Widget.plain`\n* `Widget.ready`\n* `WidgetId`\n* `GenericWidgetId[T]`\n* `clone_widget[T](w: T)`\n",
+        "# Widget\n\n## Public Surface\n* `Widget.count`\n* `Widget.plain`\n* `Widget.ready`\n* `WidgetId`\n* `GenericWidgetId[T]`\n* `clone_widget[T](w: T)`\n",
         encoding="utf-8",
     )
-    (g_repo / "eidos" / "architecture" / "contracts" / "schema.adoc").write_text(
-        "---\ntype: tech/contract\nid: CTR-SCHEMA\ntitle: Schema\nstatus: active\nprotocol: json_schema\ncontainer: CNT-APP\nspecification_file: schema.json\n---\n= Schema\nRequires `order_id`.\n",
+    (g_repo / "eidos" / "architecture" / "contracts" / "schema.md").write_text(
+        "---\ntype: tech/contract\nid: CTR-SCHEMA\ntitle: Schema\nstatus: active\nprotocol: json_schema\ncontainer: CNT-APP\nspecification_file: schema.json\n---\n# Schema\nRequires `order_id`.\n",
         encoding="utf-8",
     )
 
@@ -4726,9 +4726,9 @@ def test_group_e_parser_models_project_and_spec_cli_branches(tmp_path, validator
     assert res_val_json.exit_code == 0 and orjson.loads(res_val_json.stdout)["is_clean"] is True
 
     # Introduce temporary broken spec to cover failure paths in `eidos validate` (Rich + --json)
-    bad_spec = g_repo / "eidos" / "policies" / "bad.adoc"
+    bad_spec = g_repo / "eidos" / "policies" / "bad.md"
     bad_spec.parent.mkdir(parents=True, exist_ok=True)
-    bad_spec.write_text("---\ntype: product/policy\nid: bad\ntitle: Bad\n---\n= Bad\n", encoding="utf-8")
+    bad_spec.write_text("---\ntype: product/policy\nid: bad\ntitle: Bad\n---\n# Bad\n", encoding="utf-8")
     assert runner.invoke(app, ["validate", str(g_repo / "eidos")]).exit_code == 1
     assert runner.invoke(app, ["validate", str(g_repo / "eidos"), "--json"]).exit_code == 1
     bad_spec.unlink()
@@ -4765,20 +4765,20 @@ def test_group_e_parser_models_project_and_spec_cli_branches(tmp_path, validator
     )
     (g_repo / "bad_openapi.yaml").write_text("paths: [unclosed\n", encoding="utf-8")
     (g_repo / "bad_schema.json").write_text("{unclosed\n", encoding="utf-8")
-    (g_repo / "eidos" / "architecture" / "contracts" / "gql.adoc").write_text(
-        "---\ntype: tech/contract\nid: CTR-GQL\ntitle: GraphQL\nstatus: active\nprotocol: graphql\ncontainer: CNT-APP\nspecification_file: api.graphql\n---\n= GQL\nExposes `query ghostOp`.\n",
+    (g_repo / "eidos" / "architecture" / "contracts" / "gql.md").write_text(
+        "---\ntype: tech/contract\nid: CTR-GQL\ntitle: GraphQL\nstatus: active\nprotocol: graphql\ncontainer: CNT-APP\nspecification_file: api.graphql\n---\n# GQL\nExposes `query ghostOp`.\n",
         encoding="utf-8",
     )
-    (g_repo / "eidos" / "architecture" / "contracts" / "pyproto.adoc").write_text(
-        "---\ntype: tech/contract\nid: CTR-PYPROTO\ntitle: PyProto\nstatus: active\nprotocol: python_protocol\ncontainer: CNT-APP\nspecification_file: proto_iface.py\n---\n= PyProto\nExposes `def missing_fn(self)`.\n",
+    (g_repo / "eidos" / "architecture" / "contracts" / "pyproto.md").write_text(
+        "---\ntype: tech/contract\nid: CTR-PYPROTO\ntitle: PyProto\nstatus: active\nprotocol: python_protocol\ncontainer: CNT-APP\nspecification_file: proto_iface.py\n---\n# PyProto\nExposes `def missing_fn(self)`.\n",
         encoding="utf-8",
     )
-    (g_repo / "eidos" / "architecture" / "contracts" / "badoas.adoc").write_text(
-        "---\ntype: tech/contract\nid: CTR-BADOAS\ntitle: Bad OAS\nstatus: active\nprotocol: openapi\ncontainer: CNT-APP\nspecification_file: bad_openapi.yaml\n---\n= Bad OAS\n",
+    (g_repo / "eidos" / "architecture" / "contracts" / "badoas.md").write_text(
+        "---\ntype: tech/contract\nid: CTR-BADOAS\ntitle: Bad OAS\nstatus: active\nprotocol: openapi\ncontainer: CNT-APP\nspecification_file: bad_openapi.yaml\n---\n# Bad OAS\n",
         encoding="utf-8",
     )
-    (g_repo / "eidos" / "architecture" / "contracts" / "badjs.adoc").write_text(
-        "---\ntype: tech/contract\nid: CTR-BADJS\ntitle: Bad JS\nstatus: active\nprotocol: json_schema\ncontainer: CNT-APP\nspecification_file: bad_schema.json\n---\n= Bad JS\n",
+    (g_repo / "eidos" / "architecture" / "contracts" / "badjs.md").write_text(
+        "---\ntype: tech/contract\nid: CTR-BADJS\ntitle: Bad JS\nstatus: active\nprotocol: json_schema\ncontainer: CNT-APP\nspecification_file: bad_schema.json\n---\n# Bad JS\n",
         encoding="utf-8",
     )
     rep_more = validator.validate_directory(g_repo / "eidos")
@@ -4788,16 +4788,16 @@ def test_group_e_parser_models_project_and_spec_cli_branches(tmp_path, validator
     assert "failed to parse" in more_refs
 
     # Circular DS extends + argparse + Click nested group/add_command + Typer positional arg parity + nested generics + entity ref type mismatch
-    ds_a = g_repo / "eidos" / "design" / "systems" / "dsa" / "system.adoc"
-    ds_b = g_repo / "eidos" / "design" / "systems" / "dsb" / "system.adoc"
+    ds_a = g_repo / "eidos" / "design" / "systems" / "dsa" / "system.md"
+    ds_b = g_repo / "eidos" / "design" / "systems" / "dsb" / "system.md"
     ds_a.parent.mkdir(parents=True, exist_ok=True)
     ds_b.parent.mkdir(parents=True, exist_ok=True)
     ds_a.write_text(
-        "---\ntype: design/system\nid: DS-A\ntitle: A\nstatus: active\nextends: DS-B\n---\n= A\n", encoding="utf-8"
+        "---\ntype: design/system\nid: DS-A\ntitle: A\nstatus: active\nextends: DS-B\n---\n# A\n", encoding="utf-8"
     )
     ds_b.write_text(
         "---\ntype: design/system\nid: DS-B\ntitle: B\nstatus: active\nextends: DS-A\n"
-        "tokens:\n  manifest: /abs/escape/tokens.json\n---\n= B\n",
+        "tokens:\n  manifest: /abs/escape/tokens.json\n---\n# B\n",
         encoding="utf-8",
     )
     (g_repo / "arg_cli.py").write_text(
@@ -4833,42 +4833,42 @@ def test_group_e_parser_models_project_and_spec_cli_branches(tmp_path, validator
         "def build_cmd(project_id: str = typer.Argument(...), tag: str = typer.Argument('latest')):\n    pass\n",
         encoding="utf-8",
     )
-    (g_repo / "eidos" / "architecture" / "components" / "widget.adoc").write_text(
+    (g_repo / "eidos" / "architecture" / "components" / "widget.md").write_text(
         "---\ntype: tech/component\nid: CMP-WIDGET\ntitle: Widget\ncontainer: CNT-APP\nstatus: active\nsource_path: src/main.py\n---\n"
-        "= Widget\n\n== Public Surface\n* `Widget<Map<K, V>>.count[T]`\n* `Widget.plain`\n* `Widget.ready`\n* `WidgetId`\n",
+        "# Widget\n\n## Public Surface\n* `Widget<Map<K, V>>.count[T]`\n* `Widget.plain`\n* `Widget.ready`\n* `WidgetId`\n",
         encoding="utf-8",
     )
-    # Wrong entity type for .adoc path ref + policies dir recreated after spec delete
+    # Wrong entity type for .md path ref + policies dir recreated after spec delete
     (g_repo / "eidos" / "policies").mkdir(parents=True, exist_ok=True)
-    (g_repo / "eidos" / "policies" / "wrong.adoc").write_text(
-        "---\ntype: product/policy\nid: POL-WRONG-01\ntitle: Wrong\nstatus: draft\ncategory: quality\n---\n= Wrong\n",
+    (g_repo / "eidos" / "policies" / "wrong.md").write_text(
+        "---\ntype: product/policy\nid: POL-WRONG-01\ntitle: Wrong\nstatus: draft\ncategory: quality\n---\n# Wrong\n",
         encoding="utf-8",
     )
     (g_repo / "eidos" / "deltas").mkdir(parents=True, exist_ok=True)
-    (g_repo / "eidos" / "deltas" / "dlt-2026-099-ref.adoc").write_text(
+    (g_repo / "eidos" / "deltas" / "dlt-2026-099-ref.md").write_text(
         "---\ntype: delta/mutation\nid: DLT-2026-099\ntitle: Bad Grad\nstatus: proposed\n"
-        "graduated_from: eidos/policies/wrong.adoc\n"
-        "intent:\n  kind: bug\n  motivation: Test .adoc ref type check.\n"
-        "mutations:\n  - operation: modify\n    target: CNT-APP\n---\n= Bad Grad\n",
+        "graduated_from: eidos/policies/wrong.md\n"
+        "intent:\n  kind: bug\n  motivation: Test .md ref type check.\n"
+        "mutations:\n  - operation: modify\n    target: CNT-APP\n---\n# Bad Grad\n",
         encoding="utf-8",
     )
-    (g_repo / "eidos" / "architecture" / "components" / "badref.adoc").write_text(
-        "---\ntype: tech/component\nid: CMP-BADREF\ntitle: BadRef\ncontainer: POL-WRONG-01\nstatus: draft\nsource_path: src/main.py\n---\n= BadRef\n",
+    (g_repo / "eidos" / "architecture" / "components" / "badref.md").write_text(
+        "---\ntype: tech/component\nid: CMP-BADREF\ntitle: BadRef\ncontainer: POL-WRONG-01\nstatus: draft\nsource_path: src/main.py\n---\n# BadRef\n",
         encoding="utf-8",
     )
-    (g_repo / "eidos" / "architecture" / "contracts" / "arg.adoc").write_text(
-        "---\ntype: tech/contract\nid: CTR-ARG\ntitle: Arg\nstatus: active\nprotocol: cli_args\ncontainer: CNT-APP\nspecification_file: arg_cli.py\n---\n= Arg\n=== `myarg other`\n",
+    (g_repo / "eidos" / "architecture" / "contracts" / "arg.md").write_text(
+        "---\ntype: tech/contract\nid: CTR-ARG\ntitle: Arg\nstatus: active\nprotocol: cli_args\ncontainer: CNT-APP\nspecification_file: arg_cli.py\n---\n# Arg\n### `myarg other`\n",
         encoding="utf-8",
     )
-    (g_repo / "eidos" / "architecture" / "contracts" / "clickadv.adoc").write_text(
+    (g_repo / "eidos" / "architecture" / "contracts" / "clickadv.md").write_text(
         "---\ntype: tech/contract\nid: CTR-CLICKADV\ntitle: ClickAdv\nstatus: active\nprotocol: cli_args\ncontainer: CNT-APP\nspecification_file: click_adv.py\n---\n"
-        "= ClickAdv\n=== `root db`\n* **Sub-commands**:\n  - `root db wrong`: Wrong.\n"
-        "=== `root subg`\n* **Sub-commands**:\n  - `root subg leaf`: Leaf.\n",
+        "# ClickAdv\n### `root db`\n* **Sub-commands**:\n  - `root db wrong`: Wrong.\n"
+        "### `root subg`\n* **Sub-commands**:\n  - `root subg leaf`: Leaf.\n",
         encoding="utf-8",
     )
-    (g_repo / "eidos" / "architecture" / "contracts" / "typerpos.adoc").write_text(
+    (g_repo / "eidos" / "architecture" / "contracts" / "typerpos.md").write_text(
         "---\ntype: tech/contract\nid: CTR-TYPERPOS\ntitle: TyperPos\nstatus: active\nprotocol: cli_args\ncontainer: CNT-APP\nspecification_file: typer_pos.py\n---\n"
-        "= TyperPos\n=== `tool build --flag <VAL> --verbose <wrong_name> [extra_opt]`\n=== `tool build <only_one>`\n",
+        "# TyperPos\n### `tool build --flag <VAL> --verbose <wrong_name> [extra_opt]`\n### `tool build <only_one>`\n",
         encoding="utf-8",
     )
     rep_adv = validator.validate_directory(g_repo / "eidos")
@@ -4960,7 +4960,7 @@ def test_pol_statement_test_coverage(tmp_path, monkeypatch, validator):
     repo_root = Path(__file__).parent.parent
 
     # 1. Verify POL-STATEMENT-TEST-COVERAGE specification and pyproject.toml [tool.coverage]
-    policy_path = repo_root / "eidos/policies/statement-test-coverage.adoc"
+    policy_path = repo_root / "eidos/policies/statement-test-coverage.md"
     assert policy_path.is_file()
     pol_doc = parse_spec_file(policy_path)
     assert pol_doc.doc_id == "POL-STATEMENT-TEST-COVERAGE"
@@ -5071,10 +5071,10 @@ def test_pol_statement_test_coverage(tmp_path, monkeypatch, validator):
     monkeypatch.undo()
 
     assert split_frontmatter_and_body("") == (None, "")
-    fm_multi, _body_multi = split_frontmatter_and_body("---\n: invalid: [\n---\nvalid: true\n---\n= Title\n")
+    fm_multi, _body_multi = split_frontmatter_and_body("---\n: invalid: [\n---\nvalid: true\n---\n# Title\n")
     assert fm_multi == ": invalid: ["
 
-    empty_fm_doc = _parse_spec_content(tmp_path / "empty_fm.adoc", "---\n{}\n---\n= Heading\n")
+    empty_fm_doc = _parse_spec_content(tmp_path / "empty_fm.md", "---\n{}\n---\n# Heading\n")
     assert any("Missing YAML frontmatter" in e for e in empty_fm_doc.errors)
 
     # 4. src/eidos/core/lifecycle/initializer.py edge cases
@@ -5085,9 +5085,9 @@ def test_pol_statement_test_coverage(tmp_path, monkeypatch, validator):
     assert ok_init
     assert (extra_leaf / ".gitkeep") in created_init
 
-    bad_adoc = init_ws / "eidos" / "domains" / "bad.adoc"
+    bad_adoc = init_ws / "eidos" / "domains" / "bad.md"
     bad_adoc.write_text(
-        "---\ntype: product/capability\nid: CAP-BAD-1\ntitle: Bad\nstatus: active\ndomain: DOM-MISSING\nversion: '1.0.0'\n---\n= Bad\n",
+        "---\ntype: product/capability\nid: CAP-BAD-1\ntitle: Bad\nstatus: active\ndomain: DOM-MISSING\nversion: '1.0.0'\n---\n# Bad\n",
         encoding="utf-8",
     )
     ok_bad, msg_bad, _ = init_repository(init_ws, title="Edge Init", force=True)
@@ -5099,36 +5099,34 @@ def test_pol_statement_test_coverage(tmp_path, monkeypatch, validator):
     assert _format_yaml_scalar_value("12345") == '"12345"'
     assert _split_yaml_inline_comment("'quoted # hash' # comment") == ("'quoted # hash'", " # comment")
     updated_raw = _set_frontmatter_scalar(
-        "---\ntype: product/domain\ntitle: Old\n\n  nested_cont: 1\nstatus: active\n---\n= Body\n",
+        "---\ntype: product/domain\ntitle: Old\n\n  nested_cont: 1\nstatus: active\n---\n# Body\n",
         "title",
         "New",
     )
     assert "title: New" in updated_raw
     assert find_spec_by_id_or_path(init_ws / "eidos", "   ") is None
-    assert (
-        find_spec_by_id_or_path(init_ws / "eidos", "eidos/system.adoc") == (init_ws / "eidos" / "system.adoc").resolve()
-    )
+    assert find_spec_by_id_or_path(init_ws / "eidos", "eidos/system.md") == (init_ws / "eidos" / "system.md").resolve()
 
     dlt_dir = init_ws / "eidos" / "deltas"
     arch_dir = dlt_dir / "archive"
     arch_dir.mkdir(parents=True, exist_ok=True)
-    dlt_active = dlt_dir / "dlt-2026-777-active-1111.adoc"
-    dlt_archived = arch_dir / "dlt-2026-777-old-2222.adoc"
+    dlt_active = dlt_dir / "dlt-2026-777-active-1111.md"
+    dlt_archived = arch_dir / "dlt-2026-777-old-2222.md"
     dlt_active.write_text(
-        "---\ntype: delta/mutation\nid: DLT-2026-777-ACTIVE-1111\ntitle: A\nstatus: proposed\nintent:\n  kind: feature\n  motivation: m\nmutations: []\n---\n= A\n",
+        "---\ntype: delta/mutation\nid: DLT-2026-777-ACTIVE-1111\ntitle: A\nstatus: proposed\nintent:\n  kind: feature\n  motivation: m\nmutations: []\n---\n# A\n",
         encoding="utf-8",
     )
     dlt_archived.write_text(
-        "---\ntype: delta/mutation\nid: DLT-2026-777-OLD-2222\ntitle: O\nstatus: applied\nintent:\n  kind: feature\n  motivation: m\nmutations: []\n---\n= O\n",
+        "---\ntype: delta/mutation\nid: DLT-2026-777-OLD-2222\ntitle: O\nstatus: applied\nintent:\n  kind: feature\n  motivation: m\nmutations: []\n---\n# O\n",
         encoding="utf-8",
     )
     assert find_spec_by_id_or_path(init_ws / "eidos", "DLT-2026-777") == dlt_active.resolve()
 
-    malformed_applied_dlt = dlt_dir / "dlt-2026-778-malformed.adoc"
+    malformed_applied_dlt = dlt_dir / "dlt-2026-778-malformed.md"
     malformed_applied_dlt.write_text(
         "---\nstatus: applied\n: bad_yaml: [\n---\nReferences SYS-EDGE-INIT\n", encoding="utf-8"
     )
-    refs = find_references_to_spec(init_ws / "eidos", "SYS-EDGE-INIT", init_ws / "eidos" / "system.adoc")
+    refs = find_references_to_spec(init_ws / "eidos", "SYS-EDGE-INIT", init_ws / "eidos" / "system.md")
     assert malformed_applied_dlt.resolve() not in refs
 
     # 6. src/eidos/core/lifecycle/scaffolder.py edge cases
@@ -5171,7 +5169,7 @@ def test_pol_statement_test_coverage(tmp_path, monkeypatch, validator):
         drift_detected=True,
         workflow_mode="direct",
         classification=ChangedFilesClassification(
-            spec_files=["eidos/system.adoc"],
+            spec_files=["eidos/system.md"],
         ),
         validation_report=validator.validate_directory(init_ws / "eidos"),
         touched_components=["CMP-TEST"],
@@ -5180,7 +5178,7 @@ def test_pol_statement_test_coverage(tmp_path, monkeypatch, validator):
             InvariantTrace(
                 invariant_id="INV-" + "X",
                 rule="rule",
-                spec_path="eidos/system.adoc",
+                spec_path="eidos/system.md",
                 spec_id="SYS-TEST",
                 test_binding="tests/test_x.py::test_x",
                 has_test_coverage=False,
@@ -5285,17 +5283,17 @@ def test_pol_statement_test_coverage(tmp_path, monkeypatch, validator):
 
     cnt_f = create_spec(git_ws / "eidos", "container", "CNT-PKG", "Pkg Container")
     cnt_f.write_text(
-        "---\ntype: tech/container\nid: CNT-PKG\ntitle: Pkg\nstatus: active\ncontainer_type: library\nruntime: Python\nsource_path: src/pkg\n---\n= Pkg\n\n== Public Surface\n* `helper_fn() -> int`\n",
+        "---\ntype: tech/container\nid: CNT-PKG\ntitle: Pkg\nstatus: active\ncontainer_type: library\nruntime: Python\nsource_path: src/pkg\n---\n# Pkg\n\n## Public Surface\n* `helper_fn() -> int`\n",
         encoding="utf-8",
     )
     cmp_a = create_spec(git_ws / "eidos", "component", "CMP-PKG-INIT", "Pkg Init")
     cmp_a.write_text(
-        "---\ntype: tech/component\nid: CMP-PKG-INIT\ntitle: PkgInit\nstatus: active\ncontainer: CNT-PKG\nsource_path: src/pkg/__init__.py\n---\n= PkgInit\n",
+        "---\ntype: tech/component\nid: CMP-PKG-INIT\ntitle: PkgInit\nstatus: active\ncontainer: CNT-PKG\nsource_path: src/pkg/__init__.py\n---\n# PkgInit\n",
         encoding="utf-8",
     )
     cmp_b = create_spec(git_ws / "eidos", "component", "CMP-PKG-HELPER", "Pkg Helper")
     cmp_b.write_text(
-        "---\ntype: tech/component\nid: CMP-PKG-HELPER\ntitle: PkgHelper\nstatus: active\ncontainer: CNT-PKG\nsource_path: src/pkg/*.py\n---\n= PkgHelper\n\n== Public Surface\n* `helper_fn() -> int`\n",
+        "---\ntype: tech/component\nid: CMP-PKG-HELPER\ntitle: PkgHelper\nstatus: active\ncontainer: CNT-PKG\nsource_path: src/pkg/*.py\n---\n# PkgHelper\n\n## Public Surface\n* `helper_fn() -> int`\n",
         encoding="utf-8",
     )
     assert validator.validate_directory(git_ws / "eidos").is_clean
@@ -5309,9 +5307,9 @@ def test_pol_statement_test_coverage(tmp_path, monkeypatch, validator):
     subprocess.run(["git", "commit", "-qm", "initial"], cwd=git_ws, check=True)
 
     # Modify CMP-PKG-HELPER and commit a delta without base_commit so _resolve_git_baseline_sha uses git log fallback
-    dlt_f = git_ws / "eidos" / "deltas" / "dlt-2026-901-cov-0001.adoc"
+    dlt_f = git_ws / "eidos" / "deltas" / "dlt-2026-901-cov-0001.md"
     dlt_f.write_text(
-        "---\ntype: delta/mutation\nid: DLT-2026-901-COV-0001\ntitle: Cov Delta\nstatus: proposed\nintent:\n  kind: feature\n  motivation: m\nmutations:\n  - operation: modify\n    target: eidos/architecture/components/pkg-helper.adoc\n    details: Replaced by CMP-PKG-INIT while updating CMP-PKG-HELPER.\n  - operation: modify\n    target: eidos/system.adoc\n    details: Touch system spec.\n  - operation: modify\n    target: SYS-DIFFERENT-99\n    details: Touch system by alias.\n  - operation: modify\n    target: ARCH-DIFFERENT-99\n    details: Touch architecture by alias.\n  - operation: modify\n    target: nonexistent/spec_target.adoc\n    details: Missing path target.\n  - operation: remove\n    target: eidos/architecture/components/pkg-init.adoc\n    details: Remove CMP-PKG-INIT replaced by CMP-PKG-HELPER.\ntombstone:\n  search_tokens:\n    - xy\n  allowed_reasons:\n    - path: src/pkg/helper.py\n      reason: allowed\n---\n= Delta\n",
+        "---\ntype: delta/mutation\nid: DLT-2026-901-COV-0001\ntitle: Cov Delta\nstatus: proposed\nintent:\n  kind: feature\n  motivation: m\nmutations:\n  - operation: modify\n    target: eidos/architecture/components/pkg-helper.md\n    details: Replaced by CMP-PKG-INIT while updating CMP-PKG-HELPER.\n  - operation: modify\n    target: eidos/system.md\n    details: Touch system spec.\n  - operation: modify\n    target: SYS-DIFFERENT-99\n    details: Touch system by alias.\n  - operation: modify\n    target: ARCH-DIFFERENT-99\n    details: Touch architecture by alias.\n  - operation: modify\n    target: nonexistent/spec_target.md\n    details: Missing path target.\n  - operation: remove\n    target: eidos/architecture/components/pkg-init.md\n    details: Remove CMP-PKG-INIT replaced by CMP-PKG-HELPER.\ntombstone:\n  search_tokens:\n    - xy\n  allowed_reasons:\n    - path: src/pkg/helper.py\n      reason: allowed\n---\n# Delta\n",
         encoding="utf-8",
     )
     subprocess.run(["git", "add", "-A"], cwd=git_ws, check=True)
@@ -5343,8 +5341,8 @@ def test_pol_statement_test_coverage(tmp_path, monkeypatch, validator):
     assert audit_rep.delta_id == "DLT-2026-901-COV-0001"
     assert auditor._scan_and_classify_references(set(), set(), dlt_f, {}) == ([], [])
     auditor._check_graph_integrity({"CMP-PKG-INIT"}, "DLT-2026-901-COV-0001", index=None)
-    assert auditor._is_delta_applied(Path("eidos/deltas/dlt-2026-901-cov-0001.adoc")) is False
-    assert auditor._is_delta_applied(Path("eidos/deltas/nonexistent.adoc")) is False
+    assert auditor._is_delta_applied(Path("eidos/deltas/dlt-2026-901-cov-0001.md")) is False
+    assert auditor._is_delta_applied(Path("eidos/deltas/nonexistent.md")) is False
 
     # Branch drift evaluation with path target in delta (non-uncommitted)
     drift_branch_res = detect_drift(
@@ -5467,10 +5465,10 @@ def test_ts_and_js_exported_variable_public_surface(tmp_path: Path, validator: S
     containers = repo / "eidos/architecture/containers"
     components.mkdir(parents=True)
     containers.mkdir(parents=True)
-    (containers / "app.adoc").write_text(
+    (containers / "app.md").write_text(
         "---\ntype: tech/container\nid: CNT-APP\ntitle: App\nstatus: active\n"
         "container_type: library\nruntime: TypeScript / JavaScript\nsource_path: src\n---\n"
-        "= App\n\n== Public Surface\n* `DATA`\n* `JS_DATA`\n* `CJS_DATA`\n",
+        "# App\n\n## Public Surface\n* `DATA`\n* `JS_DATA`\n* `CJS_DATA`\n",
         encoding="utf-8",
     )
     specs = []
@@ -5480,11 +5478,11 @@ def test_ts_and_js_exported_variable_public_surface(tmp_path: Path, validator: S
             f"const {name}_LOCAL = 3, {name}_PRIVATE = 4;\nexport {{ {name}_LOCAL }};\n",
             encoding="utf-8",
         )
-        spec = components / f"app-{suffix}.adoc"
+        spec = components / f"app-{suffix}.md"
         spec.write_text(
             f"---\ntype: tech/component\nid: CMP-{suffix.upper()}\ntitle: App {suffix}\n"
             f"container: CNT-APP\nstatus: active\nsource_path: src/app.{suffix}\n---\n"
-            f"= App\n\n== Public Surface\n* `{name}`\n* `{name}_OPTIONS`\n* `{name}_LOCAL`\n",
+            f"# App\n\n## Public Surface\n* `{name}`\n* `{name}_OPTIONS`\n* `{name}_LOCAL`\n",
             encoding="utf-8",
         )
         specs.append(spec)
@@ -5492,19 +5490,19 @@ def test_ts_and_js_exported_variable_public_surface(tmp_path: Path, validator: S
         'const CJS_DATA = "ready";\nmodule.exports = { CJS_DATA };\nexports.CJS_DIRECT = 1;\n',
         encoding="utf-8",
     )
-    cjs_spec = components / "app-cjs.adoc"
+    cjs_spec = components / "app-cjs.md"
     cjs_spec.write_text(
         "---\ntype: tech/component\nid: CMP-CJS\ntitle: App CJS\n"
         "container: CNT-APP\nstatus: active\nsource_path: src/legacy.cjs\n---\n"
-        "= App CJS\n\n== Public Surface\n* `CJS_DATA`\n* `CJS_DIRECT`\n",
+        "# App CJS\n\n## Public Surface\n* `CJS_DATA`\n* `CJS_DIRECT`\n",
         encoding="utf-8",
     )
     report = validator.validate_directory(repo / "eidos")
     assert report.is_clean, report.broken_references
 
     # Private non-exported JS/TS binding must still be rejected on container Public Surface
-    (containers / "app.adoc").write_text(
-        (containers / "app.adoc").read_text(encoding="utf-8") + "* `DATA_PRIVATE`\n",
+    (containers / "app.md").write_text(
+        (containers / "app.md").read_text(encoding="utf-8") + "* `DATA_PRIVATE`\n",
         encoding="utf-8",
     )
     report_priv = validator.validate_directory(repo / "eidos")
@@ -5535,16 +5533,16 @@ def test_design_screen_client_path_and_ownership_enforcement(tmp_path: Path):
         '{"color": {"brand": {"$value": "#0052cc", "$type": "color"}}}',
         encoding="utf-8",
     )
-    (eidos_dir / "design" / "systems" / "core" / "system.adoc").write_text(
+    (eidos_dir / "design" / "systems" / "core" / "system.md").write_text(
         "---\ntype: design/system\nid: DS-CORE\ntitle: Core DS\nstatus: active\n"
-        "tokens:\n  spec_format: w3c_design_tokens\n  manifest: tokens.json\n---\n= Core DS\n",
+        "tokens:\n  spec_format: w3c_design_tokens\n  manifest: tokens.json\n---\n# Core DS\n",
         encoding="utf-8",
     )
     (eidos_dir / "design" / "clients" / "web-app").mkdir(parents=True)
-    clt_file = eidos_dir / "design" / "clients" / "web-app" / "client.adoc"
+    clt_file = eidos_dir / "design" / "clients" / "web-app" / "client.md"
     clt_file.write_text(
         "---\ntype: design/client\nid: CLT-WEB-APP\ntitle: Web App\nstatus: active\n"
-        "platform: web\ndesign_system: DS-CORE\nscreens: []\n---\n= Web App\n",
+        "platform: web\ndesign_system: DS-CORE\nscreens: []\n---\n# Web App\n",
         encoding="utf-8",
     )
 
@@ -5557,9 +5555,9 @@ def test_design_screen_client_path_and_ownership_enforcement(tmp_path: Path):
     # 2. Misplaced screen under flat eidos/design/screens/ fails validation
     bad_dir = eidos_dir / "design" / "screens"
     bad_dir.mkdir(parents=True)
-    bad_scr = bad_dir / "flat.adoc"
+    bad_scr = bad_dir / "flat.md"
     bad_scr.write_text(
-        "---\ntype: design/screen\nid: SCR-FLAT\ntitle: Flat Screen\nroute: /flat\nstatus: draft\n---\n= Flat\n",
+        "---\ntype: design/screen\nid: SCR-FLAT\ntitle: Flat Screen\nroute: /flat\nstatus: draft\n---\n# Flat\n",
         encoding="utf-8",
     )
     validator = SpecValidator()
@@ -5570,7 +5568,7 @@ def test_design_screen_client_path_and_ownership_enforcement(tmp_path: Path):
 
     # 3. Client-scoped draft screen passes without being claimed in CLT-*.screens yet
     scr_file = create_spec(eidos_dir, "screen", "SCR-DASHBOARD", "Dashboard", client="CLT-WEB-APP")
-    assert scr_file == eidos_dir / "design" / "clients" / "web-app" / "screens" / "dashboard.adoc"
+    assert scr_file == eidos_dir / "design" / "clients" / "web-app" / "screens" / "dashboard.md"
     rep_draft = validator.validate_directory(eidos_dir)
     assert rep_draft.is_clean, (
         f"Expected draft client-scoped screen to pass, got {rep_draft.schema_errors} / {rep_draft.broken_references}"
@@ -5591,11 +5589,11 @@ def test_design_screen_client_path_and_ownership_enforcement(tmp_path: Path):
     )
     assert validator.validate_directory(eidos_dir).is_clean
 
-    # 6. Claiming by relative .adoc path also passes (including subdirectory validation)
+    # 6. Claiming by relative .md path also passes (including subdirectory validation)
     clt_file.write_text(
         clt_file.read_text(encoding="utf-8").replace(
             "screens:\n  - SCR-DASHBOARD",
-            "screens:\n  - eidos/design/clients/web-app/screens/dashboard.adoc",
+            "screens:\n  - eidos/design/clients/web-app/screens/dashboard.md",
         ),
         encoding="utf-8",
     )
@@ -5658,9 +5656,9 @@ def test_contract_protocol_schema_and_grpc_proto_parity(tmp_path: Path):
         "message CreateOrderResponse { bool ok = 1; }\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "containers" / "orders.adoc").write_text(
+    (eidos_dir / "architecture" / "containers" / "orders.md").write_text(
         "---\ntype: tech/container\nid: CNT-ORDERS\ntitle: Orders\nstatus: active\n"
-        "container_type: service\nruntime: Go\nsource_path: proto\n---\n= Orders\n",
+        "container_type: service\nruntime: Go\nsource_path: proto\n---\n# Orders\n",
         encoding="utf-8",
     )
 
@@ -5668,40 +5666,40 @@ def test_contract_protocol_schema_and_grpc_proto_parity(tmp_path: Path):
 
     # 1. Reject misspelled / legacy alias protocols at schema validation
     for bad_proto in ("grpc", "grpc_proto", "rest_openapi", "http_json", "soap_wcf"):
-        bad_file = eidos_dir / "architecture" / "contracts" / "bad.adoc"
+        bad_file = eidos_dir / "architecture" / "contracts" / "bad.md"
         bad_file.write_text(
             f"---\ntype: tech/contract\nid: CTR-BAD\ntitle: Bad\nstatus: active\n"
-            f"protocol: {bad_proto}\ncontainer: CNT-ORDERS\n---\n= Bad\n",
+            f"protocol: {bad_proto}\ncontainer: CNT-ORDERS\n---\n# Bad\n",
             encoding="utf-8",
         )
         errs = validator.validate_document(parse_spec_file(bad_file))
         assert errs, f"Expected schema error for non-canonical protocol '{bad_proto}'"
-    (eidos_dir / "architecture" / "contracts" / "bad.adoc").unlink()
+    (eidos_dir / "architecture" / "contracts" / "bad.md").unlink()
 
     # 2. protocol: other requires non-empty custom_protocol; standard protocols forbid custom_protocol
-    other_missing = eidos_dir / "architecture" / "contracts" / "other-missing.adoc"
+    other_missing = eidos_dir / "architecture" / "contracts" / "other-missing.md"
     other_missing.write_text(
         "---\ntype: tech/contract\nid: CTR-OTHER-MISS\ntitle: Other Missing\nstatus: active\n"
-        "protocol: other\ncontainer: CNT-ORDERS\n---\n= Other Missing\n",
+        "protocol: other\ncontainer: CNT-ORDERS\n---\n# Other Missing\n",
         encoding="utf-8",
     )
     assert validator.validate_document(parse_spec_file(other_missing))
     other_missing.unlink()
 
-    std_with_custom = eidos_dir / "architecture" / "contracts" / "std-custom.adoc"
+    std_with_custom = eidos_dir / "architecture" / "contracts" / "std-custom.md"
     std_with_custom.write_text(
         "---\ntype: tech/contract\nid: CTR-STD-CUST\ntitle: Std Custom\nstatus: active\n"
-        "protocol: openapi\ncustom_protocol: nats_jetstream\ncontainer: CNT-ORDERS\n---\n= Std Custom\n",
+        "protocol: openapi\ncustom_protocol: nats_jetstream\ncontainer: CNT-ORDERS\n---\n# Std Custom\n",
         encoding="utf-8",
     )
     assert validator.validate_document(parse_spec_file(std_with_custom))
     std_with_custom.unlink()
 
-    other_ok = eidos_dir / "architecture" / "contracts" / "other-ok.adoc"
+    other_ok = eidos_dir / "architecture" / "contracts" / "other-ok.md"
     other_ok.write_text(
         "---\ntype: tech/contract\nid: CTR-OTHER-OK\ntitle: NATS Bus\nstatus: active\n"
         "protocol: other\ncustom_protocol: nats_jetstream\ncontainer: CNT-ORDERS\n"
-        "specification_file: proto/orders.proto\n---\n= NATS Bus\n",
+        "specification_file: proto/orders.proto\n---\n# NATS Bus\n",
         encoding="utf-8",
     )
     other_doc = parse_spec_file(other_ok)
@@ -5709,10 +5707,10 @@ def test_contract_protocol_schema_and_grpc_proto_parity(tmp_path: Path):
     assert validator.validate_document(other_doc) == []
 
     # 3. Verify canonical protobuf enforces service/rpc/message/enum parity on .proto files (and protocol: other is no-op)
-    (eidos_dir / "architecture" / "contracts" / "orders-grpc.adoc").write_text(
+    (eidos_dir / "architecture" / "contracts" / "orders-grpc.md").write_text(
         "---\ntype: tech/contract\nid: CTR-ORDERS-GRPC\ntitle: Orders gRPC\nstatus: active\n"
         "protocol: protobuf\ncontainer: CNT-ORDERS\nspecification_file: proto/orders.proto\n---\n"
-        "= Orders gRPC\n\nExposes `service OrderService`, `rpc CreateOrder`, and `message GhostPayload`.\n",
+        "# Orders gRPC\n\nExposes `service OrderService`, `rpc CreateOrder`, and `message GhostPayload`.\n",
         encoding="utf-8",
     )
 
@@ -5792,21 +5790,21 @@ def test_advisory_warnings_overscoped_source_path_and_prose_symbols(tmp_path: Pa
         encoding="utf-8",
     )
 
-    (eidos_dir / "system.adoc").write_text(
-        "---\ntype: product/system\nid: SYS-ADV\ntitle: Advisory Demo\nstatus: active\narchetypes:\n  - api\n---\n= Advisory Demo\n",
+    (eidos_dir / "system.md").write_text(
+        "---\ntype: product/system\nid: SYS-ADV\ntitle: Advisory Demo\nstatus: active\narchetypes:\n  - api\n---\n# Advisory Demo\n",
         encoding="utf-8",
     )
-    (eidos_dir / "domains" / "core" / "domain.adoc").write_text(
-        "---\ntype: product/domain\nid: DOM-CORE\ntitle: Core\nstatus: active\nclassification: core\n---\n= Core\n",
+    (eidos_dir / "domains" / "core" / "domain.md").write_text(
+        "---\ntype: product/domain\nid: DOM-CORE\ntitle: Core\nstatus: active\nclassification: core\n---\n# Core\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "containers" / "backend.adoc").write_text(
+    (eidos_dir / "architecture" / "containers" / "backend.md").write_text(
         "---\ntype: tech/container\nid: CNT-BACKEND\ntitle: Backend\nstatus: active\n"
         "container_type: service\nruntime: Python\ndomain: DOM-CORE\nsource_path: src\n---\n"
-        "= Backend\n\nUses `Pydantic`, `PostgreSQL`, and `Path.resolve()` while invoking `lazy_only_fn()`.\n",
+        "# Backend\n\nUses `Pydantic`, `PostgreSQL`, and `Path.resolve()` while invoking `lazy_only_fn()`.\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "components" / "auth.adoc").write_text(
+    (eidos_dir / "architecture" / "components" / "auth.md").write_text(
         "---\ntype: tech/component\nid: CMP-AUTH\ntitle: Auth\ncontainer: CNT-BACKEND\nstatus: active\n"
         "source_path:\n"
         "  - src/auth/service.py\n"
@@ -5814,23 +5812,23 @@ def test_advisory_warnings_overscoped_source_path_and_prose_symbols(tmp_path: Pa
         "  - src/unrelated\n"
         "  - src/stray.py\n"
         "---\n"
-        "= Component: Auth\n\n"
-        "== Responsibility\n"
+        "# Component: Auth\n\n"
+        "## Responsibility\n"
         "Validates credentials using `AuthService.base_op()`, `lazy_only_fn()`, and `len(items)`.\n"
         "Replaces `LegacyAuth.Verify()` and `old_removed_fn()`.\n"
         "Also accidentally cites `AuthService.ghost_method`, `DeletedService.Execute()`, and `removed_helper()`.\n\n"
-        "== Public Surface\n"
+        "## Public Surface\n"
         "* `AuthService.authenticate()`\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "components" / "cs-comp.adoc").write_text(
+    (eidos_dir / "architecture" / "components" / "cs-comp.md").write_text(
         "---\ntype: tech/component\nid: CMP-CS\ntitle: CsComp\ncontainer: CNT-BACKEND\nstatus: active\n"
         "source_path:\n"
         "  - src/cs_mod/A.cs\n"
         "  - src/cs_mod/B.cs\n"
         "---\n"
-        "= Component: CsComp\n\n"
-        "== Public Surface\n"
+        "# Component: CsComp\n\n"
+        "## Public Surface\n"
         "* `Alpha.Run()`\n",
         encoding="utf-8",
     )
@@ -5910,7 +5908,7 @@ def test_active_to_deprecated_and_undeclared_tier_warnings(tmp_path: Path) -> No
     (ws / "src" / "legacy" / "mod.py").write_text("def legacy_fn() -> None:\n    pass\n", encoding="utf-8")
     (ws / "src" / "app" / "mod.py").write_text("def app_fn() -> None:\n    pass\n", encoding="utf-8")
 
-    (eidos_dir / "architecture" / "architecture.adoc").write_text(
+    (eidos_dir / "architecture" / "architecture.md").write_text(
         "---\ntype: tech/architecture\nid: ARCH-MAIN\ntitle: Main Arch\nstatus: active\n"
         "c4_context:\n  actors: []\n"
         "import_boundaries:\n"
@@ -5919,50 +5917,50 @@ def test_active_to_deprecated_and_undeclared_tier_warnings(tmp_path: Path) -> No
         "      allow: [core]\n"
         "    core:\n"
         "      deny: [presentation]\n"
-        "---\n= Main Arch\n",
+        "---\n# Main Arch\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "containers" / "legacy.adoc").write_text(
+    (eidos_dir / "architecture" / "containers" / "legacy.md").write_text(
         "---\ntype: tech/container\nid: CNT-LEGACY\ntitle: Legacy Service\nstatus: deprecated\n"
-        "container_type: service\nruntime: Python\nsource_path: src/legacy\ntier: core\n---\n= Legacy\n",
+        "container_type: service\nruntime: Python\nsource_path: src/legacy\ntier: core\n---\n# Legacy\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "containers" / "retired-bus.adoc").write_text(
+    (eidos_dir / "architecture" / "containers" / "retired-bus.md").write_text(
         "---\ntype: tech/container\nid: CNT-RETIRED\ntitle: Retired Bus\nstatus: retired\n"
-        "container_type: service\nruntime: Python\nsource_path: src/legacy\ntier: cor\n---\n= Retired\n",
+        "container_type: service\nruntime: Python\nsource_path: src/legacy\ntier: cor\n---\n# Retired\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "containers" / "app.adoc").write_text(
+    (eidos_dir / "architecture" / "containers" / "app.md").write_text(
         "---\ntype: tech/container\nid: CNT-APP\ntitle: App Container\nstatus: active\n"
-        "container_type: service\nruntime: Python\nsource_path: src/app\ntier: cor\n---\n= App\n",
+        "container_type: service\nruntime: Python\nsource_path: src/app\ntier: cor\n---\n# App\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "components" / "active-comp.adoc").write_text(
+    (eidos_dir / "architecture" / "components" / "active-comp.md").write_text(
         "---\ntype: tech/component\nid: CMP-ACTIVE-COMP\ntitle: Active Comp\nstatus: active\n"
-        "container: CNT-LEGACY\nsource_path: src/app/mod.py\n---\n= Active Comp\n",
+        "container: CNT-LEGACY\nsource_path: src/app/mod.py\n---\n# Active Comp\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "contracts" / "active-ctr.adoc").write_text(
+    (eidos_dir / "architecture" / "contracts" / "active-ctr.md").write_text(
         "---\ntype: tech/contract\nid: CTR-ACTIVE-PATH\ntitle: Active Contract\nstatus: active\n"
-        "protocol: openapi\ncontainer: eidos/architecture/containers/retired-bus.adoc\n---\n= Active Contract\n",
+        "protocol: openapi\ncontainer: eidos/architecture/containers/retired-bus.md\n---\n# Active Contract\n",
         encoding="utf-8",
     )
     # Historical SpecDelta and Exploration referencing deprecated entity must NOT warn
-    (eidos_dir / "deltas" / "dlt-2026-099-hist.adoc").write_text(
+    (eidos_dir / "deltas" / "dlt-2026-099-hist.md").write_text(
         "---\ntype: delta/mutation\nid: DLT-2026-099-HIST\ntitle: Historical\nstatus: proposed\n"
         "intent:\n  kind: enabler\n  motivation: Cleanup.\n"
-        "mutations:\n  - operation: deprecate\n    target: CNT-LEGACY\n---\n= Historical\n",
+        "mutations:\n  - operation: deprecate\n    target: CNT-LEGACY\n---\n# Historical\n",
         encoding="utf-8",
     )
-    (eidos_dir / "explorations" / "exp-2026-099-hist.adoc").write_text(
+    (eidos_dir / "explorations" / "exp-2026-099-hist.md").write_text(
         "---\ntype: product/exploration\nid: EXP-2026-099-HIST\ntitle: Historical Exp\nstatus: in_progress\n"
-        "decision:\n  outcome: adopted\n  resulting_deltas:\n    - DLT-2026-099-HIST\n---\n= Historical Exp\n",
+        "decision:\n  outcome: adopted\n  resulting_deltas:\n    - DLT-2026-099-HIST\n---\n# Historical Exp\n",
         encoding="utf-8",
     )
     # Non-active (draft) component referencing deprecated entity must NOT warn
-    (eidos_dir / "architecture" / "components" / "draft-comp.adoc").write_text(
+    (eidos_dir / "architecture" / "components" / "draft-comp.md").write_text(
         "---\ntype: tech/component\nid: CMP-DRAFT-COMP\ntitle: Draft Comp\nstatus: draft\n"
-        "container: CNT-LEGACY\nsource_path: src/app/mod.py\n---\n= Draft Comp\n",
+        "container: CNT-LEGACY\nsource_path: src/app/mod.py\n---\n# Draft Comp\n",
         encoding="utf-8",
     )
 
@@ -6001,14 +5999,14 @@ def test_persistent_public_surface_symbol_cache_hit_invalidation_and_nonblocking
     src_file = ws / "src" / "pkg" / "engine.py"
     src_file.write_text("class Engine:\n    def run(self) -> int:\n        return 1\n", encoding="utf-8")
 
-    (eidos_dir / "architecture" / "containers" / "core.adoc").write_text(
+    (eidos_dir / "architecture" / "containers" / "core.md").write_text(
         "---\ntype: tech/container\nid: CNT-CORE\ntitle: Core\nstatus: active\n"
-        "container_type: library\nruntime: Python\nsource_path: src/pkg\n---\n= Core\n\n== Public Surface\n* `Engine`\n",
+        "container_type: library\nruntime: Python\nsource_path: src/pkg\n---\n# Core\n\n## Public Surface\n* `Engine`\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "components" / "eng.adoc").write_text(
+    (eidos_dir / "architecture" / "components" / "eng.md").write_text(
         "---\ntype: tech/component\nid: CMP-ENG\ntitle: Engine\nstatus: active\n"
-        "container: CNT-CORE\nsource_path: src/pkg/engine.py\n---\n= Engine\n\n== Public Surface\n* `Engine.run()`\n",
+        "container: CNT-CORE\nsource_path: src/pkg/engine.py\n---\n# Engine\n\n## Public Surface\n* `Engine.run()`\n",
         encoding="utf-8",
     )
 
@@ -6094,36 +6092,36 @@ def test_agent_memory_schema_defs_and_nonblocking_isolation(tmp_path):
     from eidos.core.workspace.assets import get_spec_template_path, render_spec_template
 
     # 1. Parent-first path inference must map top-level eidos/memory/ to MEM-* without colliding on domains/memory/
-    assert infer_entity_type_from_path("eidos/memory/mem-real-sqlite-a3f9.adoc") == (
+    assert infer_entity_type_from_path("eidos/memory/mem-real-sqlite-a3f9.md") == (
         "MEM-",
         "agent/memory",
         "MEM-REAL-SQLITE-A3F9",
     )
-    assert infer_entity_type_from_path("eidos/memory/archive/mem-old-1122.adoc") == (
+    assert infer_entity_type_from_path("eidos/memory/archive/mem-old-1122.md") == (
         "MEM-",
         "agent/memory",
         "MEM-OLD-1122",
     )
-    assert infer_entity_type_from_path("packages/api/eidos/memory/note-no-prefix.adoc") == (
+    assert infer_entity_type_from_path("packages/api/eidos/memory/note-no-prefix.md") == (
         "MEM-",
         "agent/memory",
         "MEM-NOTE-NO-PREFIX",
     )
-    assert infer_entity_type_from_path("eidos/domains/memory/domain.adoc") == (
+    assert infer_entity_type_from_path("eidos/domains/memory/domain.md") == (
         "DOM-",
         "product/domain",
         "DOM-MEMORY",
     )
 
     # 2. AssetLocator template resolution for agent/memory and memory aliases
-    assert get_spec_template_path("agent/memory").name == "memory.template.adoc"
-    assert get_spec_template_path("memory").name == "memory.template.adoc"
+    assert get_spec_template_path("agent/memory").name == "memory.template.md"
+    assert get_spec_template_path("memory").name == "memory.template.md"
     rendered_tpl = render_spec_template("agent/memory", heading="Real SQLite")
-    assert "= Memory: Real SQLite" in rendered_tpl
-    assert "== Guidance" in rendered_tpl and "== Why" in rendered_tpl
+    assert "# Memory: Real SQLite" in rendered_tpl
+    assert "## Guidance" in rendered_tpl and "## Why" in rendered_tpl
 
     # 3. Build a temporary catalog exercising schema positive/negative cases, defs.yaml graduated_from: MEM-*,
-    #    broken targets.paths (.adoc), missing targets.entities, deprecated target entity, and --fail-on-warnings
+    #    broken targets.paths (.md), missing targets.entities, deprecated target entity, and --fail-on-warnings
     eidos_dir = tmp_path / "eidos"
     (eidos_dir / "architecture" / "containers").mkdir(parents=True)
     (eidos_dir / "domains" / "core").mkdir(parents=True)
@@ -6131,15 +6129,15 @@ def test_agent_memory_schema_defs_and_nonblocking_isolation(tmp_path):
     (tmp_path / "src" / "app").mkdir(parents=True)
     (tmp_path / "src" / "app" / "core.py").write_text("def run():\n    return 1\n", encoding="utf-8")
 
-    (eidos_dir / "system.adoc").write_text(
-        "---\ntype: product/system\nid: SYS-MEM-001\ntitle: Mem Demo\nstatus: active\narchetypes: [library]\n---\n= System: Mem Demo\n",
+    (eidos_dir / "system.md").write_text(
+        "---\ntype: product/system\nid: SYS-MEM-001\ntitle: Mem Demo\nstatus: active\narchetypes: [library]\n---\n# System: Mem Demo\n",
         encoding="utf-8",
     )
-    (eidos_dir / "domains" / "core" / "domain.adoc").write_text(
-        "---\ntype: product/domain\nid: DOM-CORE\ntitle: Core\nstatus: active\nclassification: core\n---\n= Domain: Core\n",
+    (eidos_dir / "domains" / "core" / "domain.md").write_text(
+        "---\ntype: product/domain\nid: DOM-CORE\ntitle: Core\nstatus: active\nclassification: core\n---\n# Domain: Core\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "containers" / "legacy.adoc").write_text(
+    (eidos_dir / "architecture" / "containers" / "legacy.md").write_text(
         "---\n"
         "type: tech/container\n"
         "id: CNT-LEGACY\n"
@@ -6149,10 +6147,10 @@ def test_agent_memory_schema_defs_and_nonblocking_isolation(tmp_path):
         "runtime: Python\n"
         "source_path: src/app\n"
         "domain: DOM-CORE\n"
-        "---\n= Legacy\n",
+        "---\n# Legacy\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "containers" / "app.adoc").write_text(
+    (eidos_dir / "architecture" / "containers" / "app.md").write_text(
         "---\n"
         "type: tech/container\n"
         "id: CNT-APP\n"
@@ -6168,34 +6166,34 @@ def test_agent_memory_schema_defs_and_nonblocking_isolation(tmp_path):
         "    decision: Always use tmp_path SQLite.\n"
         "    rationale: Avoids mock FTS5 drift.\n"
         "    graduated_from: MEM-REAL-SQLITE-A3F9\n"
-        "---\n= Container: App\n\n== Public Surface\n* `run`\n",
+        "---\n# Container: App\n\n## Public Surface\n* `run`\n",
         encoding="utf-8",
     )
-    # Valid active memory with broken deleted .adoc target, missing entity ID, and deprecated entity ID
-    (eidos_dir / "memory" / "mem-real-sqlite-a3f9.adoc").write_text(
+    # Valid active memory with broken deleted .md target, missing entity ID, and deprecated entity ID
+    (eidos_dir / "memory" / "mem-real-sqlite-a3f9.md").write_text(
         "---\n"
         "type: agent/memory\n"
         "id: MEM-REAL-SQLITE-A3F9\n"
         "title: Never mock SQLite in index tests\n"
         "category: feedback\n"
         "status: active\n"
-        "summary: Use tmp_path SQLite DBs instead of mocking core.adoc\n"
+        "summary: Use tmp_path SQLite DBs instead of mocking core.md\n"
         "targets:\n"
         "  entities:\n"
         "    - CMP-REMOVED-COMPONENT\n"
         "    - CNT-LEGACY\n"
         "  paths:\n"
-        "    - eidos/architecture/components/removed.adoc\n"
+        "    - eidos/architecture/components/removed.md\n"
         "    - src/deleted_module.py\n"
         "verified_at: '2026-11-24'\n"
         "verified_commit: null\n"
         "expires_at: null\n"
         "promoted_to: null\n"
-        "---\n= Memory: Never mock SQLite\n\n== Guidance\nUse tmp_path.\n\n== Why\nMocking misses triggers.\n",
+        "---\n# Memory: Never mock SQLite\n\n## Guidance\nUse tmp_path.\n\n## Why\nMocking misses triggers.\n",
         encoding="utf-8",
     )
     # Valid promoted archived memory referencing embedded DEC-*
-    (eidos_dir / "memory" / "archive" / "mem-promoted-9b12.adoc").write_text(
+    (eidos_dir / "memory" / "archive" / "mem-promoted-9b12.md").write_text(
         "---\n"
         "type: agent/memory\n"
         "id: MEM-PROMOTED-9B12\n"
@@ -6206,7 +6204,7 @@ def test_agent_memory_schema_defs_and_nonblocking_isolation(tmp_path):
         "verified_at: '2026-11-24'\n"
         "expires_at: '2026-12-01'\n"
         "promoted_to: DEC-SQLITE-REAL\n"
-        "---\n= Memory: Promoted\n\n== Guidance\nSee DEC-SQLITE-REAL.\n",
+        "---\n# Memory: Promoted\n\n## Guidance\nSee DEC-SQLITE-REAL.\n",
         encoding="utf-8",
     )
 
@@ -6234,16 +6232,16 @@ def test_agent_memory_schema_defs_and_nonblocking_isolation(tmp_path):
     # 4. Negative schema enforcement checks: reject 'user' category, 'promoted' without promoted_to, >220 summary
     bad_cases = [
         (
-            "mem-bad-user.adoc",
-            "---\ntype: agent/memory\nid: MEM-BAD-USER-1111\ntitle: Style\ncategory: user\nstatus: active\nsummary: Short.\nverified_at: '2026-11-24'\n---\n= Bad\n",
+            "mem-bad-user.md",
+            "---\ntype: agent/memory\nid: MEM-BAD-USER-1111\ntitle: Style\ncategory: user\nstatus: active\nsummary: Short.\nverified_at: '2026-11-24'\n---\n# Bad\n",
         ),
         (
-            "mem-bad-promoted.adoc",
-            "---\ntype: agent/memory\nid: MEM-BAD-PROM-2222\ntitle: Promoted\ncategory: feedback\nstatus: promoted\nsummary: Missing target.\nverified_at: '2026-11-24'\npromoted_to: null\n---\n= Bad\n",
+            "mem-bad-promoted.md",
+            "---\ntype: agent/memory\nid: MEM-BAD-PROM-2222\ntitle: Promoted\ncategory: feedback\nstatus: promoted\nsummary: Missing target.\nverified_at: '2026-11-24'\npromoted_to: null\n---\n# Bad\n",
         ),
         (
-            "mem-bad-summary.adoc",
-            f"---\ntype: agent/memory\nid: MEM-BAD-SUM-3333\ntitle: Long\ncategory: reference\nstatus: draft\nsummary: '{'x' * 221}'\nverified_at: '2026-11-24'\n---\n= Bad\n",
+            "mem-bad-summary.md",
+            f"---\ntype: agent/memory\nid: MEM-BAD-SUM-3333\ntitle: Long\ncategory: reference\nstatus: draft\nsummary: '{'x' * 221}'\nverified_at: '2026-11-24'\n---\n# Bad\n",
         ),
     ]
     for fname, content in bad_cases:

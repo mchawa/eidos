@@ -145,7 +145,7 @@ def test_hybrid_semantic_rrf_and_deterministic_fallback(tmp_path: Path, monkeypa
     cmp_sec_path.write_text(
         dump_spec_document(
             cmp_doc.frontmatter,
-            "= Hermetic Guard\n\n== Responsibility\nBlocks outbound sockets in airgapped execution.\n",
+            "# Hermetic Guard\n\n## Responsibility\nBlocks outbound sockets in airgapped execution.\n",
         ),
         encoding="utf-8",
     )
@@ -171,13 +171,13 @@ def test_hybrid_semantic_rrf_and_deterministic_fallback(tmp_path: Path, monkeypa
         encoding="utf-8",
     )
     (eidos_dir / "deltas").mkdir(parents=True, exist_ok=True)
-    (eidos_dir / "deltas" / "dlt-2026-001.adoc").write_text(
-        "---\ntype: delta/mutation\nid: DLT-2026-001\ntitle: Historical Delta\nstatus: applied\n---\n= Historical Delta\n",
+    (eidos_dir / "deltas" / "dlt-2026-001.md").write_text(
+        "---\ntype: delta/mutation\nid: DLT-2026-001\ntitle: Historical Delta\nstatus: applied\n---\n# Historical Delta\n",
         encoding="utf-8",
     )
     (eidos_dir / "explorations").mkdir(parents=True, exist_ok=True)
-    (eidos_dir / "explorations" / "exp-2026-001.adoc").write_text(
-        "---\ntype: product/exploration\nid: EXP-2026-001\ntitle: Historical Spike\nstatus: concluded\n---\n= Historical Spike\n",
+    (eidos_dir / "explorations" / "exp-2026-001.md").write_text(
+        "---\ntype: product/exploration\nid: EXP-2026-001\ntitle: Historical Spike\nstatus: concluded\n---\n# Historical Spike\n",
         encoding="utf-8",
     )
 
@@ -248,7 +248,7 @@ def test_hybrid_semantic_rrf_and_deterministic_fallback(tmp_path: Path, monkeypa
         assert status_after_force["embedded_entities"] == sync_res1["encoded_entities"]
         assert status_after_force["stale_or_missing_embeddings"] == 0
 
-        # Editing a living specification (.adoc) leaves spec_embeddings untouched during structural idx.sync(force=False)
+        # Editing a living specification (.md) leaves spec_embeddings untouched during structural idx.sync(force=False)
         # and refreshes inline on the next semantic query (DEC-INDEX-QUERY-TIME-SEMANTIC-SYNC)
         old_guard_sha = (
             idx._get_connection()
@@ -258,7 +258,7 @@ def test_hybrid_semantic_rrf_and_deterministic_fallback(tmp_path: Path, monkeypa
         cmp_sec_path.write_text(
             dump_spec_document(
                 cmp_doc.frontmatter,
-                "= Hermetic Guard\n\n== Responsibility\nBlocks outbound network sockets in airgapped execution.\n",
+                "# Hermetic Guard\n\n## Responsibility\nBlocks outbound network sockets in airgapped execution.\n",
             ),
             encoding="utf-8",
         )
@@ -1079,7 +1079,7 @@ def test_spec_embeddings_preserved_across_schema_migration_and_invalidated_on_em
         src_dir = repo / "src" / f"svc_{i:02d}"
         src_dir.mkdir(parents=True)
         (src_dir / "mod.py").write_text(f"def handler_{i:02d}():\n    return {i}\n", encoding="utf-8")
-        (cnt_dir / f"svc-{i:02d}.adoc").write_text(
+        (cnt_dir / f"svc-{i:02d}.md").write_text(
             f"""---
 type: tech/container
 id: CNT-ITEM-{i:02d}
@@ -1089,7 +1089,7 @@ container_type: "service"
 runtime: "Python 3.12"
 source_path: "src/svc_{i:02d}"
 ---
-= Container: Service Item {i:02d}
+# Container: Service Item {i:02d}
 """,
             encoding="utf-8",
         )
@@ -1290,7 +1290,7 @@ source_path: "src/svc_{i:02d}"
         storage_mod._apply_cache_schema_ddl(conn)
 
         # 11. Post-migration orphan pruning deletes only removed specs across a SCHEMA_VERSION bump
-        (cnt_dir / "svc-00.adoc").unlink()
+        (cnt_dir / "svc-00.md").unlink()
         conn.execute("INSERT OR REPLACE INTO metadata (key, value) VALUES ('schema_version', '2.22.0');")
         conn.commit()
         ensure_cache_schema(conn, db_path=db_path)
@@ -1806,7 +1806,7 @@ def test_stale_recycled_pid_in_unlocked_semantic_lock_does_not_report_syncing(
             eid = f"CMP-STALE-{i:02d}"
             conn.execute(
                 "INSERT INTO entities (id, type, title, status, domain, file_path, data_json) "
-                "VALUES (?, 'tech/component', ?, 'active', 'DOM-TEST', 'eidos/a.adoc', '{}');",
+                "VALUES (?, 'tech/component', ?, 'active', 'DOM-TEST', 'eidos/a.md', '{}');",
                 (eid, f"Component {i}"),
             )
             conn.execute(
@@ -1890,14 +1890,14 @@ def test_embed_sha256_parity_across_specs_invariants_memories_and_empty_hash_fal
         "      rule: 'Enforce snake_case_token validation across PaymentGateway'\n"
         "      test_binding: 'tests/test_semantic_index.py::test_embed_sha256_parity_across_specs_invariants_memories_and_empty_hash_fallback'\n"
         "---\n"
-        "= Capability: CamelCase PaymentGateway\n\n"
-        "== Job To Be Done (JTBD)\n"
+        "# Capability: CamelCase PaymentGateway\n\n"
+        "## Job To Be Done (JTBD)\n"
         "Verify hash_parity_engine stability.\n",
         encoding="utf-8",
     )
     mem_dir = eidos_dir / "memory"
     mem_dir.mkdir(parents=True, exist_ok=True)
-    (mem_dir / "mem-archived.adoc").write_text(
+    (mem_dir / "mem-archived.md").write_text(
         "---\n"
         "type: agent/memory\n"
         "id: MEM-ARCHIVED-TEST\n"
@@ -1906,20 +1906,20 @@ def test_embed_sha256_parity_across_specs_invariants_memories_and_empty_hash_fal
         "status: archived\n"
         "summary: Retired operational note\n"
         "---\n"
-        "= Memory: Archived Note\n",
+        "# Memory: Archived Note\n",
         encoding="utf-8",
     )
     dlt_dir = eidos_dir / "deltas"
     dlt_dir.mkdir(parents=True, exist_ok=True)
-    (dlt_dir / "dlt-2026-999.adoc").write_text(
+    (dlt_dir / "dlt-2026-999.md").write_text(
         "---\ntype: delta/mutation\nid: DLT-2026-999\ntitle: Sample Delta\nstatus: proposed\n"
-        "intent:\n  kind: enabler\n  motivation: test\nmutations: []\n---\n= Delta\n",
+        "intent:\n  kind: enabler\n  motivation: test\nmutations: []\n---\n# Delta\n",
         encoding="utf-8",
     )
     exp_dir = eidos_dir / "explorations"
     exp_dir.mkdir(parents=True, exist_ok=True)
-    (exp_dir / "exp-2026-999.adoc").write_text(
-        "---\ntype: product/exploration\nid: EXP-2026-999\ntitle: Sample Spike\nstatus: active\n---\n= Spike\n",
+    (exp_dir / "exp-2026-999.md").write_text(
+        "---\ntype: product/exploration\nid: EXP-2026-999\ntitle: Sample Spike\nstatus: active\n---\n# Spike\n",
         encoding="utf-8",
     )
 
@@ -2033,7 +2033,7 @@ def test_embed_sha256_parity_across_specs_invariants_memories_and_empty_hash_fal
             # Seed 1 raw entity with embed_sha256='' -> fresh when hash matches, stale when mismatched
             raw_conn.execute(
                 "INSERT INTO entities (id, type, title, status, domain, file_path, data_json) "
-                "VALUES ('CMP-RAW', 'tech/component', 'Raw Fixture', 'active', 'DOM-A', 'eidos/raw.adoc', '{}');"
+                "VALUES ('CMP-RAW', 'tech/component', 'Raw Fixture', 'active', 'DOM-A', 'eidos/raw.md', '{}');"
             )
             raw_conn.execute(
                 "INSERT INTO specs_fts (entity_id, title, jtbd_or_rule, body_text, keywords, symbols) "
@@ -2070,7 +2070,7 @@ def test_embed_sha256_parity_across_specs_invariants_memories_and_empty_hash_fal
                     eid = f"CMP-B-{i:02d}"
                     raw_conn.execute(
                         "INSERT INTO entities (id, type, title, status, domain, file_path, data_json) "
-                        "VALUES (?, 'tech/component', ?, 'active', 'DOM-A', 'eidos/b.adoc', '{}');",
+                        "VALUES (?, 'tech/component', ?, 'active', 'DOM-A', 'eidos/b.md', '{}');",
                         (eid, f"Comp {i}"),
                     )
                     raw_conn.execute(
@@ -2102,7 +2102,7 @@ def test_embed_sha256_parity_across_specs_invariants_memories_and_empty_hash_fal
                 "CREATE TABLE spec_embeddings (entity_id TEXT PRIMARY KEY, content_sha256 TEXT NOT NULL, model_id TEXT NOT NULL, embedding BLOB NOT NULL);"
             )
             legacy_conn.execute(
-                "INSERT INTO entities VALUES ('CMP-LEG', 'tech/component', 'Legacy Comp', 'active', 'DOM-A', 'eidos/leg.adoc', '{}');"
+                "INSERT INTO entities VALUES ('CMP-LEG', 'tech/component', 'Legacy Comp', 'active', 'DOM-A', 'eidos/leg.md', '{}');"
             )
             legacy_conn.execute("INSERT INTO specs_fts VALUES ('CMP-LEG', 'Legacy Comp', '', 'body', '', '');")
             _, leg_sha = build_spec_embedding_doc_and_sha256(
@@ -2176,7 +2176,7 @@ def test_track4_semantic_model_id_post_migration_fresh_path_and_delta_prefix(
         conn.execute("DELETE FROM spec_embeddings;")
         conn.execute(
             "INSERT INTO entities (id, type, title, status, domain, file_path, data_json, embed_sha256) "
-            "VALUES ('CMP-1', 'tech/component', 'Comp 1', 'active', 'DOM-A', 'eidos/c1.adoc', '{}', 'sha1');"
+            "VALUES ('CMP-1', 'tech/component', 'Comp 1', 'active', 'DOM-A', 'eidos/c1.md', '{}', 'sha1');"
         )
         conn.execute("INSERT INTO specs_fts VALUES ('CMP-1', 'Comp 1', '', 'body', '', '');")
         conn.execute(

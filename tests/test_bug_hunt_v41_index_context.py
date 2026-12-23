@@ -44,7 +44,7 @@ def _write_file(path: Path, content: str) -> Path:
 
 def _init_minimal_spec_dir(spec_dir: Path, title: str = "Demo App") -> None:
     _write_file(
-        spec_dir / "system.adoc",
+        spec_dir / "system.md",
         f"---\ntype: product/system\nid: SYS-DEMO\ntitle: {title}\nstatus: active\n---\n= {title}\n",
     )
 
@@ -110,17 +110,17 @@ def test_bug_4_1_explicit_test_binding_in_package_path_not_clobbered(tmp_path: P
     ed = repo / "eidos"
     _init_minimal_spec_dir(ed)
     _write_file(
-        ed / "architecture" / "containers" / "core.adoc",
+        ed / "architecture" / "containers" / "core.md",
         "---\ntype: tech/container\nid: CNT-CORE\ntitle: Core\nstatus: active\n"
-        "container_type: service\nruntime: Python\nsource_path: src/core\n---\n= Core\n",
+        "container_type: service\nruntime: Python\nsource_path: src/core\n---\n# Core\n",
     )
     _write_file(
-        ed / "architecture" / "containers" / "billing.adoc",
+        ed / "architecture" / "containers" / "billing.md",
         "---\ntype: tech/container\nid: CNT-BILLING\ntitle: Billing\nstatus: active\n"
-        "container_type: service\nruntime: Python\nsource_path: src/billing\n---\n= Billing\n",
+        "container_type: service\nruntime: Python\nsource_path: src/billing\n---\n# Billing\n",
     )
     cap_path = _write_file(
-        ed / "capabilities" / "auth.adoc",
+        ed / "capabilities" / "auth.md",
         "---\ntype: product/capability\nid: CAP-AUTH\ntitle: Auth\nstatus: active\n"
         "technical:\n"
         "  containers: [CNT-CORE]\n"
@@ -128,7 +128,7 @@ def test_bug_4_1_explicit_test_binding_in_package_path_not_clobbered(tmp_path: P
         "    - id: INV-AUTH-VERIFY\n"  # eidos:fixture
         "      rule: Auth verification passes\n"
         "      test_binding: src/core/verify_auth.py::check_auth\n"
-        "---\n= Auth\n",
+        "---\n# Auth\n",
     )
     _write_file(repo / "src" / "core" / "service.py", "def run_core() -> int:\n    return 1\n")
     _write_file(repo / "src" / "billing" / "ledger.py", "def record_entry() -> int:\n    return 42\n")
@@ -172,7 +172,7 @@ def test_bug_4_1_explicit_test_binding_in_package_path_not_clobbered(tmp_path: P
             "---\ntype: product/capability\nid: CAP-AUTH\ntitle: Auth\nstatus: active\n"
             "technical:\n"
             "  containers: [CNT-CORE]\n"
-            "---\n= Auth\n",
+            "---\n# Auth\n",
         )
         idx.sync()
         assert (
@@ -192,7 +192,7 @@ def test_bug_4_1_explicit_test_binding_in_package_path_not_clobbered(tmp_path: P
             "    - id: INV-AUTH-VERIFY\n"  # eidos:fixture
             "      rule: Auth verification passes\n"
             "      test_binding: src/core/verify_auth.py::check_auth\n"
-            "---\n= Auth\n",
+            "---\n# Auth\n",
         )
         idx.sync()
         assert (
@@ -224,9 +224,9 @@ def test_bug_4_2_brace_glob_directory_source_path_resolution_health_and_restore(
     ed = repo / "eidos"
     _init_minimal_spec_dir(ed)
     _write_file(
-        ed / "architecture" / "containers" / "core.adoc",
+        ed / "architecture" / "containers" / "core.md",
         "---\ntype: tech/container\nid: CNT-CORE\ntitle: Core\nstatus: active\n"
-        "container_type: service\nruntime: Python\nsource_path: src/{api,worker}\n---\n= Core\n",
+        "container_type: service\nruntime: Python\nsource_path: src/{api,worker}\n---\n# Core\n",
     )
     _write_file(repo / "src" / "api" / "app.py", "def handle_req() -> int:\n    return 200\n")
     _write_file(repo / "src" / "worker" / "job.py", "def run_job() -> int:\n    return 1\n")
@@ -274,14 +274,14 @@ def test_bug_4_3_literal_bracket_route_paths_context_globs_and_memories(tmp_path
     ed = repo / "eidos"
     _init_minimal_spec_dir(ed)
     _write_file(
-        ed / "architecture" / "containers" / "web.adoc",
+        ed / "architecture" / "containers" / "web.md",
         "---\ntype: tech/container\nid: CNT-WEB\ntitle: Web App\nstatus: active\n"
-        "container_type: spa\nruntime: TypeScript\nsource_path: src/pages\n---\n= Web App\n",
+        "container_type: spa\nruntime: TypeScript\nsource_path: src/pages\n---\n# Web App\n",
     )
     _write_file(
-        ed / "architecture" / "components" / "page.adoc",
+        ed / "architecture" / "components" / "page.md",
         "---\ntype: tech/component\nid: CMP-PAGE\ntitle: Dynamic Page\nstatus: active\n"
-        "container: CNT-WEB\nsource_path: src/pages/[id]/**\n---\n= Dynamic Page\n",
+        "container: CNT-WEB\nsource_path: src/pages/[id]/**\n---\n# Dynamic Page\n",
     )
     page_file = _write_file(
         repo / "src" / "pages" / "[id]" / "page.tsx",
@@ -320,18 +320,18 @@ def test_bug_4_3_literal_bracket_route_paths_context_globs_and_memories(tmp_path
         "targets": {"paths": ["src/pages/[id]/*.tsx"]},
     }
     _write_file(
-        ed / "memory" / "mem-next-id.adoc",
+        ed / "memory" / "mem-next-id.md",
         f"---\ntype: agent/memory\nid: MEM-NEXT-ID\ntitle: Dynamic route cache key rule\n"
         f"status: active\ncategory: gotcha\nverified_at: '2026-01-10'\nverified_commit: {base_sha}\n"
         f"targets:\n  paths:\n    - 'src/pages/[id]/page.tsx'\n---\n"
-        f"== Guidance\nAlways revalidate dynamic route params.\n",
+        f"## Guidance\nAlways revalidate dynamic route params.\n",
     )
     _write_file(
-        ed / "memory" / "mem-next-glob.adoc",
+        ed / "memory" / "mem-next-glob.md",
         f"---\ntype: agent/memory\nid: MEM-NEXT-GLOB\ntitle: Dynamic route folder rule\n"
         f"status: active\ncategory: gotcha\nverified_at: '2026-01-10'\nverified_commit: {base_sha}\n"
         f"targets:\n  paths:\n    - 'src/pages/[id]/*.tsx'\n---\n"
-        f"== Guidance\nKeep dynamic layouts lightweight.\n",
+        f"## Guidance\nKeep dynamic layouts lightweight.\n",
     )
 
     idx = ArchitecturalIndex(repo_root=repo, eidos_dir=ed)
@@ -389,7 +389,7 @@ def test_bug_4_3_literal_bracket_route_paths_context_globs_and_memories(tmp_path
 
 
 # ---------------------------------------------------------------------------
-# Bug 4.4: Relative .adoc container and domain references in context.py
+# Bug 4.4: Relative .md container and domain references in context.py
 # ---------------------------------------------------------------------------
 
 
@@ -398,40 +398,40 @@ def test_bug_4_4_relative_adoc_container_and_domain_refs_in_context(tmp_path: Pa
     ed = repo / "eidos"
     _init_minimal_spec_dir(ed)
     _write_file(
-        ed / "domains" / "dom-billing.adoc",
-        "---\ntype: product/domain\nid: DOM-BILLING\ntitle: Billing Domain\nstatus: active\n---\n= Billing\n",
+        ed / "domains" / "dom-billing.md",
+        "---\ntype: product/domain\nid: DOM-BILLING\ntitle: Billing Domain\nstatus: active\n---\n# Billing\n",
     )
     _write_file(
-        ed / "architecture" / "containers" / "cnt-api.adoc",
+        ed / "architecture" / "containers" / "cnt-api.md",
         "---\ntype: tech/container\nid: CNT-API\ntitle: API Service\nstatus: active\n"
         "container_type: service\nruntime: Python\n"
-        "domain: ../../domains/dom-billing.adoc\n"
-        "source_path: src/api\n---\n= API\n",
+        "domain: ../../domains/dom-billing.md\n"
+        "source_path: src/api\n---\n# API\n",
     )
     _write_file(
-        ed / "architecture" / "components" / "cmp-handler.adoc",
+        ed / "architecture" / "components" / "cmp-handler.md",
         "---\ntype: tech/component\nid: CMP-HANDLER\ntitle: Billing Handler\nstatus: active\n"
-        "container: ../containers/cnt-api.adoc\n"
+        "container: ../containers/cnt-api.md\n"
         "source_path: src/api/handler.py\n"
         "invariants:\n"
         "  - id: INV-HANDLER-SAFE\n"  # eidos:fixture
         "    rule: Handler validates amounts\n"
-        "---\n= Handler\n",
+        "---\n# Handler\n",
     )
     _write_file(
-        ed / "capabilities" / "cap-invoicing.adoc",
+        ed / "capabilities" / "cap-invoicing.md",
         "---\ntype: product/capability\nid: CAP-INVOICING\ntitle: Invoicing\nstatus: active\n"
-        "domain: ../domains/dom-billing.adoc\n---\n= Invoicing\n",
+        "domain: ../domains/dom-billing.md\n---\n# Invoicing\n",
     )
     _write_file(
-        ed / "design" / "systems" / "core" / "system.adoc",
-        "---\ntype: design/system\nid: DS-CORE\ntitle: Core Design\nstatus: active\n---\n= DS\n",
+        ed / "design" / "systems" / "core" / "system.md",
+        "---\ntype: design/system\nid: DS-CORE\ntitle: Core Design\nstatus: active\n---\n# DS\n",
     )
     _write_file(
-        ed / "design" / "clients" / "web" / "client.adoc",
+        ed / "design" / "clients" / "web" / "client.md",
         "---\ntype: design/client\nid: CLT-WEB\ntitle: Web Client\nstatus: active\n"
-        "container: ../../../architecture/containers/cnt-api.adoc\n"
-        "design_system: ../../systems/core/system.adoc\n---\n= Web\n",
+        "container: ../../../architecture/containers/cnt-api.md\n"
+        "design_system: ../../systems/core/system.md\n---\n# Web\n",
     )
     _write_file(repo / "src" / "api" / "handler.py", "def handle_invoice() -> bool:\n    return True\n")
 
@@ -447,9 +447,9 @@ def test_bug_4_4_relative_adoc_container_and_domain_refs_in_context(tmp_path: Pa
         cnt_entry = comp_map["CNT-API"]
         assert cmp_entry["container"] == "CNT-API"
         assert cmp_entry["domain"] == "DOM-BILLING"
-        assert cmp_entry["domain_path"] == "eidos/domains/dom-billing.adoc"
+        assert cmp_entry["domain_path"] == "eidos/domains/dom-billing.md"
         assert cnt_entry["domain"] == "DOM-BILLING"
-        assert cnt_entry["domain_path"] == "eidos/domains/dom-billing.adoc"
+        assert cnt_entry["domain_path"] == "eidos/domains/dom-billing.md"
 
         design_ids = {d["id"] for d in cmp_entry.get("design") or []}
         assert {"CLT-WEB", "DS-CORE"} <= design_ids
@@ -473,27 +473,27 @@ def test_bug_4_5_uic_invariant_expands_to_owning_ui_component_and_container(tmp_
     ed = repo / "eidos"
     _init_minimal_spec_dir(ed)
     _write_file(
-        ed / "architecture" / "containers" / "web.adoc",
+        ed / "architecture" / "containers" / "web.md",
         "---\ntype: tech/container\nid: CNT-WEB\ntitle: Web Frontend\nstatus: active\n"
-        "container_type: spa\nruntime: React\nsource_path: src/web\n---\n= Web\n",
+        "container_type: spa\nruntime: React\nsource_path: src/web\n---\n# Web\n",
     )
     _write_file(
-        ed / "design" / "systems" / "core" / "system.adoc",
-        "---\ntype: design/system\nid: DS-CORE\ntitle: Core Design\nstatus: active\n---\n= DS\n",
+        ed / "design" / "systems" / "core" / "system.md",
+        "---\ntype: design/system\nid: DS-CORE\ntitle: Core Design\nstatus: active\n---\n# DS\n",
     )
     _write_file(
-        ed / "design" / "clients" / "web" / "client.adoc",
+        ed / "design" / "clients" / "web" / "client.md",
         "---\ntype: design/client\nid: CLT-WEB\ntitle: Web Client\nstatus: active\n"
-        "container: CNT-WEB\ndesign_system: DS-CORE\n---\n= Client\n",
+        "container: CNT-WEB\ndesign_system: DS-CORE\n---\n# Client\n",
     )
     _write_file(
-        ed / "design" / "systems" / "core" / "components" / "button.adoc",
+        ed / "design" / "systems" / "core" / "components" / "button.md",
         "---\ntype: design/ui-component\nid: UIC-BUTTON\ntitle: Button\nstatus: active\n"
         "design_system: DS-CORE\n"
         "invariants:\n"
         "  - id: INV-UIC-ARIA\n"  # eidos:fixture
         "    rule: Button renders accessible aria-label\n"
-        "---\n= Button\n",
+        "---\n# Button\n",
     )
 
     idx = ArchitecturalIndex(repo_root=repo, eidos_dir=ed)
@@ -518,19 +518,19 @@ def test_bug_4_6_planned_glob_fallback_supports_trailing_double_star(tmp_path: P
     ed = repo / "eidos"
     _init_minimal_spec_dir(ed)
     _write_file(
-        ed / "architecture" / "containers" / "platform.adoc",
+        ed / "architecture" / "containers" / "platform.md",
         "---\ntype: tech/container\nid: CNT-PLATFORM\ntitle: Platform\nstatus: active\n"
-        "container_type: service\nruntime: Python\nsource_path: services\n---\n= Platform\n",
+        "container_type: service\nruntime: Python\nsource_path: services\n---\n# Platform\n",
     )
     _write_file(
-        ed / "architecture" / "components" / "billing.adoc",
+        ed / "architecture" / "components" / "billing.md",
         "---\ntype: tech/component\nid: CMP-BILLING\ntitle: Billing\nstatus: active\n"
-        "container: CNT-PLATFORM\nsource_path: services/billing/**\n---\n= Billing\n",
+        "container: CNT-PLATFORM\nsource_path: services/billing/**\n---\n# Billing\n",
     )
     _write_file(
-        ed / "architecture" / "components" / "payments.adoc",
+        ed / "architecture" / "components" / "payments.md",
         "---\ntype: tech/component\nid: CMP-PAYMENTS\ntitle: Payments\nstatus: active\n"
-        "container: CNT-PLATFORM\nsource_path: services/{pay,refund}/**\n---\n= Payments\n",
+        "container: CNT-PLATFORM\nsource_path: services/{pay,refund}/**\n---\n# Payments\n",
     )
 
     # Note: services/ directory intentionally does NOT exist on disk yet!
@@ -560,29 +560,29 @@ def test_bug_4_7_qualified_method_matching_file_extension_resolves_symbol(tmp_pa
     ed = repo / "eidos"
     _init_minimal_spec_dir(ed)
     _write_file(
-        ed / "architecture" / "containers" / "app.adoc",
+        ed / "architecture" / "containers" / "app.md",
         "---\ntype: tech/container\nid: CNT-APP\ntitle: App\nstatus: active\n"
-        "container_type: service\nruntime: Python\nsource_path: src\n---\n= App\n",
+        "container_type: service\nruntime: Python\nsource_path: src\n---\n# App\n",
     )
     _write_file(
-        ed / "architecture" / "components" / "http.adoc",
+        ed / "architecture" / "components" / "http.md",
         "---\ntype: tech/component\nid: CMP-HTTP\ntitle: HTTP\nstatus: active\n"
-        "container: CNT-APP\nsource_path: src/http/client.py\n---\n= HTTP\n",
+        "container: CNT-APP\nsource_path: src/http/client.py\n---\n# HTTP\n",
     )
     _write_file(
-        ed / "architecture" / "components" / "caller.adoc",
+        ed / "architecture" / "components" / "caller.md",
         "---\ntype: tech/component\nid: CMP-CALLER\ntitle: Caller\nstatus: active\n"
-        "container: CNT-APP\nsource_path: src/caller/use_http.py\n---\n= Caller\n",
+        "container: CNT-APP\nsource_path: src/caller/use_http.py\n---\n# Caller\n",
     )
     _write_file(
-        ed / "architecture" / "components" / "other.adoc",
+        ed / "architecture" / "components" / "other.md",
         "---\ntype: tech/component\nid: CMP-OTHER\ntitle: Other\nstatus: active\n"
-        "container: CNT-APP\nsource_path: src/other/util.py\n---\n= Other\n",
+        "container: CNT-APP\nsource_path: src/other/util.py\n---\n# Other\n",
     )
     _write_file(
-        ed / "architecture" / "components" / "cfg.adoc",
+        ed / "architecture" / "components" / "cfg.md",
         "---\ntype: tech/component\nid: CMP-CFG\ntitle: Config\nstatus: active\n"
-        "container: CNT-APP\nsource_path:\n  - '**/*.json'\n---\n= Config\n",
+        "container: CNT-APP\nsource_path:\n  - '**/*.json'\n---\n# Config\n",
     )
     _write_file(
         repo / "src" / "http" / "client.py",
@@ -644,9 +644,9 @@ def test_bug_4_8_rust_cpp_double_colon_and_python_dot_qualified_isolation(tmp_pa
     ed = repo / "eidos"
     _init_minimal_spec_dir(ed)
     _write_file(
-        ed / "architecture" / "containers" / "svc.adoc",
+        ed / "architecture" / "containers" / "svc.md",
         "---\ntype: tech/container\nid: CNT-SVC\ntitle: Service\nstatus: active\n"
-        "container_type: service\nruntime: Polyglot\nsource_path: src\n---\n= Svc\n",
+        "container_type: service\nruntime: Polyglot\nsource_path: src\n---\n# Svc\n",
     )
     for cid, sp in (
         ("CMP-RS-ORDER", "src/order.rs"),
@@ -657,7 +657,7 @@ def test_bug_4_8_rust_cpp_double_colon_and_python_dot_qualified_isolation(tmp_pa
         ("CMP-PY-USER", "src/py_user.py"),
     ):
         _write_file(
-            ed / "architecture" / "components" / f"{cid.lower()}.adoc",
+            ed / "architecture" / "components" / f"{cid.lower()}.md",
             f"---\ntype: tech/component\nid: {cid}\ntitle: {cid}\nstatus: active\n"
             f"container: CNT-SVC\nsource_path: {sp}\n---\n= {cid}\n",
         )
@@ -717,9 +717,9 @@ def test_bug_4_9_find_symbol_preserves_same_line_siblings_and_dedupes_qualified(
     ed = repo / "eidos"
     _init_minimal_spec_dir(ed)
     _write_file(
-        ed / "architecture" / "containers" / "cfg.adoc",
+        ed / "architecture" / "containers" / "cfg.md",
         "---\ntype: tech/container\nid: CNT-CFG\ntitle: Config\nstatus: active\n"
-        "container_type: library\nruntime: Polyglot\nsource_path: src\n---\n= Config\n",
+        "container_type: library\nruntime: Polyglot\nsource_path: src\n---\n# Config\n",
     )
     _write_file(
         repo / "src" / "timeouts.py",
@@ -802,9 +802,9 @@ def test_bug_4_11_incremental_specs_fts_updates_on_contract_ownership_transfer(t
     ed = repo / "eidos"
     _init_minimal_spec_dir(ed)
     _write_file(
-        ed / "architecture" / "containers" / "api.adoc",
+        ed / "architecture" / "containers" / "api.md",
         "---\ntype: tech/container\nid: CNT-API\ntitle: API\nstatus: active\n"
-        "container_type: service\nruntime: Python\nsource_path: src/api\n---\n= API\n",
+        "container_type: service\nruntime: Python\nsource_path: src/api\n---\n# API\n",
     )
     _write_file(
         repo / "src" / "api" / "protocols.py",
@@ -821,10 +821,10 @@ def test_bug_4_11_incremental_specs_fts_updates_on_contract_ownership_transfer(t
 
         # Incrementally add tech/contract taking ownership of src/api/protocols.py
         ctr_path = _write_file(
-            ed / "architecture" / "contracts" / "ctr-api.adoc",
+            ed / "architecture" / "contracts" / "ctr-api.md",
             "---\ntype: tech/contract\nid: CTR-API\ntitle: Gateway Contract\nstatus: active\n"
             "container: CNT-API\nprotocol: internal_python\n"
-            "specification_file: src/api/protocols.py\n---\n= Gateway Contract\n",
+            "specification_file: src/api/protocols.py\n---\n# Gateway Contract\n",
         )
         idx.sync()
 
@@ -845,7 +845,7 @@ def test_bug_4_11_incremental_specs_fts_updates_on_contract_ownership_transfer(t
         _write_file(
             ctr_path,
             "---\ntype: tech/contract\nid: CTR-API\ntitle: Gateway Contract\nstatus: active\n"
-            "container: CNT-API\nprotocol: internal_python\n---\n= Gateway Contract\n",
+            "container: CNT-API\nprotocol: internal_python\n---\n# Gateway Contract\n",
         )
         idx.sync()
         cnt_syms_back = conn.execute("SELECT symbols FROM specs_fts WHERE entity_id = 'CNT-API';").fetchone()[0]
@@ -866,19 +866,19 @@ def test_bug_4_12_non_eidos_spec_dir_incoming_refs_and_catalog(tmp_path: Path) -
     specs = repo / "specs"
     _init_minimal_spec_dir(specs)
     _write_file(
-        specs / "architecture" / "containers" / "cnt-core.adoc",
+        specs / "architecture" / "containers" / "cnt-core.md",
         "---\ntype: tech/container\nid: CNT-CORE\ntitle: Core\nstatus: active\n"
-        "container_type: service\nruntime: Python\nsource_path: src\n---\n= Core\n",
+        "container_type: service\nruntime: Python\nsource_path: src\n---\n# Core\n",
     )
     comp_file = _write_file(
-        specs / "architecture" / "components" / "spec.adoc",
+        specs / "architecture" / "components" / "spec.md",
         "---\ntype: tech/component\nid: CMP-SPEC\ntitle: Spec Component\nstatus: active\n"
-        "container: CNT-CORE\nsource_path: src/spec.py\n---\n= Spec\n",
+        "container: CNT-CORE\nsource_path: src/spec.py\n---\n# Spec\n",
     )
     _write_file(
-        specs / "capabilities" / "cap-main.adoc",
+        specs / "capabilities" / "cap-main.md",
         "---\ntype: product/capability\nid: CAP-MAIN\ntitle: Main Cap\nstatus: active\n"
-        "technical:\n  components: [CMP-SPEC]\n---\n= Main Cap\n",
+        "technical:\n  components: [CMP-SPEC]\n---\n# Main Cap\n",
     )
 
     idx = ArchitecturalIndex(repo_root=repo, eidos_dir=specs)
@@ -887,11 +887,11 @@ def test_bug_4_12_non_eidos_spec_dir_incoming_refs_and_catalog(tmp_path: Path) -
         conn = idx._get_connection()
 
         # Spec-relative path without 'specs/' prefix resolves incoming refs
-        refs_rel = execute_incoming_references(conn, "architecture/components/spec.adoc")
+        refs_rel = execute_incoming_references(conn, "architecture/components/spec.md")
         assert {"CNT-CORE", "CAP-MAIN"} <= {r["source_id"] for r in refs_rel}
 
         # Repo-relative path with 'specs/' prefix also resolves
-        refs_full = execute_incoming_references(conn, "specs/architecture/components/spec.adoc")
+        refs_full = execute_incoming_references(conn, "specs/architecture/components/spec.md")
         assert {"CNT-CORE", "CAP-MAIN"} <= {r["source_id"] for r in refs_full}
 
         # query_spec_catalog_in_db with repo_root=None must NOT double 'specs/specs/...'
@@ -952,24 +952,24 @@ def test_bug_4_14_hotspots_counts_go_package_and_csharp_namespace_refs(tmp_path:
     _init_minimal_spec_dir(go_ed, title="Go App")
     _write_file(go_repo / "go.mod", "module example.com/app\n\ngo 1.22\n")
     _write_file(
-        go_ed / "architecture" / "containers" / "svc.adoc",
+        go_ed / "architecture" / "containers" / "svc.md",
         "---\ntype: tech/container\nid: CNT-GO\ntitle: Go Service\nstatus: active\n"
-        "container_type: service\nruntime: Go\nsource_path:\n  - pkg\n  - cmd\n---\n= Go\n",
+        "container_type: service\nruntime: Go\nsource_path:\n  - pkg\n  - cmd\n---\n# Go\n",
     )
     _write_file(
-        go_ed / "architecture" / "components" / "billing.adoc",
+        go_ed / "architecture" / "components" / "billing.md",
         "---\ntype: tech/component\nid: CMP-BILLING\ntitle: Billing\nstatus: active\n"
-        "container: CNT-GO\nsource_path: pkg/billing\n---\n= Billing\n",
+        "container: CNT-GO\nsource_path: pkg/billing\n---\n# Billing\n",
     )
     _write_file(
-        go_ed / "architecture" / "components" / "api.adoc",
+        go_ed / "architecture" / "components" / "api.md",
         "---\ntype: tech/component\nid: CMP-API\ntitle: API\nstatus: active\n"
-        "container: CNT-GO\nsource_path: cmd/api\n---\n= API\n",
+        "container: CNT-GO\nsource_path: cmd/api\n---\n# API\n",
     )
     _write_file(
-        go_ed / "architecture" / "components" / "idle.adoc",
+        go_ed / "architecture" / "components" / "idle.md",
         "---\ntype: tech/component\nid: CMP-IDLE\ntitle: Idle\nstatus: active\n"
-        "container: CNT-GO\nsource_path: pkg/idle\n---\n= Idle\n",
+        "container: CNT-GO\nsource_path: pkg/idle\n---\n# Idle\n",
     )
     _write_file(
         go_repo / "pkg" / "billing" / "invoice.go",
@@ -1007,19 +1007,19 @@ def test_bug_4_14_hotspots_counts_go_package_and_csharp_namespace_refs(tmp_path:
     cs_ed = cs_repo / "eidos"
     _init_minimal_spec_dir(cs_ed, title="Dotnet App")
     _write_file(
-        cs_ed / "architecture" / "containers" / "svc.adoc",
+        cs_ed / "architecture" / "containers" / "svc.md",
         "---\ntype: tech/container\nid: CNT-CS\ntitle: CS Service\nstatus: active\n"
-        "container_type: service\nruntime: .NET\nsource_path: src\n---\n= CS\n",
+        "container_type: service\nruntime: .NET\nsource_path: src\n---\n# CS\n",
     )
     _write_file(
-        cs_ed / "architecture" / "components" / "billing.adoc",
+        cs_ed / "architecture" / "components" / "billing.md",
         "---\ntype: tech/component\nid: CMP-CS-BILLING\ntitle: CS Billing\nstatus: active\n"
-        "container: CNT-CS\nsource_path: src/Billing\n---\n= Billing\n",
+        "container: CNT-CS\nsource_path: src/Billing\n---\n# Billing\n",
     )
     _write_file(
-        cs_ed / "architecture" / "components" / "api.adoc",
+        cs_ed / "architecture" / "components" / "api.md",
         "---\ntype: tech/component\nid: CMP-CS-API\ntitle: CS API\nstatus: active\n"
-        "container: CNT-CS\nsource_path: src/Api\n---\n= API\n",
+        "container: CNT-CS\nsource_path: src/Api\n---\n# API\n",
     )
     _write_file(
         cs_repo / "src" / "Billing" / "InvoiceService.cs",
@@ -1054,19 +1054,19 @@ def test_bug_4_14_hotspots_counts_go_package_and_csharp_namespace_refs(tmp_path:
     jv_ed = jv_repo / "eidos"
     _init_minimal_spec_dir(jv_ed, title="Java App")
     _write_file(
-        jv_ed / "architecture" / "containers" / "svc.adoc",
+        jv_ed / "architecture" / "containers" / "svc.md",
         "---\ntype: tech/container\nid: CNT-JV\ntitle: Java Service\nstatus: active\n"
-        "container_type: service\nruntime: Java\nsource_path: src\n---\n= JV\n",
+        "container_type: service\nruntime: Java\nsource_path: src\n---\n# JV\n",
     )
     _write_file(
-        jv_ed / "architecture" / "components" / "billing.adoc",
+        jv_ed / "architecture" / "components" / "billing.md",
         "---\ntype: tech/component\nid: CMP-JV-BILLING\ntitle: Java Billing\nstatus: active\n"
-        "container: CNT-JV\nsource_path: src/main/java/com/acme/billing\n---\n= Billing\n",
+        "container: CNT-JV\nsource_path: src/main/java/com/acme/billing\n---\n# Billing\n",
     )
     _write_file(
-        jv_ed / "architecture" / "components" / "api.adoc",
+        jv_ed / "architecture" / "components" / "api.md",
         "---\ntype: tech/component\nid: CMP-JV-API\ntitle: Java API\nstatus: active\n"
-        "container: CNT-JV\nsource_path: src/main/java/com/acme/api\n---\n= API\n",
+        "container: CNT-JV\nsource_path: src/main/java/com/acme/api\n---\n# API\n",
     )
     _write_file(
         jv_repo / "src" / "main" / "java" / "com" / "acme" / "billing" / "Ledger.java",
@@ -1116,24 +1116,24 @@ def test_review_b_9_literal_bracket_route_paths_indexed_owned_and_dirty_tracked(
         "      - '[locale]/unit/*.test.ts'\n",
     )
     _write_file(
-        ed / "architecture" / "containers" / "web.adoc",
+        ed / "architecture" / "containers" / "web.md",
         "---\ntype: tech/container\nid: CNT-WEB\ntitle: Web\nstatus: active\n"
         "container_type: spa\nruntime: TypeScript\nsource_path:\n"
         "  - '[locale]/page.tsx'\n"
         "  - '[locale]/routes/*.ts'\n"
         "  - 'src/mod_[a-z].py'\n"
-        "---\n= Web\n",
+        "---\n# Web\n",
     )
     _write_file(
-        ed / "architecture" / "components" / "locale-page.adoc",
+        ed / "architecture" / "components" / "locale-page.md",
         "---\ntype: tech/component\nid: CMP-LOCALE-PAGE\ntitle: Locale Page\nstatus: active\n"
-        "container: CNT-WEB\nsource_path:\n  - '[locale]/page.tsx'\n  - '[locale]/routes/*.ts'\n---\n= Locale\n",
+        "container: CNT-WEB\nsource_path:\n  - '[locale]/page.tsx'\n  - '[locale]/routes/*.ts'\n---\n# Locale\n",
     )
     _write_file(
-        ed / "architecture" / "contracts" / "user-route.adoc",
+        ed / "architecture" / "contracts" / "user-route.md",
         "---\ntype: tech/contract\nid: CTR-USER-ROUTE\ntitle: User Route\nstatus: active\n"
         "container: CNT-WEB\nprotocol: rest_http\n"
-        "specification_file: 'app/users/[id]/route.ts'\n---\n= Route\n",
+        "specification_file: 'app/users/[id]/route.ts'\n---\n# Route\n",
     )
     page_file = _write_file(repo / "[locale]" / "page.tsx", "export function LocalePage() { return null; }\n")
     route_helper = _write_file(repo / "[locale]" / "routes" / "meta.ts", "export function buildMeta() { return {}; }\n")

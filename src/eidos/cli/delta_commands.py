@@ -159,7 +159,7 @@ def delta_show_cmd(
         help="Output machine-readable JSON SpecDelta document.",
     ),
 ):
-    """Display frontmatter metadata, composable mutations, and AsciiDoc body of an active or archived SpecDelta."""
+    """Display frontmatter metadata, composable mutations, and Markdown body of an active or archived SpecDelta."""
     ws = resolve_cli_workspace(
         path,
         spec_target=delta_id,
@@ -279,7 +279,7 @@ def delta_create_cmd(
         help="Path to eidos directory.",
     ),
 ):
-    """Create a new SpecDelta blueprint in flat storage (eidos/deltas/<id>.adoc)."""
+    """Create a new SpecDelta blueprint in flat storage (eidos/deltas/<id>.md)."""
     ws = resolve_cli_workspace(path, strict_config=False)
     eidos_dir = ws.eidos_dir
     try:

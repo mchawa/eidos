@@ -42,7 +42,7 @@ def _write(path: Path, content: str) -> Path:
 
 def _make_contract_doc(tmp_path: Path, doc_id: str, protocol: str, spec_rel: str, body: str) -> SpecDocument:
     return SpecDocument(
-        file_path=tmp_path / f"{doc_id.lower()}.adoc",
+        file_path=tmp_path / f"{doc_id.lower()}.md",
         doc_type="tech/contract",
         doc_id=doc_id,
         title=doc_id,
@@ -128,7 +128,7 @@ def test_inv_contract_dsl_tokenizing_parsers(tmp_path: Path) -> None:
         "CTR-SQL",
         "sql_ddl",
         "schema.sql",
-        "= SQL Schema\n\n== Objects\n"
+        "# SQL Schema\n\n## Objects\n"
         "* `notes`\n"
         "* `orders`\n"
         "* `billing.calc_tax`\n"
@@ -174,7 +174,7 @@ def test_inv_contract_dsl_tokenizing_parsers(tmp_path: Path) -> None:
         "CTR-GQL",
         "graphql",
         "custom.graphql",
-        "= Custom Root GraphQL\n\n== Operations\n"
+        "# Custom Root GraphQL\n\n## Operations\n"
         "* `getAccount`\n"
         "* `listAccounts`\n"
         "* `closeAccount`\n"
@@ -212,7 +212,7 @@ def test_inv_contract_dsl_tokenizing_parsers(tmp_path: Path) -> None:
         "CTR-PROTO",
         "protobuf",
         "ledger.proto",
-        "= Ledger Proto\n\n"
+        "# Ledger Proto\n\n"
         "* `service LedgerService`\n"
         "* `rpc StreamEvents`\n"
         "* `message EventReq`\n"
@@ -247,7 +247,7 @@ def test_inv_contract_dsl_tokenizing_parsers(tmp_path: Path) -> None:
         "CTR-PRISMA",
         "sql_ddl",
         "schema.prisma",
-        "= Prisma\n\n* `Account`\n* `AccountStatus`\n* `ActiveAccounts`\n",
+        "# Prisma\n\n* `Account`\n* `AccountStatus`\n* `ActiveAccounts`\n",
     )
     prisma_rep = ValidationReport()
     verify_sql_ddl_contract(prisma_doc, prisma_file, prisma_rep)
@@ -276,10 +276,10 @@ def test_inv_contract_dsl_tokenizing_parsers(tmp_path: Path) -> None:
         "CTR-AVDL",
         "avro",
         "events.avdl",
-        "= EventBus\n\n"
+        "# EventBus\n\n"
         "Defines `com.acme.events.EventBus`, `order`, `Priority`, `BusFault`, `error`, `publish`.\n\n"
-        "|===\n| Field | Info\n| `conn` | Conn\n| `qty` | Qty\n| `retries` | Retries\n| `note` | Note\n| `detail` | Err\n|===\n"
-        "|===\n| Symbol | Info\n| `LOW` | Low\n| `HIGH` | High\n|===\n",
+        "| Field | Info |\n| --- | --- |\n| `conn` | Conn |\n| `qty` | Qty |\n| `retries` | Retries |\n| `note` | Note |\n| `detail` | Err |\n\n"
+        "| Symbol | Info |\n| --- | --- |\n| `LOW` | Low |\n| `HIGH` | High |\n",
     )
     avdl_rep = ValidationReport()
     verify_avro_contract(avdl_doc, avdl_file, avdl_rep)

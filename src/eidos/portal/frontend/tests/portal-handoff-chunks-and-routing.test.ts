@@ -33,7 +33,7 @@ function makeMinimalPortalData(): PortalData {
       error_count: 1,
       warning_count: 0,
       schema_errors: {
-        "architecture/components/orphan-ledger.adoc": ["Missing required container"],
+        "architecture/components/orphan-ledger.md": ["Missing required container"],
       },
       broken_references: [],
       warnings: [],
@@ -50,7 +50,7 @@ function makeMinimalPortalData(): PortalData {
         contracts: { provides: ["CTR-LEDGER-API"], consumes: [] },
         invariants: [],
         decisions: [],
-        description: "= Container: Billing Service\n",
+        description: "# Container: Billing Service\n",
       },
     ],
     contracts: [
@@ -60,7 +60,7 @@ function makeMinimalPortalData(): PortalData {
         protocol: "rest_http",
         container: "CNT-BILLING",
         specification_file: "openapi/ledger.yaml",
-        description: "= Contract: Ledger API\n",
+        description: "# Contract: Ledger API\n",
       },
     ],
     domains: [],
@@ -86,7 +86,7 @@ function makeMinimalPortalData(): PortalData {
         id: "CNT-BILLING",
         title: "Billing Service",
         type: "tech/container",
-        path: "architecture/containers/billing.adoc",
+        path: "architecture/containers/billing.md",
         body: "",
         body_chunk: "specs/CNT-BILLING.json",
         frontmatter: {},
@@ -95,7 +95,7 @@ function makeMinimalPortalData(): PortalData {
         id: "CTR-LEDGER-API",
         title: "Ledger API",
         type: "tech/contract",
-        path: "architecture/contracts/ledger-api.adoc",
+        path: "architecture/contracts/ledger-api.md",
         body: "",
         body_chunk: "specs/CTR-LEDGER-API.json",
         frontmatter: {},
@@ -104,8 +104,8 @@ function makeMinimalPortalData(): PortalData {
         id: "CMP-ORPHAN-LEDGER",
         title: "Orphan Ledger",
         type: "tech/component",
-        path: "architecture/components/orphan-ledger.adoc",
-        body: "= Component: Orphan Ledger\n",
+        path: "architecture/components/orphan-ledger.md",
+        body: "# Component: Orphan Ledger\n",
         frontmatter: {},
       },
     ],
@@ -188,10 +188,10 @@ describe("Track 3D portal handoff, pure chunk hydration, and validation routing"
     // Resolve chunk 1 and project PortalData (as App.tsx setData updater does) BEFORE chunk 2 settles
     resolvers.get("./specs/CNT-BILLING.json")!({
       id: "CNT-BILLING",
-      body: "= Billing Loaded\n",
+      body: "# Billing Loaded\n",
     });
     const loaded1 = await p1;
-    expect(loaded1?.body).toBe("= Billing Loaded\n");
+    expect(loaded1?.body).toBe("# Billing Loaded\n");
 
     const projected = projectPortalData({
       ...data,
@@ -199,15 +199,15 @@ describe("Track 3D portal handoff, pure chunk hydration, and validation routing"
         s.id === "CNT-BILLING" ? { ...s, body: loaded1!.body } : s
       ),
     });
-    expect(projected.components[0].description).toBe("= Container: Billing Service\n");
+    expect(projected.components[0].description).toBe("# Container: Billing Service\n");
 
     // Chunk 2 must NOT have been cancelled by projectPortalData!
     resolvers.get("./specs/CTR-LEDGER-API.json")!({
       id: "CTR-LEDGER-API",
-      body: "= Ledger Loaded\n",
+      body: "# Ledger Loaded\n",
     });
     const loaded2 = await p2;
-    expect(loaded2?.body).toBe("= Ledger Loaded\n");
+    expect(loaded2?.body).toBe("# Ledger Loaded\n");
   });
 
   it("P4: HomeView Validation Issues dispatches mode='reader' and isEntityInTabCollection detects orphan CMP-*", async () => {
@@ -256,7 +256,7 @@ describe("Track 3D portal handoff, pure chunk hydration, and validation routing"
 
     expect(navEvents.length).toBeGreaterThan(0);
     expect(navEvents[navEvents.length - 1]).toMatchObject({
-      target: "architecture/components/orphan-ledger.adoc",
+      target: "architecture/components/orphan-ledger.md",
       mode: "reader",
     });
 
@@ -279,7 +279,7 @@ describe("Track 3D portal handoff, pure chunk hydration, and validation routing"
         ok: true,
         json: async () => ({
           id: url.includes("CMP-ORPHAN-LEDGER") ? "CMP-ORPHAN-LEDGER" : "CNT-BILLING",
-          body: "= Loaded Chunk Body\n",
+          body: "# Loaded Chunk Body\n",
         }),
       })
     );

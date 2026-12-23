@@ -25,11 +25,11 @@ def _resolve_design_entity_ref(
     default_filename: str,
     eidos_dir: Path,
 ) -> tuple[str, str]:
-    """Resolve a design entity ID, slug, or .adoc path into (resolved_ref_id, clean_slug)."""
+    """Resolve a design entity ID, slug, or .md path into (resolved_ref_id, clean_slug)."""
     raw_clean = raw_val.strip()
     prefix_lower = prefix.lower()
     parent_bucket = "systems" if prefix == "DS-" else ("clients" if prefix == "CLT-" else "")
-    if "/" in raw_clean or "\\" in raw_clean or raw_clean.lower().endswith(".adoc"):
+    if "/" in raw_clean or "\\" in raw_clean or raw_clean.lower().endswith(".md"):
         rel_path = Path(raw_clean.replace("\\", "/"))
         candidate_files = [
             eidos_dir / rel_path,
@@ -180,11 +180,11 @@ def _normalize_design_parent_slug(raw_slug: str, bucket_dir: Path) -> str:
 
 
 def _resolve_and_validate_design_system(raw_ds: str, eidos_dir: Path) -> tuple[str, str]:
-    """Resolve and validate a design system ID, slug, or .adoc path, rejecting path traversal and empty/malformed slugs."""
+    """Resolve and validate a design system ID, slug, or .md path, rejecting path traversal and empty/malformed slugs."""
     cleaned = (raw_ds or "").strip()
     if not cleaned or ".." in cleaned or "\x00" in cleaned or any(ord(ch) < 32 or ord(ch) == 127 for ch in cleaned):
         raise ValueError("Invalid --design-system value: must be a safe non-empty DS-* ID, path, or slug.")
-    resolved_ds_id, raw_sys_slug = _resolve_design_entity_ref(cleaned, "DS-", "system.adoc", eidos_dir)
+    resolved_ds_id, raw_sys_slug = _resolve_design_entity_ref(cleaned, "DS-", "system.md", eidos_dir)
     sys_slug = _normalize_design_parent_slug(raw_sys_slug, eidos_dir / "design" / "systems")
     if not sys_slug or not re.search(r"[A-Za-z0-9]", sys_slug) or not _DS_ID_RE.fullmatch(resolved_ds_id):
         raise ValueError(
@@ -220,7 +220,7 @@ def build_design_spec(
         if not clean_sys or not re.fullmatch(r"[a-z0-9_-]+", clean_sys):
             raise ValueError(f"Invalid design-system slug derived from '{doc_id}'.")
         dest_dir = eidos_dir / "design" / "systems" / clean_sys
-        dest_file = dest_dir / "system.adoc"
+        dest_file = dest_dir / "system.md"
         dest_dir_res = validate_contained_path(dest_dir, root=eidos_dir, error_cls=ValueError)
         if dest_dir_res == eidos_resolved:
             raise ValueError(f"Destination directory '{dest_dir}' escapes '{eidos_dir}'.")
@@ -255,7 +255,7 @@ def build_design_spec(
             raise ValueError(f"Invalid ui-component ID '{doc_id}': slug after 'UIC-' prefix must be non-empty.")
         resolved_ds_id, sys_slug = _resolve_and_validate_design_system(design_system, eidos_dir)
         dest_dir = eidos_dir / "design" / "systems" / sys_slug / "components"
-        dest_file = dest_dir / f"{clean_comp}.adoc"
+        dest_file = dest_dir / f"{clean_comp}.md"
         fm = {
             "type": "design/ui-component",
             "id": doc_id,
@@ -270,13 +270,13 @@ def build_design_spec(
         if not raw_client:
             raise ValueError(
                 "Creating a 'design/screen' specification requires --client <CLT-ID|path|slug> "
-                "so the screen is placed under eidos/design/clients/<client>/screens/<screen>.adoc."
+                "so the screen is placed under eidos/design/clients/<client>/screens/<screen>.md."
             )
         if ".." in raw_client or "\x00" in raw_client or any(ord(ch) < 32 or ord(ch) == 127 for ch in raw_client):
             raise ValueError(
                 f"Invalid --client value '{raw_client}': path traversal and control characters are forbidden."
             )
-        _, raw_client_slug = _resolve_design_entity_ref(raw_client, "CLT-", "client.adoc", eidos_dir)
+        _, raw_client_slug = _resolve_design_entity_ref(raw_client, "CLT-", "client.md", eidos_dir)
         client_slug = _normalize_design_parent_slug(raw_client_slug, eidos_dir / "design" / "clients")
         if not client_slug or not re.search(r"[A-Za-z0-9]", client_slug):
             raise ValueError(f"Invalid --client value '{raw_client}': could not resolve a valid client slug.")
@@ -288,7 +288,7 @@ def build_design_spec(
         ):
             raise ValueError(f"Invalid screen ID '{doc_id}': slug after 'SCR-' prefix must be non-empty.")
         dest_dir = eidos_dir / "design" / "clients" / client_slug / "screens"
-        dest_file = dest_dir / f"{clean_screen}.adoc"
+        dest_file = dest_dir / f"{clean_screen}.md"
         fm = {
             "type": "design/screen",
             "id": doc_id,
@@ -304,7 +304,7 @@ def build_design_spec(
             raise ValueError(f"Invalid client ID '{doc_id}': slug after 'CLT-' prefix must be non-empty.")
         resolved_ds_id, _ = _resolve_and_validate_design_system(design_system, eidos_dir)
         dest_dir = eidos_dir / "design" / "clients" / client_slug
-        dest_file = dest_dir / "client.adoc"
+        dest_file = dest_dir / "client.md"
         fm = {
             "type": "design/client",
             "id": doc_id,
@@ -320,7 +320,7 @@ def build_design_spec(
         if not flow_slug or not re.fullmatch(r"[a-z0-9_-]+", flow_slug) or not re.search(r"[a-z0-9]", flow_slug):
             raise ValueError(f"Invalid flow ID '{doc_id}': slug after 'FLOW-' prefix must be non-empty.")
         dest_dir = eidos_dir / "design" / "flows"
-        dest_file = dest_dir / f"{flow_slug}.adoc"
+        dest_file = dest_dir / f"{flow_slug}.md"
         fm = {
             "type": "design/flow",
             "id": doc_id,

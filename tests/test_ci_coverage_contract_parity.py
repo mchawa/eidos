@@ -40,7 +40,7 @@ def _make_contract_doc(
     body: str,
 ) -> SpecDocument:
     return SpecDocument(
-        file_path=tmp_path / f"{doc_id.lower()}.adoc",
+        file_path=tmp_path / f"{doc_id.lower()}.md",
         doc_id=doc_id,
         doc_type="tech/contract",
         frontmatter={
@@ -305,15 +305,15 @@ cli.add_command(get_factory().dynamic_cmd)
     )
 
     clean_body = """
-= Click CLI Contract
+# Click CLI Contract
 
-=== `tool status`
+### `tool status`
 Check status.
 
-=== `tool info`
+### `tool info`
 Show info.
 
-=== `tool admin`
+### `tool admin`
 * **Sub-commands**:
   - `tool admin users`
   - `tool admin users delete-user`
@@ -326,7 +326,7 @@ Show info.
   - `tool admin deploy`
   - `tool admin unresolved-external`
 
-=== `tool db`
+### `tool db`
 * **Sub-commands**:
   - `tool db schema`
   - `tool db schema migrate`
@@ -337,10 +337,10 @@ Show info.
   - `tool db billing invoices export`
   - `tool db leaf-op`
 
-=== `tool loop-group`
+### `tool loop-group`
 Fallback name for cyclic external symbol.
 
-=== `tool ghost-cmd`
+### `tool ghost-cmd`
 Fallback name for unresolved external symbol.
 """
     doc = _make_contract_doc(tmp_path, "CTR-CLICK-FULL", "cli_args", str(main_py), clean_body)
@@ -403,9 +403,9 @@ def cli():
     )
 
     body_ok = """
-= Lazy Click CLI
+# Lazy Click CLI
 
-=== `tool ops`
+### `tool ops`
 * **Sub-commands**:
   - `tool ops external-helper`
 """
@@ -415,9 +415,9 @@ def cli():
     assert rep_ok.broken_references == []
 
     body_drift = """
-= Lazy Click CLI
+# Lazy Click CLI
 
-=== `tool ops`
+### `tool ops`
 * **Sub-commands**:
   - `tool ops bogus-helper`
 """
@@ -594,15 +594,15 @@ full_reg.register(app)
     )
 
     body_with_edge_headings_and_drift = """
-= Typer CLI Contract
+# Typer CLI Contract
 
-=== `   ` / `tool sync`
+### `   ` / `tool sync`
 Synchronize workspace.
 
-=== `tool run <raw_target> <mode> --verbose --json`
+### `tool run <raw_target> <mode> --verbose --json`
 Run command with flags around positional arguments.
 
-=== `tool orders`
+### `tool orders`
 * **Sub-commands**:
   - `--verbose`
   - `tool orders`
@@ -610,27 +610,27 @@ Run command with flags around positional arguments.
   - `tool orders items inspect <item_id>`
   - `tool orders items bogus-leaf`
 
-=== `tool reports`
+### `tool reports`
 * **Sub-commands**:
   - `tool reports daily generate`
 
-=== `tool audit`
+### `tool audit`
 * **Sub-commands**:
   - `tool audit verify`
 
-=== `tool spec`
+### `tool spec`
 * **Sub-commands**:
   - `tool spec check <target>`
   - `tool spec nested lint`
 
-=== `tool extra`
+### `tool extra`
 * **Sub-commands**:
   - `tool extra child ping`
 
-=== `tool deploy`
+### `tool deploy`
 Deploy release.
 
-=== `tool cloud`
+### `tool cloud`
 * **Sub-commands**:
   - `tool cloud region list-regions`
 """
@@ -645,7 +645,7 @@ Deploy release.
 def test_cli_contract_syntax_error_and_multi_file_unreadable_entries(tmp_path: Path) -> None:
     """Gracefully skip broken or missing Python CLI modules while aggregating valid sibling decorators."""
     broken_py = _write(tmp_path / "broken.py", "def broken(:\n    pass\n")
-    doc_single = _make_contract_doc(tmp_path, "CTR-BROKEN", "cli_args", str(broken_py), "=== `tool run`\n")
+    doc_single = _make_contract_doc(tmp_path, "CTR-BROKEN", "cli_args", str(broken_py), "### `tool run`\n")
     rep_single = ValidationReport()
     verify_cli_contract_commands(doc_single, broken_py, rep_single)
     assert rep_single.broken_references == []
@@ -683,7 +683,7 @@ def stop():
         "CTR-MULTI",
         "cli_args",
         str(cli_dir),
-        "=== `tool start`\nStart service.\n",
+        "### `tool start`\nStart service.\n",
     )
     rep_multi = ValidationReport()
     verify_cli_contract_commands_multi(
@@ -711,7 +711,7 @@ def test_code_interface_polyglot_generics_annotations_raw_strings_and_edge_cases
     # Empty directory guard
     empty_dir = tmp_path / "empty_iface"
     empty_dir.mkdir()
-    doc_empty = _make_contract_doc(tmp_path, "CTR-EMPTY-IFACE", "code_interface", str(empty_dir), "= Empty\n")
+    doc_empty = _make_contract_doc(tmp_path, "CTR-EMPTY-IFACE", "code_interface", str(empty_dir), "# Empty\n")
     rep_empty = ValidationReport()
     verify_code_interface_contract(doc_empty, empty_dir, rep_empty)
     assert rep_empty.broken_references == []
@@ -774,20 +774,19 @@ interface BillingStore {
     )
 
     body_ok = """
-= Polyglot Interfaces
+# Polyglot Interfaces
 
-|===
-| Interface | Method
-| `AliasWithoutSemi` | —
-| `ApiClient` | `ApiClient.request`
-| `ApiClient` | `ApiClient.render`
-| `ApiClient` | `ApiClient.quoteNote`
-| `LongHeader` | `LongHeader.skippedDueToLongHeader`
-| `TrailingAlias` | —
-| `IOrderService` | `IOrderService.GetOrder`
-| `PaymentGateway` | `PaymentGateway.charge`
-| `BillingStore` | `BillingStore.first`
-|===
+| Interface | Method |
+| --- | --- |
+| `AliasWithoutSemi` | — |
+| `ApiClient` | `ApiClient.request` |
+| `ApiClient` | `ApiClient.render` |
+| `ApiClient` | `ApiClient.quoteNote` |
+| `LongHeader` | `LongHeader.skippedDueToLongHeader` |
+| `TrailingAlias` | — |
+| `IOrderService` | `IOrderService.GetOrder` |
+| `PaymentGateway` | `PaymentGateway.charge` |
+| `BillingStore` | `BillingStore.first` |
 """
     doc = _make_contract_doc(tmp_path, "CTR-POLY-IFACE", "code_interface", str(src_dir), body_ok)
     rep = ValidationReport()
@@ -804,7 +803,7 @@ def test_trpc_nested_merge_routers_parenthesized_generics_templates_fallback_and
     # Empty dir guard
     empty_dir = tmp_path / "empty_trpc"
     empty_dir.mkdir()
-    doc_empty = _make_contract_doc(tmp_path, "CTR-EMPTY-TRPC", "trpc", str(empty_dir), "= Empty\n")
+    doc_empty = _make_contract_doc(tmp_path, "CTR-EMPTY-TRPC", "trpc", str(empty_dir), "# Empty\n")
     rep_empty = ValidationReport()
     verify_trpc_contract(doc_empty, empty_dir, rep_empty)
     assert rep_empty.broken_references == []
@@ -843,16 +842,15 @@ export const appRouter = router({
 """,
     )
     body_trpc = """
-= tRPC Contract
+# tRPC Contract
 
-|===
-| Procedure | Description
-| `users.list` | List users v1
-| `v2.users.list` | List users v2
-| `billing.charge` | Charge customer
-| `billing.refund` | Refund payment
-| `billing.audit` | Audit billing
-|===
+| Procedure | Description |
+| --- | --- |
+| `users.list` | List users v1 |
+| `v2.users.list` | List users v2 |
+| `billing.charge` | Charge customer |
+| `billing.refund` | Refund payment |
+| `billing.audit` | Audit billing |
 """
     doc_trpc = _make_contract_doc(tmp_path, "CTR-TRPC", "trpc", str(router_ts), body_trpc)
     rep_trpc = ValidationReport()
@@ -860,7 +858,7 @@ export const appRouter = router({
     assert rep_trpc.broken_references == []
 
     # Missing `users.list` (colliding suffix with `v2.users.list`) triggers drift
-    body_missing = body_trpc.replace("| `users.list` | List users v1\n", "")
+    body_missing = body_trpc.replace("| `users.list` | List users v1 |\n", "")
     doc_missing = _make_contract_doc(tmp_path, "CTR-TRPC-DRIFT", "trpc", str(router_ts), body_missing)
     rep_missing = ValidationReport()
     verify_trpc_contract(doc_missing, router_ts, rep_missing)
@@ -883,13 +881,12 @@ export default {
         "trpc",
         str(fallback_ts),
         """
-= Fallback tRPC
+# Fallback tRPC
 
-|===
-| Procedure | Description
-| `ping` | Health check
-| `update` | Update state
-|===
+| Procedure | Description |
+| --- | --- |
+| `ping` | Health check |
+| `update` | Update state |
 """,
     )
     report_fallback = ValidationReport()
@@ -901,7 +898,7 @@ def test_websocket_signalr_lifecycle_type_decl_and_empty_guards(tmp_path: Path) 
     """Verify SignalR lifecycle/type-declaration filtering and empty-event WebSocket guards."""
     empty_dir = tmp_path / "empty_ws"
     empty_dir.mkdir()
-    doc_empty = _make_contract_doc(tmp_path, "CTR-WS-EMPTY", "websocket", str(empty_dir), "= WS\n")
+    doc_empty = _make_contract_doc(tmp_path, "CTR-WS-EMPTY", "websocket", str(empty_dir), "# WS\n")
     rep_empty = ValidationReport()
     verify_websocket_contract(doc_empty, empty_dir, rep_empty)
     assert rep_empty.broken_references == []
@@ -930,12 +927,11 @@ public class ChatHub : Hub
         "websocket",
         str(hub_cs),
         """
-= SignalR Hub Contract
+# SignalR Hub Contract
 
-|===
-| Event | Description
-| `SendMessage` | Broadcast chat message
-|===
+| Event | Description |
+| --- | --- |
+| `SendMessage` | Broadcast chat message |
 """,
     )
     rep_hub = ValidationReport()
@@ -943,7 +939,7 @@ public class ChatHub : Hub
     assert rep_hub.broken_references == []
 
     # Omitting SendMessage reports drift while OnConnectedAsync and NestedEnvelope remain excluded
-    doc_hub_drift = _make_contract_doc(tmp_path, "CTR-WS-DRIFT", "websocket", str(hub_cs), "= Empty\n")
+    doc_hub_drift = _make_contract_doc(tmp_path, "CTR-WS-DRIFT", "websocket", str(hub_cs), "# Empty\n")
     rep_hub_drift = ValidationReport()
     verify_websocket_contract(doc_hub_drift, hub_cs, rep_hub_drift)
     assert len(rep_hub_drift.broken_references) == 1
@@ -956,7 +952,7 @@ def test_mcp_python_incomplete_decorator_fallback_imperative_registration_and_ed
 
     empty_dir = tmp_path / "empty_mcp"
     empty_dir.mkdir()
-    doc_empty = _make_contract_doc(tmp_path, "CTR-MCP-EMPTY", "mcp", str(empty_dir), "= MCP\n")
+    doc_empty = _make_contract_doc(tmp_path, "CTR-MCP-EMPTY", "mcp", str(empty_dir), "# MCP\n")
     rep_empty = ValidationReport()
     verify_mcp_contract(doc_empty, empty_dir, rep_empty)
     assert rep_empty.broken_references == []
@@ -998,17 +994,16 @@ def test_mcp_python_incomplete_decorator_fallback_imperative_registration_and_ed
     )
 
     body_mcp = """
-= MCP Server Contract
+# MCP Server Contract
 
-|===
-| Capability | Description
-| `spaced_tool` | Spaced decorator
-| `search_docs` | Fallback keyword tool
-| `eidos://specs/{id}` | Fallback positional resource
-| `draft_summary` | Prompt fallback to function name
-| `imperative_search` | Imperative registration
-| `final_tool` | Last line without trailing newline
-|===
+| Capability | Description |
+| --- | --- |
+| `spaced_tool` | Spaced decorator |
+| `search_docs` | Fallback keyword tool |
+| `eidos://specs/{id}` | Fallback positional resource |
+| `draft_summary` | Prompt fallback to function name |
+| `imperative_search` | Imperative registration |
+| `final_tool` | Last line without trailing newline |
 """
     doc_mcp = _make_contract_doc(tmp_path, "CTR-MCP-PY", "mcp", str(server_py), body_mcp)
     rep_mcp = ValidationReport()
@@ -1029,7 +1024,7 @@ def test_polyglot_cli_rust_clap_escapes_char_literals_malformed_attrs_and_contra
 
     empty_dir = tmp_path / "empty_cli"
     empty_dir.mkdir()
-    doc_empty = _make_contract_doc(tmp_path, "CTR-CLI-EMPTY", "cli_args", str(empty_dir), "= CLI\n")
+    doc_empty = _make_contract_doc(tmp_path, "CTR-CLI-EMPTY", "cli_args", str(empty_dir), "# CLI\n")
     rep_empty = ValidationReport()
     verify_polyglot_cli_contract(doc_empty, empty_dir, rep_empty)
     assert rep_empty.broken_references == []
@@ -1063,15 +1058,14 @@ pub enum Commands {
     )
 
     body_rs = """
-= Rust CLI Contract
+# Rust CLI Contract
 
-== Commands
+## Commands
 
-|===
-| Command | Flags
-| `build` | `--format`, `--delimiter` (instead of `--legacy-flag`)
-| `deploy` | `--target`
-|===
+| Command | Flags |
+| --- | --- |
+| `build` | `--format`, `--delimiter` (instead of `--legacy-flag`) |
+| `deploy` | `--target` |
 """
     doc_rs = _make_contract_doc(tmp_path, "CTR-CLI-RS", "cli_args", str(rust_cli), body_rs)
     rep_rs = ValidationReport()

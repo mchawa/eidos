@@ -33,31 +33,31 @@ def test_inv_drift_fixed_point_and_delta_target_parity(tmp_path: Path) -> None:
         {
             "id": "DS-CORE",
             "type": "design/system",
-            "file_path": "eidos/design/systems/core/system.adoc",
+            "file_path": "eidos/design/systems/core/system.md",
         },
         {
             "id": "UIC-ACME-BUTTON",
             "type": "design/ui-component",
-            "file_path": "eidos/design/clients/web/components/uic-acme-button.adoc",
+            "file_path": "eidos/design/clients/web/components/uic-acme-button.md",
             "implements": "UIC-MID-BUTTON",
         },
         {
             "id": "UIC-MID-BUTTON",
             "type": "design/ui-component",
-            "file_path": "eidos/design/clients/web/components/uic-mid-button.adoc",
+            "file_path": "eidos/design/clients/web/components/uic-mid-button.md",
             "implements": "UIC-ZEBRA-CORE-BUTTON",
         },
         {
             "id": "UIC-ZEBRA-CORE-BUTTON",
             "type": "design/ui-component",
-            "file_path": "eidos/design/systems/core/components/uic-zebra-core-button.adoc",
+            "file_path": "eidos/design/systems/core/components/uic-zebra-core-button.md",
             "design_system": "DS-CORE",
         },
     ]
     paths_a, ids_a = _collect_design_subgraph(entities_child_first, {"DS-CORE"})
     paths_b, ids_b = _collect_design_subgraph(list(reversed(entities_child_first)), {"DS-CORE"})
     assert ids_a == ids_b == {"DS-CORE", "UIC-ZEBRA-CORE-BUTTON", "UIC-MID-BUTTON", "UIC-ACME-BUTTON"}
-    assert "eidos/design/clients/web/components/uic-acme-button.adoc" in paths_a
+    assert "eidos/design/clients/web/components/uic-acme-button.md" in paths_a
     assert paths_a == paths_b
 
     # 3. _collect_1hop_spec_targets resolves schema-backed tech/contract specification_file
@@ -73,13 +73,13 @@ def test_inv_drift_fixed_point_and_delta_target_parity(tmp_path: Path) -> None:
                 {
                     "id": "CMP-API",
                     "type": "tech/component",
-                    "file_path": "eidos/architecture/components/api.adoc",
+                    "file_path": "eidos/architecture/components/api.md",
                     "data": {},
                 },
                 {
                     "id": "CTR-OPENAPI",
                     "type": "tech/contract",
-                    "file_path": "eidos/architecture/contracts/openapi.adoc",
+                    "file_path": "eidos/architecture/contracts/openapi.md",
                     "data": {
                         "specification_file": "eidos/architecture/contracts/openapi.yaml",
                     },
@@ -90,7 +90,7 @@ def test_inv_drift_fixed_point_and_delta_target_parity(tmp_path: Path) -> None:
         _FakeIndex(),
         "src/api.py",
         "CMP-API",
-        "eidos/architecture/components/api.adoc",
+        "eidos/architecture/components/api.md",
         system_spec_paths=set(),
     )
     assert "ctr-openapi" in allowed_ids
@@ -104,19 +104,19 @@ def test_inv_drift_fixed_point_and_delta_target_parity(tmp_path: Path) -> None:
     (ed / "deltas").mkdir(parents=True)
     (repo / "src").mkdir(parents=True)
 
-    (ed / "system.adoc").write_text(
-        "---\ntype: product/system\nid: SYS-DEMO\ntitle: Demo\nstatus: active\narchetypes:\n  - service\n---\n= System: Demo\n",
+    (ed / "system.md").write_text(
+        "---\ntype: product/system\nid: SYS-DEMO\ntitle: Demo\nstatus: active\narchetypes:\n  - service\n---\n# System: Demo\n",
         encoding="utf-8",
     )
-    (ed / "architecture" / "containers" / "app.adoc").write_text(
+    (ed / "architecture" / "containers" / "app.md").write_text(
         "---\ntype: tech/container\nid: CNT-APP\ntitle: App\ncontainer_type: service\nruntime: Python\n"
-        "status: active\nsource_path: src/\n---\n= Container: App\n\n== Public Surface\n* `ping()`\n",
+        "status: active\nsource_path: src/\n---\n# Container: App\n\n## Public Surface\n* `ping()`\n",
         encoding="utf-8",
     )
-    cmp_path = ed / "architecture" / "components" / "worker.adoc"
+    cmp_path = ed / "architecture" / "components" / "worker.md"
     cmp_path.write_text(
         "---\ntype: tech/component\nid: CMP-WORKER\ntitle: Worker\ncontainer: CNT-APP\n"
-        "status: active\nsource_path: src/worker.py\n---\n= Component: Worker\n\n== Public Surface\n* `ping()`\n",
+        "status: active\nsource_path: src/worker.py\n---\n# Component: Worker\n\n## Public Surface\n* `ping()`\n",
         encoding="utf-8",
     )
     (repo / "src" / "worker.py").write_text("def ping() -> int:\n    return 1\n", encoding="utf-8")
@@ -128,25 +128,25 @@ def test_inv_drift_fixed_point_and_delta_target_parity(tmp_path: Path) -> None:
     _git(repo, "commit", "-m", "initial")
 
     # Author an open SpecDelta using a delta-relative ../ target and satisfy it in the working tree
-    (ed / "deltas" / "dlt-2026-001-rel-1234.adoc").write_text(
+    (ed / "deltas" / "dlt-2026-001-rel-1234.md").write_text(
         "---\ntype: delta/mutation\nid: DLT-2026-001-REL-1234\ntitle: Add pong helper\n"
         "status: proposed\nintent:\n  kind: feature\n  motivation: Relative target test\n"
-        "mutations:\n  - operation: modify\n    target: ../architecture/components/worker.adoc\n"
+        "mutations:\n  - operation: modify\n    target: ../architecture/components/worker.md\n"
         "    details: Document pong()\n    expect:\n      body:\n        contains:\n          - pong()\n"
-        "---\n= Delta: Add pong\n",
+        "---\n# Delta: Add pong\n",
         encoding="utf-8",
     )
     _git(repo, "add", "-A")
     _git(repo, "commit", "-m", "propose delta")
 
-    # Now modify code + worker.adoc (without touching the delta file itself)
+    # Now modify code + worker.md (without touching the delta file itself)
     (repo / "src" / "worker.py").write_text(
         "def ping() -> int:\n    return 1\n\n\ndef pong() -> int:\n    return 2\n",
         encoding="utf-8",
     )
     cmp_path.write_text(
         "---\ntype: tech/component\nid: CMP-WORKER\ntitle: Worker\ncontainer: CNT-APP\n"
-        "status: active\nsource_path: src/worker.py\n---\n= Component: Worker\n\n== Public Surface\n* `ping()`\n* `pong()`\n",
+        "status: active\nsource_path: src/worker.py\n---\n# Component: Worker\n\n## Public Surface\n* `ping()`\n* `pong()`\n",
         encoding="utf-8",
     )
 
@@ -174,19 +174,19 @@ def test_track2_contract_spec_file_dot_slash_normalization() -> None:
                     {
                         "id": "CMP-API",
                         "type": "tech/component",
-                        "file_path": "eidos/architecture/components/api.adoc",
+                        "file_path": "eidos/architecture/components/api.md",
                         "data": {},
                     },
                     {
                         "id": "CTR-API",
                         "type": "tech/contract",
-                        "file_path": "eidos/architecture/contracts/api.adoc",
+                        "file_path": "eidos/architecture/contracts/api.md",
                         "data": {"specification_file": "./architecture/contracts/openapi.yaml"},
                     },
                 ]
             return []
 
     allowed_paths, _ = _collect_1hop_spec_targets(
-        _FakeIdx(), "src/api.py", "CMP-API", "eidos/architecture/components/api.adoc"
+        _FakeIdx(), "src/api.py", "CMP-API", "eidos/architecture/components/api.md"
     )
     assert _path_in("eidos/architecture/contracts/openapi.yaml", allowed_paths) is True

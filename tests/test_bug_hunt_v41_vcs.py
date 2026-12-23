@@ -67,7 +67,7 @@ def _write_minimal_eidos(root: Path) -> Path:
     (eidos_dir / "architecture" / "containers").mkdir(parents=True, exist_ok=True)
     (eidos_dir / "architecture" / "components").mkdir(parents=True, exist_ok=True)
     (eidos_dir / "domains" / "core" / "capabilities").mkdir(parents=True, exist_ok=True)
-    (eidos_dir / "system.adoc").write_text(
+    (eidos_dir / "system.md").write_text(
         "---\n"
         "type: product/system\n"
         "id: SYS-APP\n"
@@ -76,10 +76,10 @@ def _write_minimal_eidos(root: Path) -> Path:
         "version: 1.0.0\n"
         "archetypes: [service]\n"
         "---\n"
-        "= Sample App\n",
+        "# Sample App\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "system-architecture.adoc").write_text(
+    (eidos_dir / "architecture" / "system-architecture.md").write_text(
         "---\n"
         "type: tech/architecture\n"
         "id: ARCH-APP\n"
@@ -89,10 +89,10 @@ def _write_minimal_eidos(root: Path) -> Path:
         "  actors: []\n"
         "  external_systems: []\n"
         "---\n"
-        "= Architecture\n",
+        "# Architecture\n",
         encoding="utf-8",
     )
-    (eidos_dir / "domains" / "core" / "domain.adoc").write_text(
+    (eidos_dir / "domains" / "core" / "domain.md").write_text(
         "---\n"
         "type: product/domain\n"
         "id: DOM-CORE\n"
@@ -100,7 +100,7 @@ def _write_minimal_eidos(root: Path) -> Path:
         "status: active\n"
         "classification: core\n"
         "---\n"
-        "= Core Domain\n",
+        "# Core Domain\n",
         encoding="utf-8",
     )
     return eidos_dir
@@ -131,7 +131,7 @@ def test_bug_2_1_ts_js_cache_never_trusts_unfiltered_skip_or_describe_tokens(
         "export function authenticate(token: string): boolean { return Boolean(token); }\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "containers" / "cnt-auth.adoc").write_text(
+    (eidos_dir / "architecture" / "containers" / "cnt-auth.md").write_text(
         "---\n"
         "type: tech/container\n"
         "id: CNT-AUTH\n"
@@ -142,10 +142,10 @@ def test_bug_2_1_ts_js_cache_never_trusts_unfiltered_skip_or_describe_tokens(
         "domain: DOM-CORE\n"
         "source_path: src/auth\n"
         "---\n"
-        "= Auth Container\n",
+        "# Auth Container\n",
         encoding="utf-8",
     )
-    (eidos_dir / "domains" / "core" / "capabilities" / "cap-auth.adoc").write_text(
+    (eidos_dir / "domains" / "core" / "capabilities" / "cap-auth.md").write_text(
         "---\n"
         "type: product/capability\n"
         "id: CAP-AUTH\n"
@@ -170,7 +170,7 @@ def test_bug_2_1_ts_js_cache_never_trusts_unfiltered_skip_or_describe_tokens(
         "      rule: Disabled-only TS test file must not satisfy coverage.\n"
         "      test_binding: tests/disabled_only.test.ts\n"
         "---\n"
-        "= Auth Capability\n",
+        "# Auth Capability\n",
         encoding="utf-8",
     )
 
@@ -289,7 +289,7 @@ def test_bug_2_2_resolve_bound_design_ids_reads_via_rel_type(tmp_path: Path) -> 
     (repo / "src" / "ui" / "theme.css").write_text(":root { --brand-primary: #112233; }\n", encoding="utf-8")
     (repo / "src" / "web" / "panel.css").write_text(":root { --panel-gap: 8px; }\n", encoding="utf-8")
 
-    (eidos_dir / "design" / "systems" / "core" / "system.adoc").write_text(
+    (eidos_dir / "design" / "systems" / "core" / "system.md").write_text(
         "---\n"
         "type: design/system\n"
         "id: DS-CORE\n"
@@ -299,14 +299,14 @@ def test_bug_2_2_resolve_bound_design_ids_reads_via_rel_type(tmp_path: Path) -> 
         "tokens:\n"
         "  manifest: tokens.json\n"
         "---\n"
-        "= Core Design System\n",
+        "# Core Design System\n",
         encoding="utf-8",
     )
     (eidos_dir / "design" / "systems" / "core" / "tokens.json").write_text(
         '{"brand": {"primary": {"$value": "#112233", "$type": "color"}}}\n',
         encoding="utf-8",
     )
-    (eidos_dir / "design" / "clients" / "web" / "client.adoc").write_text(
+    (eidos_dir / "design" / "clients" / "web" / "client.md").write_text(
         "---\n"
         "type: design/client\n"
         "id: CLT-WEB\n"
@@ -316,10 +316,10 @@ def test_bug_2_2_resolve_bound_design_ids_reads_via_rel_type(tmp_path: Path) -> 
         "container: CNT-WEB\n"
         "design_system: DS-CORE\n"
         "---\n"
-        "= Web Client\n",
+        "# Web Client\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "containers" / "cnt-app.adoc").write_text(
+    (eidos_dir / "architecture" / "containers" / "cnt-app.md").write_text(
         "---\n"
         "type: tech/container\n"
         "id: CNT-APP\n"
@@ -330,10 +330,10 @@ def test_bug_2_2_resolve_bound_design_ids_reads_via_rel_type(tmp_path: Path) -> 
         "domain: DOM-CORE\n"
         "source_path: src/ui\n"
         "---\n"
-        "= App Container\n",
+        "# App Container\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "containers" / "cnt-web.adoc").write_text(
+    (eidos_dir / "architecture" / "containers" / "cnt-web.md").write_text(
         "---\n"
         "type: tech/container\n"
         "id: CNT-WEB\n"
@@ -344,10 +344,10 @@ def test_bug_2_2_resolve_bound_design_ids_reads_via_rel_type(tmp_path: Path) -> 
         "domain: DOM-CORE\n"
         "source_path: src/web\n"
         "---\n"
-        "= Web Container\n",
+        "# Web Container\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "components" / "cmp-ui.adoc").write_text(
+    (eidos_dir / "architecture" / "components" / "cmp-ui.md").write_text(
         "---\n"
         "type: tech/component\n"
         "id: CMP-UI\n"
@@ -356,10 +356,10 @@ def test_bug_2_2_resolve_bound_design_ids_reads_via_rel_type(tmp_path: Path) -> 
         "status: active\n"
         "source_path: src/ui/theme.css\n"
         "---\n"
-        "= UI Theme Component\n",
+        "# UI Theme Component\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "components" / "cmp-web.adoc").write_text(
+    (eidos_dir / "architecture" / "components" / "cmp-web.md").write_text(
         "---\n"
         "type: tech/component\n"
         "id: CMP-WEB\n"
@@ -368,10 +368,10 @@ def test_bug_2_2_resolve_bound_design_ids_reads_via_rel_type(tmp_path: Path) -> 
         "status: active\n"
         "source_path: src/web/panel.css\n"
         "---\n"
-        "= Web Panel Component\n",
+        "# Web Panel Component\n",
         encoding="utf-8",
     )
-    (eidos_dir / "domains" / "core" / "capabilities" / "cap-theme.adoc").write_text(
+    (eidos_dir / "domains" / "core" / "capabilities" / "cap-theme.md").write_text(
         "---\n"
         "type: product/capability\n"
         "id: CAP-THEME\n"
@@ -386,7 +386,7 @@ def test_bug_2_2_resolve_bound_design_ids_reads_via_rel_type(tmp_path: Path) -> 
         "    - CMP-UI\n"
         "    - DS-CORE\n"
         "---\n"
-        "= Theme Capability\n",
+        "# Theme Capability\n",
         encoding="utf-8",
     )
 
@@ -498,7 +498,7 @@ def test_bug_2_4_deleted_code_file_enforces_stale_removed_symbol(tmp_path: Path)
     legacy_py.write_text(old_legacy, encoding="utf-8")
     core_py.write_text("def active_charge(amount: int) -> int:\n    return amount\n", encoding="utf-8")
 
-    (eidos_dir / "architecture" / "containers" / "cnt-billing.adoc").write_text(
+    (eidos_dir / "architecture" / "containers" / "cnt-billing.md").write_text(
         "---\n"
         "type: tech/container\n"
         "id: CNT-BILLING\n"
@@ -509,10 +509,10 @@ def test_bug_2_4_deleted_code_file_enforces_stale_removed_symbol(tmp_path: Path)
         "domain: DOM-CORE\n"
         "source_path: src/billing\n"
         "---\n"
-        "= Billing Container\n",
+        "# Billing Container\n",
         encoding="utf-8",
     )
-    cmp_spec = eidos_dir / "architecture" / "components" / "billing.adoc"
+    cmp_spec = eidos_dir / "architecture" / "components" / "billing.md"
     cmp_spec.write_text(
         "---\n"
         "type: tech/component\n"
@@ -522,8 +522,8 @@ def test_bug_2_4_deleted_code_file_enforces_stale_removed_symbol(tmp_path: Path)
         "status: active\n"
         "source_path: src/billing\n"
         "---\n"
-        "= Billing Component\n\n"
-        "== Public Surface\n"
+        "# Billing Component\n\n"
+        "## Public Surface\n"
         "* `active_charge(amount: int) -> int`\n"
         "* `legacy_charge(amount: int) -> int`\n",
         encoding="utf-8",
@@ -531,7 +531,7 @@ def test_bug_2_4_deleted_code_file_enforces_stale_removed_symbol(tmp_path: Path)
     _git(repo, "add", "-A")
     _git(repo, "commit", "-qm", "baseline")
 
-    # 1. Delete legacy.py and make an unrelated substantive edit to billing.adoc while leaving `legacy_charge()`
+    # 1. Delete legacy.py and make an unrelated substantive edit to billing.md while leaving `legacy_charge()`
     legacy_py.unlink()
     cmp_spec.write_text(
         cmp_spec.read_text(encoding="utf-8") + "\nUpdated billing architecture notes.\n",
@@ -545,7 +545,7 @@ def test_bug_2_4_deleted_code_file_enforces_stale_removed_symbol(tmp_path: Path)
         for rec in dr_stale.trivially_covered_files
     )
 
-    # 2. Removing the stale symbol reference from billing.adoc makes drift clean
+    # 2. Removing the stale symbol reference from billing.md makes drift clean
     cmp_spec.write_text(
         "---\n"
         "type: tech/component\n"
@@ -555,9 +555,9 @@ def test_bug_2_4_deleted_code_file_enforces_stale_removed_symbol(tmp_path: Path)
         "status: active\n"
         "source_path: src/billing\n"
         "---\n"
-        "= Billing Component\n\n"
+        "# Billing Component\n\n"
         "Updated billing architecture notes.\n\n"
-        "== Public Surface\n"
+        "## Public Surface\n"
         "* `active_charge(amount: int) -> int`\n",
         encoding="utf-8",
     )
@@ -579,9 +579,9 @@ def test_bug_2_4_deleted_code_file_enforces_stale_removed_symbol(tmp_path: Path)
         "status: active\n"
         "source_path: src/billing\n"
         "---\n"
-        "= Billing Component\n\n"
+        "# Billing Component\n\n"
         "Relocated legacy_charge into core.py.\n\n"
-        "== Public Surface\n"
+        "## Public Surface\n"
         "* `active_charge(amount: int) -> int`\n"
         "* `legacy_charge(amount: int) -> int`\n",
         encoding="utf-8",
@@ -597,7 +597,7 @@ def test_bug_2_4_deleted_code_file_enforces_stale_removed_symbol(tmp_path: Path)
 
 
 def test_bug_2_5_non_delta_files_in_deltas_dir_do_not_trigger_planned_mode(tmp_path: Path) -> None:
-    """Bug 2.5: README.adoc, _*.adoc partials, frontmatter-less .adoc, and .yaml in eidos/deltas/ stay in Direct Mode."""
+    """Bug 2.5: README.md, _*.md partials, frontmatter-less .md, and .yaml in eidos/deltas/ stay in Direct Mode."""
     repo = tmp_path / "repo"
     repo.mkdir()
     _init_git_repo(repo)
@@ -606,20 +606,20 @@ def test_bug_2_5_non_delta_files_in_deltas_dir_do_not_trigger_planned_mode(tmp_p
     _git(repo, "add", "-A")
     _git(repo, "commit", "-qm", "baseline")
 
-    (eidos_dir / "deltas" / "README.adoc").write_text("= SpecDeltas Guide\n\nNotes.\n", encoding="utf-8")
-    (eidos_dir / "deltas" / "archive" / "README.adoc").write_text("= Archive Notes\n", encoding="utf-8")
-    (eidos_dir / "deltas" / "_partial.adoc").write_text(
-        "---\ntype: delta/mutation\nid: DLT-2026-999\ntitle: Partial\nstatus: proposed\n---\n= Partial\n",
+    (eidos_dir / "deltas" / "README.md").write_text("# SpecDeltas Guide\n\nNotes.\n", encoding="utf-8")
+    (eidos_dir / "deltas" / "archive" / "README.md").write_text("# Archive Notes\n", encoding="utf-8")
+    (eidos_dir / "deltas" / "_partial.md").write_text(
+        "---\ntype: delta/mutation\nid: DLT-2026-999\ntitle: Partial\nstatus: proposed\n---\n# Partial\n",
         encoding="utf-8",
     )
-    (eidos_dir / "deltas" / "notes.adoc").write_text("= Unstructured Notes\n\nNo frontmatter.\n", encoding="utf-8")
+    (eidos_dir / "deltas" / "notes.md").write_text("# Unstructured Notes\n\nNo frontmatter.\n", encoding="utf-8")
     (eidos_dir / "deltas" / "meta.yaml").write_text("key: value\n", encoding="utf-8")
 
     dr_direct = detect_drift(repo, uncommitted=True, eidos_dir=eidos_dir)
     assert dr_direct.workflow_mode == "direct"
 
     # Positive control: an actual delta/mutation SpecDelta DOES enter Planned Mode
-    (eidos_dir / "deltas" / "dlt-2026-001.adoc").write_text(
+    (eidos_dir / "deltas" / "dlt-2026-001.md").write_text(
         "---\n"
         "type: delta/mutation\n"
         "id: DLT-2026-001\n"
@@ -633,7 +633,7 @@ def test_bug_2_5_non_delta_files_in_deltas_dir_do_not_trigger_planned_mode(tmp_p
         "    target: SYS-APP\n"
         "    details: Update system notes.\n"
         "---\n"
-        "= Real Delta\n",
+        "# Real Delta\n",
         encoding="utf-8",
     )
     dr_planned = detect_drift(repo, uncommitted=True, eidos_dir=eidos_dir)
@@ -650,7 +650,7 @@ def test_bug_2_6_has_stale_removed_symbols_ignores_bare_filenames_keeps_dotted_s
     """Bug 2.6: Bare filenames (charge_card.py, PaymentClient.ts, etc.) must not false-positive while dotted symbols still match."""
 
     def _check(body: str, removed: list[str]) -> bool:
-        spec_text = "---\ntype: tech/component\nid: CMP-X\ntitle: X\n---\n= X\n\n" + body + "\n"
+        spec_text = "---\ntype: tech/component\nid: CMP-X\ntitle: X\n---\n# X\n\n" + body + "\n"
         insp = _SpecDiffInspector(
             tmp_path,
             base_ref=None,
@@ -658,7 +658,7 @@ def test_bug_2_6_has_stale_removed_symbols_ignores_bare_filenames_keeps_dotted_s
             uncommitted=True,
             versions_fn=lambda _p: (None, spec_text),
         )
-        return insp.has_stale_removed_symbols("eidos/x.adoc", removed)
+        return insp.has_stale_removed_symbols("eidos/x.md", removed)
 
     # Negative cases: bare filenames across code/doc/config extensions
     filename_cases = [
@@ -680,7 +680,7 @@ def test_bug_2_6_has_stale_removed_symbols_ignores_bare_filenames_keeps_dotted_s
             ["order_svc"],
         ),
         (
-            "Artifacts: `billing_spec.adoc`, `billing_spec.md`, `billing_spec.json`, `billing_spec.yaml`, "
+            "Artifacts: `billing_spec.md`, `billing_spec.md`, `billing_spec.json`, `billing_spec.yaml`, "
             "`billing_spec.yml`, `billing_spec.toml`, `billing_spec.sql`, `billing_spec.css`, `billing_spec.html`, "
             "`billing_spec.vue`, `billing_spec.svelte`, `billing_spec.proto`, `billing_spec.graphql`.",
             ["billing_spec"],
@@ -749,7 +749,7 @@ def test_bug_2_7_match_symbol_in_file_does_not_flag_unrelated_dunder_callers(tmp
         encoding="utf-8",
     )
 
-    (eidos_dir / "architecture" / "containers" / "cnt-billing.adoc").write_text(
+    (eidos_dir / "architecture" / "containers" / "cnt-billing.md").write_text(
         "---\n"
         "type: tech/container\n"
         "id: CNT-BILLING\n"
@@ -760,10 +760,10 @@ def test_bug_2_7_match_symbol_in_file_does_not_flag_unrelated_dunder_callers(tmp
         "domain: DOM-CORE\n"
         "source_path: src/billing\n"
         "---\n"
-        "= Billing\n",
+        "# Billing\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "containers" / "cnt-api.adoc").write_text(
+    (eidos_dir / "architecture" / "containers" / "cnt-api.md").write_text(
         "---\n"
         "type: tech/container\n"
         "id: CNT-API\n"
@@ -774,7 +774,7 @@ def test_bug_2_7_match_symbol_in_file_does_not_flag_unrelated_dunder_callers(tmp
         "domain: DOM-CORE\n"
         "source_path: src/api\n"
         "---\n"
-        "= API\n",
+        "# API\n",
         encoding="utf-8",
     )
 
@@ -968,126 +968,126 @@ def test_bug_2_9_onboarding_governance_covers_generic_dotdir_skill_roots(tmp_pat
 
 
 # ---------------------------------------------------------------------------
-# Bug 2.10: _collect_design_subgraph resolves .adoc path refs in
+# Bug 2.10: _collect_design_subgraph resolves .md path refs in
 # design_system and extends
 # ---------------------------------------------------------------------------
 
 
 def test_bug_2_10_collect_design_subgraph_resolves_adoc_path_refs() -> None:
-    """Bug 2.10: Relative and repo-relative .adoc paths in design_system and extends must resolve in _collect_design_subgraph."""
+    """Bug 2.10: Relative and repo-relative .md paths in design_system and extends must resolve in _collect_design_subgraph."""
     design_entities = [
         {
             "id": "DS-CORE",
             "type": "design/system",
-            "file_path": "eidos/design/systems/core/system.adoc",
+            "file_path": "eidos/design/systems/core/system.md",
             "tokens": {"manifest": "tokens.json"},
         },
         {
             "id": "DS-DARK",
             "type": "design/system",
-            "file_path": "eidos/design/systems/dark/system.adoc",
-            "extends": "../core/system.adoc",
+            "file_path": "eidos/design/systems/dark/system.md",
+            "extends": "../core/system.md",
         },
         {
             "id": "CLT-WEB",
             "type": "design/client",
-            "file_path": "eidos/design/clients/web/client.adoc",
-            "design_system": "../../systems/core/system.adoc",
+            "file_path": "eidos/design/clients/web/client.md",
+            "design_system": "../../systems/core/system.md",
         },
         {
             "id": "UIC-BUTTON",
             "type": "design/ui-component",
-            "file_path": "eidos/design/systems/core/components/button.adoc",
-            "design_system": "eidos/design/systems/core/system.adoc",
+            "file_path": "eidos/design/systems/core/components/button.md",
+            "design_system": "eidos/design/systems/core/system.md",
         },
         {
             "id": "UIC-CARD",
             "type": "design/ui-component",
-            "file_path": "eidos/design/systems/core/components/card.adoc",
-            "design_system": "../system.adoc",
+            "file_path": "eidos/design/systems/core/components/card.md",
+            "design_system": "../system.md",
         },
         {
             "id": "UIC-DARK-ONLY",
             "type": "design/ui-component",
-            "file_path": "eidos/design/systems/dark/components/badge.adoc",
-            "design_system": "../system.adoc",
+            "file_path": "eidos/design/systems/dark/components/badge.md",
+            "design_system": "../system.md",
         },
     ]
 
     # 1. Bound to DS-CORE: includes UIC-BUTTON (repo-rel path) and UIC-CARD (relative ../ path), excludes UIC-DARK-ONLY
     core_paths, core_ids = _collect_design_subgraph(design_entities, {"DS-CORE"})
     assert {"DS-CORE", "UIC-BUTTON", "UIC-CARD"} == core_ids
-    assert "eidos/design/systems/core/components/button.adoc" in core_paths
-    assert "eidos/design/systems/core/components/card.adoc" in core_paths
+    assert "eidos/design/systems/core/components/button.md" in core_paths
+    assert "eidos/design/systems/core/components/card.md" in core_paths
     assert "UIC-DARK-ONLY" not in core_ids
 
-    # 2. Bound to DS-DARK (extends ../core/system.adoc): walks up to DS-CORE and includes both systems' components
+    # 2. Bound to DS-DARK (extends ../core/system.md): walks up to DS-CORE and includes both systems' components
     dark_paths, dark_ids = _collect_design_subgraph(design_entities, {"DS-DARK"})
     assert {"DS-DARK", "DS-CORE", "UIC-BUTTON", "UIC-CARD", "UIC-DARK-ONLY"} == dark_ids
     assert "eidos/design/systems/core/tokens.json" in dark_paths
 
-    # 3. Bound to CLT-WEB (design_system ../../systems/core/system.adoc): resolves DS-CORE and its UICs
+    # 3. Bound to CLT-WEB (design_system ../../systems/core/system.md): resolves DS-CORE and its UICs
     web_paths, web_ids = _collect_design_subgraph(design_entities, {"CLT-WEB"})
     assert {"CLT-WEB", "DS-CORE", "UIC-BUTTON", "UIC-CARD"} == web_ids
-    assert "eidos/design/systems/core/system.adoc" in web_paths
+    assert "eidos/design/systems/core/system.md" in web_paths
 
     # 4. Dot-prefixed spec root (.specs/) preserves leading dot during path normalization
     dot_entities = [
         {
             "id": "DS-DOT",
             "type": "design/system",
-            "file_path": ".specs/design/systems/core/system.adoc",
+            "file_path": ".specs/design/systems/core/system.md",
         },
         {
             "id": "UIC-DOT",
             "type": "design/ui-component",
-            "file_path": ".specs/design/systems/core/components/btn.adoc",
-            "design_system": ".specs/design/systems/core/system.adoc",
+            "file_path": ".specs/design/systems/core/components/btn.md",
+            "design_system": ".specs/design/systems/core/system.md",
         },
     ]
     dot_paths, dot_ids = _collect_design_subgraph(dot_entities, {"DS-DOT"})
     assert dot_ids == {"DS-DOT", "UIC-DOT"}
-    assert ".specs/design/systems/core/components/btn.adoc" in dot_paths
+    assert ".specs/design/systems/core/components/btn.md" in dot_paths
 
     # Cross-client isolation: sibling clients with identical relative screen paths must not leak into each other
     multi_client_entities = [
         {
             "id": "CLT-WEB",
             "type": "design/client",
-            "file_path": "eidos/design/clients/web/client.adoc",
-            "screens": ["screens/dashboard.adoc", "settings.adoc"],
+            "file_path": "eidos/design/clients/web/client.md",
+            "screens": ["screens/dashboard.md", "settings.md"],
         },
         {
             "id": "CLT-MOBILE",
             "type": "design/client",
-            "file_path": "eidos/design/clients/mobile/client.adoc",
-            "screens": ["screens/dashboard.adoc", "settings.adoc"],
+            "file_path": "eidos/design/clients/mobile/client.md",
+            "screens": ["screens/dashboard.md", "settings.md"],
         },
         {
             "id": "SCR-WEB-DASH",
             "type": "design/screen",
-            "file_path": "eidos/design/clients/web/screens/dashboard.adoc",
+            "file_path": "eidos/design/clients/web/screens/dashboard.md",
         },
         {
             "id": "SCR-MOBILE-DASH",
             "type": "design/screen",
-            "file_path": "eidos/design/clients/mobile/screens/dashboard.adoc",
+            "file_path": "eidos/design/clients/mobile/screens/dashboard.md",
         },
         {
             "id": "SCR-WEB-SETTINGS",
             "type": "design/screen",
-            "file_path": "eidos/design/clients/web/settings.adoc",
+            "file_path": "eidos/design/clients/web/settings.md",
         },
         {
             "id": "SCR-MOBILE-SETTINGS",
             "type": "design/screen",
-            "file_path": "eidos/design/clients/mobile/settings.adoc",
+            "file_path": "eidos/design/clients/mobile/settings.md",
         },
     ]
     web_paths, web_ids = _collect_design_subgraph(multi_client_entities, {"CLT-WEB"})
     assert web_ids == {"CLT-WEB", "SCR-WEB-DASH", "SCR-WEB-SETTINGS"}
-    assert "eidos/design/clients/mobile/screens/dashboard.adoc" not in web_paths
-    assert "eidos/design/clients/mobile/settings.adoc" not in web_paths
+    assert "eidos/design/clients/mobile/screens/dashboard.md" not in web_paths
+    assert "eidos/design/clients/mobile/settings.md" not in web_paths
 
 
 # ---------------------------------------------------------------------------

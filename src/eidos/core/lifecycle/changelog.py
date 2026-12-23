@@ -20,15 +20,15 @@ _logger = logging.getLogger(__name__)
 
 
 def _sanitize_changelog_text(text: str) -> str:
-    """Deterministically sanitize raw .adoc path/filename extensions in changelog prose while preserving entity badges."""
+    """Deterministically sanitize raw .md path/filename extensions in changelog prose while preserving entity badges."""
     if not text:
         return ""
-    # Replace wildcard '*.adoc' tokens with 'AsciiDoc'
-    cleaned = re.sub(r"(?i)\*\.adoc\b", "AsciiDoc", text)
-    # Strip '.adoc' suffix from path/filename tokens (e.g. eidos/architecture/containers/core.adoc -> eidos/architecture/containers/core)
-    cleaned = re.sub(r"(?i)([A-Za-z0-9_./-]+)\.adoc\b", r"\1", cleaned)
-    # Replace any remaining standalone '.adoc' extension mentions (e.g. '`.adoc` files')
-    cleaned = re.sub(r"(?i)(?<![A-Za-z0-9_/-])\.adoc\b", "AsciiDoc", cleaned)
+    # Replace wildcard '*.md' tokens with 'Markdown'
+    cleaned = re.sub(r"(?i)\*\.md\b", "Markdown", text)
+    # Strip '.md' suffix from path/filename tokens (e.g. eidos/architecture/containers/core.md -> eidos/architecture/containers/core)
+    cleaned = re.sub(r"(?i)([A-Za-z0-9_./-]+)\.md\b", r"\1", cleaned)
+    # Replace any remaining standalone '.md' extension mentions (e.g. '`.md` files')
+    cleaned = re.sub(r"(?i)(?<![A-Za-z0-9_/-])\.md\b", "Markdown", cleaned)
     return cleaned
 
 
@@ -297,13 +297,13 @@ class ChangelogGenerator:
             return []
 
     def _resolve_project_name(self) -> str:
-        """Resolve human-readable project name from SYS-* in system.adoc, falling back to repo directory name."""
+        """Resolve human-readable project name from SYS-* in system.md, falling back to repo directory name."""
         candidates: list[Path] = []
-        sys_file = self.eidos_dir / "system.adoc"
+        sys_file = self.eidos_dir / "system.md"
         if sys_file.is_file() and not sys_file.is_symlink():
             candidates.append(sys_file)
         if self.eidos_dir.is_dir():
-            for p in sorted(self.eidos_dir.glob("*.adoc")):
+            for p in sorted(self.eidos_dir.glob("*.md")):
                 if p not in candidates and p.is_file() and not p.is_symlink():
                     candidates.append(p)
         for cand in candidates:
@@ -361,7 +361,7 @@ class ChangelogGenerator:
                     continue
                 if line.startswith("COMMIT:"):
                     current_sha = line[7:].strip()
-                elif current_sha and line.lower().endswith(".adoc"):
+                elif current_sha and line.lower().endswith((".md", ".adoc")):
                     ev = (current_sha, line)
                     if ev not in seen_events:
                         seen_events.add(ev)
@@ -426,7 +426,7 @@ class ChangelogGenerator:
                 errors="replace",
                 stderr=subprocess.DEVNULL,
             )
-            dirty_rel_files = [ln.strip() for ln in diff_names_out.splitlines() if ln.strip().lower().endswith(".adoc")]
+            dirty_rel_files = [ln.strip() for ln in diff_names_out.splitlines() if ln.strip().lower().endswith(".md")]
             if dirty_rel_files:
                 head_specs: list[str] = []
                 dirty_candidates: list[tuple[str, list[str]]] = []
@@ -506,7 +506,7 @@ class ChangelogGenerator:
             return []
 
         delta_files = sorted(
-            [p for p in deltas_dir.rglob("*.adoc") if p.is_file() and not p.is_symlink()],
+            [p for p in deltas_dir.rglob("*.md") if p.is_file() and not p.is_symlink()],
             key=lambda p: (
                 0 if "archive" not in p.relative_to(deltas_dir).parts else 1,
                 p.name.lower(),

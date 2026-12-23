@@ -25,17 +25,17 @@ from eidos.core.workspace.project_git import discover_nested_subproject_prefixes
 
 
 def _scan_live_specs_by_id(eidos_dir: Path) -> dict[str, tuple[Path, str, dict[str, Any]]]:
-    """Scan live .adoc files under eidos_dir directly without warming or mutating ArchitecturalIndex."""
+    """Scan live .md files under eidos_dir directly without warming or mutating ArchitecturalIndex."""
     if not eidos_dir.is_dir():
         return {}
     specs_by_id: dict[str, tuple[Path, str, dict[str, Any]]] = {}
     resolved_root = _safe_resolve_or_none(eidos_dir)
     if resolved_root is None:
         return {}
-    for p in sorted(eidos_dir.rglob("*.adoc")):
+    for p in sorted(eidos_dir.rglob("*.md")):
         if p.is_symlink() or not p.is_file():
             continue
-        if p.name.startswith("_") or p.name.lower() == "readme.adoc":
+        if p.name.startswith("_") or p.name.lower() == "readme.md":
             continue
         try:
             rel_parts = p.resolve().relative_to(resolved_root).parts

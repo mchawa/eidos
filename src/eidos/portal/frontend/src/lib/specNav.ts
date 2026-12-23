@@ -1,8 +1,8 @@
 /**
  * In-portal specification navigation.
  *
- * AsciiDoc bodies reference other living specifications through `xref:` macros, `<<ID>>` cross
- * references and relative `link:path/to/spec.adoc[]` macros. The portal is a single-page app, so such
+ * Markdown bodies reference other living specifications through relative `.md` links
+ * (`[label](./spec.md)`) and `#ID` links. The portal is a single-page app, so such
  * targets must never trigger a browser navigation: the reader marks them and publishes the raw target
  * on this tiny event bus; the App shell resolves it against the loaded spec catalog.
  */
@@ -12,7 +12,7 @@ import { safeDecodeURIComponent } from "@/lib/utils";
 export const SPEC_NAV_EVENT = "eidos:navigate-spec";
 
 export interface SpecNavDetail {
-  /** Raw target as written in the document: a spec ID (`CAP-USAGE-BILLING`) or a relative `.adoc`/`.html` path. */
+  /** Raw target as written in the document: a spec ID (`CAP-USAGE-BILLING`) or a relative `.md` path. */
   target: string;
   /** Navigation mode: `"entity"` routes to the domain/architecture view; `"reader"` opens SpecReader in CatalogView. */
   mode?: "entity" | "reader";
@@ -31,20 +31,23 @@ export function looksLikeSpecId(value: string): boolean {
   return SPEC_ID_RE.test(value);
 }
 
-/** True for `foo/bar.adoc`, `../x.adoc#frag`, `/eidos/x.adoc`, and the `.html` form Asciidoctor emits for `xref:x.adoc[]`. */
+/** True for `foo/bar.md`, `../x.md#frag`, and `/eidos/x.md`. */
 export function isSpecDocumentPath(href: string): boolean {
   const normalized = href.replace(/[\u0000-\u001F]+/g, "").trim();
-  if (
-    !normalized ||
-    /^[a-z][a-z0-9+.-]*:/i.test(normalized) ||
-    normalized.startsWith("#") ||
-    normalized.startsWith("\\") ||
-    /^[\/\\]{2}/.test(normalized)
-  ) {
-    return false;
+  const decoded = safeDecodeURIComponent(normalized).replace(/[\u0000-\u001F]+/g, "").trim();
+  for (const candidate of [normalized, decoded]) {
+    if (
+      !candidate ||
+      /^[a-z][a-z0-9+.-]*:/i.test(candidate) ||
+      candidate.startsWith("#") ||
+      candidate.startsWith("\\") ||
+      /^[\/\\]{2}/.test(candidate)
+    ) {
+      return false;
+    }
   }
   const path = normalized.split("#")[0];
-  return /\.(adoc|html)$/i.test(path);
+  return /\.md$/i.test(path);
 }
 
 export function requestSpecNavigation(
@@ -59,10 +62,7 @@ export function requestSpecNavigation(
 
 function pathSegments(path: string): string[] {
   const stack: string[] = [];
-  for (const seg of path
-    .split("#")[0]
-    .replace(/\.html$/i, ".adoc")
-    .split("/")) {
+  for (const seg of path.split("#")[0].split("/")) {
     if (!seg || seg === ".") continue;
     if (seg === "..") {
       if (stack.length > 0) stack.pop();
@@ -88,10 +88,7 @@ function resolveRelativeSpecSegmentsNormalized(
   normalizedTarget: string,
   normalizedSource: string
 ): { segments: string[]; sourceHasEidos: boolean } | null {
-  const targetPath = normalizedTarget
-    .split("#")[0]
-    .replace(/\.html$/i, ".adoc")
-    .trim();
+  const targetPath = normalizedTarget.split("#")[0].trim();
   if (
     !normalizedSource ||
     !targetPath ||
@@ -126,8 +123,8 @@ function resolveRelativeSpecSegmentsNormalized(
 }
 
 /**
- * Resolve a relative `.adoc`/`.html` target against an originating spec's directory using POSIX
- * path semantics (stripping `#fragment`, normalizing `\` to `/` and `.html` to `.adoc`).
+ * Resolve a relative `.md` target against an originating spec's directory using POSIX
+ * path semantics (stripping `#fragment` and normalizing `\` to `/`).
  * Returns `null` if `sourcePath` is missing, the target is rooted/external, or `..` escapes root.
  */
 export function resolveRelativeSpecPath(

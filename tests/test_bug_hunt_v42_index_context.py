@@ -42,15 +42,15 @@ def _write(path: Path, text: str) -> Path:
 def _bootstrap_minimal_repo(root: Path) -> Path:
     eidos_dir = root / "eidos"
     _write(
-        eidos_dir / "system.adoc",
-        "---\ntype: product/system\nid: SYS-TEST\ntitle: Test System\nstatus: active\n---\n= Test System\n",
+        eidos_dir / "system.md",
+        "---\ntype: product/system\nid: SYS-TEST\ntitle: Test System\nstatus: active\n---\n# Test System\n",
     )
     _write(
-        eidos_dir / "domains" / "core" / "domain.adoc",
-        "---\ntype: product/domain\nid: DOM-CORE\ntitle: Core Domain\nstatus: active\n---\n= Core Domain\n",
+        eidos_dir / "domains" / "core" / "domain.md",
+        "---\ntype: product/domain\nid: DOM-CORE\ntitle: Core Domain\nstatus: active\n---\n# Core Domain\n",
     )
     _write(
-        eidos_dir / "architecture" / "containers" / "app.adoc",
+        eidos_dir / "architecture" / "containers" / "app.md",
         "---\n"
         "type: tech/container\n"
         "id: CNT-APP\n"
@@ -61,7 +61,7 @@ def _bootstrap_minimal_repo(root: Path) -> Path:
         "status: active\n"
         "source_path: src\n"
         "---\n"
-        "= App Container\n",
+        "# App Container\n",
     )
     return eidos_dir
 
@@ -93,7 +93,7 @@ def test_bug_1_duplicate_id_resolution_and_id_swap_preserve_code_symbols(tmp_pat
     )
 
     comp_a = _write(
-        eidos_dir / "architecture" / "components" / "comp_a.adoc",
+        eidos_dir / "architecture" / "components" / "comp_a.md",
         "---\n"
         "type: tech/component\n"
         "id: CMP-DUP\n"
@@ -103,10 +103,10 @@ def test_bug_1_duplicate_id_resolution_and_id_swap_preserve_code_symbols(tmp_pat
         "status: active\n"
         "source_path: src/billing.py\n"
         "---\n"
-        "= Duplicate A\n",
+        "# Duplicate A\n",
     )
     comp_b = _write(
-        eidos_dir / "architecture" / "components" / "comp_b.adoc",
+        eidos_dir / "architecture" / "components" / "comp_b.md",
         "---\n"
         "type: tech/component\n"
         "id: CMP-DUP\n"
@@ -116,7 +116,7 @@ def test_bug_1_duplicate_id_resolution_and_id_swap_preserve_code_symbols(tmp_pat
         "status: active\n"
         "source_path: src/billing.py\n"
         "---\n"
-        "= Duplicate B\n",
+        "# Duplicate B\n",
     )
 
     idx = ArchitecturalIndex(db_path=eidos_dir / ".cache" / "index.db", repo_root=repo, eidos_dir=eidos_dir)
@@ -138,7 +138,7 @@ def test_bug_1_duplicate_id_resolution_and_id_swap_preserve_code_symbols(tmp_pat
             "status: active\n"
             "source_path: src/shipping.py\n"
             "---\n"
-            "= Shipping\n",
+            "# Shipping\n",
         )
         stats2 = idx.sync()
         assert not stats2.duplicate_id_collisions
@@ -171,7 +171,7 @@ def test_bug_1_duplicate_id_resolution_and_id_swap_preserve_code_symbols(tmp_pat
             "status: active\n"
             "source_path: src/billing.py\n"
             "---\n"
-            "= Swapped Billing\n",
+            "# Swapped Billing\n",
         )
         _write(
             comp_b,
@@ -184,7 +184,7 @@ def test_bug_1_duplicate_id_resolution_and_id_swap_preserve_code_symbols(tmp_pat
             "status: active\n"
             "source_path: src/shipping.py\n"
             "---\n"
-            "= Swapped Shipping\n",
+            "# Swapped Shipping\n",
         )
         stats3 = idx.sync()
         assert not stats3.duplicate_id_collisions
@@ -234,7 +234,7 @@ def test_bug_2_force_sync_atomic_wal_isolation_and_strict_rollback(
     eidos_dir = _bootstrap_minimal_repo(repo)
     _write(repo / "src" / "core.py", "def run_core() -> int:\n    return 1\n")
     _write(
-        eidos_dir / "architecture" / "components" / "core.adoc",
+        eidos_dir / "architecture" / "components" / "core.md",
         "---\n"
         "type: tech/component\n"
         "id: CMP-CORE\n"
@@ -244,7 +244,7 @@ def test_bug_2_force_sync_atomic_wal_isolation_and_strict_rollback(
         "status: active\n"
         "source_path: src/core.py\n"
         "---\n"
-        "= Core\n",
+        "# Core\n",
     )
 
     db_path = eidos_dir / ".cache" / "index.db"
@@ -277,7 +277,7 @@ def test_bug_2_force_sync_atomic_wal_isolation_and_strict_rollback(
 
         # 2. strict=True duplicate ID error rolls back ALL 13 DELETE FROM statements cleanly
         _write(
-            eidos_dir / "architecture" / "components" / "core_dup.adoc",
+            eidos_dir / "architecture" / "components" / "core_dup.md",
             "---\n"
             "type: tech/component\n"
             "id: CMP-CORE\n"
@@ -287,7 +287,7 @@ def test_bug_2_force_sync_atomic_wal_isolation_and_strict_rollback(
             "status: active\n"
             "source_path: src/core.py\n"
             "---\n"
-            "= Duplicate Core\n",
+            "# Duplicate Core\n",
         )
         with pytest.raises(ValueError, match="Duplicate entity ID 'CMP-CORE'"):
             idx.sync(force=True, strict=True)
@@ -324,7 +324,7 @@ def test_bug_3_spec_path_containment_placeholders_exclusions_and_bracketed_route
     _write(repo / "tests" / "excluded_test.py", f"def test_excl():\n    # {inv_excl}\n    assert True\n")
 
     _write(
-        eidos_dir / "architecture" / "components" / "evil.adoc",
+        eidos_dir / "architecture" / "components" / "evil.md",
         "---\n"
         "type: tech/component\n"
         "id: CMP-EVIL\n"
@@ -361,10 +361,10 @@ def test_bug_3_spec_path_containment_placeholders_exclusions_and_bracketed_route
         "    rule: Valid test\n"
         "    test_binding: ./tests/test_valid.py::test_ok\n"
         "---\n"
-        "= Evil Paths\n",
+        "# Evil Paths\n",
     )
     _write(
-        eidos_dir / "architecture" / "contracts" / "evil_ctr.adoc",
+        eidos_dir / "architecture" / "contracts" / "evil_ctr.md",
         "---\n"
         "type: tech/contract\n"
         "id: CTR-EVIL\n"
@@ -374,7 +374,7 @@ def test_bug_3_spec_path_containment_placeholders_exclusions_and_bracketed_route
         "status: active\n"
         "specification_file: ../outside_secret.py\n"
         "---\n"
-        "= Evil Contract\n",
+        "# Evil Contract\n",
     )
 
     idx = ArchitecturalIndex(db_path=eidos_dir / ".cache" / "index.db", repo_root=repo, eidos_dir=eidos_dir)
@@ -425,7 +425,7 @@ def test_bug_4_deleting_spec_does_not_resurrect_excluded_or_nested_code(tmp_path
     _write(repo / "subproj" / "mod.py", "def nested_sub_token_abc() -> int:\n    return 9\n")
 
     spec_eph = _write(
-        eidos_dir / "architecture" / "components" / "ephemeral.adoc",
+        eidos_dir / "architecture" / "components" / "ephemeral.md",
         "---\n"
         "type: tech/component\n"
         "id: CMP-EPH\n"
@@ -437,7 +437,7 @@ def test_bug_4_deleting_spec_does_not_resurrect_excluded_or_nested_code(tmp_path
         "  - src/ephemeral.py\n"
         "  - subproj/mod.py\n"
         "---\n"
-        "= Ephemeral\n",
+        "# Ephemeral\n",
     )
 
     idx = ArchitecturalIndex(db_path=eidos_dir / ".cache" / "index.db", repo_root=repo, eidos_dir=eidos_dir)
@@ -451,8 +451,8 @@ def test_bug_4_deleting_spec_does_not_resurrect_excluded_or_nested_code(tmp_path
         spec_eph.unlink()
         _write(eidos_dir / "eidos.yaml", "workspace:\n  exclude:\n    - src/ephemeral.py\n")
         _write(
-            repo / "subproj" / "eidos" / "system.adoc",
-            "---\ntype: product/system\nid: SYS-SUB\ntitle: Nested\nstatus: active\n---\n= Nested\n",
+            repo / "subproj" / "eidos" / "system.md",
+            "---\ntype: product/system\nid: SYS-SUB\ntitle: Nested\nstatus: active\n---\n# Nested\n",
         )
 
         idx.sync()
@@ -480,7 +480,7 @@ def test_bug_5_active_ownership_beats_deprecated_and_retired_components(tmp_path
     _write(repo / "legacy" / "old.py", "def old_fn() -> None:\n    pass\n")
 
     _write(
-        eidos_dir / "architecture" / "containers" / "api.adoc",
+        eidos_dir / "architecture" / "containers" / "api.md",
         "---\n"
         "type: tech/container\n"
         "id: CNT-API\n"
@@ -491,10 +491,10 @@ def test_bug_5_active_ownership_beats_deprecated_and_retired_components(tmp_path
         "status: active\n"
         "source_path: src/api\n"
         "---\n"
-        "= Active API Container\n",
+        "# Active API Container\n",
     )
     _write(
-        eidos_dir / "architecture" / "components" / "old_handler.adoc",
+        eidos_dir / "architecture" / "components" / "old_handler.md",
         "---\n"
         "type: tech/component\n"
         "id: CMP-OLD-HANDLER\n"
@@ -504,10 +504,10 @@ def test_bug_5_active_ownership_beats_deprecated_and_retired_components(tmp_path
         "status: deprecated\n"
         "source_path: src/api/handler.py\n"
         "---\n"
-        "= Deprecated Handler\n",
+        "# Deprecated Handler\n",
     )
     _write(
-        eidos_dir / "architecture" / "components" / "retired_engine.adoc",
+        eidos_dir / "architecture" / "components" / "retired_engine.md",
         "---\n"
         "type: tech/component\n"
         "id: CMP-RET-ENGINE\n"
@@ -517,10 +517,10 @@ def test_bug_5_active_ownership_beats_deprecated_and_retired_components(tmp_path
         "status: retired\n"
         "source_path: src/core/engine.py\n"
         "---\n"
-        "= Retired Engine\n",
+        "# Retired Engine\n",
     )
     _write(
-        eidos_dir / "architecture" / "components" / "active_engine.adoc",
+        eidos_dir / "architecture" / "components" / "active_engine.md",
         "---\n"
         "type: tech/component\n"
         "id: CMP-ACTIVE-ENGINE\n"
@@ -530,10 +530,10 @@ def test_bug_5_active_ownership_beats_deprecated_and_retired_components(tmp_path
         "status: active\n"
         "source_path: src/core/**\n"
         "---\n"
-        "= Active Engine\n",
+        "# Active Engine\n",
     )
     _write(
-        eidos_dir / "architecture" / "components" / "legacy_only.adoc",
+        eidos_dir / "architecture" / "components" / "legacy_only.md",
         "---\n"
         "type: tech/component\n"
         "id: CMP-LEGACY-ONLY\n"
@@ -543,7 +543,7 @@ def test_bug_5_active_ownership_beats_deprecated_and_retired_components(tmp_path
         "status: retired\n"
         "source_path: legacy/old.py\n"
         "---\n"
-        "= Legacy Only\n",
+        "# Legacy Only\n",
     )
 
     idx = ArchitecturalIndex(db_path=eidos_dir / ".cache" / "index.db", repo_root=repo, eidos_dir=eidos_dir)
@@ -579,7 +579,7 @@ def test_bug_6_resolve_symbol_or_path_no_unrelated_suffix_match(tmp_path: Path) 
     _write(eidos_dir / "contracts" / "api.yaml", "openapi: 3.1.0\npaths: {}\n")
 
     _write(
-        eidos_dir / "architecture" / "components" / "root_entry.adoc",
+        eidos_dir / "architecture" / "components" / "root_entry.md",
         "---\n"
         "type: tech/component\n"
         "id: CMP-ROOT\n"
@@ -589,10 +589,10 @@ def test_bug_6_resolve_symbol_or_path_no_unrelated_suffix_match(tmp_path: Path) 
         "status: active\n"
         "source_path: src/index.ts\n"
         "---\n"
-        "= Root Entry\n",
+        "# Root Entry\n",
     )
     _write(
-        eidos_dir / "architecture" / "containers" / "ui.adoc",
+        eidos_dir / "architecture" / "containers" / "ui.md",
         "---\n"
         "type: tech/container\n"
         "id: CNT-UI\n"
@@ -603,10 +603,10 @@ def test_bug_6_resolve_symbol_or_path_no_unrelated_suffix_match(tmp_path: Path) 
         "status: active\n"
         "source_path: packages/ui\n"
         "---\n"
-        "= UI Package\n",
+        "# UI Package\n",
     )
     _write(
-        eidos_dir / "architecture" / "contracts" / "api_ctr.adoc",
+        eidos_dir / "architecture" / "contracts" / "api_ctr.md",
         "---\n"
         "type: tech/contract\n"
         "id: CTR-API\n"
@@ -616,7 +616,7 @@ def test_bug_6_resolve_symbol_or_path_no_unrelated_suffix_match(tmp_path: Path) 
         "status: active\n"
         "specification_file: contracts/api.yaml\n"
         "---\n"
-        "= API Spec\n",
+        "# API Spec\n",
     )
 
     idx = ArchitecturalIndex(db_path=eidos_dir / ".cache" / "index.db", repo_root=repo, eidos_dir=eidos_dir)
@@ -681,7 +681,7 @@ def test_bug_7_php_fqcn_matches_across_affected_tests_hotspots_traversal_and_con
         "<?php\nfunction test_invoice_ledger_ref() {\n    $svc = new InvoiceLedgerService();\n    return $svc;\n}\n",
     )
     _write(
-        eidos_dir / "architecture" / "components" / "billing.adoc",
+        eidos_dir / "architecture" / "components" / "billing.md",
         "---\n"
         "type: tech/component\n"
         "id: CMP-BILLING\n"
@@ -691,10 +691,10 @@ def test_bug_7_php_fqcn_matches_across_affected_tests_hotspots_traversal_and_con
         "status: active\n"
         "source_path: src/Billing/InvoiceLedgerService.php\n"
         "---\n"
-        "= Billing Service\n",
+        "# Billing Service\n",
     )
     _write(
-        eidos_dir / "architecture" / "components" / "checkout.adoc",
+        eidos_dir / "architecture" / "components" / "checkout.md",
         "---\n"
         "type: tech/component\n"
         "id: CMP-CHECKOUT\n"
@@ -704,7 +704,7 @@ def test_bug_7_php_fqcn_matches_across_affected_tests_hotspots_traversal_and_con
         "status: active\n"
         "source_path: src/Checkout/CheckoutHandler.php\n"
         "---\n"
-        "= Checkout Handler\n",
+        "# Checkout Handler\n",
     )
 
     idx = ArchitecturalIndex(db_path=eidos_dir / ".cache" / "index.db", repo_root=repo, eidos_dir=eidos_dir)
@@ -764,7 +764,7 @@ def test_bug_8_tiered_context_slice_budget_cache_is_sound_upper_bound() -> None:
                 "title": f"Capability {i} — Unicode dash title",
                 "domain": "DOM-CORE",
                 "status": "active",
-                "file_path": f"eidos/domains/core/capabilities/cap_{i}.adoc",
+                "file_path": f"eidos/domains/core/capabilities/cap_{i}.md",
                 "business": {"personas": [f"PER-{i}A", f"PER-{i}B"], "policies": [f"POL-{i}"]},
                 "experience": {"screens": [f"SCR-{i}"], "flows": [f"FLOW-{i}"]},
                 "technical": {
@@ -783,7 +783,7 @@ def test_bug_8_tiered_context_slice_budget_cache_is_sound_upper_bound() -> None:
                 "type": "tech/component",
                 "container": "CNT-APP",
                 "source_path": [f"src/comp_{i}/a.py", f"src/comp_{i}/b.py", f"src/comp_{i}/c.py"],
-                "file_path": f"eidos/architecture/components/comp_{i}.adoc",
+                "file_path": f"eidos/architecture/components/comp_{i}.md",
                 "design": [{"id": f"DS-{i}", "title": f"Design System {i} — tokens"}],
                 "contracts": {"provides": [f"CTR-P-{i}"], "consumes": [f"CTR-C-{i}"]},
                 "invariants": [{"id": _inv(f"C-{i}"), "rule": f"Component {i} invariant — UTF-8 check"}],
@@ -879,7 +879,7 @@ def test_bug_9_affected_tests_covers_colocated_owners_tiers_1_3_4(tmp_path: Path
         ("CMP-SIB-B", "src/shared_sib.py", inv_sib_b, "tests/test_sib_b.py::test_sib_b"),
     ):
         _write(
-            eidos_dir / "architecture" / "components" / f"{cid.lower()}.adoc",
+            eidos_dir / "architecture" / "components" / f"{cid.lower()}.md",
             "---\n"
             "type: tech/component\n"
             f"id: {cid}\n"
@@ -939,39 +939,39 @@ def test_bug_10_spec_edges_resolves_relative_refs_using_source_file_path(tmp_pat
     repo = tmp_path / "repo_b10"
     eidos_dir = _bootstrap_minimal_repo(repo)
     _write(
-        eidos_dir / "design" / "web" / "system.adoc",
-        "---\ntype: design/system\nid: DS-WEB\ntitle: Web Design System\nstatus: active\n---\n= Web Design System\n",
+        eidos_dir / "design" / "web" / "system.md",
+        "---\ntype: design/system\nid: DS-WEB\ntitle: Web Design System\nstatus: active\n---\n# Web Design System\n",
     )
     _write(
-        eidos_dir / "design" / "web" / "client.adoc",
+        eidos_dir / "design" / "web" / "client.md",
         "---\n"
         "type: design/client\n"
         "id: CLT-WEB\n"
         "title: Web Client\n"
         "container: CNT-APP\n"
-        "design_system: ./system.adoc\n"
+        "design_system: ./system.md\n"
         "status: active\n"
         "---\n"
-        "= Web Client\n",
+        "# Web Client\n",
     )
     _write(
-        eidos_dir / "domains" / "auth" / "domain.adoc",
-        "---\ntype: product/domain\nid: DOM-AUTH\ntitle: Auth Domain\nstatus: active\n---\n= Auth Domain\n",
+        eidos_dir / "domains" / "auth" / "domain.md",
+        "---\ntype: product/domain\nid: DOM-AUTH\ntitle: Auth Domain\nstatus: active\n---\n# Auth Domain\n",
     )
     _write(
-        eidos_dir / "domains" / "billing" / "domain.adoc",
-        "---\ntype: product/domain\nid: DOM-BILLING\ntitle: Billing Domain\nstatus: active\n---\n= Billing Domain\n",
+        eidos_dir / "domains" / "billing" / "domain.md",
+        "---\ntype: product/domain\nid: DOM-BILLING\ntitle: Billing Domain\nstatus: active\n---\n# Billing Domain\n",
     )
     _write(
-        eidos_dir / "domains" / "billing" / "capabilities" / "invoicing.adoc",
+        eidos_dir / "domains" / "billing" / "capabilities" / "invoicing.md",
         "---\n"
         "type: product/capability\n"
         "id: CAP-INV\n"
         "title: Invoicing\n"
-        "domain: ../domain.adoc\n"
+        "domain: ../domain.md\n"
         "status: active\n"
         "---\n"
-        "= Invoicing\n",
+        "# Invoicing\n",
     )
 
     idx = ArchitecturalIndex(db_path=eidos_dir / ".cache" / "index.db", repo_root=repo, eidos_dir=eidos_dir)
@@ -998,7 +998,7 @@ def test_bug_11_http_linker_2col_rest_http_tables_and_inactive_contracts(tmp_pat
     repo = tmp_path / "repo_b11"
     eidos_dir = _bootstrap_minimal_repo(repo)
     _write(
-        eidos_dir / "architecture" / "containers" / "web.adoc",
+        eidos_dir / "architecture" / "containers" / "web.md",
         "---\n"
         "type: tech/container\n"
         "id: CNT-WEB\n"
@@ -1009,10 +1009,10 @@ def test_bug_11_http_linker_2col_rest_http_tables_and_inactive_contracts(tmp_pat
         "status: active\n"
         "source_path: web\n"
         "---\n"
-        "= Web Frontend\n",
+        "# Web Frontend\n",
     )
     _write(
-        eidos_dir / "architecture" / "contracts" / "orders_http.adoc",
+        eidos_dir / "architecture" / "contracts" / "orders_http.md",
         "---\n"
         "type: tech/contract\n"
         "id: CTR-ORDERS\n"
@@ -1021,17 +1021,16 @@ def test_bug_11_http_linker_2col_rest_http_tables_and_inactive_contracts(tmp_pat
         "protocol: rest_http\n"
         "status: active\n"
         "---\n"
-        "= Orders REST API\n\n"
-        "|===\n"
-        "| Method | Endpoint\n\n"
-        "| GET | `/api/v1/orders`\n"
-        "| POST | `/api/v1/orders`\n"
-        "| PUT | `/api/v1/orders/{id}`\n"
-        "| DELETE | `/api/v1/orders/{id}`\n"
-        "|===\n",
+        "# Orders REST API\n\n"
+        "| Method | Endpoint |\n"
+        "| --- | --- |\n"
+        "| GET | `/api/v1/orders` |\n"
+        "| POST | `/api/v1/orders` |\n"
+        "| PUT | `/api/v1/orders/{id}` |\n"
+        "| DELETE | `/api/v1/orders/{id}` |\n",
     )
     _write(
-        eidos_dir / "architecture" / "contracts" / "legacy_retired.adoc",
+        eidos_dir / "architecture" / "contracts" / "legacy_retired.md",
         "---\n"
         "type: tech/contract\n"
         "id: CTR-RETIRED\n"
@@ -1040,12 +1039,11 @@ def test_bug_11_http_linker_2col_rest_http_tables_and_inactive_contracts(tmp_pat
         "protocol: rest_http\n"
         "status: retired\n"
         "---\n"
-        "= Retired Legacy API\n\n"
-        "|===\n"
-        "| Method | Endpoint\n\n"
-        "| GET | `/api/v1/legacy`\n"
-        "| POST | `/api/v1/orders`\n"
-        "|===\n",
+        "# Retired Legacy API\n\n"
+        "| Method | Endpoint |\n"
+        "| --- | --- |\n"
+        "| GET | `/api/v1/legacy` |\n"
+        "| POST | `/api/v1/orders` |\n",
     )
     _write(
         repo / "web" / "client.ts",
@@ -1105,10 +1103,10 @@ def test_bug_12_context_slice_resolves_slashed_tokens_manifest_paths(tmp_path: P
     _write(repo / "shared" / "theme.json", valid_tokens)
 
     for ds_id, fp, manifest in (
-        ("DS-DOT", eidos_dir / "design" / "web" / "system.adoc", "./tokens.json"),
-        ("DS-SUB", eidos_dir / "design" / "mobile" / "system.adoc", "tokens/core.json"),
-        ("DS-EIDOS", eidos_dir / "design" / "desktop" / "system.adoc", "design/brand.json"),
-        ("DS-REPO", eidos_dir / "design" / "cli" / "system.adoc", "shared/theme.json"),
+        ("DS-DOT", eidos_dir / "design" / "web" / "system.md", "./tokens.json"),
+        ("DS-SUB", eidos_dir / "design" / "mobile" / "system.md", "tokens/core.json"),
+        ("DS-EIDOS", eidos_dir / "design" / "desktop" / "system.md", "design/brand.json"),
+        ("DS-REPO", eidos_dir / "design" / "cli" / "system.md", "shared/theme.json"),
     ):
         _write(
             fp,
@@ -1220,7 +1218,7 @@ def test_bug_14_health_placeholders_and_hotspots_deprecated_entity_invariants(tm
     )
 
     _write(
-        eidos_dir / "architecture" / "components" / "active_svc.adoc",
+        eidos_dir / "architecture" / "components" / "active_svc.md",
         "---\n"
         "type: tech/component\n"
         "id: CMP-ACTIVE\n"
@@ -1230,10 +1228,10 @@ def test_bug_14_health_placeholders_and_hotspots_deprecated_entity_invariants(tm
         "status: active\n"
         "source_path: src/active_svc.py\n"
         "---\n"
-        "= Active Service\n",
+        "# Active Service\n",
     )
     _write(
-        eidos_dir / "architecture" / "components" / "retired_svc.adoc",
+        eidos_dir / "architecture" / "components" / "retired_svc.md",
         "---\n"
         "type: tech/component\n"
         "id: CMP-OLD\n"
@@ -1246,10 +1244,10 @@ def test_bug_14_health_placeholders_and_hotspots_deprecated_entity_invariants(tm
         "    rule: Retired component invariant\n"
         "    test_binding: tests/test_shared.py::test_shared\n"
         "---\n"
-        "= Retired Service\n",
+        "# Retired Service\n",
     )
     _write(
-        eidos_dir / "architecture" / "containers" / "old_cnt.adoc",
+        eidos_dir / "architecture" / "containers" / "old_cnt.md",
         "---\n"
         "type: tech/container\n"
         "id: CNT-OLD\n"
@@ -1263,10 +1261,10 @@ def test_bug_14_health_placeholders_and_hotspots_deprecated_entity_invariants(tm
         "    rule: Deprecated container invariant\n"
         "    test_binding: tests/test_shared.py::test_shared\n"
         "---\n"
-        "= Deprecated Container\n",
+        "# Deprecated Container\n",
     )
     _write(
-        eidos_dir / "policies" / "old_pol.adoc",
+        eidos_dir / "policies" / "old_pol.md",
         "---\n"
         "type: product/policy\n"
         "id: POL-OLD\n"
@@ -1279,10 +1277,10 @@ def test_bug_14_health_placeholders_and_hotspots_deprecated_entity_invariants(tm
         "    rule: Deprecated policy invariant\n"
         "    test_binding: tests/test_shared.py::test_shared\n"
         "---\n"
-        "= Deprecated Policy\n",
+        "# Deprecated Policy\n",
     )
     _write(
-        eidos_dir / "domains" / "core" / "capabilities" / "cap_placeholders.adoc",
+        eidos_dir / "domains" / "core" / "capabilities" / "cap_placeholders.md",
         "---\n"
         "type: product/capability\n"
         "id: CAP-PLACEHOLDERS\n"
@@ -1301,7 +1299,7 @@ def test_bug_14_health_placeholders_and_hotspots_deprecated_entity_invariants(tm
         "      rule: N/A rule\n"
         "      test_binding: N/A\n"
         "---\n"
-        "= Placeholder Bindings\n",
+        "# Placeholder Bindings\n",
     )
 
     idx = ArchitecturalIndex(db_path=eidos_dir / ".cache" / "index.db", repo_root=repo, eidos_dir=eidos_dir)
@@ -1573,7 +1571,7 @@ def test_adversarial_2_3_8_php_partial_namespace_case_variants_and_qualified_pru
         ("CMP-RENEWALS", "renewals", "src/Renewals/RenewalJob.php"),
     ):
         _write(
-            eidos_dir / "architecture" / "components" / f"{slug}.adoc",
+            eidos_dir / "architecture" / "components" / f"{slug}.md",
             "---\n"
             "type: tech/component\n"
             f"id: {cid}\n"
@@ -1660,7 +1658,7 @@ def test_adversarial_4_5_11_abs_unc_test_binding_glob_symlink_escape_and_tracked
     inv_abs = _inv("ABS-TB-001")
     inv_unc = _inv("UNC-TB-001")
     _write(
-        eidos_dir / "architecture" / "components" / "sec_test.adoc",
+        eidos_dir / "architecture" / "components" / "sec_test.md",
         "---\n"
         "type: tech/component\n"
         "id: CMP-SEC\n"
@@ -1682,7 +1680,7 @@ def test_adversarial_4_5_11_abs_unc_test_binding_glob_symlink_escape_and_tracked
         "    rule: Reject UNC binding\n"
         '    test_binding: "\\\\\\\\server\\\\share\\\\test.py::test_x"\n'
         "---\n"
-        "= Security Paths\n",
+        "# Security Paths\n",
     )
 
     # Finding 5 direct unit checks on _validate_contained_spec_path
@@ -1713,7 +1711,7 @@ def test_adversarial_4_5_11_abs_unc_test_binding_glob_symlink_escape_and_tracked
         assert "src/valid.py" in sm_syms
         assert idx.is_dirty() == (False, [], [])
 
-        # Finding 11: Tracked non-.adoc symlink outside top_code_dirs queues symlink path & clears dirty cleanly
+        # Finding 11: Tracked non-.md symlink outside top_code_dirs queues symlink path & clears dirty cleanly
         with conn:
             conn.execute(
                 "INSERT OR REPLACE INTO indexed_files (rel_path, mtime, sha256, doc_type, doc_id) "
@@ -1743,9 +1741,9 @@ def test_adversarial_6_7_memory_db_abs_blast_radius_and_wrong_case_pkg_prefix() 
             conn.executemany(
                 "INSERT INTO entities (id, type, title, status, domain, file_path, data_json) VALUES (?, ?, ?, 'active', 'DOM-CORE', ?, '{}');",
                 [
-                    ("CNT-APP", "tech/container", "App", "eidos/architecture/containers/app.adoc"),
-                    ("CMP-AUTH", "tech/component", "Auth", "eidos/architecture/components/auth.adoc"),
-                    ("CMP-WRONG-CASE", "tech/component", "Wrong Case", "eidos/architecture/components/wrong.adoc"),
+                    ("CNT-APP", "tech/container", "App", "eidos/architecture/containers/app.md"),
+                    ("CMP-AUTH", "tech/component", "Auth", "eidos/architecture/components/auth.md"),
+                    ("CMP-WRONG-CASE", "tech/component", "Wrong Case", "eidos/architecture/components/wrong.md"),
                 ],
             )
             conn.executemany(
@@ -1780,7 +1778,7 @@ def test_adversarial_9_component_md_ub_sound_in_anchor_and_guardrails() -> None:
                 "type": "tech/component",
                 "container": "CNT-APP",
                 "source_path": f"src/comp_{i}.py",
-                "file_path": f"eidos/architecture/components/very_long_nested_directory_name/component_spec_file_{i}.adoc",
+                "file_path": f"eidos/architecture/components/very_long_nested_directory_name/component_spec_file_{i}.md",
                 "decisions": [
                     {
                         "id": f"DEC-{i}-{j}",

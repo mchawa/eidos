@@ -39,7 +39,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
 def _make_contract_doc(tmp_path: Path, cid: str, protocol: str, spec_file: str, body: str) -> SpecDocument:
-    p = tmp_path / f"{cid.lower()}.adoc"
+    p = tmp_path / f"{cid.lower()}.md"
     p.write_text(body, encoding="utf-8")
     return SpecDocument(
         file_path=p,
@@ -199,7 +199,7 @@ def test_inv_treesitter_http_and_contract_extractors(tmp_path: Path) -> None:
         "CTR-WS-HUB",
         "websocket",
         str(hub_path),
-        '= Chat Hub\n\n|===\n| Event | Auth\n| `Broadcast` | Authorize(Policy="ChatPolicy", Roles="Admin")\n| `Ping` | AllowAnonymous\n|===\n',
+        '# Chat Hub\n\n| Event | Auth |\n| --- | --- |\n| `Broadcast` | Authorize(Policy="ChatPolicy", Roles="Admin") |\n| `Ping` | AllowAnonymous |\n',
     )
     ws_rep = ValidationReport()
     verify_websocket_contract(ws_doc, hub_path, ws_rep)
@@ -212,7 +212,7 @@ def test_inv_treesitter_http_and_contract_extractors(tmp_path: Path) -> None:
         "CTR-CI-LEDGER",
         "code_interface",
         str(ts_iface_path),
-        "= Ledger\n\n* `Ledger.post`\n",
+        "# Ledger\n\n* `Ledger.post`\n",
     )
     ci_rep = ValidationReport()
     verify_code_interface_contract(ci_doc, ts_iface_path, ci_rep)
@@ -396,7 +396,7 @@ def test_websocket_nestjs_socketio_python_ast_string_and_comment_immunity(tmp_pa
         "CTR-WS-AST",
         "websocket",
         str(tmp_path),
-        "= WebSocket Events\n\n== Events\n"
+        "# WebSocket Events\n\n## Events\n"
         "* `join_room`\n"
         "* `room_joined`\n"
         "* `typing_start`\n"

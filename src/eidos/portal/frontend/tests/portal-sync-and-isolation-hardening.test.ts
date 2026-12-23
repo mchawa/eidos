@@ -2,7 +2,7 @@ import * as React from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, test, vi } from "vitest";
 
-import { renderAsciiDoc } from "@/lib/asciidoc";
+import { renderMarkdown } from "@/lib/markdown";
 import { isUnsafeMermaidClickStatement, sanitizeMermaidCode } from "@/lib/mermaid";
 import { registerSpecChunks, useResolvedSpecBody } from "@/lib/specChunks";
 import { isSpecDocumentPath } from "@/lib/specNav";
@@ -52,12 +52,12 @@ async function flushAsync(turns = 6): Promise<void> {
 
 describe("DLT-2026-234: Portal live-reload sync, DOM isolation, rooted links, and Mermaid hardening", () => {
   test("useResolvedSpecBody + SpecReader immediately reflect frontmatter-only SSE live reloads", async () => {
-    const body = "= Billing Service\n\n== Overview\nHandles invoices.\n";
+    const body = "# Billing Service\n\n## Overview\nHandles invoices.\n";
     const v1: SpecReaderItem = {
       id: "CAP-BILLING",
       title: "Billing Service",
       type: "product/capability",
-      path: "eidos/domains/billing/capabilities/billing.adoc",
+      path: "eidos/domains/billing/capabilities/billing.md",
       status: "draft",
       body,
       frontmatter: {
@@ -172,101 +172,97 @@ describe("DLT-2026-234: Portal live-reload sync, DOM isolation, rooted links, an
         registerSpecChunks([
           {
             id: "CAP-STALE",
-            body: "= Fresh Live Body\n",
+            body: "# Fresh Live Body\n",
             frontmatter: { id: "CAP-STALE", status: "active" },
           } as any,
         ]);
       });
-      expect(latestBody).toBe("= Fresh Live Body\n");
+      expect(latestBody).toBe("# Fresh Live Body\n");
 
       // Resolving the stale fetch must NOT overwrite the fresher generation's cache
       resolveFirst({
         ok: true,
-        json: async () => ({ body: "= Stale Chunk Body\n", frontmatter: { status: "stale" } }),
+        json: async () => ({ body: "# Stale Chunk Body\n", frontmatter: { status: "stale" } }),
       });
       await flushAsync(4);
-      expect(latestBody).toBe("= Fresh Live Body\n");
+      expect(latestBody).toBe("# Fresh Live Body\n");
     } finally {
       vi.unstubAllGlobals();
     }
   });
 
   test("isSpecDocumentPath accepts single-slash rooted spec links and rejects protocol-relative/backslash/C0 bypasses", () => {
-    expect(isSpecDocumentPath("/eidos/domains/billing/capabilities/billing.adoc")).toBe(true);
-    expect(isSpecDocumentPath("/eidos/architecture/containers/api.html#overview")).toBe(true);
-    expect(isSpecDocumentPath("relative/spec.adoc")).toBe(true);
-    expect(isSpecDocumentPath("//evil.example/spec.adoc")).toBe(false);
-    expect(isSpecDocumentPath("//evil.example/eidos/spec.adoc")).toBe(false);
-    expect(isSpecDocumentPath("/\\evil.example/spec.adoc")).toBe(false);
-    expect(isSpecDocumentPath("\\\\evil.example/spec.adoc")).toBe(false);
-    expect(isSpecDocumentPath("/\t/evil.example/spec.adoc")).toBe(false);
-    expect(isSpecDocumentPath("https://evil.example/spec.adoc")).toBe(false);
+    expect(isSpecDocumentPath("/eidos/domains/billing/capabilities/billing.md")).toBe(true);
+    expect(isSpecDocumentPath("/eidos/architecture/containers/api.md#overview")).toBe(true);
+    expect(isSpecDocumentPath("relative/spec.md")).toBe(true);
+    expect(isSpecDocumentPath("//evil.example/spec.md")).toBe(false);
+    expect(isSpecDocumentPath("//evil.example/eidos/spec.md")).toBe(false);
+    expect(isSpecDocumentPath("/\\evil.example/spec.md")).toBe(false);
+    expect(isSpecDocumentPath("\\\\evil.example/spec.md")).toBe(false);
+    expect(isSpecDocumentPath("/\t/evil.example/spec.md")).toBe(false);
+    expect(isSpecDocumentPath("https://evil.example/spec.md")).toBe(false);
     expect(isSpecDocumentPath("#section-anchor")).toBe(false);
   });
 
-  test("renderAsciiDoc enforces unique spec- ID isolation, strips spoofed portal classes/data-spec-ref, and hardens backslash/C0 links", async () => {
+  test("renderMarkdown enforces unique spec- ID isolation, escapes raw HTML spoofing, and hardens backslash/C0 links", async () => {
     const content = [
-      "[#main-scroll]",
-      "== Custom Section",
+      "## Main Scroll",
       "",
-      "== Overview",
+      "## Overview",
       "",
-      "link:/eidos/architecture/containers/api.adoc[Rooted API Spec]",
+      "## Overview",
       "",
-      "++++",
+      "[Rooted API Spec](/eidos/architecture/containers/api.md)",
+      "",
       '<div id="root">Shadow Root</div>',
-      '<div id="overview">Shadow Overview</div>',
       '<div id="verified-rules">Shadow Rules</div>',
       '<a class="heading-anchor-link" href="https://evil.example/phish">Spoofed Anchor</a>',
-      '<a class="adoc-spec-link" data-spec-ref="CAP-SPOOF" href="https://evil.example/fake">Spoofed Spec</a>',
-      '<a href="/\\evil.example/backslash">Backslash External</a>',
-      '<a href="\\\\evil.example/unc">UNC External</a>',
-      '<a href="/\t/evil.example/tab">Tab External</a>',
-      "++++",
+      '<a class="md-spec-link" data-spec-ref="CAP-SPOOF" href="https://evil.example/fake">Spoofed Spec</a>',
+      "",
+      "[Backslash External](</\\\\evil.example/backslash>)",
+      "[UNC External](<\\\\\\\\evil.example/unc>)",
+      "[Protocol Relative](//evil.example/proto)",
     ].join("\n");
 
-    const rendered = await renderAsciiDoc(content);
+    const rendered = await renderMarkdown(content);
 
-    // Explicit [#main-scroll] anchor is prefixed to spec-main-scroll in both outline and DOM
+    // Heading IDs are prefixed with spec- in both outline and DOM
     expect(rendered.outline.some((item) => item.id === "spec-main-scroll")).toBe(true);
     expect(rendered.html).toContain('id="spec-main-scroll"');
     expect(rendered.html).not.toContain('id="main-scroll"');
 
-    // Passthrough <div id="root"> is prefixed to spec-root and duplicate overview/verified-rules IDs are deduplicated
-    expect(rendered.html).toContain('id="spec-root"');
-    expect(rendered.html).not.toContain('id="root"');
-
     const tpl = document.createElement("template");
     tpl.innerHTML = rendered.html;
 
+    // Raw HTML spoofed tags are escaped as text under html: false (never injected as DOM)
+    expect(tpl.content.querySelector('[id="root"]')).toBeNull();
+    expect(tpl.content.querySelector('[id="spec-root"]')).toBeNull();
+
     const overviewIds = Array.from(tpl.content.querySelectorAll('[id^="spec-overview"]')).map((el) => el.id);
+    expect(overviewIds).toEqual(["spec-overview", "spec-overview-2"]);
     expect(new Set(overviewIds).size).toBe(overviewIds.length);
     expect(tpl.content.querySelector("h2#spec-overview")).not.toBeNull();
     expect(tpl.content.querySelector("#spec-verified-rules")).toBeNull();
 
-    const rootedLink = tpl.content.querySelector('a[data-spec-ref="/eidos/architecture/containers/api.adoc"]');
+    const rootedLink = tpl.content.querySelector('a[data-spec-ref="/eidos/architecture/containers/api.md"]');
     expect(rootedLink).not.toBeNull();
-    expect(rootedLink?.classList.contains("adoc-spec-link")).toBe(true);
+    expect(rootedLink?.classList.contains("md-spec-link")).toBe(true);
+
+    // No spoofed raw HTML anchors or data-spec-ref attributes exist
+    expect(tpl.content.querySelector('a[data-spec-ref="CAP-SPOOF"]')).toBeNull();
+    expect(
+      Array.from(tpl.content.querySelectorAll("a.heading-anchor-link")).every((a) =>
+        (a.getAttribute("href") || "").startsWith("#spec-")
+      )
+    ).toBe(true);
 
     const anchors = Array.from(tpl.content.querySelectorAll("a"));
-    const spoofedAnchor = anchors.find((a) => a.textContent === "Spoofed Anchor");
-    expect(spoofedAnchor).toBeTruthy();
-    expect(spoofedAnchor?.classList.contains("heading-anchor-link")).toBe(false);
-    expect(spoofedAnchor?.getAttribute("target")).toBe("_blank");
-    expect(spoofedAnchor?.getAttribute("rel")).toBe("noopener noreferrer");
-
-    const spoofedSpec = anchors.find((a) => a.textContent === "Spoofed Spec");
-    expect(spoofedSpec).toBeTruthy();
-    expect(spoofedSpec?.classList.contains("adoc-spec-link")).toBe(false);
-    expect(spoofedSpec?.getAttribute("data-spec-ref")).toBeNull();
-    expect(spoofedSpec?.getAttribute("target")).toBe("_blank");
-
-    for (const label of ["Backslash External", "UNC External", "Tab External"]) {
+    for (const label of ["Backslash External", "UNC External", "Protocol Relative"]) {
       const extLink = anchors.find((a) => a.textContent === label);
       expect(extLink, `Missing ${label}`).toBeTruthy();
       expect(extLink?.getAttribute("target")).toBe("_blank");
       expect(extLink?.getAttribute("rel")).toBe("noopener noreferrer");
-      expect(extLink?.classList.contains("adoc-external-link")).toBe(true);
+      expect(extLink?.classList.contains("md-external-link")).toBe(true);
     }
   });
 
@@ -282,7 +278,7 @@ describe("DLT-2026-234: Portal live-reload sync, DOM isolation, rooted links, an
         id: "CAP-SCOPED",
         title: "Scoped Reader",
         type: "product/capability",
-        body: "= Scoped Reader\n\n== Overview\nScoped body content.\n\n== Details\nMore details.\n",
+        body: "# Scoped Reader\n\n## Overview\nScoped body content.\n\n## Details\nMore details.\n",
       };
       const labelIndex = buildEntityLabelIndex({ specs: [spec as any] });
       const container = mountElement(

@@ -410,14 +410,14 @@ def test_portal_bundle_has_no_remote_subresources():
     # 2. Attribute / @import / url(...) scan over the whole template, including inline CSS and JS.
     assert _remote_subresources(PORTAL_HTML_TEMPLATE) == []
 
-    # 3. Mermaid, Asciidoctor.js and the Geist fonts are embedded, not linked.
+    # 3. Mermaid, markdown-it and the Geist fonts are embedded, not linked.
     assert _external_asset_elements(PORTAL_HTML_TEMPLATE) == []
     assert (
         "font/woff2" in PORTAL_HTML_TEMPLATE or "data:font" in PORTAL_HTML_TEMPLATE or "base64" in PORTAL_HTML_TEMPLATE
     )
     assert "@font-face" in PORTAL_HTML_TEMPLATE
     assert "Geist Mono" in PORTAL_HTML_TEMPLATE
-    assert "asciidoctor" in PORTAL_HTML_TEMPLATE.lower()
+    assert "md-alert" in PORTAL_HTML_TEMPLATE and "md-code-block" in PORTAL_HTML_TEMPLATE
     assert "mermaid" in PORTAL_HTML_TEMPLATE
 
     # 4. The favicon asset is self-contained too.
@@ -517,7 +517,7 @@ def test_portal_promoted_components_invariants_decisions_and_explorations(tmp_pa
 
     cnt_inv_id = "INV-" + "CNT-SYNTH-001"
     cmp_inv_id = "INV-" + "CMP-SYNTH-001"
-    (eidos_dir / "architecture" / "containers" / "api.adoc").write_text(
+    (eidos_dir / "architecture" / "containers" / "api.md").write_text(
         "---\n"
         "id: CNT-TEST-API\n"
         "type: tech/container\n"
@@ -529,12 +529,12 @@ def test_portal_promoted_components_invariants_decisions_and_explorations(tmp_pa
         "    rule: Container must validate requests.\n"
         "    test_binding: tests/test_portal.py::test_portal_data_generation\n"
         "---\n"
-        "= Test API\n\n"
-        "== Architectural Boundary\n"
+        "# Test API\n\n"
+        "## Architectural Boundary\n"
         "Serves test traffic.\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "components" / "auth.adoc").write_text(
+    (eidos_dir / "architecture" / "components" / "auth.md").write_text(
         "---\n"
         "id: CMP-TEST-AUTH\n"
         "type: tech/component\n"
@@ -550,12 +550,12 @@ def test_portal_promoted_components_invariants_decisions_and_explorations(tmp_pa
         "    title: Stateless Tokens\n"
         "    decision: Use signed tokens.\n"
         "---\n"
-        "= Auth Component\n\n"
-        "== Responsibility\n"
+        "# Auth Component\n\n"
+        "## Responsibility\n"
         "Authenticates callers.\n",
         encoding="utf-8",
     )
-    (eidos_dir / "explorations" / "exp-test.adoc").write_text(
+    (eidos_dir / "explorations" / "exp-test.md").write_text(
         "---\n"
         "id: EXP-TEST-006\n"
         "type: product/exploration\n"
@@ -568,10 +568,10 @@ def test_portal_promoted_components_invariants_decisions_and_explorations(tmp_pa
         "    - DLT-2026-031\n"
         "    - DLT-2026-032\n"
         "---\n"
-        "= Synthetic Spike\n\n"
-        "== Core Hypothesis\n"
+        "# Synthetic Spike\n\n"
+        "## Core Hypothesis\n"
         "Validate synthetic spike hypothesis.\n\n"
-        "== Findings & Learnings\n"
+        "## Findings & Learnings\n"
         "Finding A and Finding B confirmed.\n",
         encoding="utf-8",
     )
@@ -610,9 +610,9 @@ def test_dlt_2026_063_portal_mtime_cache(tmp_path, monkeypatch):
     eidos_dir = tmp_path / "eidos"
     pol_dir = eidos_dir / "architecture" / "containers"
     pol_dir.mkdir(parents=True)
-    pol_file = pol_dir / "cnt-001.adoc"
+    pol_file = pol_dir / "cnt-001.md"
     pol_file.write_text(
-        "---\ntype: tech/container\nid: CNT-APP\ntitle: App\ncontainer_type: service\nruntime: python\nstatus: active\nsource_path: src\n---\n= App\n",
+        "---\ntype: tech/container\nid: CNT-APP\ntitle: App\ncontainer_type: service\nruntime: python\nstatus: active\nsource_path: src\n---\n# App\n",
         encoding="utf-8",
     )
 
@@ -646,8 +646,8 @@ def test_dlt_2026_069_static_portal_builder_escapes_script_tags(tmp_path):
     eidos_dir = tmp_path / "eidos"
     pol_dir = eidos_dir / "policies"
     pol_dir.mkdir(parents=True)
-    (pol_dir / "pol-xss.adoc").write_text(
-        "---\ntype: product/policy\nid: POL-XSS\ntitle: Script Escape\ncategory: security\nrule: Escape </script>\nenforcement:\n  mechanism: test\n  severity: blocking\n---\n= Script Escape\n\nBody with <script>alert(1)</script> and \u2028\u2029.\n",
+    (pol_dir / "pol-xss.md").write_text(
+        "---\ntype: product/policy\nid: POL-XSS\ntitle: Script Escape\ncategory: security\nrule: Escape </script>\nenforcement:\n  mechanism: test\n  severity: blocking\n---\n# Script Escape\n\nBody with <script>alert(1)</script> and \u2028\u2029.\n",
         encoding="utf-8",
     )
 
@@ -667,17 +667,17 @@ def test_dlt_2026_074_portal_genericity_and_complete_extraction(tmp_path):
     (eidos_dir / "architecture" / "containers").mkdir(parents=True)
     (eidos_dir / "design" / "systems" / "brand").mkdir(parents=True)
 
-    (eidos_dir / "system.adoc").write_text(
+    (eidos_dir / "system.md").write_text(
         """---
 type: product/system
 id: SYS-ACME
 title: Acme Cloud
 ---
-= Acme Cloud
+# Acme Cloud
 """,
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "system-architecture.adoc").write_text(
+    (eidos_dir / "architecture" / "system-architecture.md").write_text(
         """---
 type: tech/architecture
 id: ARCH-ACME
@@ -689,11 +689,11 @@ c4_context:
       role: Processes card charges
       protocol: external_saas
 ---
-= Acme Cloud Architecture
+# Acme Cloud Architecture
 """,
         encoding="utf-8",
     )
-    (eidos_dir / "policies" / "pol-sec.adoc").write_text(
+    (eidos_dir / "policies" / "pol-sec.md").write_text(
         """---
 type: product/policy
 id: POL-SEC-01
@@ -709,11 +709,11 @@ decisions:
     decision: Use TLS 1.3 everywhere
     rationale: Modern cipher suites
 ---
-= Security Policy
+# Security Policy
 """,
         encoding="utf-8",
     )
-    (eidos_dir / "domains" / "billing" / "domain.adoc").write_text(
+    (eidos_dir / "domains" / "billing" / "domain.md").write_text(
         """---
 type: product/domain
 id: DOM-BILLING
@@ -724,14 +724,14 @@ decisions:
     decision: Use immutable double-entry ledger
     rationale: Auditability
 ---
-= Billing Domain
+# Billing Domain
 
-== Domain Vision
+## Domain Vision
 Manage subscriptions
 """,
         encoding="utf-8",
     )
-    (eidos_dir / "domains" / "billing" / "capabilities" / "invoicing.adoc").write_text(
+    (eidos_dir / "domains" / "billing" / "capabilities" / "invoicing.md").write_text(
         """---
 type: product/capability
 id: CAP-BILL-01
@@ -743,11 +743,11 @@ decisions:
     decision: Render invoices asynchronously
     rationale: Avoid blocking checkout
 ---
-= Invoicing
+# Invoicing
 """,
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "containers" / "db.adoc").write_text(
+    (eidos_dir / "architecture" / "containers" / "db.md").write_text(
         """---
 type: tech/container
 id: CNT-DB
@@ -758,11 +758,11 @@ contracts:
   provides:
     - CTR-DB
 ---
-= Database Service
+# Database Service
 """,
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "containers" / "api.adoc").write_text(
+    (eidos_dir / "architecture" / "containers" / "api.md").write_text(
         """---
 type: tech/container
 id: CNT-API
@@ -774,7 +774,7 @@ contracts:
   consumes:
     - CTR-DB
 ---
-= API Service
+# API Service
 """,
         encoding="utf-8",
     )
@@ -782,7 +782,7 @@ contracts:
         '{"color": {"brand": {"primary": {"$value": "#ff0055", "$type": "color"}}}}',
         encoding="utf-8",
     )
-    (eidos_dir / "design" / "systems" / "brand" / "system.adoc").write_text(
+    (eidos_dir / "design" / "systems" / "brand" / "system.md").write_text(
         """---
 type: design/system
 id: DS-BRAND
@@ -791,7 +791,7 @@ extends: DS-BASE
 tokens:
   manifest: eidos/design/systems/brand/tokens.json
 ---
-= Brand System
+# Brand System
 """,
         encoding="utf-8",
     )
@@ -958,9 +958,7 @@ def test_portal_mermaid_diagram_generators_and_asset_fallbacks(tmp_path, monkeyp
     assert "Idle --> Submitted: click_submit" in with_trans
 
     # 2. _extract_or_generate_flow_mermaid: explicit mermaid block, empty steps, cross_client sequenceDiagram, user_journey flowchart
-    explicit = _extract_or_generate_flow_mermaid(
-        "FLOW-1", "user_journey", [], "[mermaid]\n----\ngraph LR\n  A --> B\n----"
-    )
+    explicit = _extract_or_generate_flow_mermaid("FLOW-1", "user_journey", [], "```mermaid\ngraph LR\n  A --> B\n```")
     assert "A --> B" in explicit
     assert "Start --> End" in _extract_or_generate_flow_mermaid("FLOW-1", "user_journey", [], "")
 
@@ -979,7 +977,7 @@ def test_portal_mermaid_diagram_generators_and_asset_fallbacks(tmp_path, monkeyp
         "FLOW-JRN",
         "user_journey",
         [
-            {"step": 1, "title": "Open Screen", "screen": "screens/home.adoc", "action": "x" * 35},
+            {"step": 1, "title": "Open Screen", "screen": "screens/home.md", "action": "x" * 35},
             {"step": 2, "title": "Done"},
         ],
         "",
@@ -1092,7 +1090,7 @@ def test_dlt_2026_085_portal_graph_derived_affects_and_blast_radius(tmp_path: Pa
     )
 
     (eidos_dir / "architecture" / "components").mkdir(parents=True, exist_ok=True)
-    (eidos_dir / "architecture" / "containers" / "core.adoc").write_text(
+    (eidos_dir / "architecture" / "containers" / "core.md").write_text(
         "---\n"
         "type: tech/container\n"
         "id: CNT-CORE\n"
@@ -1105,10 +1103,10 @@ def test_dlt_2026_085_portal_graph_derived_affects_and_blast_radius(tmp_path: Pa
         "    rule: Container invariant.\n"
         "    test_binding: tests/test_core.py::test_cnt\n"
         "---\n"
-        "= Core\n",
+        "# Core\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "components" / "target.adoc").write_text(
+    (eidos_dir / "architecture" / "components" / "target.md").write_text(
         "---\n"
         "type: tech/component\n"
         "id: CMP-TARGET\n"
@@ -1120,10 +1118,10 @@ def test_dlt_2026_085_portal_graph_derived_affects_and_blast_radius(tmp_path: Pa
         "    rule: Target invariant.\n"
         "    test_binding: tests/test_core.py::test_cmp\n"
         "---\n"
-        "= Target\n\n== Responsibility\nDirect mutation target.\n",
+        "# Target\n\n## Responsibility\nDirect mutation target.\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "components" / "caller.adoc").write_text(
+    (eidos_dir / "architecture" / "components" / "caller.md").write_text(
         "---\n"
         "type: tech/component\n"
         "id: CMP-CALLER\n"
@@ -1131,11 +1129,11 @@ def test_dlt_2026_085_portal_graph_derived_affects_and_blast_radius(tmp_path: Pa
         "container: CNT-CORE\n"
         "source_path: src/core/caller.py\n"
         "---\n"
-        "= Caller\n\n== Responsibility\nCalls CMP-TARGET.\n",
+        "# Caller\n\n## Responsibility\nCalls CMP-TARGET.\n",
         encoding="utf-8",
     )
 
-    (eidos_dir / "deltas" / "dlt-2026-099.adoc").write_text(
+    (eidos_dir / "deltas" / "dlt-2026-099.md").write_text(
         "---\n"
         "type: delta/mutation\n"
         "id: DLT-2026-099\n"
@@ -1148,7 +1146,7 @@ def test_dlt_2026_085_portal_graph_derived_affects_and_blast_radius(tmp_path: Pa
         "  - operation: modify\n"
         "    target: CMP-TARGET\n"
         "---\n"
-        "= Mutate Target\n",
+        "# Mutate Target\n",
         encoding="utf-8",
     )
 
@@ -1280,7 +1278,7 @@ def test_portal_lazy_assets_hatch_mtime_gate_all_personas_and_c4_component_edges
     p_src.mkdir(parents=True)
     (p_src / "b.py").write_text("def run_b() -> None:\n    pass\n", encoding="utf-8")
     (p_src / "a.py").write_text("from b import run_b\n\ndef run_a() -> None:\n    run_b()\n", encoding="utf-8")
-    (p_eidos / "architecture" / "containers" / "app.adoc").write_text(
+    (p_eidos / "architecture" / "containers" / "app.md").write_text(
         "---\n"
         "type: tech/container\n"
         "id: CNT-APP\n"
@@ -1288,10 +1286,10 @@ def test_portal_lazy_assets_hatch_mtime_gate_all_personas_and_c4_component_edges
         "container_type: service\n"
         "runtime: Python\n"
         "source_path: src\n"
-        "---\n= App\n",
+        "---\n# App\n",
         encoding="utf-8",
     )
-    (p_eidos / "architecture" / "components" / "prom-a.adoc").write_text(
+    (p_eidos / "architecture" / "components" / "prom-a.md").write_text(
         "---\n"
         "type: tech/component\n"
         "id: CMP-PROM-A\n"
@@ -1301,10 +1299,10 @@ def test_portal_lazy_assets_hatch_mtime_gate_all_personas_and_c4_component_edges
         "domain: DOM-CORE\n"
         "source_path: src/a.py\n"
         "responsibility: Calls Promoted B.\n"
-        "---\n= Promoted A\n",
+        "---\n# Promoted A\n",
         encoding="utf-8",
     )
-    (p_eidos / "architecture" / "components" / "prom-b.adoc").write_text(
+    (p_eidos / "architecture" / "components" / "prom-b.md").write_text(
         "---\n"
         "type: tech/component\n"
         "id: CMP-PROM-B\n"
@@ -1313,7 +1311,7 @@ def test_portal_lazy_assets_hatch_mtime_gate_all_personas_and_c4_component_edges
         "status: active\n"
         "source_path: src/b.py\n"
         "responsibility: Called by A.\n"
-        "---\n= Promoted B\n",
+        "---\n# Promoted B\n",
         encoding="utf-8",
     )
     pdata = get_portal_data(p_eidos)
@@ -1342,28 +1340,28 @@ def test_group_d4_portal_regressions(tmp_path):  # eidos:fixture
     (eidos_dir / "architecture" / "containers").mkdir(parents=True)
     (eidos_dir / "personas").mkdir(parents=True)
 
-    (eidos_dir / "system.adoc").write_text(
+    (eidos_dir / "system.md").write_text(
         """---
 type: product/system
 id: SYS-XSS
 title: System <script> & Title
 ---
-= System
+# System
 """,
         encoding="utf-8",
     )
-    (eidos_dir / "personas" / "per-dev.adoc").write_text(
+    (eidos_dir / "personas" / "per-dev.md").write_text(
         """---
 type: product/persona
 id: PER-DEV
 title: Dev <Admin> & Lead
 role_type: platform_<engineer>_lead
 ---
-= Dev
+# Dev
 """,
         encoding="utf-8",
     )
-    (eidos_dir / "policies" / "pol-dup.adoc").write_text(
+    (eidos_dir / "policies" / "pol-dup.md").write_text(
         """---
 type: product/policy
 id: POL-DUP
@@ -1375,11 +1373,11 @@ invariants:
     rule: Shared invariant rule
     test_binding: tests/test_portal.py::test_group_d4_portal_regressions
 ---
-= Dup Policy
+# Dup Policy
 """,
         encoding="utf-8",
     )
-    (eidos_dir / "domains" / "core" / "capabilities" / "cap-1.adoc").write_text(
+    (eidos_dir / "domains" / "core" / "capabilities" / "cap-1.md").write_text(
         """---
 type: product/capability
 id: CAP-001
@@ -1393,11 +1391,11 @@ technical:
     - id: INV-CAP-UNIQUE-001
       rule: Unique capability invariant
 ---
-= Core Cap
+# Core Cap
 """,
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "containers" / "cnt-web.adoc").write_text(
+    (eidos_dir / "architecture" / "containers" / "cnt-web.md").write_text(
         """---
 type: tech/container
 id: CNT-WEB
@@ -1420,11 +1418,11 @@ components:
       - id: INV-SHARED-001
         rule: Duplicate invariant on component
 ---
-= Web
+# Web
 """,
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "containers" / "cnt-core.adoc").write_text(
+    (eidos_dir / "architecture" / "containers" / "cnt-core.md").write_text(
         """---
 type: tech/container
 id: CNT-CORE
@@ -1436,7 +1434,7 @@ contracts:
   provides:
     - CTR-CORE
 ---
-= Core
+# Core
 """,
         encoding="utf-8",
     )
@@ -1572,7 +1570,7 @@ def test_deep_audit_group_d_d1_through_d7(tmp_path: Path):
         "from beta import beta_fn\n\ndef alpha_fn():\n    return beta_fn()\n", encoding="utf-8"
     )
     (eidos_dir / "architecture" / "components").mkdir(parents=True, exist_ok=True)
-    cnt_a = eidos_dir / "architecture" / "containers" / "cnt-alpha.adoc"
+    cnt_a = eidos_dir / "architecture" / "containers" / "cnt-alpha.md"
     cnt_a.write_text(
         "---\n"
         'id: "CNT-ALPHA"\n'
@@ -1583,10 +1581,10 @@ def test_deep_audit_group_d_d1_through_d7(tmp_path: Path):
         'container_type: "service"\n'
         'runtime: "python3.12"\n'
         "---\n"
-        "= Alpha Container\n\nBody.\n",
+        "# Alpha Container\n\nBody.\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "components" / "alpha-mod.adoc").write_text(
+    (eidos_dir / "architecture" / "components" / "alpha-mod.md").write_text(
         "---\n"
         'id: "CMP-ALPHA-MOD"\n'
         'title: "Alpha Mod"\n'
@@ -1595,10 +1593,10 @@ def test_deep_audit_group_d_d1_through_d7(tmp_path: Path):
         'status: "active"\n'
         'source_path: "src/alpha.py"\n'
         "---\n"
-        "= Alpha Mod\n\n== Responsibility\nAlpha module.\n",
+        "# Alpha Mod\n\n## Responsibility\nAlpha module.\n",
         encoding="utf-8",
     )
-    cnt_b = eidos_dir / "architecture" / "containers" / "cnt-beta.adoc"
+    cnt_b = eidos_dir / "architecture" / "containers" / "cnt-beta.md"
     cnt_b.write_text(
         "---\n"
         'id: "CNT-BETA"\n'
@@ -1609,10 +1607,10 @@ def test_deep_audit_group_d_d1_through_d7(tmp_path: Path):
         'container_type: "service"\n'
         'runtime: "python3.12"\n'
         "---\n"
-        "= Beta Container\n\nBody.\n",
+        "# Beta Container\n\nBody.\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "components" / "beta-mod.adoc").write_text(
+    (eidos_dir / "architecture" / "components" / "beta-mod.md").write_text(
         "---\n"
         'id: "CMP-BETA-MOD"\n'
         'title: "Beta Mod"\n'
@@ -1621,10 +1619,10 @@ def test_deep_audit_group_d_d1_through_d7(tmp_path: Path):
         'status: "active"\n'
         'source_path: "src/beta.py"\n'
         "---\n"
-        "= Beta Mod\n\n== Responsibility\nBeta module.\n",
+        "# Beta Mod\n\n## Responsibility\nBeta module.\n",
         encoding="utf-8",
     )
-    dlt_file = eidos_dir / "deltas" / "dlt-2026-900-beta.adoc"
+    dlt_file = eidos_dir / "deltas" / "dlt-2026-900-beta.md"
     dlt_file.write_text(
         "---\n"
         'id: "DLT-2026-900"\n'
@@ -1639,7 +1637,7 @@ def test_deep_audit_group_d_d1_through_d7(tmp_path: Path):
         '    target: "CMP-BETA-MOD"\n'
         '    details: "Update beta mod."\n'
         "---\n"
-        "= Mutate Beta\n\nBody.\n",
+        "# Mutate Beta\n\nBody.\n",
         encoding="utf-8",
     )
     portal_data = get_portal_data(eidos_dir)
@@ -1933,7 +1931,7 @@ def test_portal_xss_sanitization_path_containment_and_host_cors_isolation(tmp_pa
         "FLOW-RAW-UNSAFE",
         "screen_journey",
         [],
-        '=== Diagram\n[mermaid]\n----\n%%{init: {"securityLevel": "loose"}}%%\nflowchart TD\n  A["Ok"] --> B["Next"]\n  click A call evilCallback()\n  click B "javascript:alert(1)"\n----\n',
+        '### Diagram\n```mermaid\n%%{init: {"securityLevel": "loose"}}%%\nflowchart TD\n  A["Ok"] --> B["Next"]\n  click A call evilCallback()\n  click B "javascript:alert(1)"\n```\n',
     )
     assert "securityLevel" not in raw_mermaid
     assert "call evilCallback" not in raw_mermaid
@@ -1947,8 +1945,8 @@ def test_portal_xss_sanitization_path_containment_and_host_cors_isolation(tmp_pa
     repo_root = tmp_path / "isolated_repo"
     ds_dir = repo_root / "eidos" / "design" / "systems" / "core"
     ds_dir.mkdir(parents=True)
-    (repo_root / "eidos" / "system.adoc").write_text(
-        '---\ntype: architecture/system\nid: SYS-ISO-001\ntitle: "Isolated"\nstatus: active\n---\n= Isolated\n',
+    (repo_root / "eidos" / "system.md").write_text(
+        '---\ntype: architecture/system\nid: SYS-ISO-001\ntitle: "Isolated"\nstatus: active\n---\n# Isolated\n',
         encoding="utf-8",
     )
     # Sibling tokens.json must NOT be loaded if explicit tokens.manifest escapes repo_root
@@ -1963,9 +1961,9 @@ def test_portal_xss_sanitization_path_containment_and_host_cors_isolation(tmp_pa
             "symlink_tokens.json",
         ]
     ):
-        (ds_dir / "system.adoc").write_text(
+        (ds_dir / "system.md").write_text(
             f'---\ntype: design/system\nid: DS-ISO-{idx}\ntitle: "DS {idx}"\nstatus: active\n'
-            f'tokens:\n  format: w3c-dtcg\n  manifest: "{manifest_ref}"\n---\n= DS\n',
+            f'tokens:\n  format: w3c-dtcg\n  manifest: "{manifest_ref}"\n---\n# DS\n',
             encoding="utf-8",
         )
         iso_data = get_portal_data(repo_root / "eidos")
@@ -2100,15 +2098,15 @@ def test_portal_live_drift_sse_c4_context_and_screen_hydration(tmp_path: Path, m
     )
 
     assert _compute_eidos_mtime_snapshot(tmp_path / "missing_eidos") == (0, 0, 0)
-    assert _to_repo_rel_posix("./eidos/system.adoc", tmp_path.resolve()) == "eidos/system.adoc"
+    assert _to_repo_rel_posix("./eidos/system.md", tmp_path.resolve()) == "eidos/system.md"
     assert (
-        _to_repo_rel_posix(Path("/nonexistent_outside_root/x.adoc"), tmp_path.resolve())
-        == "/nonexistent_outside_root/x.adoc"
+        _to_repo_rel_posix(Path("/nonexistent_outside_root/x.md"), tmp_path.resolve())
+        == "/nonexistent_outside_root/x.md"
     )
 
     ec_dict, f_dict, rec_dict = _extract_exploration_fields(
         {"exit_criteria": {"max_duration": "2d", "benchmark": "<50ms"}},
-        "== Outcome & Learnings\n* *Recommendation*: Adopt chunked static export.\n* Zero regressions observed.\n",
+        "## Outcome & Learnings\n* *Recommendation*: Adopt chunked static export.\n* Zero regressions observed.\n",
         {},
         "adopted",
         [],
@@ -2138,31 +2136,31 @@ def test_portal_live_drift_sse_c4_context_and_screen_hydration(tmp_path: Path, m
     (ws / "tests").mkdir(parents=True)
     inv_live_uncov = "INV-" + "PORTAL-LIVE-UNCOV"
     inv_live_orphan = "INV-" + "PORTAL-LIVE-ORPHAN"
-    (ws / "eidos" / "system.adoc").write_text(
-        '---\ntype: product/system\nid: SYS-LIVE-001\ntitle: "Live WS"\nstatus: active\n---\n= Live\n',
+    (ws / "eidos" / "system.md").write_text(
+        '---\ntype: product/system\nid: SYS-LIVE-001\ntitle: "Live WS"\nstatus: active\n---\n# Live\n',
         encoding="utf-8",
     )
-    (ws / "eidos" / "domains" / "core" / "domain.adoc").write_text(
-        '---\ntype: product/domain\nid: DOM-LIVE\ntitle: "Live Domain"\nstatus: active\n---\n= Domain\n',
+    (ws / "eidos" / "domains" / "core" / "domain.md").write_text(
+        '---\ntype: product/domain\nid: DOM-LIVE\ntitle: "Live Domain"\nstatus: active\n---\n# Domain\n',
         encoding="utf-8",
     )
-    (ws / "eidos" / "architecture" / "containers" / "live.adoc").write_text(
+    (ws / "eidos" / "architecture" / "containers" / "live.md").write_text(
         '---\ntype: tech/container\nid: CNT-LIVE\ntitle: "Live Container"\nstatus: active\n'
-        'container_type: service\nruntime: "Python 3.12"\ndomain: DOM-LIVE\nsource_path: src/pkg\n---\n= Live\n',
+        'container_type: service\nruntime: "Python 3.12"\ndomain: DOM-LIVE\nsource_path: src/pkg\n---\n# Live\n',
         encoding="utf-8",
     )
-    (ws / "eidos" / "domains" / "core" / "capabilities" / "live-cap.adoc").write_text(
+    (ws / "eidos" / "domains" / "core" / "capabilities" / "live-cap.md").write_text(
         f'---\ntype: product/capability\nid: CAP-LIVE-001\ntitle: "Live Cap"\nstatus: active\ndomain: DOM-LIVE\n'
         f"technical:\n  containers:\n    - CNT-LIVE\n  invariants:\n    - id: {inv_live_uncov}\n"
         f'      rule: "Must track live drift invariants."\n'
-        f'      test_binding: "tests/test_mod.py::test_missing_live_binding"\n---\n= Live Cap\n',
+        f'      test_binding: "tests/test_mod.py::test_missing_live_binding"\n---\n# Live Cap\n',
         encoding="utf-8",
     )
-    (ws / "eidos" / "explorations" / "exp-001.adoc").write_text(
+    (ws / "eidos" / "explorations" / "exp-001.md").write_text(
         '---\ntype: product/exploration\nid: EXP-LIVE-001\ntitle: "Spike"\nstatus: adopted\n'
         'hypothesis: "Test SSE"\ndecision:\n  outcome: adopted\n  resulting_deltas:\n    - DLT-2026-001\n'
-        '  learnings: "SSE works"\n---\n= Spike\n\n== 1. Scope\n* *Exit Criteria*: Sub-second drift push.\n\n'
-        "== 4. Exit Criteria\n* Zero hanging daemon threads.\n",
+        '  learnings: "SSE works"\n---\n# Spike\n\n## 1. Scope\n* *Exit Criteria*: Sub-second drift push.\n\n'
+        "## 4. Exit Criteria\n* Zero hanging daemon threads.\n",
         encoding="utf-8",
     )
     src_file = ws / "src" / "pkg" / "mod.py"
@@ -2350,7 +2348,7 @@ def test_portal_server_disconnect_resilience_gzip_lock_isolation_and_dotnet_snap
     cs_file.write_text("public class PartyService { public void Ping() {} }\n", encoding="utf-8")
 
     # Container uses a YAML list for source_path and wildcard component path
-    (eidos_dir / "architecture" / "containers" / "gbf.adoc").write_text(
+    (eidos_dir / "architecture" / "containers" / "gbf.md").write_text(
         "\n".join(
             [
                 "---",
@@ -2364,13 +2362,13 @@ def test_portal_server_disconnect_resilience_gzip_lock_isolation_and_dotnet_snap
                 "source_path:",
                 "  - GBFSolution/GBF.Service",
                 "---",
-                "= Container: GBF Service",
+                "# Container: GBF Service",
                 "",
             ]
         ),
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "components" / "party.adoc").write_text(
+    (eidos_dir / "architecture" / "components" / "party.md").write_text(
         "\n".join(
             [
                 "---",
@@ -2381,7 +2379,7 @@ def test_portal_server_disconnect_resilience_gzip_lock_isolation_and_dotnet_snap
                 "status: active",
                 'source_path: "GBFSolution/GBF.Service/*.cs"',
                 "---",
-                "= Component: PartyService",
+                "# Component: PartyService",
                 "",
             ]
         ),
@@ -2683,7 +2681,7 @@ def test_portal_human_readable_ui_and_slug_free_diagrams():
     assert "participant CLT_CLI as CLI" in flow_seq_resolved
 
     journey_steps = [
-        {"step": 1, "title": "Inspect", "screen": "eidos/design/clients/web-portal/screens/portal-home.adoc"},
+        {"step": 1, "title": "Inspect", "screen": "eidos/design/clients/web-portal/screens/portal-home.md"},
         {"step": 2, "title": "Review"},
     ]
     flow_jrn_resolved = _extract_or_generate_flow_mermaid(
@@ -2783,7 +2781,7 @@ def test_validation_warnings_in_portal_and_cli_fail_on_warnings(tmp_path: Path):
 
     (repo / "src").mkdir(parents=True)
     (repo / "src" / "real.py").write_text("def real_fn():\n    return 1\n", encoding="utf-8")
-    (eidos_dir / "architecture" / "containers" / "api.adoc").write_text(
+    (eidos_dir / "architecture" / "containers" / "api.md").write_text(
         "---\n"
         "type: tech/container\n"
         "id: CNT-API\n"
@@ -2793,11 +2791,11 @@ def test_validation_warnings_in_portal_and_cli_fail_on_warnings(tmp_path: Path):
         "runtime: Python 3.12\n"
         "source_path: src\n"
         "---\n"
-        "= API Container\n",
+        "# API Container\n",
         encoding="utf-8",
     )
     # Trigger a non-blocking advisory warning via stale prose symbol outside == Public Surface
-    (eidos_dir / "architecture" / "components" / "real.adoc").write_text(
+    (eidos_dir / "architecture" / "components" / "real.md").write_text(
         "---\n"
         "type: tech/component\n"
         "id: CMP-REAL\n"
@@ -2806,10 +2804,10 @@ def test_validation_warnings_in_portal_and_cli_fail_on_warnings(tmp_path: Path):
         "status: active\n"
         "source_path: src/real.py\n"
         "---\n"
-        "= Real Component\n\n"
-        "== Responsibility\n"
+        "# Real Component\n\n"
+        "## Responsibility\n"
         "Delegates to `stale_phantom_helper()` when needed.\n\n"
-        "== Public Surface\n"
+        "## Public Surface\n"
         "* `real_fn()`\n",
         encoding="utf-8",
     )
@@ -2898,7 +2896,7 @@ def test_validation_warnings_in_portal_and_cli_fail_on_warnings(tmp_path: Path):
 def test_portal_inspector_full_specification_ergonomics() -> None:
     """Verify INV-PORTAL-INSPECTOR-FULL-SPEC-READING: #c4InspectorDrawer renders uncramped Full Specification prose
     for both containers (CNT-*) and focused internal components (CMP-*) without nested max-h-[360px] scroll traps,
-    honors AsciiDocRenderer measure='full', exposes 'Open in Full Reader' with mode='reader' into CatalogView/SpecReader,
+    honors MarkdownRenderer measure='full', exposes 'Open in Full Reader' with mode='reader' into CatalogView/SpecReader,
     and preserves INV-PORTAL-READING-ERGONOMICS and #c4InspectorDrawer hooks."""
     from eidos.portal.assets import get_portal_html_template
 
@@ -2908,7 +2906,7 @@ def test_portal_inspector_full_specification_ergonomics() -> None:
         p.read_text(encoding="utf-8")
         for p in (arch_views_dir / "ArchitectureView.tsx", *sorted((arch_views_dir / "architecture").glob("*.ts*")))
     )
-    adoc_src = (frontend_src / "components" / "ui" / "AsciiDocRenderer.tsx").read_text(encoding="utf-8")
+    md_src = (frontend_src / "components" / "ui" / "MarkdownRenderer.tsx").read_text(encoding="utf-8")
     nav_src = (frontend_src / "lib" / "specNav.ts").read_text(encoding="utf-8")
     app_src = (frontend_src / "App.tsx").read_text(encoding="utf-8")
 
@@ -2920,10 +2918,10 @@ def test_portal_inspector_full_specification_ergonomics() -> None:
     assert 'mode: "reader"' in arch_src
     assert 'data-focused-component-section="true"' in arch_src
 
-    # 2. AsciiDocRenderer honors measure prop while preserving default prose measure
-    assert 'measure = "prose"' in adoc_src
-    assert 'measure === "full"' in adoc_src
-    assert "max-w-4xl xl:max-w-5xl" in adoc_src
+    # 2. MarkdownRenderer honors measure prop while preserving default prose measure
+    assert 'measure = "prose"' in md_src
+    assert 'measure === "full"' in md_src
+    assert "max-w-4xl xl:max-w-5xl" in md_src
 
     # 3. specNav and App route mode === "reader" to CatalogView / SpecReader
     assert 'mode?: "entity" | "reader"' in nav_src
@@ -3046,7 +3044,7 @@ def test_portal_team_memory_payload_crosslinks_and_empty_state(tmp_path: Path) -
     )
 
     (eidos_dir / "domains" / "core").mkdir(parents=True, exist_ok=True)
-    (eidos_dir / "domains" / "core" / "domain.adoc").write_text(
+    (eidos_dir / "domains" / "core" / "domain.md").write_text(
         "---\n"
         "type: product/domain\n"
         "id: DOM-CORE\n"
@@ -3054,11 +3052,11 @@ def test_portal_team_memory_payload_crosslinks_and_empty_state(tmp_path: Path) -
         "classification: core\n"
         "status: active\n"
         "---\n"
-        "= Domain: Core Platform\n\n== Domain Vision\nCore platform rules.\n",
+        "# Domain: Core Platform\n\n## Domain Vision\nCore platform rules.\n",
         encoding="utf-8",
     )
     (eidos_dir / "domains" / "core" / "capabilities").mkdir(parents=True, exist_ok=True)
-    (eidos_dir / "domains" / "core" / "capabilities" / "auth.adoc").write_text(
+    (eidos_dir / "domains" / "core" / "capabilities" / "auth.md").write_text(
         "---\n"
         "type: product/capability\n"
         "id: CAP-AUTH\n"
@@ -3071,11 +3069,11 @@ def test_portal_team_memory_payload_crosslinks_and_empty_state(tmp_path: Path) -
         "  components:\n"
         "    - CMP-AUTH\n"
         "---\n"
-        "= Capability: Token Authentication\n",
+        "# Capability: Token Authentication\n",
         encoding="utf-8",
     )
     inv_pfx = "INV"
-    (eidos_dir / "policies" / "pol-sec.adoc").write_text(
+    (eidos_dir / "policies" / "pol-sec.md").write_text(
         "---\n"
         "type: product/policy\n"
         "id: POL-SEC\n"
@@ -3088,10 +3086,10 @@ def test_portal_team_memory_payload_crosslinks_and_empty_state(tmp_path: Path) -
         "    rule: All tokens must be signed.\n"
         "    test_binding: tests/test_auth.py::test_verify_token\n"
         "---\n"
-        "= Policy: Security Baseline\n",
+        "# Policy: Security Baseline\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "containers" / "api.adoc").write_text(
+    (eidos_dir / "architecture" / "containers" / "api.md").write_text(
         "---\n"
         "type: tech/container\n"
         "id: CNT-API\n"
@@ -3102,10 +3100,10 @@ def test_portal_team_memory_payload_crosslinks_and_empty_state(tmp_path: Path) -
         "source_path: src\n"
         "domain: DOM-CORE\n"
         "---\n"
-        "= Container: API Service\n",
+        "# Container: API Service\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "components" / "auth.adoc").write_text(
+    (eidos_dir / "architecture" / "components" / "auth.md").write_text(
         "---\n"
         "type: tech/component\n"
         "id: CMP-AUTH\n"
@@ -3114,7 +3112,7 @@ def test_portal_team_memory_payload_crosslinks_and_empty_state(tmp_path: Path) -
         "status: active\n"
         "source_path: src/auth.py\n"
         "---\n"
-        "= Component: Auth Verifier\n\n== Responsibility\nVerifies tokens.\n\n== Public Surface\n* `verify_token()`\n",
+        "# Component: Auth Verifier\n\n## Responsibility\nVerifies tokens.\n\n## Public Surface\n* `verify_token()`\n",
         encoding="utf-8",
     )
 
@@ -3273,44 +3271,42 @@ def test_portal_team_memory_payload_crosslinks_and_empty_state(tmp_path: Path) -
 
 
 def test_portal_document_mermaid_rendering() -> None:
-    """Verify INV-PORTAL-DOCUMENT-MERMAID-RENDERING: AsciiDocRenderer (UIC-PORTAL-READER) extracts
-    embedded [mermaid] and [source,mermaid] AsciiDoc blocks at the Asciidoctor AST level with
-    CSPRNG per-parse nonced anti-spoofing roles, preserves untouched DOMPurify SANITIZE_DOM=true and
+    """Verify INV-PORTAL-DOCUMENT-MERMAID-RENDERING: MarkdownRenderer (UIC-PORTAL-READER) extracts
+    embedded fenced ```mermaid Markdown blocks at the markdown-it (html: false) token level into
+    deterministic .md-mermaid-slot placeholders, preserves untouched DOMPurify SANITIZE_DOM=true and
     FORBID_TAGS (svg/style/button), mounts interactive DocumentMermaidBlock cards post-DOMPurify via
     sibling React portals and one serialized securityLevel='strict' renderMermaidSvg queue shared
     with ArchitectureView, provides modifier-wheel zoom and View Source / Copy / role='alert'
-    fallbacks with .adoc-mermaid-slot CSS resets, and stays within the 5 MiB raw / 2 MiB gzip
+    fallbacks with .md-mermaid-slot CSS resets, and stays within the 5 MiB raw / 2 MiB gzip
     air-gapped bundle budget."""
     import gzip
 
     from eidos.portal.assets import get_portal_html_template
 
     frontend_src = Path(__file__).resolve().parent.parent / "src" / "eidos" / "portal" / "frontend" / "src"
-    asciidoc_src = (frontend_src / "lib" / "asciidoc.ts").read_text(encoding="utf-8")
+    markdown_src = (frontend_src / "lib" / "markdown.ts").read_text(encoding="utf-8")
     mermaid_src = (frontend_src / "lib" / "mermaid.ts").read_text(encoding="utf-8")
     theme_src = (frontend_src / "lib" / "theme.ts").read_text(encoding="utf-8")
     arch_src = (frontend_src / "components" / "views" / "ArchitectureView.tsx").read_text(encoding="utf-8")
     diagram_src = (frontend_src / "components" / "ui" / "MermaidDiagram.tsx").read_text(encoding="utf-8")
     doc_mermaid_src = (frontend_src / "components" / "ui" / "DocumentMermaidBlock.tsx").read_text(encoding="utf-8")
-    renderer_src = (frontend_src / "components" / "ui" / "AsciiDocRenderer.tsx").read_text(encoding="utf-8")
+    renderer_src = (frontend_src / "components" / "ui" / "MarkdownRenderer.tsx").read_text(encoding="utf-8")
     css_src = (frontend_src / "theme" / "theme.css").read_text(encoding="utf-8")
 
-    # 1. AST extraction, CSPRNG nonced anti-spoofing slots, and untouched DOMPurify SANITIZE_CONFIG
+    # 1. Token extraction, html: false raw-HTML slot spoofing prevention, and untouched DOMPurify SANITIZE_CONFIG
     for token in (
-        "AsciiDocMermaidBlock",
+        "MarkdownMermaidBlock",
         "mermaidBlocks",
-        "findBy",
-        "getInnerDocument",
-        "adoc-mermaid-slot",
+        "md-mermaid-slot",
         "data-mermaid-index",
-        "getRandomValues",
+        "html: false",
         "SANITIZE_DOM: true",
         '"svg"',
         '"style"',
         '"button"',
-        'idprefix: "spec-"',
+        "`spec-${",
     ):
-        assert token in asciidoc_src
+        assert token in markdown_src
 
     # 2. Unified serialized strict Mermaid queue shared by ArchitectureView and MermaidDiagram
     for token in (
@@ -3338,7 +3334,7 @@ def test_portal_document_mermaid_rendering() -> None:
     ):
         assert token in diagram_src
 
-    # 4. DocumentMermaidBlock card & sibling createPortal mounting in AsciiDocRenderer
+    # 4. DocumentMermaidBlock card & sibling createPortal mounting in MarkdownRenderer
     for token in (
         'role="figure"',
         'data-document-mermaid="true"',
@@ -3351,25 +3347,25 @@ def test_portal_document_mermaid_rendering() -> None:
         "Unable to render diagram.",
     ):
         assert token in doc_mermaid_src
-    assert "adoc-copy-btn" not in doc_mermaid_src
+    assert "md-copy-btn" not in doc_mermaid_src
     assert "createPortal(" in renderer_src
     assert "DocumentMermaidBlock" in renderer_src
-    assert ".adoc-mermaid-slot[data-mermaid-index]" in renderer_src
+    assert ".md-mermaid-slot[data-mermaid-index]" in renderer_src
 
-    # 5. Scoped .adoc-mermaid-slot CSS typography & SVG title cascade resets
+    # 5. Scoped .md-mermaid-slot CSS typography & SVG title cascade resets
     for rule in (
-        ".adoc-mermaid-slot",
+        ".md-mermaid-slot",
         "overflow-wrap: normal",
         "line-height: normal",
         "letter-spacing: normal",
-        ".adoc-mermaid-slot svg .title",
+        ".md-mermaid-slot svg .title",
     ):
         assert rule in css_src
 
     # 6. Compiled air-gapped portal bundle reflects embedded Mermaid rendering within budget
     bundle_html = get_portal_html_template()
     for marker in (
-        "adoc-mermaid-slot",
+        "md-mermaid-slot",
         "data-mermaid-index",
         "data-document-mermaid",
         "View Source",
@@ -3403,7 +3399,7 @@ def test_portal_docs_reader_decarded_views_and_flow_fullscreen() -> None:
 
     catalog_src = _read_view_bundle("CatalogView.tsx", "catalog")
     reader_src = (frontend_src / "components" / "ui" / "SpecReader.tsx").read_text(encoding="utf-8")
-    adoc_src = (frontend_src / "components" / "ui" / "AsciiDocRenderer.tsx").read_text(encoding="utf-8")
+    md_src = (frontend_src / "components" / "ui" / "MarkdownRenderer.tsx").read_text(encoding="utf-8")
     business_src = _read_view_bundle("BusinessView.tsx", "business")
     deltas_src = (frontend_src / "components" / "views" / "DeltasView.tsx").read_text(encoding="utf-8")
     exp_src = (frontend_src / "components" / "views" / "ExplorationsView.tsx").read_text(encoding="utf-8")
@@ -3416,10 +3412,10 @@ def test_portal_docs_reader_decarded_views_and_flow_fullscreen() -> None:
     assert 'useState<"reader" | "hierarchy" | "flat">("reader")' in catalog_src
     assert 'id="catalogDocsReader"' in catalog_src
     assert "prevSpec" in reader_src and "nextSpec" in reader_src
-    assert "hideLeadingTitle" in adoc_src
-    assert "prose-measure-narrative" in adoc_src and ".prose-measure-narrative" in css_src
+    assert "hideLeadingTitle" in md_src
+    assert "prose-measure-narrative" in md_src and ".prose-measure-narrative" in css_src
     assert "max-width: 90ch;" in css_src
-    assert "adoc-hide-leading-h1" in adoc_src and ".adoc-hide-leading-h1" in css_src
+    assert "md-hide-leading-h1" in md_src and ".md-hide-leading-h1" in css_src
 
     # 2. Phase 2: De-carded content views, responsive Rules table, Timeline default, native <details>
     assert 'id="businessRulesTable"' in business_src
@@ -3471,19 +3467,19 @@ def test_portal_data_resilient_to_concurrent_index_eviction_and_catalog_bypass(
     (eidos_dir / "domains" / "billing").mkdir(parents=True)
     (eidos_dir / "design" / "systems" / "acme").mkdir(parents=True)
     (eidos_dir / "memory").mkdir(parents=True)
-    (eidos_dir / "system.adoc").write_text(
-        "---\ntype: product/system\nid: SYS-RACE\ntitle: Race Test System\n---\n= Race Test System\n",
+    (eidos_dir / "system.md").write_text(
+        "---\ntype: product/system\nid: SYS-RACE\ntitle: Race Test System\n---\n# Race Test System\n",
         encoding="utf-8",
     )
-    (eidos_dir / "domains" / "billing" / "domain.adoc").write_text(
-        "---\ntype: product/domain\nid: DOM-BILLING\ntitle: Billing\n---\n= Billing\n",
+    (eidos_dir / "domains" / "billing" / "domain.md").write_text(
+        "---\ntype: product/domain\nid: DOM-BILLING\ntitle: Billing\n---\n# Billing\n",
         encoding="utf-8",
     )
-    (eidos_dir / "design" / "systems" / "acme" / "system.adoc").write_text(
-        "---\ntype: design/system\nid: DS-ACME\ntitle: Acme Design\nstatus: active\n---\n= Acme Design\n",
+    (eidos_dir / "design" / "systems" / "acme" / "system.md").write_text(
+        "---\ntype: design/system\nid: DS-ACME\ntitle: Acme Design\nstatus: active\n---\n# Acme Design\n",
         encoding="utf-8",
     )
-    (eidos_dir / "memory" / "mem-race-note.adoc").write_text(
+    (eidos_dir / "memory" / "mem-race-note.md").write_text(
         (
             "---\n"
             "type: agent/memory\n"
@@ -3497,8 +3493,8 @@ def test_portal_data_resilient_to_concurrent_index_eviction_and_catalog_bypass(
             "  entities:\n"
             "    - DOM-BILLING\n"
             "---\n"
-            "= Race Memory Note\n\n"
-            "== Guidance\nKeep concurrent SQLite connections fresh.\n"
+            "# Race Memory Note\n\n"
+            "## Guidance\nKeep concurrent SQLite connections fresh.\n"
         ),
         encoding="utf-8",
     )
@@ -3508,8 +3504,8 @@ def test_portal_data_resilient_to_concurrent_index_eviction_and_catalog_bypass(
 
     # Adding a brand-new spec within the 50ms debounce window must still be visible immediately
     # via _build_spec_catalog_with_invariants and list_specs WITHOUT closing/replacing the singleton.
-    (eidos_dir / "domains" / "billing" / "extra.adoc").write_text(
-        "---\ntype: product/domain\nid: DOM-EXTRA\ntitle: Extra Domain\n---\n= Extra Domain\n",
+    (eidos_dir / "domains" / "billing" / "extra.md").write_text(
+        "---\ntype: product/domain\nid: DOM-EXTRA\ntitle: Extra Domain\n---\n# Extra Domain\n",
         encoding="utf-8",
     )
     specs_by_id, _ = _build_spec_catalog_with_invariants(eidos_dir)

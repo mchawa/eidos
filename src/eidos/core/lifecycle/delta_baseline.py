@@ -480,7 +480,7 @@ _EIDOS_TOP_DIRS: frozenset[str] = frozenset(
         "memory",
     }
 )
-_EIDOS_ROOT_SPEC_FILES: frozenset[str] = frozenset({"system.adoc", "architecture.adoc"})
+_EIDOS_ROOT_SPEC_FILES: frozenset[str] = frozenset({"system.md", "architecture.md"})
 
 
 def resolve_delta_target_path(
@@ -501,7 +501,7 @@ def resolve_delta_target_path(
     raw_posix = clean.replace("\\", "/")
     if raw_posix.startswith("/") or (len(raw_posix) >= 2 and raw_posix[1] == ":"):
         return None
-    if "/" not in raw_posix and not raw_posix.lower().endswith((".adoc", ".json", ".yaml", ".yml")):
+    if "/" not in raw_posix and not raw_posix.lower().endswith((".md", ".json", ".yaml", ".yml")):
         return None
 
     pref = normalize_rel_path(eidos_rel_prefix).strip("/")
@@ -549,7 +549,7 @@ def _lexical_eidos_rel_path(
     eidos_dir: Path,
     delta_file: Path | None = None,
 ) -> str | None:
-    """Return canonical eidos-relative POSIX path for a non-existent relative ``.adoc`` target if contained in ``eidos_dir``."""
+    """Return canonical eidos-relative POSIX path for a non-existent relative ``.md`` target if contained in ``eidos_dir``."""
     clean_p = target.strip().strip("'\"").strip().replace("\\", "/")
     if (
         not clean_p
@@ -623,13 +623,13 @@ def _resolve_target_path_and_id(
     specs_by_id: dict[str, tuple[Path, str, dict[str, Any]]],
     delta_file: Path | None = None,
 ) -> tuple[str, Path | None, bool]:
-    """Resolve a mutation target (entity ID or relative/eidos-prefixed/doc-relative .adoc path) to (catalog_id, resolved_path, exists)."""
+    """Resolve a mutation target (entity ID or relative/eidos-prefixed/doc-relative .md path) to (catalog_id, resolved_path, exists)."""
     if target in specs_by_id:
         p = specs_by_id[target][0]
         exists = _safe_is_file(p)
         resolved_p = _safe_resolve_or_none(p)
         return target, (resolved_p if (exists and resolved_p is not None) else p), exists
-    if "/" in target or "\\" in target or target.endswith(".adoc"):
+    if "/" in target or "\\" in target or target.endswith(".md"):
         clean_p = target.strip("'\"").replace("\\", "/")
         resolved_eidos = _safe_resolve_or_none(eidos_dir)
         if resolved_eidos is None:

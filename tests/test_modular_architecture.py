@@ -76,7 +76,7 @@ def test_modular_component_boundaries_and_facade_parity():
     by_path: dict[str, list[str]] = {}
     module_to_cmp: dict[str, str] = {}
     cmp_to_cnt: dict[str, str] = {}
-    for p in sorted(comp_dir.glob("*.adoc")):
+    for p in sorted(comp_dir.glob("*.md")):
         doc = parse_spec_file(p)
         fm = doc.frontmatter
         status = str(fm.get("status", "active")).strip().lower()
@@ -269,8 +269,8 @@ def test_decomposed_index_submodule_edge_cases(tmp_path):
     src_dir.mkdir(parents=True)
     test_cs = src_dir / "OrderTests.cs"
     test_cs.write_text("public class OrderTests { [Fact] public void TestOne() {} }\n", encoding="utf-8")
-    (eidos_dir / "architecture" / "containers" / "app.adoc").write_text(
-        "---\ntype: tech/container\nid: CNT-APP\ntitle: App\nstatus: active\ncontainer_type: library\nruntime: .NET\nsource_path: src/app\n---\n= App\n",
+    (eidos_dir / "architecture" / "containers" / "app.md").write_text(
+        "---\ntype: tech/container\nid: CNT-APP\ntitle: App\nstatus: active\ncontainer_type: library\nruntime: .NET\nsource_path: src/app\n---\n# App\n",
         encoding="utf-8",
     )
     idx = ArchitecturalIndex(
@@ -294,7 +294,7 @@ def test_decomposed_index_submodule_edge_cases(tmp_path):
         db_path=ghost_eidos / ".cache" / "index.db", repo_root=tmp_path / "ghost", eidos_dir=ghost_eidos
     )
     idx_ghost._get_connection().execute(
-        "INSERT OR REPLACE INTO indexed_files (rel_path, doc_type, mtime, sha256) VALUES ('system.adoc', 'product/system', 0.0, 'x');"
+        "INSERT OR REPLACE INTO indexed_files (rel_path, doc_type, mtime, sha256) VALUES ('system.md', 'product/system', 0.0, 'x');"
     )
     idx_ghost._get_connection().commit()
     idx_ghost.eidos_dir = tmp_path / "ghost" / "nonexistent_eidos"

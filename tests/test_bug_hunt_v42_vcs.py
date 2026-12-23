@@ -54,7 +54,7 @@ def _write_minimal_eidos(root: Path) -> Path:
     (eidos_dir / "architecture" / "containers").mkdir(parents=True, exist_ok=True)
     (eidos_dir / "architecture" / "components").mkdir(parents=True, exist_ok=True)
     (eidos_dir / "domains" / "core" / "capabilities").mkdir(parents=True, exist_ok=True)
-    (eidos_dir / "system.adoc").write_text(
+    (eidos_dir / "system.md").write_text(
         "---\n"
         "type: product/system\n"
         "id: SYS-APP\n"
@@ -63,10 +63,10 @@ def _write_minimal_eidos(root: Path) -> Path:
         "version: 1.0.0\n"
         "archetypes: [service]\n"
         "---\n"
-        "= Sample App\n",
+        "# Sample App\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "system-architecture.adoc").write_text(
+    (eidos_dir / "architecture" / "system-architecture.md").write_text(
         "---\n"
         "type: tech/architecture\n"
         "id: ARCH-APP\n"
@@ -76,10 +76,10 @@ def _write_minimal_eidos(root: Path) -> Path:
         "  actors: []\n"
         "  external_systems: []\n"
         "---\n"
-        "= Architecture\n",
+        "# Architecture\n",
         encoding="utf-8",
     )
-    (eidos_dir / "domains" / "core" / "domain.adoc").write_text(
+    (eidos_dir / "domains" / "core" / "domain.md").write_text(
         "---\n"
         "type: product/domain\n"
         "id: DOM-CORE\n"
@@ -87,7 +87,7 @@ def _write_minimal_eidos(root: Path) -> Path:
         "status: active\n"
         "classification: core\n"
         "---\n"
-        "= Core Domain\n",
+        "# Core Domain\n",
         encoding="utf-8",
     )
     return eidos_dir
@@ -153,7 +153,7 @@ def test_bug_1_overloaded_generic_symbol_names_ts_cs_swift(tmp_path: Path) -> No
     assert sw_add.removed_symbol_names == ["Codec.parse"]
 
     spec_text = (
-        "---\ntype: tech/component\nid: CMP-CODEC\ntitle: Codec\nstatus: active\n---\n= Codec\nUses `Codec.parse`.\n"
+        "---\ntype: tech/component\nid: CMP-CODEC\ntitle: Codec\nstatus: active\n---\n# Codec\nUses `Codec.parse`.\n"
     )
     inspector = _SpecDiffInspector(
         tmp_path,
@@ -162,7 +162,7 @@ def test_bug_1_overloaded_generic_symbol_names_ts_cs_swift(tmp_path: Path) -> No
         True,
         versions_fn=lambda _s: (spec_text, spec_text),
     )
-    assert inspector.has_stale_removed_symbols("eidos/architecture/components/cmp-codec.adoc", ["Codec.parse"]) is True
+    assert inspector.has_stale_removed_symbols("eidos/architecture/components/cmp-codec.md", ["Codec.parse"]) is True
 
     # 4. _filter_sibling_relocated_symbols strips generic '<...>' suffixes on sibling overloaded symbols
     reloc_smap = _SymbolMapCache(
@@ -176,8 +176,8 @@ def test_bug_1_overloaded_generic_symbol_names_ts_cs_swift(tmp_path: Path) -> No
         cf="src/OldCodec.cs",
         cid="CMP-CODEC",
         all_comp_mappings=[
-            ("src/OldCodec.cs", "CMP-CODEC", "eidos/architecture/components/cmp-codec.adoc"),
-            ("src/NewCodec.cs", "CMP-CODEC", "eidos/architecture/components/cmp-codec.adoc"),
+            ("src/OldCodec.cs", "CMP-CODEC", "eidos/architecture/components/cmp-codec.md"),
+            ("src/NewCodec.cs", "CMP-CODEC", "eidos/architecture/components/cmp-codec.md"),
         ],
         smap=reloc_smap,
     )
@@ -219,7 +219,7 @@ def test_bug_1_overloaded_generic_symbol_names_ts_cs_swift(tmp_path: Path) -> No
         "}\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "containers" / "cnt-codec.adoc").write_text(
+    (eidos_dir / "architecture" / "containers" / "cnt-codec.md").write_text(
         "---\n"
         "type: tech/container\n"
         "id: CNT-CODEC\n"
@@ -230,7 +230,7 @@ def test_bug_1_overloaded_generic_symbol_names_ts_cs_swift(tmp_path: Path) -> No
         "domain: DOM-CORE\n"
         "source_path: src\n"
         "---\n"
-        "= Codec Container\n",
+        "# Codec Container\n",
         encoding="utf-8",
     )
     _git(repo, "add", "-A")
@@ -380,8 +380,8 @@ def test_bug_2_barrel_reexport_additions_and_removals_structural_and_consumers(t
         encoding="utf-8",
     )
 
-    cmp_spec = eidos_dir / "architecture" / "components" / "cmp-barrels.adoc"
-    (eidos_dir / "architecture" / "containers" / "cnt-barrels.adoc").write_text(
+    cmp_spec = eidos_dir / "architecture" / "components" / "cmp-barrels.md"
+    (eidos_dir / "architecture" / "containers" / "cnt-barrels.md").write_text(
         "---\n"
         "type: tech/container\n"
         "id: CNT-BARRELS\n"
@@ -392,7 +392,7 @@ def test_bug_2_barrel_reexport_additions_and_removals_structural_and_consumers(t
         "domain: DOM-CORE\n"
         "source_path: src\n"
         "---\n"
-        "= Barrels Container\n",
+        "# Barrels Container\n",
         encoding="utf-8",
     )
     cmp_spec.write_text(
@@ -409,7 +409,7 @@ def test_bug_2_barrel_reexport_additions_and_removals_structural_and_consumers(t
         "  - src/rs/lib.rs\n"
         "  - src/rs/mod.rs\n"
         "---\n"
-        "= Barrels Component\n\n"
+        "# Barrels Component\n\n"
         "Exports `alpha` and `beta`.\n",
         encoding="utf-8",
     )
@@ -508,36 +508,36 @@ def test_bug_2_barrel_reexport_additions_and_removals_structural_and_consumers(t
 
 
 def test_bug_3_collect_design_subgraph_relative_token_manifest_paths(tmp_path: Path) -> None:
-    """Bug 3: Relative tokens.manifest paths with '/' resolve against system.adoc parent without cross-system leaks."""
+    """Bug 3: Relative tokens.manifest paths with '/' resolve against system.md parent without cross-system leaks."""
     entities = [
         {
             "id": "DS-CORE",
             "type": "design/system",
-            "file_path": "eidos/design/systems/core/system.adoc",
+            "file_path": "eidos/design/systems/core/system.md",
             "tokens": {"manifest": "./tokens.json"},
         },
         {
             "id": "DS-WEB",
             "type": "design/system",
-            "file_path": "eidos/design/systems/web/system.adoc",
+            "file_path": "eidos/design/systems/web/system.md",
             "tokens": {"manifest": "tokens/palette.json"},
         },
         {
             "id": "DS-MOBILE",
             "type": "design/system",
-            "file_path": "eidos/design/systems/mobile/system.adoc",
+            "file_path": "eidos/design/systems/mobile/system.md",
             "tokens": {"manifest": "tokens/palette.json"},
         },
         {
             "id": "DS-ROOTED",
             "type": "design/system",
-            "file_path": "eidos/design/systems/rooted/system.adoc",
+            "file_path": "eidos/design/systems/rooted/system.md",
             "tokens": {"manifest": "eidos/design/systems/rooted/tokens.json"},
         },
         {
             "id": "DS-PARENT-REL",
             "type": "design/system",
-            "file_path": "eidos/design/systems/sub/system.adoc",
+            "file_path": "eidos/design/systems/sub/system.md",
             "tokens": {"manifest": "../shared/tokens.json"},
         },
     ]
@@ -566,7 +566,7 @@ def test_bug_3_collect_design_subgraph_relative_token_manifest_paths(tmp_path: P
         {
             "id": "DS-EXT",
             "type": "design/system",
-            "file_path": "eidos/design/systems/ext/system.adoc",
+            "file_path": "eidos/design/systems/ext/system.md",
             "tokens": {"manifest": "shared/tokens/palette.json"},
         }
     ]
@@ -590,7 +590,7 @@ def test_bug_3_collect_design_subgraph_relative_token_manifest_paths(tmp_path: P
     ):
         (repo / rel_dir).mkdir(parents=True, exist_ok=True)
 
-    (eidos_dir / "design" / "systems" / "core" / "system.adoc").write_text(
+    (eidos_dir / "design" / "systems" / "core" / "system.md").write_text(
         "---\n"
         "type: design/system\n"
         "id: DS-CORE\n"
@@ -600,14 +600,14 @@ def test_bug_3_collect_design_subgraph_relative_token_manifest_paths(tmp_path: P
         "tokens:\n"
         "  manifest: ./tokens.json\n"
         "---\n"
-        "= Core DS\n",
+        "# Core DS\n",
         encoding="utf-8",
     )
     (eidos_dir / "design" / "systems" / "core" / "tokens.json").write_text(
         '{"brand": {"primary": {"$value": "#111111", "$type": "color"}}}\n',
         encoding="utf-8",
     )
-    (eidos_dir / "design" / "systems" / "web" / "system.adoc").write_text(
+    (eidos_dir / "design" / "systems" / "web" / "system.md").write_text(
         "---\n"
         "type: design/system\n"
         "id: DS-WEB\n"
@@ -617,14 +617,14 @@ def test_bug_3_collect_design_subgraph_relative_token_manifest_paths(tmp_path: P
         "tokens:\n"
         "  manifest: tokens/palette.json\n"
         "---\n"
-        "= Web DS\n",
+        "# Web DS\n",
         encoding="utf-8",
     )
     (eidos_dir / "design" / "systems" / "web" / "tokens" / "palette.json").write_text(
         '{"surface": {"bg": {"$value": "#ffffff", "$type": "color"}}}\n',
         encoding="utf-8",
     )
-    (eidos_dir / "design" / "systems" / "mobile" / "system.adoc").write_text(
+    (eidos_dir / "design" / "systems" / "mobile" / "system.md").write_text(
         "---\n"
         "type: design/system\n"
         "id: DS-MOBILE\n"
@@ -634,14 +634,14 @@ def test_bug_3_collect_design_subgraph_relative_token_manifest_paths(tmp_path: P
         "tokens:\n"
         "  manifest: tokens/palette.json\n"
         "---\n"
-        "= Mobile DS\n",
+        "# Mobile DS\n",
         encoding="utf-8",
     )
     (eidos_dir / "design" / "systems" / "mobile" / "tokens" / "palette.json").write_text(
         '{"surface": {"bg": {"$value": "#eeeeee", "$type": "color"}}}\n',
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "containers" / "cnt-core-ui.adoc").write_text(
+    (eidos_dir / "architecture" / "containers" / "cnt-core-ui.md").write_text(
         "---\n"
         "type: tech/container\n"
         "id: CNT-CORE-UI\n"
@@ -652,10 +652,10 @@ def test_bug_3_collect_design_subgraph_relative_token_manifest_paths(tmp_path: P
         "domain: DOM-CORE\n"
         "source_path: src/core_ui\n"
         "---\n"
-        "= Core UI\n",
+        "# Core UI\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "containers" / "cnt-web-ui.adoc").write_text(
+    (eidos_dir / "architecture" / "containers" / "cnt-web-ui.md").write_text(
         "---\n"
         "type: tech/container\n"
         "id: CNT-WEB-UI\n"
@@ -666,10 +666,10 @@ def test_bug_3_collect_design_subgraph_relative_token_manifest_paths(tmp_path: P
         "domain: DOM-CORE\n"
         "source_path: src/web_ui\n"
         "---\n"
-        "= Web UI\n",
+        "# Web UI\n",
         encoding="utf-8",
     )
-    (eidos_dir / "design" / "clients" / "web" / "client.adoc").write_text(
+    (eidos_dir / "design" / "clients" / "web" / "client.md").write_text(
         "---\n"
         "type: design/client\n"
         "id: CLT-WEB\n"
@@ -679,10 +679,10 @@ def test_bug_3_collect_design_subgraph_relative_token_manifest_paths(tmp_path: P
         "container: CNT-WEB-UI\n"
         "design_system: DS-WEB\n"
         "---\n"
-        "= Web Client\n",
+        "# Web Client\n",
         encoding="utf-8",
     )
-    (eidos_dir / "design" / "clients" / "mobile" / "client.adoc").write_text(
+    (eidos_dir / "design" / "clients" / "mobile" / "client.md").write_text(
         "---\n"
         "type: design/client\n"
         "id: CLT-CORE\n"
@@ -692,7 +692,7 @@ def test_bug_3_collect_design_subgraph_relative_token_manifest_paths(tmp_path: P
         "container: CNT-CORE-UI\n"
         "design_system: DS-CORE\n"
         "---\n"
-        "= Core Client\n",
+        "# Core Client\n",
         encoding="utf-8",
     )
     (repo / "src" / "core_ui" / "theme.css").write_text(":root { --brand-primary: #111111; }\n", encoding="utf-8")
@@ -753,7 +753,7 @@ def test_bug_4_strict_mode_design_subgraph_for_body_comp_mappings(tmp_path: Path
     ):
         (repo / rel_dir).mkdir(parents=True, exist_ok=True)
 
-    (eidos_dir / "design" / "systems" / "core" / "system.adoc").write_text(
+    (eidos_dir / "design" / "systems" / "core" / "system.md").write_text(
         "---\n"
         "type: design/system\n"
         "id: DS-CORE\n"
@@ -764,14 +764,14 @@ def test_bug_4_strict_mode_design_subgraph_for_body_comp_mappings(tmp_path: Path
         "  spec_format: w3c_design_tokens\n"
         "  manifest: tokens.json\n"
         "---\n"
-        "= Core DS\n",
+        "# Core DS\n",
         encoding="utf-8",
     )
     (eidos_dir / "design" / "systems" / "core" / "tokens.json").write_text(
         '{"space": {"sm": {"$value": "4px", "$type": "dimension"}}}\n',
         encoding="utf-8",
     )
-    (eidos_dir / "design" / "systems" / "core" / "components" / "button.adoc").write_text(
+    (eidos_dir / "design" / "systems" / "core" / "components" / "button.md").write_text(
         "---\n"
         "type: design/ui-component\n"
         "id: UIC-BUTTON\n"
@@ -779,11 +779,11 @@ def test_bug_4_strict_mode_design_subgraph_for_body_comp_mappings(tmp_path: Path
         "status: active\n"
         "design_system: DS-CORE\n"
         "---\n"
-        "= Button\n"
+        "# Button\n"
         "Default padding is 4px.\n",
         encoding="utf-8",
     )
-    (eidos_dir / "design" / "systems" / "other" / "system.adoc").write_text(
+    (eidos_dir / "design" / "systems" / "other" / "system.md").write_text(
         "---\n"
         "type: design/system\n"
         "id: DS-OTHER\n"
@@ -794,14 +794,14 @@ def test_bug_4_strict_mode_design_subgraph_for_body_comp_mappings(tmp_path: Path
         "  spec_format: w3c_design_tokens\n"
         "  manifest: tokens.json\n"
         "---\n"
-        "= Unrelated DS\n",
+        "# Unrelated DS\n",
         encoding="utf-8",
     )
     (eidos_dir / "design" / "systems" / "other" / "tokens.json").write_text(
         '{"space": {"sm": {"$value": "4px", "$type": "dimension"}}}\n',
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "containers" / "cnt-web.adoc").write_text(
+    (eidos_dir / "architecture" / "containers" / "cnt-web.md").write_text(
         "---\n"
         "type: tech/container\n"
         "id: CNT-WEB\n"
@@ -812,10 +812,10 @@ def test_bug_4_strict_mode_design_subgraph_for_body_comp_mappings(tmp_path: Path
         "domain: DOM-CORE\n"
         "source_path: src/ui\n"
         "---\n"
-        "= Web App\n",
+        "# Web App\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "components" / "cmp-ui.adoc").write_text(
+    (eidos_dir / "architecture" / "components" / "cmp-ui.md").write_text(
         "---\n"
         "type: tech/component\n"
         "id: CMP-UI\n"
@@ -826,10 +826,10 @@ def test_bug_4_strict_mode_design_subgraph_for_body_comp_mappings(tmp_path: Path
         "  - src/ui/button.css\n"
         "  - src/ui/Routes.tsx\n"
         "---\n"
-        "= UI Component\n",
+        "# UI Component\n",
         encoding="utf-8",
     )
-    (eidos_dir / "design" / "clients" / "web" / "screens" / "home.adoc").write_text(
+    (eidos_dir / "design" / "clients" / "web" / "screens" / "home.md").write_text(
         "---\n"
         "type: design/screen\n"
         "id: SCR-HOME\n"
@@ -837,11 +837,11 @@ def test_bug_4_strict_mode_design_subgraph_for_body_comp_mappings(tmp_path: Path
         "status: active\n"
         "route: /home\n"
         "---\n"
-        "= Home Screen\n"
+        "# Home Screen\n"
         "Route: /home\n",
         encoding="utf-8",
     )
-    (eidos_dir / "design" / "clients" / "web" / "client.adoc").write_text(
+    (eidos_dir / "design" / "clients" / "web" / "client.md").write_text(
         "---\n"
         "type: design/client\n"
         "id: CLT-WEB\n"
@@ -853,7 +853,7 @@ def test_bug_4_strict_mode_design_subgraph_for_body_comp_mappings(tmp_path: Path
         "screens:\n"
         "  - SCR-HOME\n"
         "---\n"
-        "= Web Client\n",
+        "# Web Client\n",
         encoding="utf-8",
     )
     (repo / "src" / "ui" / "button.css").write_text(".btn { padding: 4px; }\n", encoding="utf-8")
@@ -872,17 +872,17 @@ def test_bug_4_strict_mode_design_subgraph_for_body_comp_mappings(tmp_path: Path
     assert dr_strict_fail.drift_detected is True
 
     # 2. Updating an UNBOUND design system must NOT satisfy --strict drift
-    (eidos_dir / "design" / "systems" / "other" / "system.adoc").write_text(
-        (eidos_dir / "design" / "systems" / "other" / "system.adoc").read_text(encoding="utf-8") + "Unrelated note.\n",
+    (eidos_dir / "design" / "systems" / "other" / "system.md").write_text(
+        (eidos_dir / "design" / "systems" / "other" / "system.md").read_text(encoding="utf-8") + "Unrelated note.\n",
         encoding="utf-8",
     )
     dr_strict_unbound = detect_drift(repo, uncommitted=True, strict=True, eidos_dir=eidos_dir)
     assert dr_strict_unbound.drift_detected is True
 
     # 3. Updating a bound design spec (UIC-BUTTON via CMP-UI -> CNT-WEB -> CLT-WEB -> DS-CORE -> UIC-BUTTON) covers it!
-    _git(repo, "checkout", "--", "eidos/design/systems/other/system.adoc")
-    (eidos_dir / "design" / "systems" / "core" / "components" / "button.adoc").write_text(
-        (eidos_dir / "design" / "systems" / "core" / "components" / "button.adoc").read_text(encoding="utf-8")
+    _git(repo, "checkout", "--", "eidos/design/systems/other/system.md")
+    (eidos_dir / "design" / "systems" / "core" / "components" / "button.md").write_text(
+        (eidos_dir / "design" / "systems" / "core" / "components" / "button.md").read_text(encoding="utf-8")
         + "Updated padding to 8px.\n",
         encoding="utf-8",
     )
@@ -896,8 +896,8 @@ def test_bug_4_strict_mode_design_subgraph_for_body_comp_mappings(tmp_path: Path
         'export function AppRoutes() {\n  return <Route path="/dashboard" />;\n}\n',
         encoding="utf-8",
     )
-    (eidos_dir / "design" / "clients" / "web" / "screens" / "home.adoc").write_text(
-        (eidos_dir / "design" / "clients" / "web" / "screens" / "home.adoc").read_text(encoding="utf-8")
+    (eidos_dir / "design" / "clients" / "web" / "screens" / "home.md").write_text(
+        (eidos_dir / "design" / "clients" / "web" / "screens" / "home.md").read_text(encoding="utf-8")
         + "Route updated to /dashboard.\n",
         encoding="utf-8",
     )
@@ -911,7 +911,7 @@ def test_bug_4_strict_mode_design_subgraph_for_body_comp_mappings(tmp_path: Path
     (repo / "src" / "ui" / "button.css").write_text(".btn { padding: 12px; }\n", encoding="utf-8")
     deltas_dir = eidos_dir / "deltas"
     deltas_dir.mkdir(parents=True, exist_ok=True)
-    (deltas_dir / "dlt-2026-901-button-padding.adoc").write_text(
+    (deltas_dir / "dlt-2026-901-button-padding.md").write_text(
         "---\n"
         "type: delta/mutation\n"
         "id: DLT-2026-901\n"
@@ -925,7 +925,7 @@ def test_bug_4_strict_mode_design_subgraph_for_body_comp_mappings(tmp_path: Path
         "    target: DS-CORE\n"
         "    details: Update button padding guidelines.\n"
         "---\n"
-        "= Update button spacing\n",
+        "# Update button spacing\n",
         encoding="utf-8",
     )
     dr_delta_strict = detect_drift(repo, uncommitted=True, strict=True, eidos_dir=eidos_dir)
@@ -955,7 +955,7 @@ def test_bug_5_classify_changed_files_excludes_vendored_ignored_tests(tmp_path: 
         "tests/gen_* linguist-generated=true\ntests/vendored/* linguist-vendored=true\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "containers" / "cnt-app.adoc").write_text(
+    (eidos_dir / "architecture" / "containers" / "cnt-app.md").write_text(
         "---\n"
         "type: tech/container\n"
         "id: CNT-APP\n"
@@ -966,7 +966,7 @@ def test_bug_5_classify_changed_files_excludes_vendored_ignored_tests(tmp_path: 
         "domain: DOM-CORE\n"
         "source_path: src\n"
         "---\n"
-        "= App Container\n",
+        "# App Container\n",
         encoding="utf-8",
     )
 
@@ -1063,7 +1063,7 @@ def test_bug_6_commit_range_snapshot_preserves_gitattributes_test_filtering(tmp_
     )
     (repo / "src").mkdir()
     (repo / "src" / "app.py").write_text("def calc(x: int) -> int:\n    return x + 1\n", encoding="utf-8")
-    (eidos_dir / "architecture" / "containers" / "cnt-app.adoc").write_text(
+    (eidos_dir / "architecture" / "containers" / "cnt-app.md").write_text(
         "---\n"
         "type: tech/container\n"
         "id: CNT-APP\n"
@@ -1074,10 +1074,10 @@ def test_bug_6_commit_range_snapshot_preserves_gitattributes_test_filtering(tmp_
         "domain: DOM-CORE\n"
         "source_path: src\n"
         "---\n"
-        "= App Container\n",
+        "# App Container\n",
         encoding="utf-8",
     )
-    (eidos_dir / "domains" / "core" / "capabilities" / "cap-app.adoc").write_text(
+    (eidos_dir / "domains" / "core" / "capabilities" / "cap-app.md").write_text(
         "---\n"
         "type: product/capability\n"
         "id: CAP-APP\n"
@@ -1095,7 +1095,7 @@ def test_bug_6_commit_range_snapshot_preserves_gitattributes_test_filtering(tmp_
         f"    - id: {inv_unbound}\n"
         "      rule: Must not be falsely covered by generated tests.\n"
         "---\n"
-        "= App Capability\n",
+        "# App Capability\n",
         encoding="utf-8",
     )
 
@@ -1188,7 +1188,7 @@ def test_bug_6_commit_range_snapshot_preserves_gitattributes_test_filtering(tmp_
     )
     (sub / "src").mkdir()
     (sub / "src" / "bill.py").write_text("def total(x: int) -> int:\n    return x\n", encoding="utf-8")
-    (sub_eidos / "architecture" / "containers" / "cnt-bill.adoc").write_text(
+    (sub_eidos / "architecture" / "containers" / "cnt-bill.md").write_text(
         "---\n"
         "type: tech/container\n"
         "id: CNT-BILL\n"
@@ -1199,7 +1199,7 @@ def test_bug_6_commit_range_snapshot_preserves_gitattributes_test_filtering(tmp_
         "domain: DOM-CORE\n"
         "source_path: src\n"
         "---\n"
-        "= Billing\n",
+        "# Billing\n",
         encoding="utf-8",
     )
     (sub / "tests").mkdir()
@@ -1295,8 +1295,8 @@ def test_barrel_def_reexport_bidirectional_refactor_and_sibling_relocation(tmp_p
         cf="src/pkg_a/__init__.py",
         cid="CMP-BARREL",
         all_comp_mappings=[
-            ("src/pkg_a/__init__.py", "CMP-BARREL", "eidos/architecture/components/cmp-barrel.adoc"),
-            ("src/pkg_b/__init__.py", "CMP-BARREL", "eidos/architecture/components/cmp-barrel.adoc"),
+            ("src/pkg_a/__init__.py", "CMP-BARREL", "eidos/architecture/components/cmp-barrel.md"),
+            ("src/pkg_b/__init__.py", "CMP-BARREL", "eidos/architecture/components/cmp-barrel.md"),
         ],
         smap=sib_smap,
     )
@@ -1324,7 +1324,7 @@ def test_barrel_def_reexport_bidirectional_refactor_and_sibling_relocation(tmp_p
         "from pkg import helper\n\ndef run() -> int:\n    return helper(1)\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "containers" / "cnt-pkg.adoc").write_text(
+    (eidos_dir / "architecture" / "containers" / "cnt-pkg.md").write_text(
         "---\n"
         "type: tech/container\n"
         "id: CNT-PKG\n"
@@ -1335,10 +1335,10 @@ def test_barrel_def_reexport_bidirectional_refactor_and_sibling_relocation(tmp_p
         "domain: DOM-CORE\n"
         "source_path: src\n"
         "---\n"
-        "= Pkg Container\n",
+        "# Pkg Container\n",
         encoding="utf-8",
     )
-    cmp_spec = eidos_dir / "architecture" / "components" / "cmp-pkg.adoc"
+    cmp_spec = eidos_dir / "architecture" / "components" / "cmp-pkg.md"
     cmp_spec.write_text(
         "---\n"
         "type: tech/component\n"
@@ -1350,7 +1350,7 @@ def test_barrel_def_reexport_bidirectional_refactor_and_sibling_relocation(tmp_p
         "  - src/pkg/__init__.py\n"
         "  - src/pkg_b/__init__.py\n"
         "---\n"
-        "= Pkg Component\n\n"
+        "# Pkg Component\n\n"
         "Exports `alpha` and `helper`.\n",
         encoding="utf-8",
     )
@@ -1409,7 +1409,7 @@ def test_strict_mode_ui_component_body_edits_covered_by_bound_design_spec(tmp_pa
     ):
         (repo / rel_dir).mkdir(parents=True, exist_ok=True)
 
-    (eidos_dir / "design" / "systems" / "core" / "system.adoc").write_text(
+    (eidos_dir / "design" / "systems" / "core" / "system.md").write_text(
         "---\n"
         "type: design/system\n"
         "id: DS-CORE\n"
@@ -1420,14 +1420,14 @@ def test_strict_mode_ui_component_body_edits_covered_by_bound_design_spec(tmp_pa
         "  spec_format: w3c_design_tokens\n"
         "  manifest: tokens.json\n"
         "---\n"
-        "= Core DS\n",
+        "# Core DS\n",
         encoding="utf-8",
     )
     (eidos_dir / "design" / "systems" / "core" / "tokens.json").write_text(
         '{"space": {"sm": {"$value": "4px", "$type": "dimension"}}}\n',
         encoding="utf-8",
     )
-    uic_spec = eidos_dir / "design" / "systems" / "core" / "components" / "card.adoc"
+    uic_spec = eidos_dir / "design" / "systems" / "core" / "components" / "card.md"
     uic_spec.write_text(
         "---\n"
         "type: design/ui-component\n"
@@ -1436,11 +1436,11 @@ def test_strict_mode_ui_component_body_edits_covered_by_bound_design_spec(tmp_pa
         "status: active\n"
         "design_system: DS-CORE\n"
         "---\n"
-        "= Card\n"
+        "# Card\n"
         "Renders card copy.\n",
         encoding="utf-8",
     )
-    other_spec = eidos_dir / "design" / "systems" / "other" / "system.adoc"
+    other_spec = eidos_dir / "design" / "systems" / "other" / "system.md"
     other_spec.write_text(
         "---\n"
         "type: design/system\n"
@@ -1452,14 +1452,14 @@ def test_strict_mode_ui_component_body_edits_covered_by_bound_design_spec(tmp_pa
         "  spec_format: w3c_design_tokens\n"
         "  manifest: tokens.json\n"
         "---\n"
-        "= Other DS\n",
+        "# Other DS\n",
         encoding="utf-8",
     )
     (eidos_dir / "design" / "systems" / "other" / "tokens.json").write_text(
         '{"space": {"sm": {"$value": "4px", "$type": "dimension"}}}\n',
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "containers" / "cnt-web.adoc").write_text(
+    (eidos_dir / "architecture" / "containers" / "cnt-web.md").write_text(
         "---\n"
         "type: tech/container\n"
         "id: CNT-WEB\n"
@@ -1470,10 +1470,10 @@ def test_strict_mode_ui_component_body_edits_covered_by_bound_design_spec(tmp_pa
         "domain: DOM-CORE\n"
         "source_path: src/ui\n"
         "---\n"
-        "= Web App\n",
+        "# Web App\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "components" / "cmp-ui.adoc").write_text(
+    (eidos_dir / "architecture" / "components" / "cmp-ui.md").write_text(
         "---\n"
         "type: tech/component\n"
         "id: CMP-UI\n"
@@ -1482,10 +1482,10 @@ def test_strict_mode_ui_component_body_edits_covered_by_bound_design_spec(tmp_pa
         "status: active\n"
         "source_path: src/ui\n"
         "---\n"
-        "= UI Components\n",
+        "# UI Components\n",
         encoding="utf-8",
     )
-    (eidos_dir / "design" / "clients" / "web" / "client.adoc").write_text(
+    (eidos_dir / "design" / "clients" / "web" / "client.md").write_text(
         "---\n"
         "type: design/client\n"
         "id: CLT-WEB\n"
@@ -1495,7 +1495,7 @@ def test_strict_mode_ui_component_body_edits_covered_by_bound_design_spec(tmp_pa
         "container: CNT-WEB\n"
         "design_system: DS-CORE\n"
         "---\n"
-        "= Web Client\n",
+        "# Web Client\n",
         encoding="utf-8",
     )
 
@@ -1541,7 +1541,7 @@ def test_strict_mode_ui_component_body_edits_covered_by_bound_design_spec(tmp_pa
         assert dr_unbound.drift_detected is True, f"unbound design spec must not cover {rel}"
 
         # Bound design spec (UIC-CARD via CMP-UI -> CNT-WEB -> CLT-WEB -> DS-CORE -> UIC-CARD) covers it cleanly!
-        _git(repo, "checkout", "--", "eidos/design/systems/other/system.adoc")
+        _git(repo, "checkout", "--", "eidos/design/systems/other/system.md")
         uic_spec.write_text(
             uic_spec.read_text(encoding="utf-8") + f"Updated UI copy for {rel}.\n",
             encoding="utf-8",

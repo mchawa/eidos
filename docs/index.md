@@ -14,7 +14,7 @@
 ```
                     ┌─────────────────────────┐
                     │  Living Specifications  │
-                    │      (eidos/*.adoc)     │
+                    │      (eidos/*.md)     │
                     └────────────┬────────────┘
                                  │
                  ┌───────────────┴───────────────┐
@@ -43,7 +43,7 @@ Modern software development often suffers from two major problems:
 
 **Eidos solves both problems** by organizing your project into executable, continuously validated **Living Specifications**:
 
-* **Living Arc42 & C4 Architecture**: System context (`SYS-*`, `ARCH-*`), containers (`CNT-*`), standalone components (`CMP-*`), and interface contracts (`CTR-*`) are codified as AsciiDoc with YAML frontmatter.
+* **Living Arc42 & C4 Architecture**: System context (`SYS-*`, `ARCH-*`), containers (`CNT-*`), standalone components (`CMP-*`), and interface contracts (`CTR-*`) are codified as Markdown with YAML frontmatter.
 * **Strictly No ADRs (`POL-GIT-SOURCE-OF-TRUTH`)**: Durable design trade-offs and rejected alternatives are recorded in-place via embedded `decisions:` (`DEC-*`) blocks, while architectural transitions are governed by auditable **SpecDeltas** (`DLT-*`).
 * **Embedded SQLite + FTS5 + AST Knowledge Graph**: Auto-synchronizes in `<5ms` (`eidos/.cache/index.db`) to serve token-budgeted 3-tier context slices (`eidos context`), structural repo maps (`eidos index repo-map`), symbol resolution (`eidos index find-symbol`), and recursive blast-radius analysis.
 * **Bidirectional Polyglot Invariant-Test Traceability (`POL-INVARIANT-TEST-ENFORCEMENT`)**: Every capability and policy enforces invariants (`INV-*`, `POL-*`) statically verified against automated tests across Python, TypeScript/JS, Go, Rust, Java, and Kotlin via `eidos drift`.
@@ -58,7 +58,7 @@ Modern software development often suffers from two major problems:
 
 1. **Slice Context (`eidos context`)**: Before touching code, engineers or AI agents query the embedded SQLite knowledge graph for a token-budgeted slice (`anchor`, `guardrails`, or `deep`) containing the owning `CNT-*`/`CMP-*`, contracts (`CTR-*`), active invariants (`INV-*`), historical decisions (`DEC-*`), and anchored team memories (`MEM-*`).
 2. **Choose Workflow Mode (Direct vs. Planned)**:
-   * **Direct Mode**: Co-evolve code, tests, and `.adoc` specifications in-place for localized fixes and single-container enhancements.
+   * **Direct Mode**: Co-evolve code, tests, and `.md` specifications in-place for localized fixes and single-container enhancements.
    * **Planned Mode**: Scaffold a declarative **SpecDelta (`DLT-*`)** (or run a hypothesis-driven **Exploration (`EXP-*`)** spike) for cross-container features or breaking contract changes.
 3. **Implement & Bind Invariants**: Write implementation code in `src/` and bind every new or modified invariant (`INV-*`) to an automated test via `test_binding: path/to/test_file::test_function`.
 4. **Verify Zero Drift (`eidos validate && eidos drift`)**: Eidos validates all 17 JSON Schemas, checks `x-eidos-ref` graph integrity, verifies substantive spec updates across 1-hop component neighborhoods, and confirms polyglot `INV-*` test coverage.

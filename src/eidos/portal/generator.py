@@ -6,22 +6,13 @@ from typing import Any
 
 from eidos.core.spec.models import ValidationReport
 from eidos.core.spec.parser import (
-    extract_asciidoc_section_summary,
+    extract_markdown_section_summary,
 )
 from eidos.core.spec.validator import SpecValidator
 from eidos.core.workspace.project import _safe_resolve_or_none, load_project
 from eidos.portal.design_payload import _extract_design_systems as _extract_design_systems
 from eidos.portal.explorations import (
-    _ADOC_ATTR_BLOCK_RE as _ADOC_ATTR_BLOCK_RE,
-)
-from eidos.portal.explorations import (
-    _ADOC_DELIM_BLOCK_RE as _ADOC_DELIM_BLOCK_RE,
-)
-from eidos.portal.explorations import (
-    _ANY_ADOC_HEADING_RE as _ANY_ADOC_HEADING_RE,
-)
-from eidos.portal.explorations import (
-    _MD_CODE_FENCE_RE as _MD_CODE_FENCE_RE,
+    _ANY_MD_HEADING_RE as _ANY_MD_HEADING_RE,
 )
 from eidos.portal.explorations import (
     _add_unique as _add_unique,
@@ -162,7 +153,7 @@ def _build_portal_architecture_payload(
         p_fm = pc.get("frontmatter", {})
         pc_path = str(pc.get("path") or "") or None
         target_cnt = comp_to_cnt.get(pc["id"]) or resolve_ref_id(p_fm.get("container", ""), source_file_path=pc_path)
-        comp_resp = extract_asciidoc_section_summary(pc.get("body", ""), r"^Responsibility$")
+        comp_resp = extract_markdown_section_summary(pc.get("body", ""), r"^Responsibility$")
         raw_p_invs = p_fm.get("invariants")
         raw_p_decs = p_fm.get("decisions")
         comp_item_dict = {
@@ -208,7 +199,7 @@ def _build_portal_architecture_payload(
         raw_src = fm.get("source_path", "N/A")
         src_path_str = ", ".join(str(p) for p in raw_src) if isinstance(raw_src, list) else str(raw_src)
         resp = (
-            extract_asciidoc_section_summary(c.get("body", ""), r"^Architectural Boundary$")
+            extract_markdown_section_summary(c.get("body", ""), r"^Architectural Boundary$")
             or f"Core architectural container for {c['id']}."
         )
         doc_id = c["id"]
@@ -294,7 +285,7 @@ def _build_portal_business_payload(
         d["body"] = s.get("body", "")
         d["path"] = s.get("path", "")
         d["mission"] = (
-            extract_asciidoc_section_summary(s.get("body", ""), r"^Domain Vision$")
+            extract_markdown_section_summary(s.get("body", ""), r"^Domain Vision$")
             or f"Bounded strategic context {d.get('title', d['id'])}."
         )
         d["capabilities"] = list(dom_to_caps.get(d["id"], []))
@@ -327,7 +318,7 @@ def _build_portal_business_payload(
         c["body"] = s.get("body", "")
         c["path"] = s.get("path", "")
         c["title"] = c.get("title") or s.get("title") or c["id"] or "Capability"
-        c["summary"] = extract_asciidoc_section_summary(s.get("body", ""), r"^Job To Be Done\b")
+        c["summary"] = extract_markdown_section_summary(s.get("body", ""), r"^Job To Be Done\b")
         raw_tech = c.get("technical")
         tech_dict = raw_tech if isinstance(raw_tech, dict) else {}
         raw_cap_invs = tech_dict.get("invariants")

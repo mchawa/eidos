@@ -58,7 +58,7 @@ def _init_git_repo(repo: Path) -> None:
 def _seed_minimal_eidos(repo: Path) -> Path:
     init_repository(repo, force=True)
     eidos_dir = repo / "eidos"
-    comp = eidos_dir / "architecture" / "components" / "billing.adoc"
+    comp = eidos_dir / "architecture" / "components" / "billing.md"
     comp.parent.mkdir(parents=True, exist_ok=True)
     comp.write_text(
         "---\n"
@@ -70,11 +70,11 @@ def _seed_minimal_eidos(repo: Path) -> Path:
         "source_path:\n"
         "  - src/billing/**\n"
         "---\n"
-        "= Component: Billing\n\n"
+        "# Component: Billing\n\n"
         "Handles billing operations.\n",
         encoding="utf-8",
     )
-    cnt = eidos_dir / "architecture" / "containers" / "core.adoc"
+    cnt = eidos_dir / "architecture" / "containers" / "core.md"
     cnt.parent.mkdir(parents=True, exist_ok=True)
     cnt.write_text(
         "---\n"
@@ -86,7 +86,7 @@ def _seed_minimal_eidos(repo: Path) -> Path:
         "runtime: Python\n"
         "source_path: src/\n"
         "---\n"
-        "= Container: Core\n\n"
+        "# Container: Core\n\n"
         "Core container.\n",
         encoding="utf-8",
     )
@@ -456,7 +456,7 @@ def test_v9_find_delta_apply_commit_uses_utf8_replace(tmp_path: Path, monkeypatc
         git_root=tmp_path,
         base_ref="HEAD~1",
         head_sha="abc123",
-        git_rel_path="eidos/deltas/dlt-utf8.adoc",
+        git_rel_path="eidos/deltas/dlt-utf8.md",
         commit_order={"abc123": 0},
     )
     assert res is None

@@ -4,7 +4,7 @@ import * as React from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { App } from "@/App";
-import { AsciiDocRenderer } from "@/components/ui/AsciiDocRenderer";
+import { MarkdownRenderer } from "@/components/ui/MarkdownRenderer";
 import { SpecReader } from "@/components/ui/SpecReader";
 import { ArchitectureView } from "@/components/views/ArchitectureView";
 import { BusinessView } from "@/components/views/BusinessView";
@@ -171,22 +171,22 @@ function buildFixture(): PortalData {
         tier_name: "Service Layer",
         source_path: "src/checkout/",
         responsibility: "Orchestrates checkout sessions and payment capture.",
-        description: "== Checkout Service\nHandles checkout sessions.",
+        description: "## Checkout Service\nHandles checkout sessions.",
         internal_components: [
           {
             id: "CMP-PAYMENT-ROUTER",
             title: "Payment Router",
             responsibility: "Routes payment intents across gateways.",
-            spec_path: "eidos/architecture/components/payment-router.adoc",
-            description: "== Payment Router\nRoutes payment intents.",
+            spec_path: "eidos/architecture/components/payment-router.md",
+            description: "## Payment Router\nRoutes payment intents.",
             source_path: "src/checkout/router.py",
           },
           {
             id: "CMP-LEDGER-SYNC",
             title: "Ledger Synchronizer",
             responsibility: "Writes double-entry accounting rows.",
-            spec_path: "eidos/architecture/components/ledger-sync.adoc",
-            description: "== Ledger Synchronizer\nAppends ledger entries.",
+            spec_path: "eidos/architecture/components/ledger-sync.md",
+            description: "## Ledger Synchronizer\nAppends ledger entries.",
             source_path: "src/checkout/ledger.py",
           },
         ],
@@ -204,7 +204,7 @@ function buildFixture(): PortalData {
         tier_name: "Persistence Layer",
         source_path: "src/ledger/",
         responsibility: "Maintains immutable financial ledgers.",
-        description: "== Ledger Service\nStores financial journal entries.",
+        description: "## Ledger Service\nStores financial journal entries.",
         internal_components: [],
         dependencies: { internal_containers: [], external_services: [] },
         contracts: { provides: [], consumes: [] },
@@ -219,7 +219,7 @@ function buildFixture(): PortalData {
         protocol: "rest_http",
         container: "CNT-CHECKOUT-API",
         specification_file: "contracts/checkout.yaml",
-        description: "== Checkout HTTP\nPOST /v1/checkouts",
+        description: "## Checkout HTTP\nPOST /v1/checkouts",
       },
     ],
     domains: [
@@ -227,31 +227,31 @@ function buildFixture(): PortalData {
         id: "DOM-AUTH",
         title: "Auth Domain",
         mission: "Handles authentication and sessions.",
-        path: "eidos/domains/auth/domain.adoc",
+        path: "eidos/domains/auth/domain.md",
       },
       {
         id: "DOM-BILLING",
         title: "Billing Domain",
         mission: "Handles invoicing and subscriptions.",
-        path: "eidos/domains/billing/domain.adoc",
+        path: "eidos/domains/billing/domain.md",
       },
     ],
     capabilities: [
       {
         id: "CAP-INVOICES",
         title: "Invoice Generation",
-        domain: "../domain.adoc",
+        domain: "../domain.md",
         summary: "Generates monthly customer invoices.",
         status: "active",
-        path: "eidos/domains/billing/capabilities/invoices.adoc",
+        path: "eidos/domains/billing/capabilities/invoices.md",
       },
       {
         id: "CAP-REFUNDS",
         title: "Billing Refunds",
-        domain: "../domain.adoc",
+        domain: "../domain.md",
         summary: "Issues customer refunds.",
         status: "active",
-        path: "eidos/domains/billing/capabilities/refunds.adoc",
+        path: "eidos/domains/billing/capabilities/refunds.md",
       },
     ],
     personas: [
@@ -260,7 +260,7 @@ function buildFixture(): PortalData {
         title: "Software Architect",
         role: "Principal Architect",
         archetype: "architect",
-        path: "eidos/personas/software-architect.adoc",
+        path: "eidos/personas/software-architect.md",
       },
     ],
     policies: [],
@@ -278,7 +278,7 @@ function buildFixture(): PortalData {
       {
         id: "UIC-BUTTON",
         title: "Action Button",
-        design_system: "../system.adoc",
+        design_system: "../system.md",
       },
     ],
     clients: [],
@@ -302,10 +302,10 @@ function buildFixture(): PortalData {
         title: "Acme Commerce Platform",
         type: "product/system",
         schema: "product/system",
-        path: "eidos/system.adoc",
-        filename: "system.adoc",
+        path: "eidos/system.md",
+        filename: "system.md",
         frontmatter: { id: "SYS-ACME", title: "Acme Commerce Platform" },
-        body: "= Acme Commerce Platform\nRoot system overview.",
+        body: "# Acme Commerce Platform\nRoot system overview.",
         is_valid: true,
       },
       {
@@ -313,10 +313,10 @@ function buildFixture(): PortalData {
         title: "System Architecture",
         type: "tech/architecture",
         schema: "tech/architecture",
-        path: "eidos/architecture/system-architecture.adoc",
-        filename: "system-architecture.adoc",
+        path: "eidos/architecture/system-architecture.md",
+        filename: "system-architecture.md",
         frontmatter: { id: "ARCH-ACME", title: "System Architecture" },
-        body: "= System Architecture\nSee xref:../system.adoc[] for goals.",
+        body: "# System Architecture\nSee [../system.md](../system.md) for goals.",
         is_valid: true,
       },
       {
@@ -324,10 +324,10 @@ function buildFixture(): PortalData {
         title: "Auth Domain",
         type: "product/domain",
         schema: "product/domain",
-        path: "eidos/domains/auth/domain.adoc",
-        filename: "domain.adoc",
+        path: "eidos/domains/auth/domain.md",
+        filename: "domain.md",
         frontmatter: { id: "DOM-AUTH", title: "Auth Domain" },
-        body: "= Auth Domain\nAuthentication bounded context.",
+        body: "# Auth Domain\nAuthentication bounded context.",
         is_valid: true,
       },
       {
@@ -335,10 +335,10 @@ function buildFixture(): PortalData {
         title: "Billing Domain",
         type: "product/domain",
         schema: "product/domain",
-        path: "eidos/domains/billing/domain.adoc",
-        filename: "domain.adoc",
+        path: "eidos/domains/billing/domain.md",
+        filename: "domain.md",
         frontmatter: { id: "DOM-BILLING", title: "Billing Domain" },
-        body: "= Billing Domain\nBilling bounded context.",
+        body: "# Billing Domain\nBilling bounded context.",
         is_valid: true,
       },
       {
@@ -346,14 +346,14 @@ function buildFixture(): PortalData {
         title: "Invoice Generation",
         type: "product/capability",
         schema: "product/capability",
-        path: "eidos/domains/billing/capabilities/invoices.adoc",
-        filename: "invoices.adoc",
+        path: "eidos/domains/billing/capabilities/invoices.md",
+        filename: "invoices.md",
         frontmatter: {
           id: "CAP-INVOICES",
           title: "Invoice Generation",
-          domain: "../domain.adoc",
+          domain: "../domain.md",
         },
-        body: "= Invoice Generation\n\nBelongs to xref:../domain.adoc[] and coordinates with xref:./refunds.adoc[].",
+        body: "# Invoice Generation\n\nBelongs to [../domain.md](../domain.md) and coordinates with [./refunds.md](./refunds.md).",
         is_valid: true,
       },
       {
@@ -361,14 +361,14 @@ function buildFixture(): PortalData {
         title: "Billing Refunds",
         type: "product/capability",
         schema: "product/capability",
-        path: "eidos/domains/billing/capabilities/refunds.adoc",
-        filename: "refunds.adoc",
+        path: "eidos/domains/billing/capabilities/refunds.md",
+        filename: "refunds.md",
         frontmatter: {
           id: "CAP-REFUNDS",
           title: "Billing Refunds",
-          domain: "../domain.adoc",
+          domain: "../domain.md",
         },
-        body: "= Billing Refunds\nProcesses refunds.",
+        body: "# Billing Refunds\nProcesses refunds.",
         is_valid: true,
       },
       {
@@ -376,10 +376,10 @@ function buildFixture(): PortalData {
         title: "Web Design System",
         type: "design/system",
         schema: "design/system",
-        path: "eidos/design/systems/web/system.adoc",
-        filename: "system.adoc",
+        path: "eidos/design/systems/web/system.md",
+        filename: "system.md",
         frontmatter: { id: "DS-WEB", title: "Web Design System" },
-        body: "= Web Design System\nDesign tokens and components.",
+        body: "# Web Design System\nDesign tokens and components.",
         is_valid: true,
       },
       {
@@ -387,14 +387,14 @@ function buildFixture(): PortalData {
         title: "Action Button",
         type: "design/ui-component",
         schema: "design/ui-component",
-        path: "eidos/design/systems/web/components/button.adoc",
-        filename: "button.adoc",
+        path: "eidos/design/systems/web/components/button.md",
+        filename: "button.md",
         frontmatter: {
           id: "UIC-BUTTON",
           title: "Action Button",
-          design_system: "../system.adoc",
+          design_system: "../system.md",
         },
-        body: "= Action Button\n\nStyled by xref:../system.adoc[] tokens.",
+        body: "# Action Button\n\nStyled by [../system.md](../system.md) tokens.",
         is_valid: true,
       },
       {
@@ -402,10 +402,10 @@ function buildFixture(): PortalData {
         title: "Software Architect",
         type: "product/persona",
         schema: "product/persona",
-        path: "eidos/personas/software-architect.adoc",
-        filename: "software-architect.adoc",
+        path: "eidos/personas/software-architect.md",
+        filename: "software-architect.md",
         frontmatter: { id: "PER-ARCHITECT", title: "Software Architect" },
-        body: "= Software Architect\nDesigns system boundaries.",
+        body: "# Software Architect\nDesigns system boundaries.",
         is_valid: true,
       },
       {
@@ -413,10 +413,10 @@ function buildFixture(): PortalData {
         title: "Checkout Service",
         type: "tech/container",
         schema: "tech/container",
-        path: "eidos/architecture/containers/checkout.adoc",
-        filename: "checkout.adoc",
+        path: "eidos/architecture/containers/checkout.md",
+        filename: "checkout.md",
         frontmatter: { id: "CNT-CHECKOUT-API", title: "Checkout Service" },
-        body: "= Checkout Service\nHandles checkout sessions.",
+        body: "# Checkout Service\nHandles checkout sessions.",
         is_valid: true,
       },
       {
@@ -424,14 +424,14 @@ function buildFixture(): PortalData {
         title: "Payment Router",
         type: "tech/component",
         schema: "tech/component",
-        path: "eidos/architecture/components/payment-router.adoc",
-        filename: "payment-router.adoc",
+        path: "eidos/architecture/components/payment-router.md",
+        filename: "payment-router.md",
         frontmatter: {
           id: "CMP-PAYMENT-ROUTER",
           title: "Payment Router",
-          container: "../containers/checkout.adoc",
+          container: "../containers/checkout.md",
         },
-        body: "= Payment Router\nRoutes payment intents.",
+        body: "# Payment Router\nRoutes payment intents.",
         is_valid: true,
       },
     ],
@@ -448,8 +448,8 @@ describe("v0.44 Portal Frontend Regression Suite (Bugs 36-38)", () => {
         title: "Auth Refund Disputes",
         type: "product/capability",
         schema: "product/capability",
-        path: "eidos/domains/auth/capabilities/refunds.adoc",
-        filename: "refunds.adoc",
+        path: "eidos/domains/auth/capabilities/refunds.md",
+        filename: "refunds.md",
         frontmatter: { id: "CAP-AUTH-REFUNDS" },
         body: "",
         is_valid: true,
@@ -457,69 +457,69 @@ describe("v0.44 Portal Frontend Regression Suite (Bugs 36-38)", () => {
     ];
     const index = buildEntityLabelIndex({ ...data, specs });
 
-    // POSIX relative helper handles ../, ./, .html -> .adoc, #fragment, and Windows '\' slashes
+    // POSIX relative helper handles ../, ./, .md -> .md, #fragment, and Windows '\' slashes
     expect(
       resolveRelativeSpecPath(
-        "../domain.adoc",
-        "eidos/domains/billing/capabilities/invoices.adoc"
+        "../domain.md",
+        "eidos/domains/billing/capabilities/invoices.md"
       )
-    ).toBe("eidos/domains/billing/domain.adoc");
+    ).toBe("eidos/domains/billing/domain.md");
     expect(
       resolveRelativeSpecPath(
-        "..\\system.html#tokens",
-        "eidos\\design\\systems\\web\\components\\button.adoc"
+        "..\\system.md#tokens",
+        "eidos\\design\\systems\\web\\components\\button.md"
       )
-    ).toBe("eidos/design/systems/web/system.adoc");
+    ).toBe("eidos/design/systems/web/system.md");
     expect(
       resolveRelativeSpecPath(
-        "./refunds.html#rules",
-        "eidos/domains/billing/capabilities/invoices.adoc"
+        "./refunds.md#rules",
+        "eidos/domains/billing/capabilities/invoices.md"
       )
-    ).toBe("eidos/domains/billing/capabilities/refunds.adoc");
+    ).toBe("eidos/domains/billing/capabilities/refunds.md");
     expect(
       resolveRelativeSpecPath(
-        "../../../../../system.adoc",
-        "eidos/domains/billing/domain.adoc"
+        "../../../../../system.md",
+        "eidos/domains/billing/domain.md"
       )
     ).toBeNull();
 
-    // resolveSpecTarget disambiguates ../domain.adoc (DOM-BILLING, NOT shorter DOM-AUTH)
+    // resolveSpecTarget disambiguates ../domain.md (DOM-BILLING, NOT shorter DOM-AUTH)
     expect(
       resolveSpecTarget(
         specs,
-        "../domain.adoc",
-        "eidos/domains/billing/capabilities/invoices.adoc"
+        "../domain.md",
+        "eidos/domains/billing/capabilities/invoices.md"
       )?.id
     ).toBe("DOM-BILLING");
     expect(
       resolveSpecTarget(
         specs,
-        "../domain.html#boundaries",
-        "eidos/domains/billing/capabilities/invoices.adoc"
+        "../domain.md#boundaries",
+        "eidos/domains/billing/capabilities/invoices.md"
       )?.id
     ).toBe("DOM-BILLING");
 
-    // resolveSpecTarget disambiguates ../system.adoc (DS-WEB, NOT root SYS-ACME)
+    // resolveSpecTarget disambiguates ../system.md (DS-WEB, NOT root SYS-ACME)
     expect(
       resolveSpecTarget(
         specs,
-        "../system.adoc",
-        "eidos/design/systems/web/components/button.adoc"
+        "../system.md",
+        "eidos/design/systems/web/components/button.md"
       )?.id
     ).toBe("DS-WEB");
     expect(
       resolveSpecTarget(
         specs,
-        "../system.html#tokens",
-        "eidos/design/systems/web/components/button.adoc"
+        "../system.md#tokens",
+        "eidos/design/systems/web/components/button.md"
       )?.id
     ).toBe("DS-WEB");
-    // Root system.adoc still resolves from eidos/architecture/system-architecture.adoc
+    // Root system.md still resolves from eidos/architecture/system-architecture.md
     expect(
       resolveSpecTarget(
         specs,
-        "../system.adoc",
-        "eidos/architecture/system-architecture.adoc"
+        "../system.md",
+        "eidos/architecture/system-architecture.md"
       )?.id
     ).toBe("SYS-ACME");
 
@@ -527,8 +527,8 @@ describe("v0.44 Portal Frontend Regression Suite (Bugs 36-38)", () => {
     expect(
       resolveSpecTarget(
         specs,
-        "refunds.adoc",
-        "eidos/domains/billing/capabilities/invoices.adoc"
+        "refunds.md",
+        "eidos/domains/billing/capabilities/invoices.md"
       )?.id
     ).toBe("CAP-REFUNDS");
 
@@ -536,22 +536,22 @@ describe("v0.44 Portal Frontend Regression Suite (Bugs 36-38)", () => {
     expect(
       resolveSpecTarget(
         specs,
-        "../domain.adoc",
-        "domains/billing/capabilities/invoices.adoc"
+        "../domain.md",
+        "domains/billing/capabilities/invoices.md"
       )?.id
     ).toBe("DOM-BILLING");
     expect(
       resolveSpecTarget(
         specs,
-        "../../../system.adoc",
-        "domains/billing/capabilities/invoices.adoc"
+        "../../../system.md",
+        "domains/billing/capabilities/invoices.md"
       )?.id
     ).toBe("SYS-ACME");
     expect(
       resolveSpecTarget(
-        [{ id: "DOM-BILLING", path: "domains/billing/domain.adoc" }],
-        "../domain.adoc",
-        "eidos/domains/billing/capabilities/invoices.adoc"
+        [{ id: "DOM-BILLING", path: "domains/billing/domain.md" }],
+        "../domain.md",
+        "eidos/domains/billing/capabilities/invoices.md"
       )?.id
     ).toBe("DOM-BILLING");
 
@@ -559,47 +559,47 @@ describe("v0.44 Portal Frontend Regression Suite (Bugs 36-38)", () => {
     expect(
       resolveSpecTarget(
         specs,
-        "../system.adoc",
-        "eidos/design/systems/mobile/components/card.adoc"
+        "../system.md",
+        "eidos/design/systems/mobile/components/card.md"
       )
     ).toBeUndefined();
     expect(
       resolveSpecTarget(
         specs,
-        "../domain.adoc",
-        "eidos/domains/unlisted/capabilities/foo.adoc"
+        "../domain.md",
+        "eidos/domains/unlisted/capabilities/foo.md"
       )
     ).toBeUndefined();
     expect(
-      resolveSpecTarget(specs, "../system.adoc", "eidos/system.adoc")
+      resolveSpecTarget(specs, "../system.md", "eidos/system.md")
     ).toBeUndefined();
     expect(
       resolveSpecTarget(
-        [{ id: "SYS-ACME", path: "system.adoc" }],
-        "../system.adoc",
-        "eidos/system.adoc"
-      )
-    ).toBeUndefined();
-    expect(
-      resolveSpecTarget(
-        specs,
-        "../../../../system.adoc",
-        "domains/billing/capabilities/invoices.adoc"
-      )
-    ).toBeUndefined();
-    // Root-escaping ../../../../../../eidos/system.adoc must not be rescued by /eidos/ slicing
-    expect(
-      resolveSpecTarget(
-        specs,
-        "../../../../../../eidos/system.adoc",
-        "eidos/domains/billing/capabilities/invoices.adoc"
+        [{ id: "SYS-ACME", path: "system.md" }],
+        "../system.md",
+        "eidos/system.md"
       )
     ).toBeUndefined();
     expect(
       resolveSpecTarget(
         specs,
-        "../../../../eidos/system.adoc",
-        "eidos/domains/billing/capabilities/invoices.adoc"
+        "../../../../system.md",
+        "domains/billing/capabilities/invoices.md"
+      )
+    ).toBeUndefined();
+    // Root-escaping ../../../../../../eidos/system.md must not be rescued by /eidos/ slicing
+    expect(
+      resolveSpecTarget(
+        specs,
+        "../../../../../../eidos/system.md",
+        "eidos/domains/billing/capabilities/invoices.md"
+      )
+    ).toBeUndefined();
+    expect(
+      resolveSpecTarget(
+        specs,
+        "../../../../eidos/system.md",
+        "eidos/domains/billing/capabilities/invoices.md"
       )?.id
     ).toBe("SYS-ACME");
 
@@ -607,90 +607,90 @@ describe("v0.44 Portal Frontend Regression Suite (Bugs 36-38)", () => {
     expect(
       resolveSpecTarget(
         specs,
-        "domains/auth/domain.adoc",
-        "eidos/domains/billing/capabilities/invoices.adoc"
+        "domains/auth/domain.md",
+        "eidos/domains/billing/capabilities/invoices.md"
       )?.id
     ).toBe("DOM-AUTH");
     expect(
       resolveSpecTarget(
         specs,
-        "eidos/domains/auth/domain.adoc",
-        "eidos/domains/billing/capabilities/invoices.adoc"
+        "eidos/domains/auth/domain.md",
+        "eidos/domains/billing/capabilities/invoices.md"
       )?.id
     ).toBe("DOM-AUTH");
 
     // Backwards compatibility when sourcePath is omitted
-    expect(resolveSpecTarget(specs, "../system.adoc")?.id).toBe("SYS-ACME");
+    expect(resolveSpecTarget(specs, "../system.md")?.id).toBe("SYS-ACME");
 
     // resolveEntityTitle resolves relative paths using sourcePath instead of falling back to "Domain"/"System"
     expect(
       resolveEntityTitle(
-        "../domain.adoc",
+        "../domain.md",
         index,
         undefined,
-        "eidos/domains/billing/capabilities/invoices.adoc"
+        "eidos/domains/billing/capabilities/invoices.md"
       )
     ).toBe("Billing Domain");
     expect(
       resolveEntityTitle(
-        "../system.html#tokens",
+        "../system.md#tokens",
         index,
         undefined,
-        "eidos/design/systems/web/components/button.adoc"
+        "eidos/design/systems/web/components/button.md"
       )
     ).toBe("Web Design System");
     expect(
       resolveEntityTitle(
-        "../system.adoc",
+        "../system.md",
         index,
         undefined,
-        "eidos/architecture/system-architecture.adoc"
+        "eidos/architecture/system-architecture.md"
       )
     ).toBe("Acme Commerce Platform");
     expect(
       resolveEntityTitle(
-        "../containers/checkout.adoc",
+        "../containers/checkout.md",
         index,
         undefined,
-        "eidos/architecture/components/payment-router.adoc"
+        "eidos/architecture/components/payment-router.md"
       )
     ).toBe("Checkout Service");
     // Missing explicit relative path must not hijack to unrelated domain/system title
     expect(
       resolveEntityTitle(
-        "../domain.adoc",
+        "../domain.md",
         index,
         undefined,
-        "eidos/domains/unlisted/capabilities/foo.adoc"
+        "eidos/domains/unlisted/capabilities/foo.md"
       )
     ).toBe("Domain");
-    // Single-system repo where only DS-WEB exists must not hijack root ../../system.adoc to DS-WEB
+    // Single-system repo where only DS-WEB exists must not hijack root ../../system.md to DS-WEB
     const dsOnlyIndex = new Map<string, string>([
       ["DS-WEB", "Web Design System"],
-      ["eidos/design/systems/web/system.adoc", "Web Design System"],
-      ["system.adoc", "Web Design System"],
+      ["eidos/design/systems/web/system.md", "Web Design System"],
+      ["system.md", "Web Design System"],
       ["system", "Web Design System"],
     ]);
     expect(
       resolveEntityTitle(
-        "../../system.adoc",
+        "../../system.md",
         dsOnlyIndex,
         undefined,
-        "domains/billing/domain.adoc"
+        "domains/billing/domain.md"
       )
     ).toBe("System");
     // Repo-root-relative path still resolves even when sourcePath is in another directory
     expect(
       resolveEntityTitle(
-        "eidos/domains/auth/domain.adoc",
+        "eidos/domains/auth/domain.md",
         index,
         undefined,
-        "eidos/domains/billing/capabilities/invoices.adoc"
+        "eidos/domains/billing/capabilities/invoices.md"
       )
     ).toBe("Auth Domain");
   });
 
-  test("Bug 36 (UI): SpecReader, AsciiDocRenderer, CatalogView, and App wire sourcePath end-to-end", async () => {
+  test("Bug 36 (UI): SpecReader, MarkdownRenderer, CatalogView, and App wire sourcePath end-to-end", async () => {
     const data = buildFixture();
     const capInvoices = data.specs.find((s) => s.id === "CAP-INVOICES")!;
     const uicButton = data.specs.find((s) => s.id === "UIC-BUTTON")!;
@@ -716,7 +716,7 @@ describe("v0.44 Portal Frontend Regression Suite (Bugs 36-38)", () => {
     expect(domainBtn?.textContent).not.toContain("Auth Domain");
 
     const xrefAnchor = readerRoot.querySelector<HTMLAnchorElement>(
-      'a[data-spec-ref="../domain.html"]'
+      'a[data-spec-ref="../domain.md"]'
     );
     expect(xrefAnchor).not.toBeNull();
     expect(xrefAnchor!.textContent).toBe("Billing Domain");
@@ -726,11 +726,11 @@ describe("v0.44 Portal Frontend Regression Suite (Bugs 36-38)", () => {
       xrefAnchor!.click();
     });
     expect(navCalls).toEqual([
-      ["../domain.adoc", "eidos/domains/billing/capabilities/invoices.adoc"],
-      ["../domain.html", "eidos/domains/billing/capabilities/invoices.adoc"],
+      ["../domain.md", "eidos/domains/billing/capabilities/invoices.md"],
+      ["../domain.md", "eidos/domains/billing/capabilities/invoices.md"],
     ]);
 
-    // 2. Standalone AsciiDocRenderer without onNavigateSpec dispatches SPEC_NAV_EVENT with sourcePath
+    // 2. Standalone MarkdownRenderer without onNavigateSpec dispatches SPEC_NAV_EVENT with sourcePath
     const dispatched: SpecNavDetail[] = [];
     const onNavEvent = (e: Event) => dispatched.push((e as CustomEvent<SpecNavDetail>).detail);
     window.addEventListener(SPEC_NAV_EVENT, onNavEvent);
@@ -740,7 +740,7 @@ describe("v0.44 Portal Frontend Regression Suite (Bugs 36-38)", () => {
           React.createElement(
             EntityLabelProvider,
             { data },
-            React.createElement(AsciiDocRenderer, {
+            React.createElement(MarkdownRenderer, {
               specId: uicButton.id,
               sourcePath: uicButton.path,
               content: uicButton.body || "",
@@ -751,7 +751,7 @@ describe("v0.44 Portal Frontend Regression Suite (Bugs 36-38)", () => {
       await flushUi();
 
       const sysAnchor = mountedContainer!.querySelector<HTMLAnchorElement>(
-        'a[data-spec-ref="../system.html"]'
+        'a[data-spec-ref="../system.md"]'
       );
       expect(sysAnchor).not.toBeNull();
       expect(sysAnchor!.textContent).toBe("Web Design System");
@@ -759,8 +759,8 @@ describe("v0.44 Portal Frontend Regression Suite (Bugs 36-38)", () => {
         sysAnchor!.click();
       });
       expect(dispatched).toContainEqual({
-        target: "../system.html",
-        sourcePath: "eidos/design/systems/web/components/button.adoc",
+        target: "../system.md",
+        sourcePath: "eidos/design/systems/web/components/button.md",
       });
     } finally {
       window.removeEventListener(SPEC_NAV_EVENT, onNavEvent);
@@ -783,7 +783,7 @@ describe("v0.44 Portal Frontend Regression Suite (Bugs 36-38)", () => {
     await flushUi();
 
     const catSysAnchor = mountedContainer!.querySelector<HTMLAnchorElement>(
-      'a[data-spec-ref="../system.html"]'
+      'a[data-spec-ref="../system.md"]'
     );
     expect(catSysAnchor?.textContent).toBe("Web Design System");
     await React.act(async () => {
@@ -821,15 +821,15 @@ describe("v0.44 Portal Frontend Regression Suite (Bugs 36-38)", () => {
     await flushUi();
 
     await React.act(async () => {
-      requestSpecNavigation("../system.adoc", {
-        sourcePath: "eidos/design/systems/web/components/button.adoc",
+      requestSpecNavigation("../system.md", {
+        sourcePath: "eidos/design/systems/web/components/button.md",
       });
     });
     expect(window.location.hash).toBe("#/design/DS-WEB");
 
     await React.act(async () => {
-      requestSpecNavigation("../domain.html#rules", {
-        sourcePath: "eidos/domains/billing/capabilities/invoices.adoc",
+      requestSpecNavigation("../domain.md#rules", {
+        sourcePath: "eidos/domains/billing/capabilities/invoices.md",
       });
     });
     expect(window.location.hash).toBe("#/business/DOM-BILLING");
@@ -1011,7 +1011,7 @@ describe("v0.44 Portal Frontend Regression Suite (Bugs 36-38)", () => {
     }
   });
 
-  test("Review Fixer 4 — Finding 5: lookupSourceRelativeTitle resolves root ../system.adoc on eidos-root-relative catalogs without hijacking DS-only repos", () => {
+  test("Review Fixer 4 — Finding 5: lookupSourceRelativeTitle resolves root ../system.md on eidos-root-relative catalogs without hijacking DS-only repos", () => {
     const base = buildFixture();
     // Convert all catalog paths to eidos-root-relative (no leading "eidos/")
     const eidosRelativeSpecs = base.specs.map((s) => ({
@@ -1027,42 +1027,42 @@ describe("v0.44 Portal Frontend Regression Suite (Bugs 36-38)", () => {
     };
     const relIndex = buildEntityLabelIndex(eidosRelativeData);
 
-    // Root system.adoc ("Acme Commerce Platform") must NOT be suppressed by nested design/systems/web/system.adoc ("Web Design System")
+    // Root system.md ("Acme Commerce Platform") must NOT be suppressed by nested design/systems/web/system.md ("Web Design System")
     expect(
       resolveEntityTitle(
-        "../system.adoc",
+        "../system.md",
         relIndex,
         undefined,
-        "architecture/system-architecture.adoc"
+        "architecture/system-architecture.md"
       )
     ).toBe("Acme Commerce Platform");
     expect(
       resolveEntityTitle(
-        "../system.adoc",
+        "../system.md",
         relIndex,
         undefined,
-        "eidos/architecture/system-architecture.adoc"
+        "eidos/architecture/system-architecture.md"
       )
     ).toBe("Acme Commerce Platform");
-    // Nested design system ../system.adoc still resolves to Web Design System
+    // Nested design system ../system.md still resolves to Web Design System
     expect(
       resolveEntityTitle(
-        "../system.adoc",
+        "../system.md",
         relIndex,
         undefined,
-        "design/systems/web/components/button.adoc"
+        "design/systems/web/components/button.md"
       )
     ).toBe("Web Design System");
     expect(
       resolveEntityTitle(
-        "../system.adoc",
+        "../system.md",
         relIndex,
         undefined,
-        "eidos/design/systems/web/components/button.adoc"
+        "eidos/design/systems/web/components/button.md"
       )
     ).toBe("Web Design System");
 
-    // Negative control: repo with ONLY nested design/systems/web/system.adoc (no root system.adoc) MUST NOT hijack ../system.adoc to Web Design System
+    // Negative control: repo with ONLY nested design/systems/web/system.md (no root system.md) MUST NOT hijack ../system.md to Web Design System
     const dsOnlySpecs = eidosRelativeSpecs.filter((s) => s.id !== "SYS-ACME");
     const dsOnlyIndex = buildEntityLabelIndex({
       ...eidosRelativeData,
@@ -1071,23 +1071,23 @@ describe("v0.44 Portal Frontend Regression Suite (Bugs 36-38)", () => {
     });
     expect(
       resolveEntityTitle(
-        "../system.adoc",
+        "../system.md",
         dsOnlyIndex,
         undefined,
-        "architecture/system-architecture.adoc"
+        "architecture/system-architecture.md"
       )
     ).toBe("System");
     expect(
       resolveEntityTitle(
-        "../../system.adoc",
+        "../../system.md",
         dsOnlyIndex,
         undefined,
-        "domains/billing/domain.adoc"
+        "domains/billing/domain.md"
       )
     ).toBe("System");
   });
 
-  test("Review Fixer 4 — Finding 2: getSpecPathById, AsciiDocRenderer fallback, and ALL 6 non-Catalog drawers forward sourcePath for relative xrefs", async () => {
+  test("Review Fixer 4 — Finding 2: getSpecPathById, MarkdownRenderer fallback, and ALL 6 non-Catalog drawers forward sourcePath for relative xrefs", async () => {
     const base = buildFixture();
     // Enrich fixture with Policy, Delta, Exploration, Memory, and relative xrefs across all 6 views
     const data: PortalData = {
@@ -1097,13 +1097,13 @@ describe("v0.44 Portal Frontend Regression Suite (Bugs 36-38)", () => {
           ? {
               ...c,
               description:
-                "= Checkout Service\n\nImplements xref:../../system.adoc[] and delegates to xref:../components/payment-router.adoc[].",
+                "# Checkout Service\n\nImplements [../../system.md](../../system.md) and delegates to [../components/payment-router.md](../components/payment-router.md).",
               internal_components: c.internal_components.map((ic) =>
                 ic.id === "CMP-PAYMENT-ROUTER"
                   ? {
                       ...ic,
                       description:
-                        "= Payment Router\n\nHosted inside xref:../containers/checkout.adoc[] under xref:../../system.adoc[].",
+                        "# Payment Router\n\nHosted inside [../containers/checkout.md](../containers/checkout.md) under [../../system.md](../../system.md).",
                     }
                   : ic
               ),
@@ -1118,14 +1118,14 @@ describe("v0.44 Portal Frontend Regression Suite (Bugs 36-38)", () => {
           container: "CNT-CHECKOUT-API",
           specification_file: "contracts/checkout.yaml",
           description:
-            "= Checkout HTTP Interface\n\nServed by xref:../containers/checkout.adoc[].",
+            "# Checkout HTTP Interface\n\nServed by [../containers/checkout.md](../containers/checkout.md).",
         },
       ],
       domains: base.domains.map((d) =>
         d.id === "DOM-BILLING"
           ? {
               ...d,
-              body: "= Billing Domain\n\nPart of xref:../../system.adoc[] with xref:./capabilities/invoices.adoc[].",
+              body: "# Billing Domain\n\nPart of [../../system.md](../../system.md) with [./capabilities/invoices.md](./capabilities/invoices.md).",
             }
           : d
       ),
@@ -1133,7 +1133,7 @@ describe("v0.44 Portal Frontend Regression Suite (Bugs 36-38)", () => {
         cap.id === "CAP-INVOICES"
           ? {
               ...cap,
-              body: "= Invoice Generation\n\nBelongs to xref:../domain.adoc[] and coordinates with xref:./refunds.adoc[].",
+              body: "# Invoice Generation\n\nBelongs to [../domain.md](../domain.md) and coordinates with [./refunds.md](./refunds.md).",
             }
           : cap
       ),
@@ -1141,7 +1141,7 @@ describe("v0.44 Portal Frontend Regression Suite (Bugs 36-38)", () => {
         per.id === "PER-ARCHITECT"
           ? {
               ...per,
-              body: "= Software Architect\n\nOversees xref:../system.adoc[].",
+              body: "# Software Architect\n\nOversees [../system.md](../system.md).",
             }
           : per
       ),
@@ -1151,15 +1151,15 @@ describe("v0.44 Portal Frontend Regression Suite (Bugs 36-38)", () => {
           title: "Billing Audit Policy",
           category: "compliance",
           severity: "high",
-          path: "eidos/policies/billing-audit.adoc",
-          body: "= Billing Audit Policy\n\nGoverns xref:../domains/billing/domain.adoc[] and xref:../system.adoc[].",
+          path: "eidos/policies/billing-audit.md",
+          body: "# Billing Audit Policy\n\nGoverns [../domains/billing/domain.md](../domains/billing/domain.md) and [../system.md](../system.md).",
         },
       ],
       ui_components: base.ui_components.map((uic) =>
         uic.id === "UIC-BUTTON"
           ? {
               ...uic,
-              body: "= Action Button\n\nStyled by xref:../system.adoc[] tokens.",
+              body: "# Action Button\n\nStyled by [../system.md](../system.md) tokens.",
             }
           : uic
       ),
@@ -1170,16 +1170,16 @@ describe("v0.44 Portal Frontend Regression Suite (Bugs 36-38)", () => {
             title: "Add Billing Audit",
             kind: "feature",
             status: "proposed",
-            path: "eidos/deltas/dlt-2026-001.adoc",
+            path: "eidos/deltas/dlt-2026-001.md",
             motivation: "Enforce billing audit trail.",
             mutations: [
               {
                 operation: "modify",
-                target: "../domains/billing/domain.adoc",
+                target: "../domains/billing/domain.md",
                 details: "Add audit rules.",
               },
             ],
-            body: "= Add Billing Audit\n\nUpdates xref:../domains/billing/domain.adoc[] and xref:../system.adoc[].",
+            body: "# Add Billing Audit\n\nUpdates [../domains/billing/domain.md](../domains/billing/domain.md) and [../system.md](../system.md).",
           },
         ],
         in_review: [],
@@ -1192,8 +1192,8 @@ describe("v0.44 Portal Frontend Regression Suite (Bugs 36-38)", () => {
           title: "Ledger Streaming Spike",
           status: "in_progress",
           hypothesis: "Streaming journal entries reduces latency.",
-          path: "eidos/explorations/exp-2026-001.adoc",
-          body: "= Ledger Streaming Spike\n\nEvaluates xref:../system.adoc[] throughput.",
+          path: "eidos/explorations/exp-2026-001.md",
+          body: "# Ledger Streaming Spike\n\nEvaluates [../system.md](../system.md) throughput.",
         },
       ],
       memories: [
@@ -1204,8 +1204,8 @@ describe("v0.44 Portal Frontend Regression Suite (Bugs 36-38)", () => {
           status: "active",
           summary: "Always pass an idempotency key on checkout capture.",
           freshness: "fresh",
-          relative_path: "eidos/memory/mem-checkout-1234.adoc",
-          body: "= Checkout Idempotency Note\n\nApplies to xref:../architecture/containers/checkout.adoc[] in xref:../system.adoc[].",
+          relative_path: "eidos/memory/mem-checkout-1234.md",
+          body: "# Checkout Idempotency Note\n\nApplies to [../architecture/containers/checkout.md](../architecture/containers/checkout.md) in [../system.md](../system.md).",
         },
       ],
       specs: [
@@ -1215,10 +1215,10 @@ describe("v0.44 Portal Frontend Regression Suite (Bugs 36-38)", () => {
           title: "Checkout HTTP Interface",
           type: "tech/contract",
           schema: "tech/contract",
-          path: "eidos/architecture/contracts/checkout-http.adoc",
-          filename: "checkout-http.adoc",
+          path: "eidos/architecture/contracts/checkout-http.md",
+          filename: "checkout-http.md",
           frontmatter: { id: "CTR-CHECKOUT-HTTP", title: "Checkout HTTP Interface" },
-          body: "= Checkout HTTP Interface\n\nServed by xref:../containers/checkout.adoc[].",
+          body: "# Checkout HTTP Interface\n\nServed by [../containers/checkout.md](../containers/checkout.md).",
           is_valid: true,
         },
         {
@@ -1226,10 +1226,10 @@ describe("v0.44 Portal Frontend Regression Suite (Bugs 36-38)", () => {
           title: "Billing Audit Policy",
           type: "product/policy",
           schema: "product/policy",
-          path: "eidos/policies/billing-audit.adoc",
-          filename: "billing-audit.adoc",
+          path: "eidos/policies/billing-audit.md",
+          filename: "billing-audit.md",
           frontmatter: { id: "POL-BILLING-AUDIT", title: "Billing Audit Policy" },
-          body: "= Billing Audit Policy\n\nGoverns xref:../domains/billing/domain.adoc[] and xref:../system.adoc[].",
+          body: "# Billing Audit Policy\n\nGoverns [../domains/billing/domain.md](../domains/billing/domain.md) and [../system.md](../system.md).",
           is_valid: true,
         },
         {
@@ -1237,10 +1237,10 @@ describe("v0.44 Portal Frontend Regression Suite (Bugs 36-38)", () => {
           title: "Add Billing Audit",
           type: "delta/mutation",
           schema: "delta/mutation",
-          path: "eidos/deltas/dlt-2026-001.adoc",
-          filename: "dlt-2026-001.adoc",
+          path: "eidos/deltas/dlt-2026-001.md",
+          filename: "dlt-2026-001.md",
           frontmatter: { id: "DLT-2026-001", title: "Add Billing Audit" },
-          body: "= Add Billing Audit\n\nUpdates xref:../domains/billing/domain.adoc[] and xref:../system.adoc[].",
+          body: "# Add Billing Audit\n\nUpdates [../domains/billing/domain.md](../domains/billing/domain.md) and [../system.md](../system.md).",
           is_valid: true,
         },
         {
@@ -1248,10 +1248,10 @@ describe("v0.44 Portal Frontend Regression Suite (Bugs 36-38)", () => {
           title: "Ledger Streaming Spike",
           type: "tech/exploration",
           schema: "tech/exploration",
-          path: "eidos/explorations/exp-2026-001.adoc",
-          filename: "exp-2026-001.adoc",
+          path: "eidos/explorations/exp-2026-001.md",
+          filename: "exp-2026-001.md",
           frontmatter: { id: "EXP-2026-001", title: "Ledger Streaming Spike" },
-          body: "= Ledger Streaming Spike\n\nEvaluates xref:../system.adoc[] throughput.",
+          body: "# Ledger Streaming Spike\n\nEvaluates [../system.md](../system.md) throughput.",
           is_valid: true,
         },
         {
@@ -1259,19 +1259,19 @@ describe("v0.44 Portal Frontend Regression Suite (Bugs 36-38)", () => {
           title: "Checkout Idempotency Note",
           type: "agent/memory",
           schema: "agent/memory",
-          path: "eidos/memory/mem-checkout-1234.adoc",
-          filename: "mem-checkout-1234.adoc",
+          path: "eidos/memory/mem-checkout-1234.md",
+          filename: "mem-checkout-1234.md",
           frontmatter: { id: "MEM-CHECKOUT-1234", title: "Checkout Idempotency Note" },
-          body: "= Checkout Idempotency Note\n\nApplies to xref:../architecture/containers/checkout.adoc[] in xref:../system.adoc[].",
+          body: "# Checkout Idempotency Note\n\nApplies to [../architecture/containers/checkout.md](../architecture/containers/checkout.md) in [../system.md](../system.md).",
           is_valid: true,
         },
       ],
     };
 
-    // 1. registerSpecChunks populates getSpecPathById, and AsciiDocRenderer uses it as fallback without explicit sourcePath
+    // 1. registerSpecChunks populates getSpecPathById, and MarkdownRenderer uses it as fallback without explicit sourcePath
     registerSpecChunks(data.specs);
-    expect(getSpecPathById("UIC-BUTTON")).toBe("eidos/design/systems/web/components/button.adoc");
-    expect(getSpecPathById("CTR-CHECKOUT-HTTP")).toBe("eidos/architecture/contracts/checkout-http.adoc");
+    expect(getSpecPathById("UIC-BUTTON")).toBe("eidos/design/systems/web/components/button.md");
+    expect(getSpecPathById("CTR-CHECKOUT-HTTP")).toBe("eidos/architecture/contracts/checkout-http.md");
 
     const dispatched: SpecNavDetail[] = [];
     const onNav = (ev: Event) => dispatched.push((ev as CustomEvent<SpecNavDetail>).detail);
@@ -1282,23 +1282,23 @@ describe("v0.44 Portal Frontend Regression Suite (Bugs 36-38)", () => {
         React.createElement(
           EntityLabelProvider,
           { data },
-          React.createElement(AsciiDocRenderer, {
+          React.createElement(MarkdownRenderer, {
             specId: "UIC-BUTTON",
-            content: "= Action Button\n\nStyled by xref:../system.adoc[] tokens.",
+            content: "# Action Button\n\nStyled by [../system.md](../system.md) tokens.",
           })
         )
       );
       await flushUi();
       const fallbackAnchor = document.body.querySelector<HTMLAnchorElement>(
-        'a[data-spec-ref="../system.html"]'
+        'a[data-spec-ref="../system.md"]'
       );
       expect(fallbackAnchor?.textContent).toBe("Web Design System");
       await React.act(async () => {
         fallbackAnchor!.click();
       });
       expect(dispatched[dispatched.length - 1]).toEqual({
-        target: "../system.html",
-        sourcePath: "eidos/design/systems/web/components/button.adoc",
+        target: "../system.md",
+        sourcePath: "eidos/design/systems/web/components/button.md",
       });
 
       // Clear specChunks cache to prove ALL 6 non-Catalog views ALSO work standalone without registerSpecChunks!
@@ -1343,32 +1343,32 @@ describe("v0.44 Portal Frontend Regression Suite (Bugs 36-38)", () => {
       expect(document.body.textContent).toContain("Billing Domain");
       expect(document.body.textContent).not.toContain("Auth Domain •");
       await assertDrawerLink(
-        "../domain.html",
+        "../domain.md",
         "Billing Domain",
-        "eidos/domains/billing/capabilities/invoices.adoc"
+        "eidos/domains/billing/capabilities/invoices.md"
       );
 
       for (const [selId, nonce, ref, label, srcPath] of [
         [
           "DOM-BILLING",
           2,
-          "../../system.html",
+          "../../system.md",
           "Acme Commerce Platform",
-          "eidos/domains/billing/domain.adoc",
+          "eidos/domains/billing/domain.md",
         ],
         [
           "POL-BILLING-AUDIT",
           3,
-          "../domains/billing/domain.html",
+          "../domains/billing/domain.md",
           "Billing Domain",
-          "eidos/policies/billing-audit.adoc",
+          "eidos/policies/billing-audit.md",
         ],
         [
           "PER-ARCHITECT",
           4,
-          "../system.html",
+          "../system.md",
           "Acme Commerce Platform",
-          "eidos/personas/software-architect.adoc",
+          "eidos/personas/software-architect.md",
         ],
       ] as const) {
         await React.act(async () => {
@@ -1404,15 +1404,15 @@ describe("v0.44 Portal Frontend Regression Suite (Bugs 36-38)", () => {
       });
       await flushUi(60);
       await assertDrawerLink(
-        "../containers/checkout.html",
+        "../containers/checkout.md",
         "Checkout Service",
-        "eidos/architecture/components/payment-router.adoc"
+        "eidos/architecture/components/payment-router.md"
       );
-      // Container drawer section in same sheet also resolves relative ../components/payment-router.adoc
+      // Container drawer section in same sheet also resolves relative ../components/payment-router.md
       await assertDrawerLink(
-        "../components/payment-router.html",
+        "../components/payment-router.md",
         "Payment Router",
-        "eidos/architecture/containers/checkout.adoc"
+        "eidos/architecture/containers/checkout.md"
       );
 
       await React.act(async () => {
@@ -1431,9 +1431,9 @@ describe("v0.44 Portal Frontend Regression Suite (Bugs 36-38)", () => {
       });
       await flushUi(60);
       await assertDrawerLink(
-        "../containers/checkout.html",
+        "../containers/checkout.md",
         "Checkout Service",
-        "eidos/architecture/contracts/checkout-http.adoc"
+        "eidos/architecture/contracts/checkout-http.md"
       );
 
       // 4. DesignView — inspectingItem drawer + UI component card footer
@@ -1452,9 +1452,9 @@ describe("v0.44 Portal Frontend Regression Suite (Bugs 36-38)", () => {
       });
       await flushUi();
       await assertDrawerLink(
-        "../system.html",
+        "../system.md",
         "Web Design System",
-        "eidos/design/systems/web/components/button.adoc"
+        "eidos/design/systems/web/components/button.md"
       );
 
       // 5. DeltasView — Delta drawer body + relative mutation target
@@ -1473,14 +1473,14 @@ describe("v0.44 Portal Frontend Regression Suite (Bugs 36-38)", () => {
       });
       await flushUi();
       await assertDrawerLink(
-        "../domains/billing/domain.html",
+        "../domains/billing/domain.md",
         "Billing Domain",
-        "eidos/deltas/dlt-2026-001.adoc"
+        "eidos/deltas/dlt-2026-001.md"
       );
       await assertDrawerLink(
-        "../system.html",
+        "../system.md",
         "Acme Commerce Platform",
-        "eidos/deltas/dlt-2026-001.adoc"
+        "eidos/deltas/dlt-2026-001.md"
       );
 
       // 6. ExplorationsView — Exploration drawer
@@ -1499,9 +1499,9 @@ describe("v0.44 Portal Frontend Regression Suite (Bugs 36-38)", () => {
       });
       await flushUi();
       await assertDrawerLink(
-        "../system.html",
+        "../system.md",
         "Acme Commerce Platform",
-        "eidos/explorations/exp-2026-001.adoc"
+        "eidos/explorations/exp-2026-001.md"
       );
 
       // 7. MemoryView — Memory drawer
@@ -1520,14 +1520,14 @@ describe("v0.44 Portal Frontend Regression Suite (Bugs 36-38)", () => {
       });
       await flushUi();
       await assertDrawerLink(
-        "../architecture/containers/checkout.html",
+        "../architecture/containers/checkout.md",
         "Checkout Service",
-        "eidos/memory/mem-checkout-1234.adoc"
+        "eidos/memory/mem-checkout-1234.md"
       );
       await assertDrawerLink(
-        "../system.html",
+        "../system.md",
         "Acme Commerce Platform",
-        "eidos/memory/mem-checkout-1234.adoc"
+        "eidos/memory/mem-checkout-1234.md"
       );
     } finally {
       window.removeEventListener(SPEC_NAV_EVENT, onNav);

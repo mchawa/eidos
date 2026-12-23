@@ -5,37 +5,9 @@ import { viteSingleFile } from "vite-plugin-singlefile";
 import path from "node:path";
 
 /**
- * @asciidoctor/core's browser build needs two patches for the air-gapped single-file bundle:
- *
- * 1. It derives Node-only paths via `new URL('.', import.meta.url)`. Vite treats those as asset references
- *    and (with our huge assetsInlineLimit) inlines the whole 1.3 MB library as a base64 data URL, twice.
- *    Pin `import.meta.url` to a constant so nothing is inlined.
- * 2. It embeds the default stylesheets for *standalone* HTML pages (which reference Google Fonts). The portal
- *    converts with `standalone: false` and styles output itself (theme.css), so the dead strings are blanked.
- *    The patch fails the build if the pinned library layout changes, so a version bump cannot silently regress.
- */
-function patchAsciidoctorBrowserBuild(): Plugin {
-  return {
-    name: "eidos:patch-asciidoctor-browser-build",
-    enforce: "pre",
-    transform(code, id) {
-      if (!/@asciidoctor\/core\/build\/browser\/index\.js$/.test(id.split("?")[0])) return null;
-      let patched = code.replaceAll("import.meta.url", JSON.stringify("file:///"));
-      const stylesheetDecl = /^const stylesheet(\$1)? = ".*";$/gm;
-      const blanked = [...patched.matchAll(stylesheetDecl)].length;
-      if (blanked !== 2) {
-        this.error(`Expected 2 embedded default stylesheets in @asciidoctor/core, found ${blanked}; update vite.config.ts.`);
-      }
-      patched = patched.replace(stylesheetDecl, (_m, suffix) => `const stylesheet${suffix ?? ""} = "";`);
-      return { code: patched, map: null };
-    },
-  };
-}
-
-/**
- * `builder.py` injects `window.__EIDOS_DATA__` before the first `</head>` of PORTAL_HTML_TEMPLATE. Inline JS string
- * literals (Asciidoctor's HTML templates) contain `</head>` too, which would swallow that injection, so every
- * `</head>` before the real document end is escaped as `<\/head>` (identical inside JS strings/templates).
+ * `builder.py` injects `window.__EIDOS_DATA__` before the first `</head>` of PORTAL_HTML_TEMPLATE.
+ * Any inline JS string literal containing `</head>` before the real document end is escaped as
+ * `<\/head>` so template injection always lands at the true closing `</head>`.
  */
 function escapeInlineHeadClose(): Plugin {
   return {
@@ -67,7 +39,6 @@ const UNBUNDLED_MERMAID_OPTIONALS = [
 
 export default defineConfig({
   plugins: [
-    patchAsciidoctorBrowserBuild(),
     react(),
     tailwindcss(),
     viteSingleFile({

@@ -50,7 +50,7 @@ $defs:
               description: "Architectural or operational reason why this option was rejected."
       graduated_from:
         type: string
-        pattern: "^((EXP|DLT|MEM)-[A-Z0-9_-]+|.*\\.adoc)$"
+        pattern: "^((EXP|DLT|MEM)-[A-Z0-9_-]+|.*\\.md)$"
         description: "Optional Exploration (EXP-*), SpecDelta (DLT-*), or Team Memory (MEM-*) ID or relative path from which this decision graduated."
         x-eidos-ref:
           target_types:
@@ -137,7 +137,7 @@ $defs:
 
   system_ref:
     type: string
-    pattern: "^(SYS-[A-Z0-9_-]+|.*\\.adoc)$"
+    pattern: "^(SYS-[A-Z0-9_-]+|.*\\.md)$"
     description: "System ID (SYS-*) or relative path to a product/system specification."
     x-eidos-ref:
       target_types:
@@ -148,7 +148,7 @@ $defs:
 
   delta_ref:
     type: string
-    pattern: "^(DLT-[A-Z0-9_-]+|.*\\.adoc)$"
+    pattern: "^(DLT-[A-Z0-9_-]+|.*\\.md)$"
     description: "SpecDelta ID (DLT-*) or relative path to a delta/mutation specification."
     x-eidos-ref:
       target_types:
@@ -159,7 +159,7 @@ $defs:
 
   domain_ref:
     type: string
-    pattern: "^(DOM-[A-Z0-9_-]+|.*\\.adoc)$"
+    pattern: "^(DOM-[A-Z0-9_-]+|.*\\.md)$"
     description: "Domain ID (DOM-*) or relative path to a product/domain specification."
     x-eidos-ref:
       target_types:
@@ -170,7 +170,7 @@ $defs:
 
   capability_ref:
     type: string
-    pattern: "^(CAP-[A-Z0-9_-]+|.*\\.adoc)$"
+    pattern: "^(CAP-[A-Z0-9_-]+|.*\\.md)$"
     description: "Capability ID (CAP-*) or relative path to a product/capability specification."
     x-eidos-ref:
       target_types:
@@ -181,7 +181,7 @@ $defs:
 
   persona_ref:
     type: string
-    pattern: "^(PER-[A-Z0-9_-]+|.*\\.adoc)$"
+    pattern: "^(PER-[A-Z0-9_-]+|.*\\.md)$"
     description: "Persona ID (PER-*) or relative path to a product/persona specification."
     x-eidos-ref:
       target_types:
@@ -192,7 +192,7 @@ $defs:
 
   policy_ref:
     type: string
-    pattern: "^(POL-[A-Z0-9_-]+|.*\\.adoc)$"
+    pattern: "^(POL-[A-Z0-9_-]+|.*\\.md)$"
     description: "Policy ID (POL-*) or relative path to a product/policy specification."
     x-eidos-ref:
       target_types:
@@ -203,7 +203,7 @@ $defs:
 
   container_ref:
     type: string
-    pattern: "^(CNT-[A-Z0-9_-]+|.*\\.adoc)$"
+    pattern: "^(CNT-[A-Z0-9_-]+|.*\\.md)$"
     description: "Container ID (CNT-*) or relative path to a tech/container specification."
     x-eidos-ref:
       target_types:
@@ -214,7 +214,7 @@ $defs:
 
   component_ref:
     type: string
-    pattern: "^(CMP-[A-Z0-9_-]+|.*\\.adoc)$"
+    pattern: "^(CMP-[A-Z0-9_-]+|.*\\.md)$"
     description: "Component ID (CMP-*) or relative path to a tech/component specification."
     x-eidos-ref:
       target_types:
@@ -225,7 +225,7 @@ $defs:
 
   contract_ref:
     type: string
-    pattern: "^(CTR-[A-Z0-9_-]+|.*\\.adoc)$"
+    pattern: "^(CTR-[A-Z0-9_-]+|.*\\.md)$"
     description: "Contract ID (CTR-*) or relative path to a tech/contract specification."
     x-eidos-ref:
       target_types:
@@ -236,7 +236,7 @@ $defs:
 
   design_system_ref:
     type: string
-    pattern: "^(DS-[A-Z0-9_-]+|.*\\.adoc)$"
+    pattern: "^(DS-[A-Z0-9_-]+|.*\\.md)$"
     description: "Design system ID (DS-*) or relative path to a design/system specification."
     x-eidos-ref:
       target_types:
@@ -247,7 +247,7 @@ $defs:
 
   ui_component_ref:
     type: string
-    pattern: "^(UIC-[A-Z0-9_-]+|.*\\.adoc)$"
+    pattern: "^(UIC-[A-Z0-9_-]+|.*\\.md)$"
     description: "UI component ID (UIC-*) or relative path to a design/ui-component specification."
     x-eidos-ref:
       target_types:
@@ -258,7 +258,7 @@ $defs:
 
   client_ref:
     type: string
-    pattern: "^(CLT-[A-Z0-9_-]+|.*\\.adoc)$"
+    pattern: "^(CLT-[A-Z0-9_-]+|.*\\.md)$"
     description: "Client ID (CLT-*) or relative path to a design/client specification."
     x-eidos-ref:
       target_types:
@@ -269,7 +269,7 @@ $defs:
 
   screen_ref:
     type: string
-    pattern: "^(SCR-[A-Z0-9_-]+|.*\\.adoc)$"
+    pattern: "^(SCR-[A-Z0-9_-]+|.*\\.md)$"
     description: "Screen ID (SCR-*) or relative path to a design/screen specification."
     x-eidos-ref:
       target_types:
@@ -280,7 +280,7 @@ $defs:
 
   flow_ref:
     type: string
-    pattern: "^(FLOW-[A-Z0-9_-]+|.*\\.adoc)$"
+    pattern: "^(FLOW-[A-Z0-9_-]+|.*\\.md)$"
     description: "Flow ID (FLOW-*) or relative path to a design/flow specification."
     x-eidos-ref:
       target_types:
@@ -331,7 +331,7 @@ $defs:
 
   boundary_entity_ref:
     type: string
-    pattern: "^((CNT|CMP)-[A-Z0-9_-]+|.*\\.adoc)$"
+    pattern: "^((CNT|CMP)-[A-Z0-9_-]+|.*\\.md)$"
     description: "Container ID (CNT-*), Component ID (CMP-*), or relative path to a tech/container or tech/component specification."
     x-eidos-ref:
       target_types:

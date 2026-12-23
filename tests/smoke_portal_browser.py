@@ -7,7 +7,7 @@ via Playwright to verify:
 - All 8 portal tabs render without React ``ViewErrorBoundary`` alerts, ``pageerror`` exceptions,
   or ``console.error`` logs.
 - Real Mermaid diagrams compile to non-empty ``<svg>`` elements in the browser.
-- Catalog Docs Reader (``#catalogDocsReader``) renders AsciiDoc specification prose.
+- Catalog Docs Reader (``#catalogDocsReader``) renders Markdown specification prose.
 - Native ``<dialog>`` fullscreen flow modal opens and closes cleanly via ``Escape``.
 """
 

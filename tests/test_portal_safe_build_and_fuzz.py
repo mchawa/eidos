@@ -20,7 +20,7 @@ MAX_BUNDLE_UNCOMPRESSED_BYTES = 5 * 1024 * 1024
 
 def _write_minimal_portal_specs(eidos_dir: Path) -> None:
     eidos_dir.mkdir(parents=True, exist_ok=True)
-    (eidos_dir / "system.adoc").write_text(
+    (eidos_dir / "system.md").write_text(
         "---\n"
         "type: product/system\n"
         "id: SYS-PORTAL-SAFE\n"
@@ -29,7 +29,7 @@ def _write_minimal_portal_specs(eidos_dir: Path) -> None:
         "archetypes:\n"
         "  - web_app\n"
         "---\n"
-        "= System: Portal Safe\n\n"
+        "# System: Portal Safe\n\n"
         "Minimal system specification.\n",
         encoding="utf-8",
     )

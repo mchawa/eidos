@@ -1,6 +1,6 @@
 $schema: "https://json-schema.org/draft/2020-12/schema"
 title: EidosRepositoryConfigV1
-description: "Optional project-scoped repository configuration (eidos/eidos.yaml) for Eidos engine and workflow settings. Living specifications under eidos/*.adoc remain the single source of architectural truth."
+description: "Optional project-scoped repository configuration (eidos/eidos.yaml) for Eidos engine and workflow settings. Living specifications under eidos/*.md remain the single source of architectural truth."
 type: object
 additionalProperties: false
 
@@ -116,6 +116,10 @@ properties:
             $ref: "#/$defs/check_severity"
             default: error
             description: "Severity for embedded Mermaid diagram syntax validation."
+          markdown_dialect:
+            $ref: "#/$defs/check_severity"
+            default: error
+            description: "Severity for strict Eidos Markdown (CommonMark/GFM) dialect linting checks."
           import_boundaries:
             $ref: "#/$defs/check_severity"
             default: error
@@ -123,7 +127,7 @@ properties:
           public_surface:
             $ref: "#/$defs/check_severity"
             default: error
-            description: "Severity for == Public Surface AST symbol parity checks."
+            description: "Severity for ## Public Surface AST symbol parity checks."
           contract_parity:
             $ref: "#/$defs/check_severity"
             default: error

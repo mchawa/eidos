@@ -1,4 +1,4 @@
-"""AsciiDoc sanitization, summary derivation, field validation, and persistence helpers (CMP-MEMORY-ENGINE)."""
+"""Markdown sanitization, summary derivation, field validation, and persistence helpers (CMP-MEMORY-ENGINE)."""
 
 from __future__ import annotations
 
@@ -11,7 +11,13 @@ from typing import Any
 
 from eidos.core.index.graph.graph_index import get_architectural_index
 from eidos.core.spec.models import SpecDocument
-from eidos.core.spec.parser import dump_spec_document, scan_asciidoc_h2_sections
+from eidos.core.spec.parser import (
+    dump_spec_document,
+    match_markdown_fence_open,
+    scan_markdown_h2_sections,
+    strip_markdown_comments,
+    strip_markdown_fenced_blocks,
+)
 from eidos.core.spec.validator import SpecValidator
 from eidos.core.workspace.project import (
     _safe_resolve_or_none,
@@ -35,23 +41,18 @@ _PROMOTE_KIND_ENTITY_TYPE: dict[str, str] = {
     "policy": "product/policy",
 }
 
-_MD_FENCE_RE = re.compile(r"^(`{3,}|~{3,})\s*([^\s`~]*)(.*)$")
-_PREPROC_RE = re.compile(r"^(\s*)(include|ifdef|ifndef|ifeval|endif)::", re.IGNORECASE)
+_PREPROC_RE = re.compile(r"^(?:\s*(?:include|ifdef|ifndef|ifeval|endif)::|\s*\|===\s*$)", re.IGNORECASE)
 _MD_HEADING_RE = re.compile(r"^#{1,6}\s+(.+)$")
-_ADOC_HEADING_RE = re.compile(r"^={1,6}\s+(.+)$")
-_BULLET_RE = re.compile(r"^(\s*)([-*])\s+(.+)$")
-_ORDERED_LIST_RE = re.compile(r"^\s*\d+\.\s+(.+)$")
-_CALLOUT_LINE_RE = re.compile(r"^<(\d+)>\s+(.*)$")
+_BULLET_RE = re.compile(r"^(\s*)([-*+])\s+(.+)$")
+_ORDERED_LIST_RE = re.compile(r"^(\s*)\d+\.\s+(.+)$")
 _VALID_LANG_RE = re.compile(r"^[A-Za-z0-9_+-]+$")
-_ADOC_DELIM_RE = re.compile(r"^(?:={4,}|\|={3,}|\+{4,}|/{4,}|\*{4,}|_{4,}|\.{4,}|--)$")
-_DASH_RUN_RE = re.compile(r"^-{4,}$")
-_DOT_RUN_RE = re.compile(r"^\.{4,}$")
-
+_HR_OR_SETEXT_RE = re.compile(r"^(?:={3,}|-{3,}|'{3,})$")
+_NON_COMMENT_HTML_RE = re.compile(
+    r"<(?!!--)(?!(?:https?|mailto):)([/?!][A-Za-z0-9_?!-]|[A-Za-z0-9][A-Za-z0-9_.:-]*\b[^>]*>)"
+)
+_INLINE_CODE_SPAN_RE = re.compile(r"(`+)(?:(?!\1).)*?\1")
 
 _SUMMARY_MAX_LEN = 220
-_ADOC_ATTR_BLOCK_RE = re.compile(r"^\[[^\]\n]+\]$")
-_ADOC_BULLET_PREFIX_RE = re.compile(r"^\s*(?:\*{1,5}|[-+])\s+(.+)$")
-_ADOC_ORD_PREFIX_RE = re.compile(r"^\s*(?:\.{1,5}|\d+\.)\s+(.+)$")
 _ABBREV_END_RE = re.compile(r"(?:^|[\s(\[])(?:e\.g|i\.e|vs|etc|cf|fig|no|dr|mr|ms|v)\.$", re.IGNORECASE)
 
 
@@ -80,7 +81,6 @@ def _check_memory_write_dirs_not_symlink(eidos_dir: Path) -> None:
     if eidos_dir.is_symlink() or raw_abs.is_symlink() or norm_abs.is_symlink():
         raise ValueError(f"Specifications directory '{eidos_dir}' cannot be a symbolic link.")
 
-    # Check symlink ancestors across both uncollapsed raw_abs and collapsed norm_abs via canonical find_symlink_ancestor.
     sym_anc = find_symlink_ancestor(raw_abs / "memory")
     if sym_anc is None and norm_abs != raw_abs:
         sym_anc = find_symlink_ancestor(norm_abs / "memory")
@@ -110,7 +110,7 @@ def generate_memory_id(
     *,
     max_slug_len: int = 36,
 ) -> tuple[str, str]:
-    """Generate a collision-resistant ``(MEM-<SLUG>-<4HEX>, mem-<slug>-<4hex>.adoc)`` pair."""
+    """Generate a collision-resistant ``(MEM-<SLUG>-<4HEX>, mem-<slug>-<4hex>.md)`` pair."""
     raw_slug = re.sub(r"[^a-z0-9]+", "-", (title or "").lower()).strip("-")
     if len(raw_slug) > max_slug_len:
         window = raw_slug[: max_slug_len + 1]
@@ -125,15 +125,15 @@ def generate_memory_id(
         mem_dir, arch_dir = _memory_dirs(eidos_dir)
         for d in (mem_dir, arch_dir):
             if d.is_dir():
-                existing_names.update(p.name.lower() for p in d.glob("*.adoc"))
+                existing_names.update(p.name.lower() for p in d.glob("*.md"))
 
     for _ in range(64):
         suffix = secrets.token_hex(2)
-        filename = f"mem-{slug}-{suffix}.adoc"
+        filename = f"mem-{slug}-{suffix}.md"
         if filename.lower() not in existing_names:
             return f"MEM-{slug.upper()}-{suffix.upper()}", filename
     suffix = secrets.token_hex(3)
-    return f"MEM-{slug.upper()}-{suffix.upper()}", f"mem-{slug}-{suffix}.adoc"
+    return f"MEM-{slug.upper()}-{suffix.upper()}", f"mem-{slug}-{suffix}.md"
 
 
 def _safe_target_lists(fm: dict[str, Any]) -> tuple[list[str], list[str]]:
@@ -170,16 +170,8 @@ def _normalize_code_lang(raw_lang: str) -> str:
     return cleaned if cleaned and _VALID_LANG_RE.match(cleaned) else "text"
 
 
-def _escape_code_line(line: str) -> str:
-    if _PREPROC_RE.match(line):
-        return f"\\{line}"
-    return line
-
-
 def _match_md_fence_open(stripped: str) -> tuple[str, int, str] | None:
     """Return ``(fence_char, fence_len, raw_lang)`` when ``stripped`` opens a CommonMark fenced code block."""
-    from eidos.core.spec.parser import match_markdown_fence_open
-
     opened = match_markdown_fence_open(stripped)
     if opened is None:
         return None
@@ -188,11 +180,43 @@ def _match_md_fence_open(stripped: str) -> tuple[str, int, str] | None:
     return fence_char, fence_len, lang_tok
 
 
-def sanitize_memory_asciidoc_body(raw_text: str) -> str:
-    """Normalize agent-supplied Markdown or AsciiDoc prose into zero-warning AsciiDoc (INV-ASCIIDOC-ZERO-WARNING-HYGIENE)."""
+def _emit_fenced_block(out: list[str], buf: list[str], lang: str) -> None:
+    max_bt = 0
+    for ln in buf:
+        for m in re.finditer(r"`+", ln):
+            max_bt = max(max_bt, len(m.group(0)))
+    fence = "`" * max(3, max_bt + 1)
+    if out and out[-1] != "":
+        out.append("")
+    out.append(f"{fence}{lang}")
+    out.extend(buf)
+    out.append(fence)
+    out.append("")
+
+
+def _escape_raw_html_outside_code(line: str) -> str:
+    """Backslash-escape raw non-comment HTML-like tags outside inline backtick spans."""
+    if "<" not in line:
+        return line
+    parts: list[str] = []
+    pos = 0
+    for m in _INLINE_CODE_SPAN_RE.finditer(line):
+        seg = line[pos : m.start()]
+        if seg:
+            parts.append(_NON_COMMENT_HTML_RE.sub(r"\\<\1", seg))
+        parts.append(m.group(0))
+        pos = m.end()
+    tail = line[pos:]
+    if tail:
+        parts.append(_NON_COMMENT_HTML_RE.sub(r"\\<\1", tail))
+    return "".join(parts)
+
+
+def sanitize_memory_markdown_body(raw_text: str) -> str:
+    """Normalize agent-supplied prose into strict Eidos Markdown (INV-MARKDOWN-DIALECT-ENFORCEMENT)."""
     lines = (raw_text or "").replace("\r\n", "\n").replace("\r", "\n").splitlines()
     out: list[str] = []
-    prev_list_depth = 0
+    in_list = False
     idx = 0
     total = len(lines)
 
@@ -200,181 +224,87 @@ def sanitize_memory_asciidoc_body(raw_text: str) -> str:
         line = lines[idx]
         stripped = line.strip()
 
-        # 1. Markdown fenced code blocks (``` or ~~~ with optional trailing info/metadata)
+        # 1. Markdown fenced code blocks (``` or ~~~) — normalize fence length & language, auto-close at EOF
         fence_open = _match_md_fence_open(stripped)
         if fence_open is not None:
-            prev_list_depth = 0
+            in_list = False
             fence_char, fence_len, raw_lang = fence_open
             lang = _normalize_code_lang(raw_lang)
             close_re = re.compile(rf"^{re.escape(fence_char)}{{{fence_len},}}\s*$")
             buf: list[str] = []
-            max_dash = 0
             idx += 1
             while idx < total:
                 inner = lines[idx]
                 if close_re.match(inner.strip()):
                     idx += 1
                     break
-                escaped = _escape_code_line(inner)
-                buf.append(escaped)
-                if _DASH_RUN_RE.match(escaped.strip()):
-                    max_dash = max(max_dash, len(escaped.strip()))
+                buf.append(inner)
                 idx += 1
-            delim = "-" * max(4, max_dash + 1)
+            _emit_fenced_block(out, buf, lang)
+            continue
+
+        # 2. Standalone horizontal rules / Setext underline traps (---, ----, ===, ''')
+        if _HR_OR_SETEXT_RE.match(stripped):
+            in_list = False
             if out and out[-1] != "":
                 out.append("")
-            out.append(f"[source,{lang}]")
-            out.append(delim)
-            out.extend(buf)
-            out.append(delim)
+            out.append("---")
             out.append("")
-            continue
-
-        # 2. Native AsciiDoc listing blocks (exact-length ---- / ----- pairing)
-        if _DASH_RUN_RE.match(stripped):
-            prev_list_depth = 0
-            delim_len = len(stripped)
-            close_idx: int | None = None
-            for scan in range(idx + 1, total):
-                if lines[scan].strip() == stripped:
-                    close_idx = scan
-                    break
-            if close_idx is not None:
-                inner_lines = [_escape_code_line(lines[k]) for k in range(idx + 1, close_idx)]
-                out.append(stripped)
-                out.extend(inner_lines)
-                out.append(stripped)
-                if close_idx + 1 < total and lines[close_idx + 1].strip():
-                    out.append("")
-                idx = close_idx + 1
-                continue
-            # Standalone ---- / Setext underline (no closing delimiter) -> safe horizontal rule
-            if out and out[-1] != "":
-                out.append("")
-            if delim_len >= 4:
-                out.append("'''")
-                out.append("")
             idx += 1
             continue
 
-        # 2b. Native AsciiDoc literal blocks (exact-length .... / ..... pairing)
-        if _DOT_RUN_RE.match(stripped):
-            prev_list_depth = 0
-            close_idx = None
-            for scan in range(idx + 1, total):
-                if lines[scan].strip() == stripped:
-                    close_idx = scan
-                    break
-            if close_idx is not None:
-                inner_lines = [_escape_code_line(lines[k]) for k in range(idx + 1, close_idx)]
-                out.append(stripped)
-                out.extend(inner_lines)
-                out.append(stripped)
-                if close_idx + 1 < total and lines[close_idx + 1].strip():
-                    out.append("")
-                idx = close_idx + 1
-                continue
-            # Standalone unpaired .... -> neutralize as inline literal code span so it cannot open a literal block
-            out.append(f"`{stripped}`")
-            idx += 1
-            continue
-
-        # 3. Preprocessor directives (include::, ifdef::, ifndef::, ifeval::, endif::)
+        # 3. Preprocessor directives or legacy table delimiters -> inline code span
         if _PREPROC_RE.match(line):
-            prev_list_depth = 0
+            in_list = False
             out.append(f"`{stripped}`")
             idx += 1
             continue
 
-        # 4. AsciiDoc delimited block markers & Setext === underlines
-        if _ADOC_DELIM_RE.match(stripped):
-            prev_list_depth = 0
-            close_idx = None
-            if stripped in ("====", "****", "____", "////"):
-                for scan in range(idx + 1, total):
-                    if lines[scan].strip() == stripped:
-                        close_idx = scan
-                        break
-            if close_idx is not None:
-                out.append(stripped)
-                for k in range(idx + 1, close_idx):
-                    inner_k = lines[k]
-                    out.append(f"`{inner_k.strip()}`" if _PREPROC_RE.match(inner_k) else inner_k)
-                out.append(stripped)
-                out.append("")
-                idx = close_idx + 1
-                continue
-            if re.fullmatch(r"={4,}", stripped):
-                if out and out[-1] != "":
-                    out.append("")
-                out.append("'''")
-                out.append("")
-                idx += 1
-                continue
-            out.append(f"`{stripped}`")
-            idx += 1
-            continue
-
-        if stripped == "---":
-            prev_list_depth = 0
+        # 4. Markdown headings inside memory sections -> bold sub-label so H2 structure stays clean
+        m_h = _MD_HEADING_RE.match(stripped)
+        if m_h:
+            in_list = False
             if out and out[-1] != "":
                 out.append("")
-            out.append("'''")
+            out.append(f"**{_escape_raw_html_outside_code(m_h.group(1).strip())}**")
             out.append("")
             idx += 1
             continue
 
-        m_md_h = _MD_HEADING_RE.match(stripped)
-        if m_md_h:
-            prev_list_depth = 0
-            if out and out[-1] != "":
+        # 5. Bullet lists (-, *, +) clamped to max 2-space indent to avoid indented code blocks
+        m_bul = _BULLET_RE.match(line)
+        if m_bul:
+            indent_len = len(m_bul.group(1).replace("\t", "  "))
+            nested = in_list and indent_len >= 2
+            prefix = "  - " if nested else "- "
+            if not in_list and out and out[-1] != "":
                 out.append("")
-            out.append(f"*{m_md_h.group(1).strip()}*")
-            out.append("")
+            out.append(f"{prefix}{_escape_raw_html_outside_code(m_bul.group(3).strip())}")
+            in_list = True
             idx += 1
             continue
 
-        m_adoc_h = _ADOC_HEADING_RE.match(stripped)
-        if m_adoc_h:
-            prev_list_depth = 0
-            if out and out[-1] != "":
-                out.append("")
-            out.append(f"*{m_adoc_h.group(1).strip()}*")
-            out.append("")
-            idx += 1
-            continue
-
-        m_list = _BULLET_RE.match(line)
-        if m_list:
-            indent_len = len(m_list.group(1).replace("\t", "  "))
-            desired_depth = min(3, (indent_len // 2) + 1)
-            depth = min(desired_depth, prev_list_depth + 1) if prev_list_depth > 0 else 1
-            if prev_list_depth == 0 and out and out[-1] != "":
-                out.append("")
-            out.append(f"{'*' * depth} {m_list.group(3).strip()}")
-            prev_list_depth = depth
-            idx += 1
-            continue
-
+        # 6. Ordered lists
         m_ord = _ORDERED_LIST_RE.match(line)
         if m_ord:
-            if prev_list_depth == 0 and out and out[-1] != "":
+            if not in_list and out and out[-1] != "":
                 out.append("")
-            out.append(f". {m_ord.group(1).strip()}")
-            prev_list_depth = 1
+            out.append(f"1. {_escape_raw_html_outside_code(m_ord.group(2).strip())}")
+            in_list = True
             idx += 1
             continue
 
-        m_callout = _CALLOUT_LINE_RE.match(stripped)
-        if m_callout:
-            prev_list_depth = 0
-            out.append(f"\\<{m_callout.group(1)}> {m_callout.group(2)}")
+        # 7. Blank lines or plain paragraphs (strip 4+ space indent outside lists so no indented code block forms)
+        if not stripped:
+            in_list = False
+            if out and out[-1] != "":
+                out.append("")
             idx += 1
             continue
 
-        if stripped:
-            prev_list_depth = 0
-        out.append(line)
+        clean_line = stripped if (not in_list and (line.startswith("\t") or line.startswith("    "))) else line
+        in_list = False
+        out.append(_escape_raw_html_outside_code(clean_line))
         idx += 1
 
     return "\n".join(out).strip()
@@ -410,60 +340,30 @@ def _first_sentence(text: str) -> str:
 
 def _derive_memory_summary(title: str, guidance: str) -> str:
     """Deterministically derive a concise single-line summary (<= 220 chars) from guidance or title."""
-    lines = (guidance or "").replace("\r\n", "\n").replace("\r", "\n").splitlines()
-    total = len(lines)
-    in_fence_char: str | None = None
-    in_fence_len = 0
-    in_adoc_delim: str | None = None
-
-    for idx, raw_line in enumerate(lines):
+    cleaned = strip_markdown_fenced_blocks(
+        strip_markdown_comments((guidance or "").replace("\r\n", "\n").replace("\r", "\n"))
+    )
+    for raw_line in cleaned.splitlines():
         stripped = raw_line.strip()
-        if in_fence_char is not None:
-            if re.fullmatch(rf"{re.escape(in_fence_char)}{{{in_fence_len},}}", stripped):
-                in_fence_char = None
-            continue
-        if in_adoc_delim is not None:
-            if stripped == in_adoc_delim:
-                in_adoc_delim = None
-            continue
-        if not stripped:
-            continue
-        fence_open = _match_md_fence_open(stripped)
-        if fence_open is not None:
-            in_fence_char, in_fence_len, _raw_lang = fence_open
-            continue
-        if (
-            _DASH_RUN_RE.match(stripped)
-            or _DOT_RUN_RE.match(stripped)
-            or stripped in ("====", "****", "____", "////", "++++")
-        ):
-            if any(lines[scan].strip() == stripped for scan in range(idx + 1, total)):
-                in_adoc_delim = stripped
-            continue
-        if (
-            stripped in ("---", "'''")
-            or stripped.startswith("//")
-            or _ADOC_ATTR_BLOCK_RE.match(stripped)
-            or _PREPROC_RE.match(raw_line)
-        ):
+        if _match_md_fence_open(stripped) is not None:
+            break
+        if not stripped or _HR_OR_SETEXT_RE.match(stripped) or _PREPROC_RE.match(raw_line):
             continue
 
-        candidate = stripped
-        m_md_h = _MD_HEADING_RE.match(candidate)
-        if m_md_h:
-            candidate = m_md_h.group(1).strip()
+        candidate = stripped.lstrip(">").strip()
+        if re.fullmatch(r"\[!(?:NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]", candidate, re.IGNORECASE):
+            continue
+        m_h = _MD_HEADING_RE.match(candidate)
+        if m_h:
+            candidate = m_h.group(1).strip()
         else:
-            m_adoc_h = _ADOC_HEADING_RE.match(candidate)
-            if m_adoc_h:
-                candidate = m_adoc_h.group(1).strip()
+            m_bul = _BULLET_RE.match(candidate)
+            if m_bul:
+                candidate = m_bul.group(3).strip()
             else:
-                m_bul = _ADOC_BULLET_PREFIX_RE.match(raw_line)
-                if m_bul:
-                    candidate = m_bul.group(1).strip()
-                else:
-                    m_ord = _ADOC_ORD_PREFIX_RE.match(raw_line)
-                    if m_ord:
-                        candidate = m_ord.group(1).strip()
+                m_ord = _ORDERED_LIST_RE.match(candidate)
+                if m_ord:
+                    candidate = m_ord.group(2).strip()
 
         candidate = " ".join(candidate.split()).strip()
         if any(ch.isalnum() for ch in candidate):
@@ -475,7 +375,7 @@ def _derive_memory_summary(title: str, guidance: str) -> str:
 
 def _extract_raw_memory_sections(body: str) -> tuple[str, str, str, str, list[tuple[str, str]]]:
     """Losslessly extract ``(preamble, guidance, why, why_heading, extra_sections)`` ignoring headings in code blocks."""
-    scanned, _has_h2 = scan_asciidoc_h2_sections(body)
+    scanned, _has_h2 = scan_markdown_h2_sections(body)
     preamble = ""
     h2_items = scanned
     if scanned and scanned[0][0] == "":
@@ -507,25 +407,25 @@ def _render_memory_body_from_sections(
     why_heading: str = "Why",
 ) -> str:
     safe_title = " ".join((title or "").split()).strip()
-    parts = [f"= Memory: {safe_title}", ":toc: left"]
+    parts = [f"# Memory: {safe_title}"]
     clean_preamble = (preamble or "").strip()
     clean_guidance = (guidance or "").strip()
     clean_why = (why or "").strip()
     if clean_preamble:
         parts.append(f"\n{clean_preamble}")
     if clean_guidance:
-        parts.append(f"\n== Guidance\n\n{clean_guidance}")
+        parts.append(f"\n## Guidance\n\n{clean_guidance}")
     if clean_why:
-        parts.append(f"\n== {why_heading.strip() or 'Why'}\n\n{clean_why}")
+        parts.append(f"\n## {why_heading.strip() or 'Why'}\n\n{clean_why}")
     for heading, content in extra_sections or ():
         if heading.strip() and content.strip():
-            parts.append(f"\n== {heading.strip()}\n\n{content.strip()}")
+            parts.append(f"\n## {heading.strip()}\n\n{content.strip()}")
     return "\n".join(parts).rstrip() + "\n"
 
 
 def _render_memory_body(title: str, guidance: str, why: str) -> str:
-    clean_guidance = sanitize_memory_asciidoc_body(guidance)
-    clean_why = sanitize_memory_asciidoc_body(why)
+    clean_guidance = sanitize_memory_markdown_body(guidance)
+    clean_why = sanitize_memory_markdown_body(why)
     return _render_memory_body_from_sections(title, clean_guidance, clean_why)
 
 
@@ -539,10 +439,10 @@ def _iter_memory_files(eidos_dir: Path, *, include_archived: bool = True) -> lis
     if mem_dir.is_symlink() or not mem_dir.is_dir():
         return found
     mem_root = mem_dir.resolve()
-    for p in sorted(mem_dir.glob("*.adoc")):
+    for p in sorted(mem_dir.glob("*.md")):
         if p.is_symlink() or not p.is_file():
             continue
-        if p.name.startswith("_") or p.name.lower() == "readme.adoc":
+        if p.name.startswith("_") or p.name.lower() == "readme.md":
             continue
         if not p.resolve().is_relative_to(mem_root):
             continue
@@ -550,10 +450,10 @@ def _iter_memory_files(eidos_dir: Path, *, include_archived: bool = True) -> lis
     if include_archived and arch_dir.is_dir() and not arch_dir.is_symlink():
         arch_root = arch_dir.resolve()
         if arch_root.is_relative_to(mem_root):
-            for p in sorted(arch_dir.glob("*.adoc")):
+            for p in sorted(arch_dir.glob("*.md")):
                 if p.is_symlink() or not p.is_file():
                     continue
-                if p.name.startswith("_") or p.name.lower() == "readme.adoc":
+                if p.name.startswith("_") or p.name.lower() == "readme.md":
                     continue
                 if not p.resolve().is_relative_to(arch_root):
                     continue

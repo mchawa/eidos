@@ -204,7 +204,7 @@
         "kind": "TyperArgument",
         "required": false,
         "default": "None",
-        "help": "Path to the directory containing .adoc specifications (defaults to ./eidos).",
+        "help": "Path to the directory containing .md specifications (defaults to ./eidos).",
         "panel": null,
         "envvar": "None",
         "type": "<typer.models.TyperPath object>"
@@ -1164,7 +1164,7 @@
       "delta",
       "show"
     ],
-    "help": "Display frontmatter metadata, composable mutations, and AsciiDoc body of an active or archived SpecDelta.",
+    "help": "Display frontmatter metadata, composable mutations, and Markdown body of an active or archived SpecDelta.",
     "hidden": false,
     "panel": null,
     "params": [
@@ -1219,7 +1219,7 @@
       "delta",
       "create"
     ],
-    "help": "Create a new SpecDelta blueprint in flat storage (eidos/deltas/<id>.adoc).",
+    "help": "Create a new SpecDelta blueprint in flat storage (eidos/deltas/<id>.md).",
     "hidden": false,
     "panel": null,
     "params": [
@@ -3853,7 +3853,7 @@
         "kind": "TyperOption",
         "required": false,
         "default": "None",
-        "help": "Path to directory containing .adoc specifications (defaults to ./eidos).",
+        "help": "Path to directory containing .md specifications (defaults to ./eidos).",
         "panel": null,
         "envvar": "None",
         "type": "<typer.models.TyperPath object>"
@@ -3925,7 +3925,7 @@
         "kind": "TyperOption",
         "required": false,
         "default": "None",
-        "help": "Path to directory containing .adoc specifications (defaults to ./eidos).",
+        "help": "Path to directory containing .md specifications (defaults to ./eidos).",
         "panel": null,
         "envvar": "None",
         "type": "<typer.models.TyperPath object>"

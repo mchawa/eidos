@@ -64,7 +64,7 @@ def _init_minimal_repo(repo: Path) -> Path:
     (eidos_dir / "domains" / "commerce" / "capabilities").mkdir(parents=True, exist_ok=True)
     (eidos_dir / "explorations").mkdir(parents=True, exist_ok=True)
     (eidos_dir / "deltas" / "archive").mkdir(parents=True, exist_ok=True)
-    (eidos_dir / "system.adoc").write_text(
+    (eidos_dir / "system.md").write_text(
         "---\n"
         "type: product/system\n"
         "id: SYS-ACME\n"
@@ -73,11 +73,11 @@ def _init_minimal_repo(repo: Path) -> Path:
         "archetypes:\n"
         "  - service\n"
         "---\n"
-        "= System: Acme System\n",
+        "# System: Acme System\n",
         encoding="utf-8",
     )
-    (eidos_dir / "domains" / "commerce" / "domain.adoc").write_text(
-        "---\ntype: product/domain\nid: DOM-COMMERCE\ntitle: Commerce\nstatus: active\n---\n= Domain: Commerce\n",
+    (eidos_dir / "domains" / "commerce" / "domain.md").write_text(
+        "---\ntype: product/domain\nid: DOM-COMMERCE\ntitle: Commerce\nstatus: active\n---\n# Domain: Commerce\n",
         encoding="utf-8",
     )
     return eidos_dir
@@ -130,7 +130,7 @@ def test_h6_m1_http_linker_malformed_yaml_and_container_owner_dedup(tmp_path: Pa
         "openapi: 3.1.0\npaths:\n  /api/v1/users:\n    get:\n      summary: List users\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "containers" / "api.adoc").write_text(
+    (eidos_dir / "architecture" / "containers" / "api.md").write_text(
         "---\n"
         "type: tech/container\n"
         "id: CNT-API\n"
@@ -141,10 +141,10 @@ def test_h6_m1_http_linker_malformed_yaml_and_container_owner_dedup(tmp_path: Pa
         "domain: DOM-COMMERCE\n"
         "source_path: src/api\n"
         "---\n"
-        "= Container: API Service\n",
+        "# Container: API Service\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "components" / "users.adoc").write_text(
+    (eidos_dir / "architecture" / "components" / "users.md").write_text(
         "---\n"
         "type: tech/component\n"
         "id: CMP-USERS\n"
@@ -153,10 +153,10 @@ def test_h6_m1_http_linker_malformed_yaml_and_container_owner_dedup(tmp_path: Pa
         "status: active\n"
         "source_path: src/api/users.py\n"
         "---\n"
-        "= Component: UsersComponent\n",
+        "# Component: UsersComponent\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "contracts" / "broken.adoc").write_text(
+    (eidos_dir / "architecture" / "contracts" / "broken.md").write_text(
         "---\n"
         "type: tech/contract\n"
         "id: CTR-BROKEN\n"
@@ -166,10 +166,10 @@ def test_h6_m1_http_linker_malformed_yaml_and_container_owner_dedup(tmp_path: Pa
         "container: CNT-API\n"
         "specification_file: specs/broken.yaml\n"
         "---\n"
-        "= Contract: Broken\n",
+        "# Contract: Broken\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "contracts" / "users.adoc").write_text(
+    (eidos_dir / "architecture" / "contracts" / "users.md").write_text(
         "---\n"
         "type: tech/contract\n"
         "id: CTR-USERS\n"
@@ -179,10 +179,10 @@ def test_h6_m1_http_linker_malformed_yaml_and_container_owner_dedup(tmp_path: Pa
         "container: CNT-API\n"
         "specification_file: specs/users.yaml\n"
         "---\n"
-        "= Contract: Users\n",
+        "# Contract: Users\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "containers" / "web.adoc").write_text(
+    (eidos_dir / "architecture" / "containers" / "web.md").write_text(
         "---\n"
         "type: tech/container\n"
         "id: CNT-WEB\n"
@@ -193,7 +193,7 @@ def test_h6_m1_http_linker_malformed_yaml_and_container_owner_dedup(tmp_path: Pa
         "domain: DOM-COMMERCE\n"
         "source_path: src/web\n"
         "---\n"
-        "= Container: Web Frontend\n",
+        "# Container: Web Frontend\n",
         encoding="utf-8",
     )
     (tmp_path / "src" / "api" / "users.py").write_text(
@@ -279,17 +279,17 @@ def test_h7_h8_h10_h11_m2_m4_l2a_sync_and_spec_edges(tmp_path: Path) -> None:
         encoding="utf-8",
     )
 
-    (eidos_dir / "architecture" / "system-architecture.adoc").write_text(
+    (eidos_dir / "architecture" / "system-architecture.md").write_text(
         "---\n"
         "type: tech/architecture\n"
         "id: ARCH-ACME\n"
         "title: Acme Architecture\n"
         "status: active\n"
         "---\n"
-        "= Architecture: Acme\n",
+        "# Architecture: Acme\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "containers" / "core.adoc").write_text(
+    (eidos_dir / "architecture" / "containers" / "core.md").write_text(
         "---\n"
         "type: tech/container\n"
         "id: CNT-CORE\n"
@@ -302,10 +302,10 @@ def test_h7_h8_h10_h11_m2_m4_l2a_sync_and_spec_edges(tmp_path: Path) -> None:
         "  - src/php\n"
         "  - packages/{api,worker}\n"
         "---\n"
-        "= Container: Core\n",
+        "# Container: Core\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "components" / "brace.adoc").write_text(
+    (eidos_dir / "architecture" / "components" / "brace.md").write_text(
         "---\n"
         "type: tech/component\n"
         "id: CMP-BRACE\n"
@@ -316,10 +316,10 @@ def test_h7_h8_h10_h11_m2_m4_l2a_sync_and_spec_edges(tmp_path: Path) -> None:
         "  - packages/{api,worker}/**/*.py\n"
         "  - tools/{lint,fmt}/run.py\n"
         "---\n"
-        "= Component: BraceWorkers\n",
+        "# Component: BraceWorkers\n",
         encoding="utf-8",
     )
-    (eidos_dir / "domains" / "commerce" / "capabilities" / "checkout.adoc").write_text(
+    (eidos_dir / "domains" / "commerce" / "capabilities" / "checkout.md").write_text(
         "---\n"
         "type: product/capability\n"
         "id: CAP-COMMERCE\n"
@@ -332,12 +332,12 @@ def test_h7_h8_h10_h11_m2_m4_l2a_sync_and_spec_edges(tmp_path: Path) -> None:
         "  containers:\n"
         "    - CNT-CORE\n"
         "---\n"
-        "= Capability: Commerce\n",
+        "# Capability: Commerce\n",
         encoding="utf-8",
     )
 
     # H8: Exploration graduated_to archived SpecDelta targeting CNT-CORE
-    (eidos_dir / "explorations" / "exp-001.adoc").write_text(
+    (eidos_dir / "explorations" / "exp-001.md").write_text(
         "---\n"
         "type: product/exploration\n"
         "id: EXP-2026-001\n"
@@ -349,10 +349,10 @@ def test_h7_h8_h10_h11_m2_m4_l2a_sync_and_spec_edges(tmp_path: Path) -> None:
         "  resulting_deltas:\n"
         "    - DLT-2026-001-CORE-ABCD\n"
         "---\n"
-        "= Exploration: Core Spike\n",
+        "# Exploration: Core Spike\n",
         encoding="utf-8",
     )
-    (eidos_dir / "deltas" / "archive" / "dlt-2026-001-core-abcd.adoc").write_text(
+    (eidos_dir / "deltas" / "archive" / "dlt-2026-001-core-abcd.md").write_text(
         "---\n"
         "type: delta/mutation\n"
         "id: DLT-2026-001-CORE-ABCD\n"
@@ -366,13 +366,13 @@ def test_h7_h8_h10_h11_m2_m4_l2a_sync_and_spec_edges(tmp_path: Path) -> None:
         "    target: CNT-CORE\n"
         "    details: Init core\n"
         "---\n"
-        "= SpecDelta: Init Core\n",
+        "# SpecDelta: Init Core\n",
         encoding="utf-8",
     )
 
-    # M4: Colliding duplicate specs dup_a.adoc and dup_b.adoc
-    dup_a = eidos_dir / "architecture" / "components" / "dup_a.adoc"
-    dup_b = eidos_dir / "architecture" / "components" / "dup_b.adoc"
+    # M4: Colliding duplicate specs dup_a.md and dup_b.md
+    dup_a = eidos_dir / "architecture" / "components" / "dup_a.md"
+    dup_b = eidos_dir / "architecture" / "components" / "dup_b.md"
     for dup_p, label in ((dup_a, "Dup A"), (dup_b, "Dup B")):
         dup_p.write_text(
             "---\n"
@@ -383,12 +383,12 @@ def test_h7_h8_h10_h11_m2_m4_l2a_sync_and_spec_edges(tmp_path: Path) -> None:
             "status: active\n"
             "source_path: src/php\n"
             "---\n"
-            f"= Component: {label}\n",
+            f"# Component: {label}\n",
             encoding="utf-8",
         )
 
-    # M2: Spec with X in filename that must NOT match dangling edge 'foo_bar.adoc' via '_' wildcard
-    (eidos_dir / "architecture" / "components" / "fooXbar.adoc").write_text(
+    # M2: Spec with X in filename that must NOT match dangling edge 'foo_bar.md' via '_' wildcard
+    (eidos_dir / "architecture" / "components" / "fooXbar.md").write_text(
         "---\n"
         "type: tech/component\n"
         "id: CMP-FOOXBAR\n"
@@ -397,7 +397,7 @@ def test_h7_h8_h10_h11_m2_m4_l2a_sync_and_spec_edges(tmp_path: Path) -> None:
         "status: active\n"
         "source_path: src/php\n"
         "---\n"
-        "= Component: FooXBar\n",
+        "# Component: FooXBar\n",
         encoding="utf-8",
     )
 
@@ -440,13 +440,13 @@ def test_h7_h8_h10_h11_m2_m4_l2a_sync_and_spec_edges(tmp_path: Path) -> None:
         ).fetchone()
         assert grad_before is not None
 
-        arch_p = eidos_dir / "architecture" / "system-architecture.adoc"
+        arch_p = eidos_dir / "architecture" / "system-architecture.md"
         arch_p.write_text(arch_p.read_text(encoding="utf-8") + "\nUpdated prose.\n", encoding="utf-8")
         os.utime(arch_p, (arch_p.stat().st_atime + 2, arch_p.stat().st_mtime + 2))
         idx.sync()
 
         # Also directly edit CNT-CORE (evicting CNT-CORE incoming graduated_to edges) and verify archived DLT-2026-001 re-populates it
-        cnt_core_p = eidos_dir / "architecture" / "containers" / "core.adoc"
+        cnt_core_p = eidos_dir / "architecture" / "containers" / "core.md"
         cnt_core_p.write_text(cnt_core_p.read_text(encoding="utf-8") + "\nUpdated container prose.\n", encoding="utf-8")
         os.utime(cnt_core_p, (cnt_core_p.stat().st_atime + 3, cnt_core_p.stat().st_mtime + 3))
         idx.sync()
@@ -474,7 +474,7 @@ def test_h7_h8_h10_h11_m2_m4_l2a_sync_and_spec_edges(tmp_path: Path) -> None:
         fts_cap_after = conn.execute("SELECT symbols FROM specs_fts WHERE entity_id = 'CAP-COMMERCE';").fetchone()[0]
         assert "ephemeral_cap_ast_symbol" not in fts_cap_after
 
-        # M4: Renaming dup_a.adoc from CMP-COLLIDE -> CMP-RENAMED automatically indexes surviving dup_b.adoc as CMP-COLLIDE
+        # M4: Renaming dup_a.md from CMP-COLLIDE -> CMP-RENAMED automatically indexes surviving dup_b.md as CMP-COLLIDE
         dup_a.write_text(
             dup_a.read_text(encoding="utf-8").replace("id: CMP-COLLIDE", "id: CMP-RENAMED"),
             encoding="utf-8",
@@ -485,13 +485,13 @@ def test_h7_h8_h10_h11_m2_m4_l2a_sync_and_spec_edges(tmp_path: Path) -> None:
         assert "CMP-RENAMED" in ent_ids
         assert "CMP-COLLIDE" in ent_ids
         collide_fp = conn.execute("SELECT file_path FROM entities WHERE id = 'CMP-COLLIDE';").fetchone()[0]
-        assert collide_fp.endswith("dup_b.adoc")
+        assert collide_fp.endswith("dup_b.md")
 
-        # M2: Dangling edge with '_' ('foo_bar.adoc') must NOT match 'fooXbar.adoc' or code/test rows
+        # M2: Dangling edge with '_' ('foo_bar.md') must NOT match 'fooXbar.md' or code/test rows
         with _immediate_write_transaction(conn):
             conn.execute(
                 "INSERT OR REPLACE INTO edges (source_id, target_id, rel_type, provenance, evidence) "
-                "VALUES ('CNT-CORE', 'foo_bar.adoc', 'depends_on', 'declared_spec', 'test');"
+                "VALUES ('CNT-CORE', 'foo_bar.md', 'depends_on', 'declared_spec', 'test');"
             )
             conn.execute(
                 "INSERT OR REPLACE INTO edges (source_id, target_id, rel_type, provenance, evidence) "
@@ -883,7 +883,7 @@ def test_h15_h16_m16_m17_l4_l5_traversal_fts_and_affected_tests(tmp_path: Path) 
         # H15 + M16a: Insert 605 entities including CMP-FOO1BAR and CMP-FOO_BAR + 1,050 FTS rows matching 'quasar flux'
         with _immediate_write_transaction(conn):
             conn.execute(
-                "INSERT INTO entities (id, type, title, status, domain, file_path, data_json) VALUES ('CMP-FOO1BAR', 'tech/component', 'Foo1Bar', 'active', 'DOM-A', '.eidos/components/foo1.adoc', ?);",
+                "INSERT INTO entities (id, type, title, status, domain, file_path, data_json) VALUES ('CMP-FOO1BAR', 'tech/component', 'Foo1Bar', 'active', 'DOM-A', '.eidos/components/foo1.md', ?);",
                 (
                     orjson.dumps(
                         {"id": "CMP-FOO1BAR", "type": "tech/component", "title": "Foo1Bar", "status": "active"}
@@ -891,7 +891,7 @@ def test_h15_h16_m16_m17_l4_l5_traversal_fts_and_affected_tests(tmp_path: Path) 
                 ),
             )
             conn.execute(
-                "INSERT INTO entities (id, type, title, status, domain, file_path, data_json) VALUES ('CMP-FOO_BAR', 'tech/component', 'Foo_Bar', 'active', 'DOM-A', '.eidos/components/foo_u.adoc', ?);",
+                "INSERT INTO entities (id, type, title, status, domain, file_path, data_json) VALUES ('CMP-FOO_BAR', 'tech/component', 'Foo_Bar', 'active', 'DOM-A', '.eidos/components/foo_u.md', ?);",
                 (
                     orjson.dumps(
                         {"id": "CMP-FOO_BAR", "type": "tech/component", "title": "Foo_Bar", "status": "active"}
@@ -899,7 +899,7 @@ def test_h15_h16_m16_m17_l4_l5_traversal_fts_and_affected_tests(tmp_path: Path) 
                 ),
             )
             conn.execute(
-                "INSERT INTO entities (id, type, title, status, domain, file_path, data_json) VALUES ('CMP-FOOXBAR', 'tech/component', 'FooXBar', 'active', 'DOM-A', '.eidos/components/foox.adoc', ?);",
+                "INSERT INTO entities (id, type, title, status, domain, file_path, data_json) VALUES ('CMP-FOOXBAR', 'tech/component', 'FooXBar', 'active', 'DOM-A', '.eidos/components/foox.md', ?);",
                 (
                     orjson.dumps(
                         {"id": "CMP-FOOXBAR", "type": "tech/component", "title": "FooXBar", "status": "active"}
@@ -928,7 +928,7 @@ def test_h15_h16_m16_m17_l4_l5_traversal_fts_and_affected_tests(tmp_path: Path) 
                         f"Bulk {i}",
                         "active",
                         "DOM-A",
-                        f"eidos/components/b{i}.adoc",
+                        f"eidos/components/b{i}.md",
                         orjson.dumps(
                             {"id": eid, "type": "tech/component", "title": f"Bulk {i}", "status": "active"}
                         ).decode(),
@@ -953,12 +953,12 @@ def test_h15_h16_m16_m17_l4_l5_traversal_fts_and_affected_tests(tmp_path: Path) 
         walk_600 = execute_k_hop_traversal(conn, seeds_600, max_depth=1)
         assert len(walk_600) == 600
 
-        # M17a: query_spec_catalog_in_db preserves leading dot on '.eidos/components/foo1.adoc'
+        # M17a: query_spec_catalog_in_db preserves leading dot on '.eidos/components/foo1.md'
         dot_eidos = tmp_path / ".eidos"
         (dot_eidos / "components").mkdir(parents=True)
-        (dot_eidos / "components" / "foo1.adoc").write_text("= Foo1\n", encoding="utf-8")
+        (dot_eidos / "components" / "foo1.md").write_text("# Foo1\n", encoding="utf-8")
         specs_by_id, _ = query_spec_catalog_in_db(conn, dot_eidos, repo_root=tmp_path)
-        assert specs_by_id["CMP-FOO1BAR"][0] == tmp_path / ".eidos" / "components" / "foo1.adoc"
+        assert specs_by_id["CMP-FOO1BAR"][0] == tmp_path / ".eidos" / "components" / "foo1.md"
 
         # H16 + M16b: Lowercase 'cmp-foo_bar quasar flux' boosts CMP-FOO_BAR #1 (not CMP-FOOXBAR) across >1,050 AND matches
         fts_hits = execute_fts_query(conn, "cmp-foo_bar quasar flux", limit=5, use_semantic=False)
@@ -969,7 +969,7 @@ def test_h15_h16_m16_m17_l4_l5_traversal_fts_and_affected_tests(tmp_path: Path) 
         # L5: compute_governance_health tolerates non-numeric max_imports in ratchet_baseline
         with _immediate_write_transaction(conn):
             conn.execute(
-                "INSERT INTO entities (id, type, title, status, domain, file_path, data_json) VALUES ('ARCH-BAD', 'tech/architecture', 'Arch', 'active', 'DOM-A', 'eidos/arch.adoc', ?);",
+                "INSERT INTO entities (id, type, title, status, domain, file_path, data_json) VALUES ('ARCH-BAD', 'tech/architecture', 'Arch', 'active', 'DOM-A', 'eidos/arch.md', ?);",
                 (
                     orjson.dumps(
                         {
@@ -1002,7 +1002,7 @@ def test_h15_h16_m16_m17_l4_l5_traversal_fts_and_affected_tests(tmp_path: Path) 
         'package beta\nimport "testing"\nfunc TestBeta(t *testing.T) { _ = Beta() }\n',
         encoding="utf-8",
     )
-    (go_eidos / "architecture" / "containers" / "go_svc.adoc").write_text(
+    (go_eidos / "architecture" / "containers" / "go_svc.md").write_text(
         "---\n"
         "type: tech/container\n"
         "id: CNT-GO\n"
@@ -1013,7 +1013,7 @@ def test_h15_h16_m16_m17_l4_l5_traversal_fts_and_affected_tests(tmp_path: Path) 
         "domain: DOM-COMMERCE\n"
         "source_path: pkg\n"
         "---\n"
-        "= Container: Go Service\n",
+        "# Container: Go Service\n",
         encoding="utf-8",
     )
     idx_go = ArchitecturalIndex(repo_root=go_repo, eidos_dir=go_eidos)
@@ -1233,7 +1233,7 @@ def test_h12_h13_h14_m15_m16c_m17b_m19_context_budgets_globs_and_queries(tmp_pat
     # M15 + M16c: Whitespace component, exact-before-LIKE component lookup, '_' escaping, and >400 scope IDs
     ctx_repo = tmp_path / "ctx_repo"
     ctx_eidos = _init_minimal_repo(ctx_repo)
-    (ctx_eidos / "architecture" / "containers" / "api.adoc").write_text(
+    (ctx_eidos / "architecture" / "containers" / "api.md").write_text(
         "---\n"
         "type: tech/container\n"
         "id: CNT-API\n"
@@ -1244,10 +1244,10 @@ def test_h12_h13_h14_m15_m16c_m17b_m19_context_budgets_globs_and_queries(tmp_pat
         "domain: DOM-COMMERCE\n"
         "source_path: src/api\n"
         "---\n"
-        "= API\n",
+        "# API\n",
         encoding="utf-8",
     )
-    (ctx_eidos / "architecture" / "containers" / "api_worker.adoc").write_text(
+    (ctx_eidos / "architecture" / "containers" / "api_worker.md").write_text(
         "---\n"
         "type: tech/container\n"
         "id: CNT-API-WORKER\n"
@@ -1258,10 +1258,10 @@ def test_h12_h13_h14_m15_m16c_m17b_m19_context_budgets_globs_and_queries(tmp_pat
         "domain: DOM-COMMERCE\n"
         "source_path: src/worker\n"
         "---\n"
-        "= API Worker\n",
+        "# API Worker\n",
         encoding="utf-8",
     )
-    (ctx_eidos / "architecture" / "components" / "fooxbar.adoc").write_text(
+    (ctx_eidos / "architecture" / "components" / "fooxbar.md").write_text(
         "---\n"
         "type: tech/component\n"
         "id: CMP-FOOXBAR\n"
@@ -1270,7 +1270,7 @@ def test_h12_h13_h14_m15_m16c_m17b_m19_context_budgets_globs_and_queries(tmp_pat
         "status: active\n"
         "source_path: src/worker\n"
         "---\n"
-        "= FooXBar\n",
+        "# FooXBar\n",
         encoding="utf-8",
     )
     idx_ctx = get_architectural_index(repo_root=ctx_repo, eidos_dir=ctx_eidos)
@@ -1302,7 +1302,7 @@ def test_h12_h13_h14_m15_m16c_m17b_m19_context_budgets_globs_and_queries(tmp_pat
                         f"Scale Dep {i}",
                         "active",
                         "DOM-COMMERCE",
-                        f"eidos/architecture/components/sd{i}.adoc",
+                        f"eidos/architecture/components/sd{i}.md",
                         orjson.dumps(
                             {"id": did, "type": "tech/component", "title": f"Scale Dep {i}", "container": "CNT-API"}
                         ).decode(),
@@ -1325,7 +1325,7 @@ def test_m18_l3_eval_small_window_and_semantic_misaligned_blob(tmp_path: Path) -
     eval_repo = tmp_path / "eval_repo"
     eval_eidos = _init_minimal_repo(eval_repo)
     (eval_repo / "src" / "billing").mkdir(parents=True)
-    (eval_eidos / "architecture" / "containers" / "billing.adoc").write_text(
+    (eval_eidos / "architecture" / "containers" / "billing.md").write_text(
         "---\n"
         "type: tech/container\n"
         "id: CNT-BILLING\n"
@@ -1336,7 +1336,7 @@ def test_m18_l3_eval_small_window_and_semantic_misaligned_blob(tmp_path: Path) -
         "domain: DOM-COMMERCE\n"
         "source_path: src/billing\n"
         "---\n"
-        "= Container: Billing Service\n\nProcesses invoice ledger settlements.\n",
+        "# Container: Billing Service\n\nProcesses invoice ledger settlements.\n",
         encoding="utf-8",
     )
     _git(eval_repo, "init")

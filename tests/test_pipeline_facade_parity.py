@@ -244,7 +244,7 @@ FACADE_EXPORT_CONTRACTS: dict[str, dict[str, tuple[str, ...]]] = {
             "VALID_MEMORY_STATUSES",
             "VALID_MEMORY_PROMOTE_KINDS",
             "generate_memory_id",
-            "sanitize_memory_asciidoc_body",
+            "sanitize_memory_markdown_body",
             "_derive_memory_summary",
             "_extract_raw_memory_sections",
         ),
@@ -822,7 +822,7 @@ def test_decomposed_core_pipeline_facades_and_acyclic_imports() -> None:
 
     # 2. Every owning CMP-* spec registers its decomposed submodules in source_path.
     comp_specs: dict[str, set[str]] = {}
-    for spec_path in sorted((eidos_dir / "architecture" / "components").glob("*.adoc")):
+    for spec_path in sorted((eidos_dir / "architecture" / "components").glob("*.md")):
         doc = parse_spec_file(spec_path)
         cid = str(doc.frontmatter.get("id", "")).strip()
         sp = doc.frontmatter.get("source_path")
@@ -1027,7 +1027,7 @@ def test_memory_overlaps_edge_cases_and_fallback(tmp_path: Path, monkeypatch) ->
     for mid, title in (("MEM-A", "Alpha Note"), ("MEM-B", "Beta Note")):
         conn.execute(
             "INSERT INTO entities (id, type, title, status, file_path, data_json) VALUES (?, 'agent/memory', ?, 'active', ?, '{}');",
-            (mid, title, f"eidos/memory/{mid.lower()}.adoc"),
+            (mid, title, f"eidos/memory/{mid.lower()}.md"),
         )
         conn.execute(
             "INSERT INTO specs_fts (entity_id, title, jtbd_or_rule, body_text, symbols) VALUES (?, ?, ?, ?, '');",
@@ -1212,15 +1212,15 @@ def test_decomposed_backend_submodule_edge_cases(tmp_path: Path) -> None:
     # 2. explorations: empty bodies, leading/trailing AsciiDoc tables, attribute/comment lines, and nested headings.
     assert _scan_any_heading_sections("") == []
     assert _extract_subsection_summary("", "Hypothesis") == ""
-    assert _first_subsection_paragraph("|===\n| A | B\n|===\n") == ""
+    assert _first_subsection_paragraph("| A | B |\n| --- | --- |\n") == ""
     assert (
         _first_subsection_paragraph(
-            "|===\n| Col |\n|===\n\n[NOTE]\n// skipped comment\n=== Sub\nFirst paragraph line.\n\nSecond ignored.\n"
+            "| Col |\n| --- |\n\n<!-- skipped comment -->\n### Sub\nFirst paragraph line.\n\nSecond ignored.\n"
         )
         == "First paragraph line."
     )
-    assert _first_subsection_paragraph("Lead line.\n|===\n| Cell |\n|===\n") == "Lead line."
-    assert _first_subsection_paragraph("Lead line.\n=== Next\nTrailing.\n") == "Lead line."
+    assert _first_subsection_paragraph("Lead line.\n| Cell |\n| --- |\n") == "Lead line."
+    assert _first_subsection_paragraph("Lead line.\n### Next\nTrailing.\n") == "Lead line."
 
     # 3. delta_verifier: remove on capability/policy (active, deprecated, failing expect), is_delta_ready_to_apply
     #    error-path matching & live schema rejection, and detect_delta_conflicts malformed-doc resilience.
@@ -1228,18 +1228,18 @@ def test_decomposed_backend_submodule_edge_cases(tmp_path: Path) -> None:
     (eidos_dir / "business" / "capabilities").mkdir(parents=True)
     (eidos_dir / "deltas").mkdir(parents=True)
 
-    active_cap = eidos_dir / "business" / "capabilities" / "active.adoc"
+    active_cap = eidos_dir / "business" / "capabilities" / "active.md"
     active_cap.write_text(
-        "---\ntype: business/capability\nid: CAP-ACTIVE\ntitle: Active Cap\nstatus: active\n---\n= Active\n",
+        "---\ntype: business/capability\nid: CAP-ACTIVE\ntitle: Active Cap\nstatus: active\n---\n# Active\n",
         encoding="utf-8",
     )
-    dep_cap = eidos_dir / "business" / "capabilities" / "deprecated.adoc"
+    dep_cap = eidos_dir / "business" / "capabilities" / "deprecated.md"
     dep_cap.write_text(
-        "---\ntype: business/capability\nid: CAP-DEP\ntitle: Dep Cap\nstatus: deprecated\n---\n= Dep\n",
+        "---\ntype: business/capability\nid: CAP-DEP\ntitle: Dep Cap\nstatus: deprecated\n---\n# Dep\n",
         encoding="utf-8",
     )
 
-    dlt_remove = eidos_dir / "deltas" / "dlt-2026-901-remove-caps.adoc"
+    dlt_remove = eidos_dir / "deltas" / "dlt-2026-901-remove-caps.md"
     dlt_remove.write_text(
         "---\n"
         "type: delta/mutation\n"
@@ -1249,11 +1249,11 @@ def test_decomposed_backend_submodule_edge_cases(tmp_path: Path) -> None:
         "kind: deprecation\n"
         "mutations:\n"
         "  - operation: remove\n"
-        "    target: eidos/business/capabilities/active.adoc\n"
+        "    target: eidos/business/capabilities/active.md\n"
         "  - operation: remove\n"
-        "    target: eidos/business/capabilities/deprecated.adoc\n"
+        "    target: eidos/business/capabilities/deprecated.md\n"
         "  - operation: remove\n"
-        "    target: eidos/business/capabilities/deprecated.adoc\n"
+        "    target: eidos/business/capabilities/deprecated.md\n"
         "    expect:\n"
         "      frontmatter:\n"
         "        status: retired\n"
@@ -1263,12 +1263,12 @@ def test_decomposed_backend_submodule_edge_cases(tmp_path: Path) -> None:
         "      body:\n"
         "        contains: ['never-there']\n"
         "  - operation: remove\n"
-        "    target: eidos/architecture/components/missing.adoc\n"
+        "    target: eidos/architecture/components/missing.md\n"
         "    expect:\n"
         "      body:\n"
         "        contains: ['never-there']\n"
         "---\n"
-        "= SpecDelta\n",
+        "# SpecDelta\n",
         encoding="utf-8",
     )
     ok_rm, _, rep_rm = verify_delta_mutations(eidos_dir, dlt_remove.as_posix())
@@ -1277,7 +1277,7 @@ def test_decomposed_backend_submodule_edge_cases(tmp_path: Path) -> None:
     assert statuses == ["ACTIVE_NOT_DEPRECATED", "DEPRECATED", "UNMODIFIED", "UNMODIFIED", "UNMODIFIED"]
 
     # is_delta_ready_to_apply: schema_error_paths absolute & relative match, plus schema_error_paths=None invalid doc.
-    dlt_ready = eidos_dir / "deltas" / "dlt-2026-902-ready.adoc"
+    dlt_ready = eidos_dir / "deltas" / "dlt-2026-902-ready.md"
     dlt_ready.write_text(
         "---\n"
         "type: delta/mutation\n"
@@ -1287,9 +1287,9 @@ def test_decomposed_backend_submodule_edge_cases(tmp_path: Path) -> None:
         "kind: deprecation\n"
         "mutations:\n"
         "  - operation: remove\n"
-        "    target: eidos/business/capabilities/deprecated.adoc\n"
+        "    target: eidos/business/capabilities/deprecated.md\n"
         "---\n"
-        "= Ready\n",
+        "# Ready\n",
         encoding="utf-8",
     )
     assert (
@@ -1304,12 +1304,12 @@ def test_decomposed_backend_submodule_edge_cases(tmp_path: Path) -> None:
         is_delta_ready_to_apply(
             eidos_dir,
             "DLT-2026-902-READY",
-            schema_error_paths=["eidos/deltas/dlt-2026-902-ready.adoc"],
+            schema_error_paths=["eidos/deltas/dlt-2026-902-ready.md"],
         )
         is None
     )
 
-    dlt_invalid = eidos_dir / "deltas" / "dlt-2026-903-invalid.adoc"
+    dlt_invalid = eidos_dir / "deltas" / "dlt-2026-903-invalid.md"
     dlt_invalid.write_text(
         "---\n"
         "type: delta/mutation\n"
@@ -1319,20 +1319,20 @@ def test_decomposed_backend_submodule_edge_cases(tmp_path: Path) -> None:
         "kind: totally-bogus-kind\n"
         "mutations:\n"
         "  - operation: remove\n"
-        "    target: eidos/business/capabilities/deprecated.adoc\n"
+        "    target: eidos/business/capabilities/deprecated.md\n"
         "---\n"
-        "= Invalid\n",
+        "# Invalid\n",
         encoding="utf-8",
     )
     assert is_delta_ready_to_apply(eidos_dir, "DLT-2026-903-INVALID", schema_error_paths=None) is None
 
-    # detect_delta_conflicts: skips README.adoc, non-delta docs, non-list mutations, non-dict items, and empty targets.
-    (eidos_dir / "deltas" / "README.adoc").write_text("= Readme\n", encoding="utf-8")
-    (eidos_dir / "deltas" / "not-a-delta.adoc").write_text(
-        "---\ntype: business/capability\nid: CAP-STRAY\ntitle: Stray\nstatus: active\n---\n= Stray\n",
+    # detect_delta_conflicts: skips README.md, non-delta docs, non-list mutations, non-dict items, and empty targets.
+    (eidos_dir / "deltas" / "README.md").write_text("# Readme\n", encoding="utf-8")
+    (eidos_dir / "deltas" / "not-a-delta.md").write_text(
+        "---\ntype: business/capability\nid: CAP-STRAY\ntitle: Stray\nstatus: active\n---\n# Stray\n",
         encoding="utf-8",
     )
-    (eidos_dir / "deltas" / "dlt-2026-904-bad-muts.adoc").write_text(
+    (eidos_dir / "deltas" / "dlt-2026-904-bad-muts.md").write_text(
         "---\n"
         "type: delta/mutation\n"
         "id: DLT-2026-904-BAD-MUTS\n"
@@ -1340,10 +1340,10 @@ def test_decomposed_backend_submodule_edge_cases(tmp_path: Path) -> None:
         "status: proposed\n"
         "mutations: not-a-list\n"
         "---\n"
-        "= Bad\n",
+        "# Bad\n",
         encoding="utf-8",
     )
-    (eidos_dir / "deltas" / "dlt-2026-905-mixed-muts.adoc").write_text(
+    (eidos_dir / "deltas" / "dlt-2026-905-mixed-muts.md").write_text(
         "---\n"
         "type: delta/mutation\n"
         "id: DLT-2026-905-MIXED-MUTS\n"
@@ -1354,7 +1354,7 @@ def test_decomposed_backend_submodule_edge_cases(tmp_path: Path) -> None:
         "  - operation: modify\n"
         "    target: ''\n"
         "---\n"
-        "= Mixed\n",
+        "# Mixed\n",
         encoding="utf-8",
     )
     conflicts = detect_delta_conflicts(eidos_dir, include_blast_radius=False)

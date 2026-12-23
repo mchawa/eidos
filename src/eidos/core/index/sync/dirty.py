@@ -727,10 +727,12 @@ def check_index_dirty(index: Any) -> tuple[bool, list[Path], list[Path]]:
                 mtime_refreshes.append((st_mtime, rel_key))
                 db_files[rel_key] = (st_mtime, cached[1])
 
-    # 1. Living specifications in eidos/ (.adoc)
+    # 1. Living specifications in eidos/ (.md)
+    spec_disk_files: set[str] = set()
     for full_path, st_mtime in _iter_contained_eidos_spec_entries(index.eidos_dir, root_res):
         rel_p = _rel_path(full_path)
         disk_files.add(rel_p)
+        spec_disk_files.add(rel_p)
         _check_file_str(full_path, rel_p, st_mtime)
 
     # 2. Tracked code, test, and governed text files
@@ -1071,7 +1073,7 @@ def check_index_dirty(index: Any) -> tuple[bool, list[Path], list[Path]]:
     for rel_tracked in db_files:
         if nested_prefixes and rel_tracked.startswith(nested_prefixes):
             continue
-        if not rel_tracked.endswith(".adoc") and rel_tracked not in disk_files:
+        if db_doc_types.get(rel_tracked) in ("code/source", "code/test") and rel_tracked not in disk_files:
             if _is_absolute_or_drive_path(rel_tracked) or rel_tracked.upper() in _PLACEHOLDER_PATHS:
                 continue
             if ws_exclude and is_excluded_by_config(rel_tracked, ws_exclude):
@@ -1160,7 +1162,7 @@ def check_index_dirty(index: Any) -> tuple[bool, list[Path], list[Path]]:
         conn,
         root_res,
         ws_exclude,
-        source_rel_paths=(p for p in disk_files if not p.endswith(".adoc")),
+        source_rel_paths=(p for p in disk_files if p not in spec_disk_files),
         nested_dir_strs=nested_dir_strs,
     )
     cc_cfg = cfg.context.cochange

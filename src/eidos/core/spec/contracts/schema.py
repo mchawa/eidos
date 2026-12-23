@@ -22,11 +22,13 @@ from eidos.core.spec.contracts.schema_ref import (
 from eidos.core.spec.models import SpecDocument, ValidationReport
 from eidos.core.spec.parser import (
     YamlError,
+    parse_markdown_tokens,
     safe_load_yaml,
-    scan_asciidoc_h2_sections,
+    scan_markdown_h2_sections,
+    strip_markdown_fenced_blocks,
 )
 from eidos.core.spec.parser import (
-    strip_asciidoc_comments as strip_asciidoc_comments,
+    strip_markdown_comments as strip_markdown_comments,
 )
 from eidos.core.workspace.project import (
     STANDARD_EXCLUDED_DIRS,
@@ -51,9 +53,6 @@ CONTRAST_CUE_RE = re.compile(
 _MAX_WSDL_BYTES = 5 * 1024 * 1024
 _XML_UNSAFE_DTD_RE = re.compile(r"<!(?:DOCTYPE|ENTITY)\b", re.IGNORECASE)
 
-
-_DASH_FENCE_RE = re.compile(r"^[ \t]*(-{4,})[ \t]*$")
-_TICK_FENCE_RE = re.compile(r"^[ \t]*(`{3,})[^`\r\n]*$")
 _AVRO_BUILTIN_KEYWORDS: frozenset[str] = frozenset(
     {
         "null",
@@ -77,10 +76,8 @@ _AVRO_BUILTIN_KEYWORDS: frozenset[str] = frozenset(
 
 
 def strip_fenced_code_blocks(text: str) -> str:
-    """Strip AsciiDoc verbatim (``----``, ``....``, ``++++``) and fenced code (`` ``` ``, ``~~~``) blocks via ``CMP-SPEC-PARSER``."""
-    from eidos.core.spec.parser import strip_asciidoc_fenced_blocks
-
-    return strip_asciidoc_fenced_blocks(text)
+    """Strip Markdown fenced code blocks (`` ``` `` and ``~~~``) via ``CMP-SPEC-PARSER``."""
+    return strip_markdown_fenced_blocks(text)
 
 
 def _match_rust_raw_string_end(text: str, idx: int) -> int:
@@ -449,286 +446,139 @@ def _is_auth_header_cell(cell: str) -> bool:
     return bool(AUTH_HEADER_RE.search(cell))
 
 
-_ADOC_COLS_ATTR_RE = re.compile(r'\bcols\s*=\s*(?:"([^"]+)"|\'([^\']+)\'|([^\],\s]+))', re.IGNORECASE)
-_ADOC_CELL_SPEC_RE_PART = r"(?:\d+\*)?(?:(?:\d+(?:\.\d+)?|\.\d+)\+)?(?:[<^>])?(?:\.[<^>])?[adehlms]?"
-_ADOC_CELL_PREFIX_RE = re.compile(rf"^{_ADOC_CELL_SPEC_RE_PART}\|")
-_ADOC_INLINE_CELL_SPEC_SUFFIX_RE = re.compile(rf"[ \t]+(?=\S){_ADOC_CELL_SPEC_RE_PART}$")
-_ADOC_BLOCK_META_RE = re.compile(r"^(?:\.[^.\s].*|\[[^\]]+\]|//.*)$")
-_ADOC_CELL_DIRECTIVE_RE = re.compile(
-    r"^\[(?:"
-    r"(?:source|listing|literal|verse|quote|pass|stem|latexmath|asciimath|mermaid|plantuml"
-    r"|autowidth|header|footer|unbreakable|discrete"
-    r"|NOTE|TIP|IMPORTANT|WARNING|CAUTION)(?=[\],.#%\s])"
-    r"|(?:cols|options|opts|role|id|title|caption|width|frame|grid|stripes|subs)\s*="
-    r"|[%][A-Za-z_-]"
-    r"|[#][A-Za-z0-9_-]"
-    r"|\.[A-Za-z_-]"
-    r"|,\s*[A-Za-z_]"
-    r")[^\]]*\]$"
-)
+_MD_TABLE_SEP_RE = re.compile(r"^\s*\|?\s*:?-{1,}:?\s*(?:\|\s*:?-{1,}:?\s*)*\|?\s*$")
 
 
-def _parse_asciidoc_cols_count(attr_line: str) -> int | None:
-    """Parse the column count from an AsciiDoc table ``[cols="..."]`` attribute line."""
-    m = _ADOC_COLS_ATTR_RE.search(attr_line)
-    if not m:
-        return None
-    spec = (m.group(1) or m.group(2) or m.group(3) or "").strip()
-    if not spec:
-        return None
-    if spec.isdigit():
-        val = int(spec)
-        return val if val >= 1 else None
-    total = 0
-    for part in re.split(r"[,;]", spec):
-        tok = part.strip()
-        if not tok:
-            continue
-        m_mul = re.match(r"^(\d+)\*", tok)
-        total += int(m_mul.group(1)) if m_mul else 1
-    return total if total >= 1 else None
-
-
-def _has_unescaped_trailing_pipe(stripped_line: str) -> bool:
-    """Return True if ``stripped_line`` ends with an unescaped ``|`` delimiter."""
-    r_trimmed = stripped_line.rstrip()
-    if not r_trimmed.endswith("|"):
-        return False
-    bs_end = 0
-    k = len(r_trimmed) - 2
-    while k >= 0 and r_trimmed[k] == "\\":
-        bs_end += 1
-        k -= 1
-    return bs_end % 2 == 0
-
-
-def _split_asciidoc_table_cells(stripped_line: str, *, strip_trailing_empty: bool = False) -> list[str]:
-    """Split an AsciiDoc table cell line on unescaped ``|`` delimiters, unescaping ``\\|`` to ``|``."""
-    m_pfx = _ADOC_CELL_PREFIX_RE.match(stripped_line)
-    if not m_pfx:
+def split_markdown_table_cells(stripped_line: str) -> list[str]:
+    """Split a Markdown pipe table row on unescaped ``|`` delimiters outside backtick code spans."""
+    s = stripped_line.strip()
+    if not s or "|" not in s:
         return []
-    rest = stripped_line[m_pfx.end() :]
+    if s.startswith("|"):
+        s = s[1:]
+    if s.endswith("|"):
+        bs_end = 0
+        k = len(s) - 2
+        while k >= 0 and s[k] == "\\":
+            bs_end += 1
+            k -= 1
+        if bs_end % 2 == 0:
+            s = s[:-1]
+
     cells: list[str] = []
     buf: list[str] = []
     i = 0
-    n = len(rest)
+    n = len(s)
     while i < n:
-        ch = rest[i]
+        ch = s[i]
+        if ch == "`":
+            j = i
+            while j < n and s[j] == "`":
+                j += 1
+            ticks = s[i:j]
+            close_bt = s.find(ticks, j)
+            if close_bt != -1:
+                buf.append(s[i : close_bt + len(ticks)])
+                i = close_bt + len(ticks)
+                continue
+            buf.append(ticks)
+            i = j
+            continue
+        if ch == "\\" and i + 1 < n and s[i + 1] == "|":
+            buf.append("|")
+            i += 2
+            continue
         if ch == "|":
-            bs_count = 0
-            k = i - 1
-            while k >= 0 and rest[k] == "\\":
-                bs_count += 1
-                k -= 1
-            if bs_count % 2 == 1:
-                # Remove the single backslash escaping `|`
-                if buf and buf[-1] == "\\":
-                    buf.pop()
-                buf.append("|")
-            else:
-                cells.append(_ADOC_INLINE_CELL_SPEC_SUFFIX_RE.sub("", "".join(buf)))
-                buf = []
+            cells.append("".join(buf).strip())
+            buf = []
             i += 1
             continue
         buf.append(ch)
         i += 1
-    cells.append("".join(buf))
-    if (
-        strip_trailing_empty
-        and len(cells) > 1
-        and not cells[-1].strip()
-        and _has_unescaped_trailing_pipe(stripped_line)
-    ):
-        cells.pop()
+    cells.append("".join(buf).strip())
     return cells
 
 
-def _parse_asciidoc_table_block(
-    table_lines: list[str],
-    explicit_cols: int | None,
-) -> list[tuple[str, list[str]]]:
-    """Parse lines inside ``|=== ... |===`` into logical ``(raw_row_text, clean_cells)`` rows."""
-    entries: list[tuple[str, list[str], bool, int]] = []
-    para_idx = 0
-    saw_entry_in_para = False
-    active_fence: str | None = None
-    in_comment_block = False
-
-    for raw_line in table_lines:
-        stripped = raw_line.strip()
-        if active_fence is not None:
-            if stripped == active_fence:
-                active_fence = None
-            continue
-        if in_comment_block:
-            if len(stripped) >= 4 and stripped == "/" * len(stripped):
-                in_comment_block = False
-            continue
-        if len(stripped) >= 4 and stripped == "/" * len(stripped):
-            in_comment_block = True
-            continue
-        if stripped.startswith("//"):
-            continue
-        m_fence = _DASH_FENCE_RE.match(raw_line) or _TICK_FENCE_RE.match(raw_line)
-        if m_fence:
-            active_fence = m_fence.group(1)
-            continue
-        if not stripped:
-            if saw_entry_in_para:
-                para_idx += 1
-                saw_entry_in_para = False
-            continue
-        if _ADOC_CELL_PREFIX_RE.match(stripped) and not stripped.startswith("|==="):
-            line_cells = _split_asciidoc_table_cells(stripped, strip_trailing_empty=False)
-            r_trimmed = stripped.rstrip()
-            has_closing_pipe = (
-                len(line_cells) > 1
-                and not line_cells[-1].strip()
-                and _has_unescaped_trailing_pipe(r_trimmed)
-                and not _ADOC_INLINE_CELL_SPEC_SUFFIX_RE.search(r_trimmed[:-1])
-            )
-            entries.append((raw_line, line_cells, has_closing_pipe, para_idx))
-            saw_entry_in_para = True
-        elif entries and not _ADOC_CELL_DIRECTIVE_RE.match(stripped):
-            prev_raw, prev_cells, _prev_trailing, prev_para = entries[-1]
-            if prev_cells:
-                unescaped = stripped.replace(r"\|", "|")
-                joined_cell = f"{prev_cells[-1].rstrip()} {unescaped}".strip() if prev_cells[-1].strip() else unescaped
-                prev_cells[-1] = joined_cell
-                entries[-1] = (f"{prev_raw} {stripped}", prev_cells, False, prev_para)
-
-    if not entries:
-        return []
-
-    if explicit_cols is not None and explicit_cols >= 1:
-        col_count = explicit_cols
-    else:
-        para_groups: list[list[tuple[str, list[str], bool]]] = []
-        last_p: int | None = None
-        for raw_l, cells_l, trailing_l, p_idx in entries:
-            if p_idx != last_p:
-                para_groups.append([])
-                last_p = p_idx
-            para_groups[-1].append((raw_l, cells_l, trailing_l))
-        first_para = para_groups[0]
-        if len(para_groups) > 1 and len(first_para) > 1 and all(len(entry[1]) == 1 for entry in first_para):
-            p0_cells = len(first_para)
-            p1_cells = sum(len(entry[1]) for entry in para_groups[1])
-            col_count = p0_cells if p1_cells >= p0_cells else 1
-        else:
-            _first_raw, first_cells, first_trailing = first_para[0]
-            if first_trailing and len(first_cells) >= 3:
-                has_unclosed_full_row = any(
-                    not trailing and len(cells) >= len(first_cells) for _r, cells, trailing, _p in entries
-                )
-                col_count = len(first_cells) if has_unclosed_full_row else (len(first_cells) - 1)
-            else:
-                col_count = max(1, len(first_cells))
-
-    rows: list[tuple[str, list[str]]] = []
-
-    def _emit_row(row_lines: list[str], raw_cells: list[str]) -> None:
-        if not raw_cells:
-            return
-        raw_row = (
-            row_lines[0] if len(row_lines) == 1 else "| " + " | ".join(c.strip().replace("|", r"\|") for c in raw_cells)
-        )
-        clean_cells = [c.strip().strip("`*") for c in raw_cells]
-        rows.append((raw_row, clean_cells))
-
-    cur_lines: list[str] = []
-    cur_cells: list[str] = []
-    cur_span = 0
-    for raw_line, line_cells, has_closing_pipe, _p_idx in entries:
-        effective_cells = line_cells[:-1] if (has_closing_pipe and len(line_cells) == col_count + 1) else line_cells
-        span_matches = [
-            int(m.group(1)) for m in re.finditer(r"(?:^|\s)(\d+)\+(?:\.\d+)?[<>^.=a-z]*\|", raw_line.strip())
-        ]
-        line_span = len(effective_cells) + sum(max(0, sp - 1) for sp in span_matches)
-        if cur_cells and (cur_span >= col_count or cur_span + line_span > col_count):
-            _emit_row(cur_lines, cur_cells)
-            cur_lines = []
-            cur_cells = []
-            cur_span = 0
-        cur_lines.append(raw_line)
-        cur_cells.extend(effective_cells)
-        cur_span += line_span
-        if cur_span >= col_count:
-            _emit_row(cur_lines, cur_cells)
-            cur_lines = []
-            cur_cells = []
-            cur_span = 0
-    if cur_cells:
-        _emit_row(cur_lines, cur_cells)
-
-    return rows
+def _clean_markdown_table_cell(raw_cell: str) -> str:
+    """Strip balanced wrapping emphasis/code markers from a GFM table cell without clipping trailing inline spans."""
+    cell = raw_cell.strip()
+    while len(cell) >= 2 and (
+        (cell.startswith("**") and cell.endswith("**") and len(cell) >= 4)
+        or (cell.startswith("*") and cell.endswith("*"))
+        or (cell.startswith("`") and cell.endswith("`") and "`" not in cell[1:-1])
+    ):
+        cell = cell[2:-2].strip() if cell.startswith("**") and cell.endswith("**") else cell[1:-1].strip()
+    return cell
 
 
-def iter_asciidoc_section_rows(
+def iter_markdown_section_rows(
     sec_chunk: str,
 ) -> Iterator[tuple[str, list[str] | None, bool, bool]]:
-    """Yield ``(raw_text, clean_cells_or_None, in_delimited_table, is_first_row_of_table)`` across single- and multi-line tables."""
-    lines = sec_chunk.splitlines()
-    idx = 0
-    total = len(lines)
-    pending_cols: int | None = None
+    """Yield ``(raw_text, clean_cells_or_None, in_gfm_table, is_first_row_of_table)`` across a Markdown section."""
+    if not sec_chunk:
+        return
+    normalized = sec_chunk.replace("\r\n", "\n").replace("\r", "\n")
+    lines = normalized.split("\n")
+    tokens = parse_markdown_tokens(normalized)
 
-    while idx < total:
-        raw_line = lines[idx]
-        stripped = raw_line.strip()
-        if stripped.startswith("|==="):
-            table_lines: list[str] = []
-            active_fence: str | None = None
+    table_blocks: list[tuple[int, int, list[list[str]]]] = []
+    idx = 0
+    num_tokens = len(tokens)
+    while idx < num_tokens:
+        tok = tokens[idx]
+        if tok.type == "table_open" and tok.map is not None:
+            t_start, t_end = tok.map
+            rows_cells: list[list[str]] = []
+            cur_row: list[str] = []
+            in_cell = False
             idx += 1
-            while idx < total:
-                t_raw = lines[idx]
-                t_stripped = t_raw.strip()
-                if active_fence is not None:
-                    if t_stripped == active_fence:
-                        active_fence = None
-                    table_lines.append(t_raw)
-                    idx += 1
-                    continue
-                m_f = _DASH_FENCE_RE.match(t_raw) or _TICK_FENCE_RE.match(t_raw)
-                if m_f:
-                    active_fence = m_f.group(1)
-                    table_lines.append(t_raw)
-                    idx += 1
-                    continue
-                if t_stripped.startswith("|==="):
-                    idx += 1
-                    break
-                table_lines.append(t_raw)
+            while idx < num_tokens and tokens[idx].type != "table_close":
+                sub = tokens[idx]
+                if sub.type == "tr_open":
+                    cur_row = []
+                elif sub.type in ("th_open", "td_open"):
+                    in_cell = True
+                elif sub.type in ("th_close", "td_close"):
+                    in_cell = False
+                elif sub.type == "inline" and in_cell:
+                    cur_row.append(sub.content.strip())
+                elif sub.type == "tr_close":
+                    rows_cells.append(cur_row)
                 idx += 1
-            parsed_rows = _parse_asciidoc_table_block(table_lines, pending_cols)
-            pending_cols = None
-            for row_idx, (raw_row, clean_cells) in enumerate(parsed_rows):
-                yield raw_row, clean_cells, True, row_idx == 0
+            table_blocks.append((t_start, t_end, rows_cells))
+        idx += 1
+
+    table_by_start = {start: (end, rows) for start, end, rows in table_blocks}
+    line_idx = 0
+    total_lines = len(lines)
+    while line_idx < total_lines:
+        if line_idx in table_by_start:
+            end_ln, rows_cells = table_by_start[line_idx]
+            for r_idx, raw_cells in enumerate(rows_cells):
+                raw_row = "| " + " | ".join(c.replace("|", r"\|") if "`" not in c else c for c in raw_cells) + " |"
+                clean_cells = [_clean_markdown_table_cell(c) for c in raw_cells]
+                yield raw_row, clean_cells, True, r_idx == 0
+            line_idx = max(end_ln, line_idx + 1)
             continue
 
-        if stripped.startswith("[") and stripped.endswith("]"):
-            parsed_cols = _parse_asciidoc_cols_count(stripped)
-            if parsed_cols is not None:
-                pending_cols = parsed_cols
-        elif stripped and not _ADOC_BLOCK_META_RE.match(stripped):
-            pending_cols = None
-
-        if stripped.startswith("|"):
-            raw_cells = _split_asciidoc_table_cells(stripped, strip_trailing_empty=True)
-            clean_cells = [c.strip().strip("`*") for c in raw_cells]
+        raw_line = lines[line_idx]
+        stripped = raw_line.strip()
+        if stripped.startswith("|") and not _MD_TABLE_SEP_RE.match(stripped):
+            raw_cells = split_markdown_table_cells(stripped)
+            clean_cells = [_clean_markdown_table_cell(c) for c in raw_cells]
             yield raw_line, clean_cells, False, False
         else:
             yield raw_line, None, False, False
-        idx += 1
+        line_idx += 1
 
 
 def iter_section_lines_with_auth_column(
     sec_chunk: str,
     is_first_row_data_fn: Callable[[list[str], str], bool],
 ) -> Iterator[tuple[str, list[str] | None, str]]:
-    """Yield ``(raw_line, clean_table_cells_or_None, auth_cell)`` for single-/multi-line tables while preserving headerless row 1."""
+    """Yield ``(raw_line, clean_table_cells_or_None, auth_cell)`` for GFM pipe tables while preserving headerless row 1."""
     auth_col_idx: int | None = None
-    for raw_line, clean_cells, in_delimited, is_first_row in iter_asciidoc_section_rows(sec_chunk):
+    for raw_line, clean_cells, in_delimited, is_first_row in iter_markdown_section_rows(sec_chunk):
         if clean_cells is None:
             auth_col_idx = None
             if not raw_line.strip():
@@ -752,7 +602,7 @@ def iter_section_lines_with_auth_column(
 def iter_contract_interface_sections(body: str) -> list[str]:
     """Return body sections eligible for reverse phantom-entry checks (preserving single-H2 contracts)."""
     stripped = strip_fenced_code_blocks(body)
-    scanned, has_h2 = scan_asciidoc_h2_sections(stripped)
+    scanned, has_h2 = scan_markdown_h2_sections(stripped)
     if not has_h2:
         return [stripped]
     preamble_chunks = [content for heading, content in scanned if not heading and content]
@@ -902,7 +752,7 @@ def check_forward_and_reverse_symbols(
 
     for sec_chunk in iter_contract_interface_sections(body):
         target_col_idx: int | None = None
-        for raw_line, cells, in_delimited, is_first_row in iter_asciidoc_section_rows(sec_chunk):
+        for raw_line, cells, in_delimited, is_first_row in iter_markdown_section_rows(sec_chunk):
             if cells is not None:
                 if in_delimited and is_first_row:
                     target_col_idx = None
@@ -989,7 +839,7 @@ def verify_wsdl_contract(doc: SpecDocument, spec_file: Path, report: ValidationR
     if not defined:
         return
 
-    body = strip_asciidoc_comments(doc.body or "")
+    body = strip_markdown_comments(doc.body or "")
     check_forward_and_reverse_symbols(
         doc,
         spec_file.name,
@@ -1111,7 +961,7 @@ def verify_avro_contract(doc: SpecDocument, spec_file: Path, report: ValidationR
     if not forward:
         return
 
-    body = strip_asciidoc_comments(doc.body or "")
+    body = strip_markdown_comments(doc.body or "")
     check_forward_and_reverse_symbols(
         doc,
         spec_file.name,
@@ -1177,7 +1027,7 @@ def verify_sql_ddl_contract(doc: SpecDocument, spec_file: Path | list[Path], rep
             if suffix_counts.get(suffix_name.lower(), 0) == 1:
                 forward_aliases.setdefault(full_name, set()).add(suffix_name)
 
-    body = strip_asciidoc_comments(doc.body or "")
+    body = strip_markdown_comments(doc.body or "")
     check_forward_and_reverse_symbols(
         doc,
         format_spec_target_label(spec_file),

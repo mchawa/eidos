@@ -53,14 +53,14 @@ mutations:
   - operation: remove
     target: CNT-MOCK-DELETED
 ---
-= SpecDelta: Remove Test Container
+# SpecDelta: Remove Test Container
 """
-    (deltas_dir / "dlt-2026-999.adoc").write_text(delta_content, encoding="utf-8")
+    (deltas_dir / "dlt-2026-999.md").write_text(delta_content, encoding="utf-8")
 
     # Add an active leak in an active living spec
     specs_dir = eidos_dir / "architecture"
     specs_dir.mkdir(parents=True)
-    (specs_dir / "active.adoc").write_text("Reference to CNT-MOCK-DELETED in living spec.\n", encoding="utf-8")
+    (specs_dir / "active.md").write_text("Reference to CNT-MOCK-DELETED in living spec.\n", encoding="utf-8")
 
     # Add an active leak in src/
     src_dir = tmp_path / "src"
@@ -110,9 +110,9 @@ tombstone:
     - path: "src/legacy/migration.py"
       reason: "Permitted one-time data migration script"
 ---
-= SpecDelta: Decommission
+# SpecDelta: Decommission
 """
-    (deltas_dir / "dlt-2026-998.adoc").write_text(delta_content, encoding="utf-8")
+    (deltas_dir / "dlt-2026-998.md").write_text(delta_content, encoding="utf-8")
 
     src_dir = tmp_path / "src" / "legacy"
     src_dir.mkdir(parents=True)
@@ -169,9 +169,9 @@ tombstone:
       pattern: "CMP-CLI"
       reason: "Exempt only CMP-CLI on lines matching pattern"
 ---
-= SpecDelta: Remove Dual Components
+# SpecDelta: Remove Dual Components
 """
-    (deltas_dir / "dlt-2026-997.adoc").write_text(delta_content, encoding="utf-8")
+    (deltas_dir / "dlt-2026-997.md").write_text(delta_content, encoding="utf-8")
 
     src_dir = tmp_path / "src"
     src_dir.mkdir(parents=True)
@@ -232,7 +232,7 @@ def test_delta_audit_classifications_graph_violation_and_strict_cli(tmp_path):
         d.mkdir(parents=True)
 
     # Active container CNT-KEEP has a contract-derived dependency edge pointing to CNT-OLD
-    (cnt_dir / "cnt-keep.adoc").write_text(
+    (cnt_dir / "cnt-keep.md").write_text(
         "---\n"
         "type: tech/container\n"
         "id: CNT-KEEP\n"
@@ -246,11 +246,11 @@ def test_delta_audit_classifications_graph_violation_and_strict_cli(tmp_path):
         "  consumes:\n"
         "    - CTR-OLD\n"
         "---\n"
-        "= Keep Service\n\n"
-        "Calls xref:cnt-old.adoc[CNT-OLD].\n",
+        "# Keep Service\n\n"
+        "Calls [CNT-OLD](cnt-old.md).\n",
         encoding="utf-8",
     )
-    (cnt_dir / "cnt-old.adoc").write_text(
+    (cnt_dir / "cnt-old.md").write_text(
         "---\n"
         "type: tech/container\n"
         "id: CNT-OLD\n"
@@ -262,10 +262,10 @@ def test_delta_audit_classifications_graph_violation_and_strict_cli(tmp_path):
         "  provides:\n"
         "    - CTR-OLD\n"
         "---\n"
-        "= Old Service\n",
+        "# Old Service\n",
         encoding="utf-8",
     )
-    (deltas_dir / "dlt-2026-996.adoc").write_text(
+    (deltas_dir / "dlt-2026-996.md").write_text(
         "---\n"
         "type: delta/mutation\n"
         "id: DLT-2026-996\n"
@@ -278,11 +278,11 @@ def test_delta_audit_classifications_graph_violation_and_strict_cli(tmp_path):
         "  - operation: remove\n"
         "    target: CNT-OLD\n"
         "---\n"
-        "= Remove Old Container\n",
+        "# Remove Old Container\n",
         encoding="utf-8",
     )
     # Historical ledger reference in another delta
-    (deltas_dir / "dlt-2026-001.adoc").write_text(
+    (deltas_dir / "dlt-2026-001.md").write_text(
         "---\n"
         "type: delta/mutation\n"
         "id: DLT-2026-001\n"
@@ -293,7 +293,7 @@ def test_delta_audit_classifications_graph_violation_and_strict_cli(tmp_path):
         "  motivation: Introduced CNT-OLD\n"
         "mutations: []\n"
         "---\n"
-        "= Earlier Delta mentioning CNT-OLD\n",
+        "# Earlier Delta mentioning CNT-OLD\n",
         encoding="utf-8",
     )
     # Inline exemption comment in source code
@@ -357,7 +357,7 @@ def test_dlt_2026_083_audit_ignores_gitignored_files(tmp_path):
     eidos_dir = tmp_path / "eidos"
     deltas_dir = eidos_dir / "deltas"
     deltas_dir.mkdir(parents=True, exist_ok=True)
-    (deltas_dir / "dlt-2026-001.adoc").write_text(
+    (deltas_dir / "dlt-2026-001.md").write_text(
         "---\n"
         "type: delta/mutation\n"
         "id: DLT-2026-001\n"
@@ -370,7 +370,7 @@ def test_dlt_2026_083_audit_ignores_gitignored_files(tmp_path):
         "  - operation: remove\n"
         "    target: CNT-OLD-LEGACY\n"
         "---\n"
-        "= SpecDelta\n",
+        "# SpecDelta\n",
         encoding="utf-8",
     )
 
@@ -398,7 +398,7 @@ def test_dlt_2026_087_audit_composable_remove_and_deprecate_mutations(tmp_path):
     deltas_dir = eidos_dir / "deltas"
     deltas_dir.mkdir(parents=True)
 
-    delta_file = deltas_dir / "dlt-2026-087-audit.adoc"
+    delta_file = deltas_dir / "dlt-2026-087-audit.md"
     delta_file.write_text(
         "---\n"
         "type: delta/mutation\n"
@@ -414,7 +414,7 @@ def test_dlt_2026_087_audit_composable_remove_and_deprecate_mutations(tmp_path):
         "    parent: CNT-KEEP-PARENT\n"
         "    details: Remove CMP-OLD-WORKER from CNT-KEEP-PARENT.\n"
         "---\n"
-        "= Composable Removal Audit\n",
+        "# Composable Removal Audit\n",
         encoding="utf-8",
     )
 
@@ -433,7 +433,7 @@ def test_audit_does_not_flag_replacement_entities_in_remove_details(tmp_path):
     deltas_dir.mkdir(parents=True)
     src_dir.mkdir(parents=True)
 
-    (deltas_dir / "dlt-2026-092.adoc").write_text(
+    (deltas_dir / "dlt-2026-092.md").write_text(
         "---\n"
         "type: delta/mutation\n"
         "id: DLT-2026-092\n"
@@ -452,7 +452,7 @@ def test_audit_does_not_flag_replacement_entities_in_remove_details(tmp_path):
         "    parent: CNT-CORE-ENGINE\n"
         "    details: Absorb legacy parser duties.\n"
         "---\n"
-        "= Consolidate Legacy Component\n",
+        "# Consolidate Legacy Component\n",
         encoding="utf-8",
     )
 
@@ -487,17 +487,17 @@ def test_a9_audit_path_targets_explorations_rejected_deltas_and_tombstone_patter
         d.mkdir(parents=True)
 
     # 1. Exploration spike and rejected delta mentioning removed CMP-OLD-AUTH must be approved as historical_ledger
-    (exp_dir / "exp-001.adoc").write_text(
+    (exp_dir / "exp-001.md").write_text(
         "---\n"
         "type: product/exploration\n"
         "id: EXP-001\n"
         "title: Spike Old Auth\n"
         "status: concluded\n"
         "---\n"
-        "= Spike mentioning CMP-OLD-AUTH\n",
+        "# Spike mentioning CMP-OLD-AUTH\n",
         encoding="utf-8",
     )
-    (deltas_dir / "dlt-2026-010.adoc").write_text(
+    (deltas_dir / "dlt-2026-010.md").write_text(
         "---\n"
         "type: delta/mutation\n"
         "id: DLT-2026-010\n"
@@ -508,13 +508,13 @@ def test_a9_audit_path_targets_explorations_rejected_deltas_and_tombstone_patter
         "  motivation: Mention CMP-OLD-AUTH.\n"
         "mutations: []\n"
         "---\n"
-        "= Rejected Delta mentioning CMP-OLD-AUTH\n",
+        "# Rejected Delta mentioning CMP-OLD-AUTH\n",
         encoding="utf-8",
     )
 
-    # 2. Delta under audit uses a path target (`eidos/architecture/components/old-auth.adoc`)
+    # 2. Delta under audit uses a path target (`eidos/architecture/components/old-auth.md`)
     #    and has tombstone patterns with multi-word context and invalid regex syntax (`foo[bar`)
-    (deltas_dir / "dlt-2026-099.adoc").write_text(
+    (deltas_dir / "dlt-2026-099.md").write_text(
         "---\n"
         "type: delta/mutation\n"
         "id: DLT-2026-099\n"
@@ -525,7 +525,7 @@ def test_a9_audit_path_targets_explorations_rejected_deltas_and_tombstone_patter
         "  motivation: Retire CMP-OLD-AUTH.\n"
         "mutations:\n"
         "  - operation: remove\n"
-        "    target: eidos/architecture/components/old-auth.adoc\n"
+        "    target: eidos/architecture/components/old-auth.md\n"
         "tombstone:\n"
         "  search_tokens:\n"
         "    - old_auth_helper\n"
@@ -537,7 +537,7 @@ def test_a9_audit_path_targets_explorations_rejected_deltas_and_tombstone_patter
         '      pattern: "legacy[CMP-OLD-AUTH"\n'
         "      reason: Unclosed bracket literal pattern\n"
         "---\n"
-        "= Remove Old Auth\n",
+        "# Remove Old Auth\n",
         encoding="utf-8",
     )
 
@@ -554,11 +554,11 @@ def test_a9_audit_path_targets_explorations_rejected_deltas_and_tombstone_patter
         engine = AuditEngine(repo_root=tmp_path, eidos_dir=eidos_dir)
         res = engine.audit_delta("DLT-2026-099")
         assert "CMP-OLD-AUTH" in res.targets_audited
-        assert "architecture/components/old-auth.adoc" in res.search_tokens
+        assert "architecture/components/old-auth.md" in res.search_tokens
         assert res.is_clean is True, f"Unacknowledged: {res.unacknowledged_findings}, Graph: {res.graph_violations}"
         approved_files = {f.file_path: f.classification for f in res.approved_findings}
-        assert approved_files.get("eidos/explorations/exp-001.adoc") == "historical_ledger"
-        assert approved_files.get("eidos/deltas/dlt-2026-010.adoc") == "historical_ledger"
+        assert approved_files.get("eidos/explorations/exp-001.md") == "historical_ledger"
+        assert approved_files.get("eidos/deltas/dlt-2026-010.md") == "historical_ledger"
         assert approved_files.get("src/compat.py") == "tombstone_exempt"
         assert approved_files.get("src/brackets.py") == "tombstone_exempt"
     finally:
@@ -583,7 +583,7 @@ def test_dlt_2026_107_index_driven_spec_scoped_deletion_audit(tmp_path):
         d.mkdir(parents=True)
 
     # 1. Polyglot Go container owning cmd/server
-    (cnt_dir / "cnt-go-api.adoc").write_text(
+    (cnt_dir / "cnt-go-api.md").write_text(
         "---\n"
         "type: tech/container\n"
         "id: CNT-GO-API\n"
@@ -592,11 +592,11 @@ def test_dlt_2026_107_index_driven_spec_scoped_deletion_audit(tmp_path):
         "runtime: Go 1.22\n"
         "source_path: cmd/server\n"
         "---\n"
-        "= Go API Server\n",
+        "# Go API Server\n",
         encoding="utf-8",
     )
     # 2. Contract declaring specification_file: schemas/openapi.yaml
-    (ctr_dir / "ctr-api.adoc").write_text(
+    (ctr_dir / "ctr-api.md").write_text(
         "---\n"
         "type: tech/contract\n"
         "id: CTR-API\n"
@@ -604,11 +604,11 @@ def test_dlt_2026_107_index_driven_spec_scoped_deletion_audit(tmp_path):
         "protocol: openapi\n"
         "specification_file: schemas/openapi.yaml\n"
         "---\n"
-        "= OpenAPI Contract\n",
+        "# OpenAPI Contract\n",
         encoding="utf-8",
     )
     # 3. SpecDelta removing CMP-LEGACY-TOKEN with dotted and member search tokens
-    (deltas_dir / "dlt-2026-107-test.adoc").write_text(
+    (deltas_dir / "dlt-2026-107-test.md").write_text(
         "---\n"
         "type: delta/mutation\n"
         "id: DLT-2026-107-TEST\n"
@@ -624,7 +624,7 @@ def test_dlt_2026_107_index_driven_spec_scoped_deletion_audit(tmp_path):
         "  search_tokens:\n"
         "    - legacy_token_call\n"
         "---\n"
-        "= Retire Legacy Token\n",
+        "# Retire Legacy Token\n",
         encoding="utf-8",
     )
 
@@ -664,7 +664,7 @@ def test_delta_tombstone_allowed_reasons_pattern_schema_alignment(tmp_path):
     from eidos.core.spec.parser import parse_spec_file
     from eidos.core.spec.validator import SpecValidator
 
-    dlt_file = tmp_path / "dlt-2026-135-tombstone.adoc"
+    dlt_file = tmp_path / "dlt-2026-135-tombstone.md"
     dlt_file.write_text(
         "---\n"
         "type: delta/mutation\n"
@@ -684,7 +684,7 @@ def test_delta_tombstone_allowed_reasons_pattern_schema_alignment(tmp_path):
         "    - path: src/compat/\n"
         "      pattern: legacy_bridge\n"
         "      reason: Intentional v1 compatibility shim.\n"
-        "---\n= Tombstone Pattern\n",
+        "---\n# Tombstone Pattern\n",
         encoding="utf-8",
     )
     validator = SpecValidator()

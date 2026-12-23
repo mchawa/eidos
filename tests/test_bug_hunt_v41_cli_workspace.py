@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 from typer.testing import CliRunner
 
-from eidos.cli._shared import _resolve_hint_file_eidos_dir, normalize_cli_repo_paths
+from eidos.cli._shared import _resolve_hint_file_eidos_dir, console, normalize_cli_repo_paths
 from eidos.cli.drift_commands import _render_rich_drift_report
 from eidos.cli.main import app
 from eidos.core.lifecycle.archiver import archive_deltas
@@ -50,14 +50,14 @@ def _write_minimal_eidos(
     system_title: str = "Acme System",
 ) -> None:
     eidos_dir.mkdir(parents=True, exist_ok=True)
-    (eidos_dir / "system.adoc").write_text(
-        f"---\ntype: product/system\nid: {system_id}\ntitle: {system_title}\nstatus: active\narchetypes: [service]\n---\n= {system_title}\n",
+    (eidos_dir / "system.md").write_text(
+        f"---\ntype: product/system\nid: {system_id}\ntitle: {system_title}\nstatus: active\narchetypes: [service]\n---\n# {system_title}\n",
         encoding="utf-8",
     )
     arch_dir = eidos_dir / "architecture"
     arch_dir.mkdir(parents=True, exist_ok=True)
-    (arch_dir / "system-architecture.adoc").write_text(
-        "---\ntype: tech/architecture\nid: ARCH-ACME\ntitle: Acme Architecture\nstatus: active\nc4_context:\n  actors: []\n---\n= Architecture\n",
+    (arch_dir / "system-architecture.md").write_text(
+        "---\ntype: tech/architecture\nid: ARCH-ACME\ntitle: Acme Architecture\nstatus: active\nc4_context:\n  actors: []\n---\n# Architecture\n",
         encoding="utf-8",
     )
 
@@ -76,7 +76,7 @@ def _write_container_and_component(
     cmp_dir = eidos_dir / "architecture" / "components"
     cnt_dir.mkdir(parents=True, exist_ok=True)
     cmp_dir.mkdir(parents=True, exist_ok=True)
-    (cnt_dir / f"{cnt_id.lower()}.adoc").write_text(
+    (cnt_dir / f"{cnt_id.lower()}.md").write_text(
         "---\n"
         "type: tech/container\n"
         f"id: {cnt_id}\n"
@@ -85,10 +85,10 @@ def _write_container_and_component(
         "container_type: service\n"
         f"source_path: {cnt_source_path}\n"
         "---\n"
-        f"= {cnt_title}\n",
+        f"# {cnt_title}\n",
         encoding="utf-8",
     )
-    (cmp_dir / f"{cmp_id.lower()}.adoc").write_text(
+    (cmp_dir / f"{cmp_id.lower()}.md").write_text(
         "---\n"
         "type: tech/component\n"
         f"id: {cmp_id}\n"
@@ -97,7 +97,7 @@ def _write_container_and_component(
         f"container: {cnt_id}\n"
         f"source_path: {cmp_source_path}\n"
         "---\n"
-        f"= {cmp_title}\n",
+        f"# {cmp_title}\n",
         encoding="utf-8",
     )
 
@@ -208,7 +208,7 @@ def test_bug_3_2_context_tier_normalization_and_validation(tmp_path: Path, monke
     )
     pol_dir = eidos_dir / "policies"
     pol_dir.mkdir(parents=True, exist_ok=True)
-    (pol_dir / "pol-audit.adoc").write_text(
+    (pol_dir / "pol-audit.md").write_text(
         "---\n"
         "type: product/policy\n"
         "id: POL-AUDIT\n"
@@ -217,7 +217,7 @@ def test_bug_3_2_context_tier_normalization_and_validation(tmp_path: Path, monke
         "category: compliance\n"
         "severity: advisory\n"
         "---\n"
-        "= Audit Trail Policy\n",
+        "# Audit Trail Policy\n",
         encoding="utf-8",
     )
 
@@ -485,8 +485,11 @@ def test_bug_3_7_resolve_hint_file_eidos_dir_stops_at_symlinked_ancestor(
 # ---------------------------------------------------------------------------
 
 
-def test_bug_3_8_repo_map_preserves_brackets_and_rich_cli_outputs_escape_markup(tmp_path: Path) -> None:
+def test_bug_3_8_repo_map_preserves_brackets_and_rich_cli_outputs_escape_markup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Bug 3.8: `index repo-map` preserves `[id]` & truncation markers; Rich CLI outputs never crash on `[/...]`."""
+    monkeypatch.setattr(console, "_width", None)
     repo = tmp_path / "rich_escape_repo"
     _init_git_repo(repo)
     eidos_dir = repo / "eidos"
@@ -606,7 +609,7 @@ def test_bug_3_8_repo_map_preserves_brackets_and_rich_cli_outputs_escape_markup(
             is_clean=False,
             valid_docs=1,
             total_docs=2,
-            schema_errors={"eidos/pages/[id]/bad.adoc": ["Unexpected [/yellow] token"]},
+            schema_errors={"eidos/pages/[id]/bad.md": ["Unexpected [/yellow] token"]},
             broken_references=["src/pages/[id]/[/broken].ts"],
         ),
         boundary_violations=[
@@ -623,7 +626,7 @@ def test_bug_3_8_repo_map_preserves_brackets_and_rich_cli_outputs_escape_markup(
             {
                 "source": "CMP-[id]",
                 "target": "CNT-[/cyan]",
-                "spec_path": "eidos/[id]/spec.adoc",
+                "spec_path": "eidos/[id]/spec.md",
                 "observed_imports": 1,
                 "max_imports": 3,
                 "action": "lower [/max] to 1",
@@ -633,7 +636,7 @@ def test_bug_3_8_repo_map_preserves_brackets_and_rich_cli_outputs_escape_markup(
         ready_to_apply_deltas=[
             {
                 "id": "DLT-2026-[/id]",
-                "path": "eidos/deltas/[id].adoc",
+                "path": "eidos/deltas/[id].md",
                 "status": "approved",
                 "verified_mutations": 1,
                 "total_mutations": 1,
@@ -643,7 +646,7 @@ def test_bug_3_8_repo_map_preserves_brackets_and_rich_cli_outputs_escape_markup(
         cross_layer_review=[
             {
                 "target_id": "CMP-[/cyan]",
-                "target_path": "eidos/pages/[id]/spec.adoc",
+                "target_path": "eidos/pages/[id]/spec.md",
                 "relationship": "direct_reference",
                 "reason": "references [/bold] decision [id]",
                 "triggers": [{"entity_id": "CMP-[id]", "changes": ["version:1.0.0->[/dim]"]}],
@@ -689,7 +692,7 @@ def test_bug_3_9_load_project_on_repo_named_eidos(tmp_path: Path) -> None:
 
     # 4. Live workspace check (this repo itself is named "eidos")
     workspace_root = Path(__file__).resolve().parents[1]
-    if workspace_root.name == "eidos" and (workspace_root / "eidos" / "system.adoc").is_file():
+    if workspace_root.name == "eidos" and (workspace_root / "eidos" / "system.md").is_file():
         live_proj = load_project(eidos_dir=workspace_root)
         assert live_proj.eidos_dir == (workspace_root / "eidos").resolve()
         assert live_proj.repo_root == workspace_root.resolve()

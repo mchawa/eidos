@@ -22,8 +22,8 @@ def test_cli_validate_json_output(tmp_path):
     # Invalid spec is surfaced in data["documents"]
     bad_dir = tmp_path / "eidos"
     bad_dir.mkdir()
-    (bad_dir / "system.adoc").write_text(
-        "---\ntype: product/system\nid: INVALID_ID\ntitle: Bad\nstatus: active\nversion: 1.0.0\n---\n= Bad\n",
+    (bad_dir / "system.md").write_text(
+        "---\ntype: product/system\nid: INVALID_ID\ntitle: Bad\nstatus: active\nversion: 1.0.0\n---\n# Bad\n",
         encoding="utf-8",
     )
     bad_res = runner.invoke(app, ["validate", str(bad_dir), "--json"])
@@ -57,8 +57,8 @@ def test_drift_remediation_includes_schema_and_broken_reference_bullets():
     from eidos.vcs.report import build_drift_remediation
 
     val_report = ValidationReport(
-        schema_errors={"eidos/system.adoc": ["'title' is a required property"]},
-        broken_references=["eidos/domains/d/domain.adoc references missing 'PER-MISSING'"],
+        schema_errors={"eidos/system.md": ["'title' is a required property"]},
+        broken_references=["eidos/domains/d/domain.md references missing 'PER-MISSING'"],
         documents=[],
     )
     rem = build_drift_remediation(
@@ -78,8 +78,8 @@ def test_drift_remediation_includes_schema_and_broken_reference_bullets():
         uncovered_invariants=[],
         orphan_invariants=[],
     )
-    assert any("eidos/system.adoc: 'title' is a required property" in r for r in rem)
-    assert any("Broken reference: eidos/domains/d/domain.adoc references missing 'PER-MISSING'" in r for r in rem)
+    assert any("eidos/system.md: 'title' is a required property" in r for r in rem)
+    assert any("Broken reference: eidos/domains/d/domain.md references missing 'PER-MISSING'" in r for r in rem)
 
 
 def test_cli_context_json_output():
@@ -229,7 +229,7 @@ def test_cli_contract_json_and_create_flags(tmp_path):
         ],
     )
     assert res_clt.exit_code == 0
-    clt_content = (eidos_dir / "design" / "clients" / "mobile" / "client.adoc").read_text(encoding="utf-8")
+    clt_content = (eidos_dir / "design" / "clients" / "mobile" / "client.md").read_text(encoding="utf-8")
 
     # Optional --design-system (-d) targets a specific DS-* for ui-component and client (and rejects blank values)
     ds_eidos = tmp_path / "ds_eidos"
@@ -261,7 +261,7 @@ def test_cli_contract_json_and_create_flags(tmp_path):
         ],
     )
     assert res_uic.exit_code == 0, res_uic.stdout
-    uic_file = ds_eidos / "design" / "systems" / "store" / "components" / "cart-drawer.adoc"
+    uic_file = ds_eidos / "design" / "systems" / "store" / "components" / "cart-drawer.md"
     assert uic_file.is_file()
     assert "design_system: DS-STORE" in uic_file.read_text(encoding="utf-8")
 
@@ -281,10 +281,10 @@ def test_cli_contract_json_and_create_flags(tmp_path):
         ],
     )
     assert res_clt_ds.exit_code == 0, res_clt_ds.stdout
-    clt_ds_file = ds_eidos / "design" / "clients" / "storefront" / "client.adoc"
+    clt_ds_file = ds_eidos / "design" / "clients" / "storefront" / "client.md"
     assert "design_system: DS-STORE" in clt_ds_file.read_text(encoding="utf-8")
 
-    for invalid_ds in ("   ", "DS-", "../..", "../../system.adoc", "DS-FOO BAR"):
+    for invalid_ds in ("   ", "DS-", "../..", "../../system.md", "DS-FOO BAR"):
         res_bad_ds = runner.invoke(
             app,
             [
@@ -339,7 +339,7 @@ def test_cli_contract_json_and_create_flags(tmp_path):
         ],
     )
     assert res_ctr.exit_code == 0
-    ctr_content = (eidos_dir / "architecture" / "contracts" / "openapi.adoc").read_text(encoding="utf-8")
+    ctr_content = (eidos_dir / "architecture" / "contracts" / "openapi.md").read_text(encoding="utf-8")
     assert "container: CNT-API" in ctr_content
 
     res_dlt = runner.invoke(
@@ -355,7 +355,7 @@ def test_cli_contract_json_and_create_flags(tmp_path):
         ],
     )
     assert res_dlt.exit_code == 0
-    dlt_files = list((eidos_dir / "deltas").glob("dlt-2026-901-branch-test-*.adoc"))
+    dlt_files = list((eidos_dir / "deltas").glob("dlt-2026-901-branch-test-*.md"))
     assert len(dlt_files) == 1
     dlt_content = dlt_files[0].read_text(encoding="utf-8")
     assert "status: proposed" in dlt_content
@@ -420,8 +420,8 @@ def test_cli_error_exit_codes_and_negative_json_contracts(tmp_path):
     eidos_dir = tmp_path / "eidos"
     (eidos_dir / "domains").mkdir(parents=True)
     # Create an invalid spec (missing required title/owner)
-    (eidos_dir / "domains" / "bad.adoc").write_text(
-        "---\ntype: product/domain\nid: INVALID-ID\n---\n= Bad Domain\n",
+    (eidos_dir / "domains" / "bad.md").write_text(
+        "---\ntype: product/domain\nid: INVALID-ID\n---\n# Bad Domain\n",
         encoding="utf-8",
     )
 
@@ -475,7 +475,7 @@ def test_cli_error_exit_codes_and_negative_json_contracts(tmp_path):
     assert res_missing_json.exit_code == 1
     assert orjson.loads(res_missing_json.stdout)["is_clean"] is False
     # Add broken reference to eidos_dir and run non-JSON validate
-    (eidos_dir / "domains" / "bad.adoc").write_text(
+    (eidos_dir / "domains" / "bad.md").write_text(
         "---\n"
         "type: product/capability\n"
         "id: CAP-BROKEN-001\n"
@@ -483,7 +483,7 @@ def test_cli_error_exit_codes_and_negative_json_contracts(tmp_path):
         "domain: DOM-NONEXISTENT\n"
         "status: active\n"
         "---\n"
-        "= Broken Cap\n",
+        "# Broken Cap\n",
         encoding="utf-8",
     )
     assert runner.invoke(app, ["validate", str(eidos_dir)]).exit_code == 1

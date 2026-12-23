@@ -109,7 +109,7 @@ def _write_minimal_governed_repo(repo: Path, *, with_git: bool = True) -> Path:
         encoding="utf-8",
     )
 
-    (eidos_dir / "architecture" / "containers" / "app.adoc").write_text(
+    (eidos_dir / "architecture" / "containers" / "app.md").write_text(
         "---\n"
         "type: tech/container\n"
         "id: CNT-APP\n"
@@ -121,12 +121,12 @@ def _write_minimal_governed_repo(repo: Path, *, with_git: bool = True) -> Path:
         "tier: core\n"
         "domain: DOM-CORE\n"
         "---\n"
-        "= Container: App\n\n"
-        "== Architectural Boundary\n"
+        "# Container: App\n\n"
+        "## Architectural Boundary\n"
         "Owns application code under `src/`.\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "components" / "app.adoc").write_text(
+    (eidos_dir / "architecture" / "components" / "app.md").write_text(
         "---\n"
         "type: tech/component\n"
         "id: CMP-APP\n"
@@ -135,14 +135,14 @@ def _write_minimal_governed_repo(repo: Path, *, with_git: bool = True) -> Path:
         "status: active\n"
         "source_path: src/app.py\n"
         "---\n"
-        "= Component: App\n\n"
-        "== Responsibility\n"
+        "# Component: App\n\n"
+        "## Responsibility\n"
         "Computes totals.\n\n"
-        "== Public Surface\n"
+        "## Public Surface\n"
         "* `compute_total(x: int) -> int`\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "components" / "helper.adoc").write_text(
+    (eidos_dir / "architecture" / "components" / "helper.md").write_text(
         "---\n"
         "type: tech/component\n"
         "id: CMP-HELPER\n"
@@ -151,15 +151,15 @@ def _write_minimal_governed_repo(repo: Path, *, with_git: bool = True) -> Path:
         "status: active\n"
         "source_path: src/helper.py\n"
         "---\n"
-        "= Component: Helper\n\n"
-        "== Responsibility\n"
+        "# Component: Helper\n\n"
+        "## Responsibility\n"
         "Provides helper routines.\n\n"
-        "== Public Surface\n"
+        "## Public Surface\n"
         "* `helper_fn() -> str`\n",
         encoding="utf-8",
     )
     (eidos_dir / "domains" / "core").mkdir(parents=True, exist_ok=True)
-    (eidos_dir / "domains" / "core" / "domain.adoc").write_text(
+    (eidos_dir / "domains" / "core" / "domain.md").write_text(
         "---\n"
         "type: product/domain\n"
         "id: DOM-CORE\n"
@@ -167,11 +167,11 @@ def _write_minimal_governed_repo(repo: Path, *, with_git: bool = True) -> Path:
         "status: active\n"
         "classification: core\n"
         "---\n"
-        "= Domain: Core\n",
+        "# Domain: Core\n",
         encoding="utf-8",
     )
     (eidos_dir / "domains" / "core" / "capabilities").mkdir(parents=True, exist_ok=True)
-    (eidos_dir / "domains" / "core" / "capabilities" / "app.adoc").write_text(
+    (eidos_dir / "domains" / "core" / "capabilities" / "app.md").write_text(
         "---\n"
         "type: product/capability\n"
         "id: CAP-APP\n"
@@ -189,8 +189,8 @@ def _write_minimal_governed_repo(repo: Path, *, with_git: bool = True) -> Path:
         "      rule: compute_total increments inputs deterministically.\n"
         '      test_binding: "tests/test_app.py::test_app_invariant"\n'
         "---\n"
-        "= Capability: App\n\n"
-        "== Intent\n"
+        "# Capability: App\n\n"
+        "## Intent\n"
         "Verifies `INV-APP-001`.\n",  # eidos:fixture
         encoding="utf-8",
     )
@@ -612,7 +612,7 @@ def test_drift_and_validator_config_enforcement_and_head_snapshot_isolation(
     # 2. All 5 drift.checks severities: mermaid, public_surface, contract_parity, deprecated_references, import_boundaries
     # Add a deprecated policy referenced by CAP-APP, an invalid mermaid block, a public surface drift,
     # a contract parity drift, and an ARCH import boundary violation.
-    (eidos_dir / "policies" / "old-policy.adoc").write_text(
+    (eidos_dir / "policies" / "old-policy.md").write_text(
         "---\n"
         "type: product/policy\n"
         "id: POL-OLD\n"
@@ -623,21 +623,21 @@ def test_drift_and_validator_config_enforcement_and_head_snapshot_isolation(
         "  - id: INV-POL-OLD\n"  # eidos:fixture
         "    rule: Deprecated legacy rule.\n"
         "---\n"
-        "= Policy: Old\n",
+        "# Policy: Old\n",
         encoding="utf-8",
     )
-    cap_path = eidos_dir / "domains" / "core" / "capabilities" / "app.adoc"
+    cap_path = eidos_dir / "domains" / "core" / "capabilities" / "app.md"
     cap_orig = cap_path.read_text(encoding="utf-8")
     cap_path.write_text(
         cap_orig.replace(
             "technical:\n",
-            "business:\n  policies:\n    - eidos/policies/old-policy.adoc\ntechnical:\n",
+            "business:\n  policies:\n    - eidos/policies/old-policy.md\ntechnical:\n",
         )
-        + "\n[mermaid]\n----\ngraph TD\n  A -->\n----\n",
+        + "\n```mermaid\ngraph TD\n  A -->\n```\n",
         encoding="utf-8",
     )
     # Public surface phantom symbol on CMP-HELPER
-    helper_spec = eidos_dir / "architecture" / "components" / "helper.adoc"
+    helper_spec = eidos_dir / "architecture" / "components" / "helper.md"
     helper_spec_orig = helper_spec.read_text(encoding="utf-8")
     helper_spec.write_text(helper_spec_orig + "* `phantom_missing_symbol() -> None`\n", encoding="utf-8")
 
@@ -647,7 +647,7 @@ def test_drift_and_validator_config_enforcement_and_head_snapshot_isolation(
         json.dumps({"type": "object", "properties": {"id": {"type": "string"}, "amount": {"type": "number"}}}),
         encoding="utf-8",
     )
-    ctr_path = eidos_dir / "architecture" / "contracts" / "payload.adoc"
+    ctr_path = eidos_dir / "architecture" / "contracts" / "payload.md"
     ctr_path.write_text(
         "---\n"
         "type: tech/contract\n"
@@ -659,8 +659,8 @@ def test_drift_and_validator_config_enforcement_and_head_snapshot_isolation(
         "container: CNT-APP\n"
         "specification_file: src/payload.schema.json\n"
         "---\n"
-        "= Contract: Payload\n\n"
-        "== Fields\n"
+        "# Contract: Payload\n\n"
+        "## Fields\n"
         "* `id`\n",
         encoding="utf-8",
     )
@@ -742,11 +742,11 @@ def test_drift_and_validator_config_enforcement_and_head_snapshot_isolation(
     helper_spec.write_text(helper_spec_orig, encoding="utf-8")
     ctr_path.unlink()
     schema_file.unlink()
-    (eidos_dir / "policies" / "old-policy.adoc").unlink()
+    (eidos_dir / "policies" / "old-policy.md").unlink()
     cfg_path.unlink()
 
     # 3. import_boundaries check severity (error | warn | off) in both SpecValidator and detect_drift
-    (eidos_dir / "architecture" / "system-architecture.adoc").write_text(
+    (eidos_dir / "architecture" / "system-architecture.md").write_text(
         "---\n"
         "type: tech/architecture\n"
         "id: ARCH-DEMO\n"
@@ -760,7 +760,7 @@ def test_drift_and_validator_config_enforcement_and_head_snapshot_isolation(
         "    core:\n"
         "      allow: [core]\n"
         "---\n"
-        "= Architecture\n",
+        "# Architecture\n",
         encoding="utf-8",
     )
     # CMP-HELPER denies imports from CMP-APP; add forbidden import in src/helper.py
@@ -832,9 +832,9 @@ def test_drift_and_validator_config_enforcement_and_head_snapshot_isolation(
     classified = classify_changed_files(
         [
             "eidos/eidos.yaml",
-            "eidos/system.adoc",
-            "eidos/deltas/dlt-2026-001.adoc",
-            "eidos/memory/mem-note.adoc",
+            "eidos/system.md",
+            "eidos/deltas/dlt-2026-001.md",
+            "eidos/memory/mem-note.md",
             "AGENTS.md",
             "scripts/dev/bench.py",
             "generated/auto.py",
@@ -853,9 +853,9 @@ def test_drift_and_validator_config_enforcement_and_head_snapshot_isolation(
     assert "generated/auto.py" not in classified.code_files
     assert "scripts/dev/bench.py" not in classified.code_files  # suppressed by drift.ignore_paths
     # drift.ignore_paths MUST NOT suppress specs, deltas, memories, tests, or onboarding files
-    assert "eidos/system.adoc" in classified.spec_files
-    assert "eidos/deltas/dlt-2026-001.adoc" in classified.delta_files
-    assert "eidos/memory/mem-note.adoc" in classified.memory_files
+    assert "eidos/system.md" in classified.spec_files
+    assert "eidos/deltas/dlt-2026-001.md" in classified.delta_files
+    assert "eidos/memory/mem-note.md" in classified.memory_files
     assert "AGENTS.md" in classified.onboarding_files
     assert "tests/test_app.py" in classified.test_files
     # workspace.tests.include promotes qa/specs/**; workspace.tests.exclude demotes tests/fixtures/**
@@ -956,7 +956,7 @@ def test_drift_and_validator_config_enforcement_and_head_snapshot_isolation(
         "version: 1\nworkspace:\n  exclude: ['generated/**']\n  tests:\n    include: ['qa/specs/**']\n",
         encoding="utf-8",
     )
-    nongit_cap = nongit_eidos / "domains" / "core" / "capabilities" / "app.adoc"
+    nongit_cap = nongit_eidos / "domains" / "core" / "capabilities" / "app.md"
     nongit_cap.write_text(
         nongit_cap.read_text(encoding="utf-8").replace(
             "tests/test_app.py::test_app_invariant", "qa/specs/custom_inv.py::test_app_invariant"
@@ -1425,8 +1425,8 @@ def test_context_memory_hook_plugin_and_portal_config_overrides(
     # 4. lifecycle.archive defaults in eidos delta archive (non-vacuous include_explorations=false vs --explorations)
     exp_dir = eidos_dir / "explorations"
     exp_dir.mkdir(exist_ok=True)
-    (exp_dir / "exp-2026-999.adoc").write_text(
-        "---\ntype: product/exploration\nid: EXP-2026-999\ntitle: Archived Spike\nstatus: adopted\n---\n= Spike\n",
+    (exp_dir / "exp-2026-999.md").write_text(
+        "---\ntype: product/exploration\nid: EXP-2026-999\ntitle: Archived Spike\nstatus: adopted\n---\n# Spike\n",
         encoding="utf-8",
     )
     res_arch = runner.invoke(app, ["delta", "archive", "--dry-run", "--path", str(eidos_dir), "--json"])
@@ -1450,7 +1450,7 @@ def test_context_memory_hook_plugin_and_portal_config_overrides(
     assert res_arch_exp.exit_code == 0
     arch_exp_data = orjson.loads(res_arch_exp.stdout)
     assert "EXP-2026-999" in arch_exp_data["explorations"]["archived_ids"]
-    (exp_dir / "exp-2026-999.adoc").unlink()
+    (exp_dir / "exp-2026-999.md").unlink()
 
     # 5. doctor.updates_check + EIDOS_NO_UPDATE_CHECK / EIDOS_FORCE_UPDATE_CHECK
     upd_disabled = check_cli_update_status(allow_network=False)
@@ -1577,8 +1577,8 @@ def test_config_cli_shared_and_sync_edge_branches(tmp_path: Path, monkeypatch: p
     custom_repo = tmp_path / "custom_ws"
     custom_specs = custom_repo / "specs"
     custom_specs.mkdir(parents=True)
-    (custom_specs / "system.adoc").write_text(
-        "---\ntype: product/system\nid: SYS-CUST\ntitle: Custom\nstatus: active\nversion: '1.0.0'\n---\n= Custom\n",
+    (custom_specs / "system.md").write_text(
+        "---\ntype: product/system\nid: SYS-CUST\ntitle: Custom\nstatus: active\nversion: '1.0.0'\n---\n# Custom\n",
         encoding="utf-8",
     )
     assert load_cli_repo_config(custom_specs) == DEFAULT_CONFIG
@@ -1643,7 +1643,7 @@ def test_config_cli_shared_and_sync_edge_branches(tmp_path: Path, monkeypatch: p
     (prune_repo / "src" / "generated_sub" / "auto_gen.py").write_text("X = 1\n", encoding="utf-8")
     (prune_repo / "excluded_pkg").mkdir(parents=True)
     (prune_repo / "excluded_pkg" / "skip.py").write_text("Y = 2\n", encoding="utf-8")
-    (prune_eidos / "architecture" / "containers" / "excluded.adoc").write_text(
+    (prune_eidos / "architecture" / "containers" / "excluded.md").write_text(
         "---\n"
         "type: tech/container\n"
         "id: CNT-EXCL\n"
@@ -1655,7 +1655,7 @@ def test_config_cli_shared_and_sync_edge_branches(tmp_path: Path, monkeypatch: p
         "tier: core\n"
         "domain: DOM-CORE\n"
         "---\n"
-        "= Container: Excluded\n",
+        "# Container: Excluded\n",
         encoding="utf-8",
     )
     (prune_eidos / CONFIG_FILENAME).write_text(
@@ -1818,8 +1818,8 @@ def test_repo_config_security_containment_isolation_and_audit_regressions(
     assert is_excluded_by_config("fixtures", ["{examples/,fixtures/}"]) is True
     sub_demo = sec_repo / "examples" / "demo" / "eidos"
     sub_demo.mkdir(parents=True)
-    (sub_demo / "system.adoc").write_text(
-        "---\ntype: product/system\nid: SYS-D\ntitle: D\nstatus: active\n---\n= D\n", encoding="utf-8"
+    (sub_demo / "system.md").write_text(
+        "---\ntype: product/system\nid: SYS-D\ntitle: D\nstatus: active\n---\n# D\n", encoding="utf-8"
     )
     (sec_eidos / CONFIG_FILENAME).write_text(
         "version: 1\nworkspace:\n  subprojects_exclude: ['examples/*/']\n", encoding="utf-8"
@@ -1953,8 +1953,8 @@ def test_repo_config_security_containment_isolation_and_audit_regressions(
     iso_eidos = _write_minimal_governed_repo(iso_repo, with_git=True)
     sub_e = iso_repo / "sub" / "eidos"
     sub_e.mkdir(parents=True)
-    (sub_e / "system.adoc").write_text(
-        "---\ntype: product/system\nid: SYS-S\ntitle: S\nstatus: active\n---\n= S\n", encoding="utf-8"
+    (sub_e / "system.md").write_text(
+        "---\ntype: product/system\nid: SYS-S\ntitle: S\nstatus: active\n---\n# S\n", encoding="utf-8"
     )
     (iso_repo / "sub" / "worker.py").write_text("X = 1\n", encoding="utf-8")
     _git(iso_repo, "add", ".")

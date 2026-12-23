@@ -54,56 +54,56 @@ def _init_cochange_repo(root: Path) -> Path:
     eidos_dir = root / "eidos"
 
     (eidos_dir / "domains" / "app").mkdir(parents=True, exist_ok=True)
-    (eidos_dir / "domains" / "app" / "domain.adoc").write_text(
-        "---\ntype: product/domain\nid: DOM-APP\ntitle: App Domain\nstatus: active\n---\n= Domain: App\n",
+    (eidos_dir / "domains" / "app" / "domain.md").write_text(
+        "---\ntype: product/domain\nid: DOM-APP\ntitle: App Domain\nstatus: active\n---\n# Domain: App\n",
         encoding="utf-8",
     )
     (eidos_dir / "architecture" / "containers").mkdir(parents=True, exist_ok=True)
     (eidos_dir / "architecture" / "components").mkdir(parents=True, exist_ok=True)
     (eidos_dir / "explorations").mkdir(parents=True, exist_ok=True)
 
-    (eidos_dir / "architecture" / "containers" / "backend.adoc").write_text(
+    (eidos_dir / "architecture" / "containers" / "backend.md").write_text(
         "---\ntype: tech/container\nid: CNT-BACKEND\ntitle: Backend\nstatus: active\n"
         "container_type: service\nruntime: Python\nsource_path: src/backend\ndomain: DOM-APP\ntier: core\n---\n"
-        "= Container: Backend\n",
+        "# Container: Backend\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "containers" / "frontend.adoc").write_text(
+    (eidos_dir / "architecture" / "containers" / "frontend.md").write_text(
         "---\ntype: tech/container\nid: CNT-FRONTEND\ntitle: Frontend\nstatus: active\n"
         "container_type: web_app\nruntime: TypeScript\nsource_path: src/frontend\ndomain: DOM-APP\ntier: presentation\n---\n"
-        "= Container: Frontend\n",
+        "# Container: Frontend\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "containers" / "docs.adoc").write_text(
+    (eidos_dir / "architecture" / "containers" / "docs.md").write_text(
         "---\ntype: tech/container\nid: CNT-DOCS\ntitle: Docs\nstatus: active\n"
         "container_type: library\nruntime: Markdown\nsource_path: docs\ndomain: DOM-APP\ntier: presentation\n---\n"
-        "= Container: Docs\n",
+        "# Container: Docs\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "components" / "backend-api.adoc").write_text(
+    (eidos_dir / "architecture" / "components" / "backend-api.md").write_text(
         "---\ntype: tech/component\nid: CMP-BACKEND-API\ntitle: BackendApi\ncontainer: CNT-BACKEND\n"
-        "status: active\nsource_path: src/backend/api.py\n---\n= Component: BackendApi\n",
+        "status: active\nsource_path: src/backend/api.py\n---\n# Component: BackendApi\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "components" / "frontend-view.adoc").write_text(
+    (eidos_dir / "architecture" / "components" / "frontend-view.md").write_text(
         "---\ntype: tech/component\nid: CMP-FRONTEND-VIEW\ntitle: FrontendView\ncontainer: CNT-FRONTEND\n"
-        "status: active\nsource_path: src/frontend/view.ts\n---\n= Component: FrontendView\n",
+        "status: active\nsource_path: src/frontend/view.ts\n---\n# Component: FrontendView\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "components" / "docs-guide.adoc").write_text(
+    (eidos_dir / "architecture" / "components" / "docs-guide.md").write_text(
         "---\ntype: tech/component\nid: CMP-DOCS-GUIDE\ntitle: DocsGuide\ncontainer: CNT-DOCS\n"
-        "status: active\nsource_path: docs/guide.md\n---\n= Component: DocsGuide\n",
+        "status: active\nsource_path: docs/guide.md\n---\n# Component: DocsGuide\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "components" / "unrelated.adoc").write_text(
+    (eidos_dir / "architecture" / "components" / "unrelated.md").write_text(
         "---\ntype: tech/component\nid: CMP-UNRELATED\ntitle: Unrelated\ncontainer: CNT-BACKEND\n"
-        "status: active\nsource_path: src/backend/unrelated.py\n---\n= Component: Unrelated\n",
+        "status: active\nsource_path: src/backend/unrelated.py\n---\n# Component: Unrelated\n",
         encoding="utf-8",
     )
     # Exploration linked to CMP-FRONTEND-VIEW to verify terminal 1-hop leaf prevents depth-2 EXP-* bridge leaks
-    (eidos_dir / "explorations" / "exp-2026-099.adoc").write_text(
+    (eidos_dir / "explorations" / "exp-2026-099.md").write_text(
         "---\ntype: product/exploration\nid: EXP-2026-099\ntitle: Frontend Spike\nstatus: proposed\n---\n"
-        "= Exploration: Frontend Spike\n\nExplores `CMP-FRONTEND-VIEW`.\n",
+        "# Exploration: Frontend Spike\n\nExplores `CMP-FRONTEND-VIEW`.\n",
         encoding="utf-8",
     )
 
@@ -261,7 +261,7 @@ def test_git_cochange_incremental_sync_edge_projection_and_fallbacks(tmp_path: P
     assert violations == []
 
     # 6. Incremental spec edit + force=True preserve/re-project co_changed_with edges on clean HEAD
-    be_spec = eidos_dir / "architecture" / "components" / "backend-api.adoc"
+    be_spec = eidos_dir / "architecture" / "components" / "backend-api.md"
     be_spec.write_text(be_spec.read_text(encoding="utf-8") + "\nUpdated note.\n", encoding="utf-8")
     idx.sync()
     assert conn.execute("SELECT COUNT(*) FROM edges WHERE provenance = 'git_cochange';").fetchone()[0] >= 2

@@ -17,9 +17,8 @@ from eidos.core.spec.contracts.parity import (
     _strip_route_query_string,
 )
 from eidos.core.spec.contracts.schema import (
-    _parse_asciidoc_cols_count,
-    _split_asciidoc_table_cells,
-    iter_asciidoc_section_rows,
+    iter_markdown_section_rows,
+    split_markdown_table_cells,
     strip_c_comments,
 )
 from eidos.core.spec.contracts.source_parity import (
@@ -33,9 +32,9 @@ from eidos.core.spec.contracts.source_parity import (
 )
 from eidos.core.spec.models import SpecDocument, ValidationReport
 from eidos.core.spec.parser import (
-    extract_asciidoc_section_summary,
+    extract_markdown_section_summary,
     parse_spec_file,
-    scan_asciidoc_h2_sections,
+    scan_markdown_h2_sections,
 )
 
 
@@ -53,7 +52,7 @@ def _make_contract_doc(
     body: str,
 ) -> SpecDocument:
     return SpecDocument(
-        file_path=tmp_path / f"{doc_id.lower()}.adoc",
+        file_path=tmp_path / f"{doc_id.lower()}.md",
         doc_id=doc_id,
         doc_type="tech/contract",
         frontmatter={
@@ -74,11 +73,11 @@ def test_bug_24_cmp_import_boundary_aggregates_deny_and_allow_for_ratchet(tmp_pa
     eidos_dir = repo / "eidos"
 
     _write(
-        eidos_dir / "system.adoc",
-        "---\ntype: product/system\nid: SYS-APP\ntitle: App\nstatus: active\n---\n= App\n",
+        eidos_dir / "system.md",
+        "---\ntype: product/system\nid: SYS-APP\ntitle: App\nstatus: active\n---\n# App\n",
     )
     arch_path = _write(
-        eidos_dir / "architecture" / "architecture.adoc",
+        eidos_dir / "architecture" / "architecture.md",
         "---\n"
         "type: tech/architecture\n"
         "id: ARCH-APP\n"
@@ -90,25 +89,25 @@ def test_bug_24_cmp_import_boundary_aggregates_deny_and_allow_for_ratchet(tmp_pa
         "      target: CNT-OTHER\n"
         "      max_imports: 2\n"
         '      reason: "Legacy coupling ceiling"\n'
-        "---\n= Architecture\n",
+        "---\n# Architecture\n",
     )
     _write(
-        eidos_dir / "architecture" / "containers" / "api.adoc",
+        eidos_dir / "architecture" / "containers" / "api.md",
         "---\ntype: tech/container\nid: CNT-API\ntitle: API\nstatus: active\n"
-        "container_type: service\nruntime: Python\nsource_path: src/api\n---\n= API\n",
+        "container_type: service\nruntime: Python\nsource_path: src/api\n---\n# API\n",
     )
     _write(
-        eidos_dir / "architecture" / "containers" / "ok.adoc",
+        eidos_dir / "architecture" / "containers" / "ok.md",
         "---\ntype: tech/container\nid: CNT-OK\ntitle: OK\nstatus: active\n"
-        "container_type: library\nruntime: Python\nsource_path: src/ok\n---\n= OK\n",
+        "container_type: library\nruntime: Python\nsource_path: src/ok\n---\n# OK\n",
     )
     _write(
-        eidos_dir / "architecture" / "containers" / "other.adoc",
+        eidos_dir / "architecture" / "containers" / "other.md",
         "---\ntype: tech/container\nid: CNT-OTHER\ntitle: Other\nstatus: active\n"
-        "container_type: library\nruntime: Python\nsource_path: src/other\n---\n= Other\n",
+        "container_type: library\nruntime: Python\nsource_path: src/other\n---\n# Other\n",
     )
     _write(
-        eidos_dir / "architecture" / "components" / "src.adoc",
+        eidos_dir / "architecture" / "components" / "src.md",
         "---\n"
         "type: tech/component\n"
         "id: CMP-SRC\n"
@@ -121,17 +120,17 @@ def test_bug_24_cmp_import_boundary_aggregates_deny_and_allow_for_ratchet(tmp_pa
         "    - CNT-OK\n"
         "  deny:\n"
         "    - CMP-BAD\n"
-        "---\n= Src\n",
+        "---\n# Src\n",
     )
     _write(
-        eidos_dir / "architecture" / "components" / "bad.adoc",
+        eidos_dir / "architecture" / "components" / "bad.md",
         "---\ntype: tech/component\nid: CMP-BAD\ntitle: Bad\nstatus: active\n"
-        "container: CNT-OTHER\nsource_path: src/other/bad_mod.py\n---\n= Bad\n",
+        "container: CNT-OTHER\nsource_path: src/other/bad_mod.py\n---\n# Bad\n",
     )
     _write(
-        eidos_dir / "architecture" / "components" / "extra.adoc",
+        eidos_dir / "architecture" / "components" / "extra.md",
         "---\ntype: tech/component\nid: CMP-EXTRA\ntitle: Extra\nstatus: active\n"
-        "container: CNT-OTHER\nsource_path: src/other/extra_mod.py\n---\n= Extra\n",
+        "container: CNT-OTHER\nsource_path: src/other/extra_mod.py\n---\n# Extra\n",
     )
     _write(repo / "src" / "api" / "src_mod.py", "X = 1\n")
     _write(repo / "src" / "other" / "bad_mod.py", "Y = 1\n")
@@ -154,7 +153,7 @@ def test_bug_24_cmp_import_boundary_aggregates_deny_and_allow_for_ratchet(tmp_pa
             conn.commit()
 
         def _load_docs_with_max(max_imports: int) -> list[SpecDocument]:
-            docs = [parse_spec_file(fp) for fp in sorted(eidos_dir.rglob("*.adoc"))]
+            docs = [parse_spec_file(fp) for fp in sorted(eidos_dir.rglob("*.md"))]
             out: list[SpecDocument] = []
             for d in docs:
                 if d.file_path.resolve() == arch_path.resolve():
@@ -257,15 +256,15 @@ def test_import_boundary_ratchet_deduplicates_same_import_site(tmp_path: Path) -
     eidos_dir = repo / "eidos"
 
     _write(
-        eidos_dir / "system.adoc",
-        "---\ntype: product/system\nid: SYS-CS\ntitle: CS App\nstatus: active\n---\n= CS App\n",
+        eidos_dir / "system.md",
+        "---\ntype: product/system\nid: SYS-CS\ntitle: CS App\nstatus: active\n---\n# CS App\n",
     )
     arch_path = _write(
-        eidos_dir / "architecture" / "architecture.adoc",
-        "---\ntype: tech/architecture\nid: ARCH-CS\ntitle: Arch\nstatus: active\n---\n= Arch\n",
+        eidos_dir / "architecture" / "architecture.md",
+        "---\ntype: tech/architecture\nid: ARCH-CS\ntitle: Arch\nstatus: active\n---\n# Arch\n",
     )
     _write(
-        eidos_dir / "architecture" / "containers" / "gateways.adoc",
+        eidos_dir / "architecture" / "containers" / "gateways.md",
         "---\n"
         "id: CNT-GW\n"
         "type: tech/container\n"
@@ -275,10 +274,10 @@ def test_import_boundary_ratchet_deduplicates_same_import_site(tmp_path: Path) -
         "runtime: .NET\n"
         "tier: service\n"
         "source_path: src/gw\n"
-        "---\n\n= Gateways\n",
+        "---\n\n# Gateways\n",
     )
     _write(
-        eidos_dir / "architecture" / "containers" / "core.adoc",
+        eidos_dir / "architecture" / "containers" / "core.md",
         "---\n"
         "id: CNT-CORE\n"
         "type: tech/container\n"
@@ -288,10 +287,10 @@ def test_import_boundary_ratchet_deduplicates_same_import_site(tmp_path: Path) -
         "runtime: .NET\n"
         "tier: core\n"
         "source_path: src/core\n"
-        "---\n\n= Core\n",
+        "---\n\n# Core\n",
     )
     _write(
-        eidos_dir / "architecture" / "components" / "gw-helper.adoc",
+        eidos_dir / "architecture" / "components" / "gw-helper.md",
         "---\n"
         "id: CMP-GW-HELPER\n"
         "type: tech/component\n"
@@ -299,10 +298,10 @@ def test_import_boundary_ratchet_deduplicates_same_import_site(tmp_path: Path) -
         "status: active\n"
         "container: CNT-GW\n"
         "source_path: src/gw/helper.cs\n"
-        "---\n\n= GW Helper\n",
+        "---\n\n# GW Helper\n",
     )
     _write(
-        eidos_dir / "architecture" / "components" / "core-kernel.adoc",
+        eidos_dir / "architecture" / "components" / "core-kernel.md",
         "---\n"
         "id: CMP-CORE-KERNEL\n"
         "type: tech/component\n"
@@ -310,10 +309,10 @@ def test_import_boundary_ratchet_deduplicates_same_import_site(tmp_path: Path) -
         "status: active\n"
         "container: CNT-CORE\n"
         "source_path: src/core/kernel.cs\n"
-        "---\n\n= Core Kernel\n",
+        "---\n\n# Core Kernel\n",
     )
     _write(
-        eidos_dir / "architecture" / "components" / "core-models.adoc",
+        eidos_dir / "architecture" / "components" / "core-models.md",
         "---\n"
         "id: CMP-CORE-MODELS\n"
         "type: tech/component\n"
@@ -321,7 +320,7 @@ def test_import_boundary_ratchet_deduplicates_same_import_site(tmp_path: Path) -
         "status: active\n"
         "container: CNT-CORE\n"
         "source_path: src/core/models.cs\n"
-        "---\n\n= Core Models\n",
+        "---\n\n# Core Models\n",
     )
     _write(repo / "src" / "gw" / "helper.cs", "namespace Gw;\n")
     _write(repo / "src" / "core" / "kernel.cs", "namespace Core.Common;\n")
@@ -391,7 +390,7 @@ def test_import_boundary_ratchet_deduplicates_same_import_site(tmp_path: Path) -
             enforce_tier_deny: bool = True,
             cmp_deny_core: bool = False,
         ) -> list[SpecDocument]:
-            docs = [parse_spec_file(fp) for fp in sorted(eidos_dir.rglob("*.adoc"))]
+            docs = [parse_spec_file(fp) for fp in sorted(eidos_dir.rglob("*.md"))]
             out: list[SpecDocument] = []
             for d in docs:
                 if d.file_path.resolve() == arch_path.resolve():
@@ -477,7 +476,7 @@ def test_import_boundary_ratchet_deduplicates_same_import_site(tmp_path: Path) -
 
         # 4. Fallback obs_rem for CMP-source ratchet entries (without and with cmp_bounds) also deduplicates sites
         def _load_cmp_ratchet_docs(*, max_imports: int, allow_only_unrelated: bool = False) -> list[SpecDocument]:
-            docs = [parse_spec_file(fp) for fp in sorted(eidos_dir.rglob("*.adoc"))]
+            docs = [parse_spec_file(fp) for fp in sorted(eidos_dir.rglob("*.md"))]
             out: list[SpecDocument] = []
             for d in docs:
                 if d.file_path.resolve() == arch_path.resolve():
@@ -541,24 +540,22 @@ def test_import_boundary_ratchet_deduplicates_same_import_site(tmp_path: Path) -
 def test_bug_25_rest_http_notes_cross_ref_does_not_leak_row_auth() -> None:
     """Bug 25: Primary route rows do not leak row_auth onto cross-referenced routes in Notes columns."""
     body = (
-        "== Endpoints\n"
-        "|===\n"
-        "| Method | Path | Notes | Auth\n"
+        "## Endpoints\n"
+        "| Method | Path | Notes | Auth |\n"
+        "| --- | --- | --- | --- |\n"
         "| `POST` | `/users` | Follow up with `GET /health`, `GET /public/info`, or `GET /external/cb` "
-        '| `[Authorize(Roles = "Admin")]`\n'
-        "| `GET` | `/health` | Health probe | Public\n"
-        "| `GET` | `/public/info` | Public metadata | Public\n"
-        "| `GET` | `/legacy/*` | Redirects to `GET /v2/home` | Required\n"
-        "| `GET` | `/v2/home` | Landing endpoint | Public\n"
-        "|===\n\n"
-        "|===\n"
-        "| Route | Notes | Auth\n"
-        "| `POST /orders` | Check status via `GET /status` | Required\n"
-        "| `GET /status` | Status check | Public\n"
-        '| `GET /items` (paginated) | See `GET /ping` for readiness | `[Authorize(Roles = "Reader")]`\n'
-        "| `GET /tags`, `POST /tags` | Manage tags; see `GET /ping` | Required\n"
-        "| `GET /ping` | Readiness probe | Public\n"
-        "|===\n"
+        '| `[Authorize(Roles = "Admin")]` |\n'
+        "| `GET` | `/health` | Health probe | Public |\n"
+        "| `GET` | `/public/info` | Public metadata | Public |\n"
+        "| `GET` | `/legacy/*` | Redirects to `GET /v2/home` | Required |\n"
+        "| `GET` | `/v2/home` | Landing endpoint | Public |\n\n"
+        "| Route | Notes | Auth |\n"
+        "| --- | --- | --- |\n"
+        "| `POST /orders` | Check status via `GET /status` | Required |\n"
+        "| `GET /status` | Status check | Public |\n"
+        '| `GET /items` (paginated) | See `GET /ping` for readiness | `[Authorize(Roles = "Reader")]` |\n'
+        "| `GET /tags`, `POST /tags` | Manage tags; see `GET /ping` | Required |\n"
+        "| `GET /ping` | Readiness probe | Public |\n"
     )
     routes = ContractParityValidator()._extract_documented_rest_http_routes(body)
     assert routes[("POST", "/users")] == ("authorize", (), ("Admin",))
@@ -589,17 +586,16 @@ def test_bug_26_rest_and_openapi_query_strings_and_optional_params(tmp_path: Pat
     assert _strip_route_query_string("/docs/guide#intro") == "/docs/guide"
 
     rest_body = (
-        "== Endpoints\n"
-        "|===\n"
-        "| Method | Path | Auth\n"
-        "| `GET` | `/users/{id?}` | Required\n"
-        "| `GET` | `/users/{id?}/profile?tab=bio` | Required\n"
-        "| `GET` | `/members/:id?/settings?expand=roles` | Public\n"
-        "| `POST /search/{slug?}/run?dryRun=true` | Run search | Required\n"
-        "| `DELETE /cache/:key?` | Clear cache | Required\n"
-        "|===\n\n"
-        "* `GET /backtick/{id?}/details?full=1` `[AllowAnonymous]`\n"
-        "* `PUT /express/:id?/avatar?size=lg` `[Authorize]`\n"
+        "## Endpoints\n"
+        "| Method | Path | Auth |\n"
+        "| --- | --- | --- |\n"
+        "| `GET` | `/users/{id?}` | Required |\n"
+        "| `GET` | `/users/{id?}/profile?tab=bio` | Required |\n"
+        "| `GET` | `/members/:id?/settings?expand=roles` | Public |\n"
+        "| `POST /search/{slug?}/run?dryRun=true` | Run search | Required |\n"
+        "| `DELETE /cache/:key?` | Clear cache | Required |\n\n"
+        "- `GET /backtick/{id?}/details?full=1` `[AllowAnonymous]`\n"
+        "- `PUT /express/:id?/avatar?size=lg` `[Authorize]`\n"
     )
     routes = ContractParityValidator()._extract_documented_rest_http_routes(rest_body)
     assert routes[("GET", "/users/{*}")] == ("authorize", (), ())
@@ -620,13 +616,12 @@ def test_bug_26_rest_and_openapi_query_strings_and_optional_params(tmp_path: Pat
         "CTR-OAS-OPT",
         "openapi",
         "openapi.yaml",
-        "= API\n\n== Endpoints\n"
-        "|===\n"
-        "| Method | Path | Summary\n"
-        "| `GET` | `/users?active=true&limit=10` | Active users\n"
-        "| `GET /items?sort=asc` | Sorted items | List\n"
-        "| `GET` | `/phantom?filter=1` | Stale route\n"
-        "|===\n"
+        "# API\n\n## Endpoints\n"
+        "| Method | Path | Summary |\n"
+        "| --- | --- | --- |\n"
+        "| `GET` | `/users?active=true&limit=10` | Active users |\n"
+        "| `GET /items?sort=asc` | Sorted items | List |\n"
+        "| `GET` | `/phantom?filter=1` | Stale route |\n\n"
         "Also `GET /ghost?v=2`.\n",
     )
     oas_rep = ValidationReport()
@@ -672,7 +667,7 @@ def test_bug_27_trpc_nested_router_calls_and_colliding_leaf_names(tmp_path: Path
         "CTR-TRPC-NEST-OK",
         "trpc",
         "nestedRouter.ts",
-        "= App tRPC\n\n"
+        "# App tRPC\n\n"
         "* `query users.list`\n"
         "* `query users.admin.list`\n"
         "* `query orders.list`\n"
@@ -688,7 +683,7 @@ def test_bug_27_trpc_nested_router_calls_and_colliding_leaf_names(tmp_path: Path
         "CTR-TRPC-NEST-PARTIAL",
         "trpc",
         "nestedRouter.ts",
-        "= App tRPC\n\n* `query users.list`\n* `query users.admin.list`\n",
+        "# App tRPC\n\n* `query users.list`\n* `query users.admin.list`\n",
     )
     partial_rep = ValidationReport()
     verify_trpc_contract(partial_doc, router_ts, partial_rep)
@@ -711,7 +706,7 @@ def test_bug_27_trpc_nested_router_calls_and_colliding_leaf_names(tmp_path: Path
         "CTR-TRPC-FB",
         "trpc",
         "customWrapper.ts",
-        "= Custom tRPC\n\n* `query users.list`\n",
+        "# Custom tRPC\n\n* `query users.list`\n",
     )
     fb_rep = ValidationReport()
     verify_trpc_contract(fb_doc, fallback_ts, fb_rep)
@@ -761,7 +756,7 @@ def test_bug_28_brace_scanners_handle_cs_raw_and_triple_quoted_strings(tmp_path:
         "CTR-CS-BRACES",
         "code_interface",
         "IRawStore.cs",
-        "= Raw Store\n\n* `interface IRawStore`\n* `method Format`\n",
+        "# Raw Store\n\n* `interface IRawStore`\n* `method Format`\n",
     )
     rep = ValidationReport()
     verify_code_interface_contract(doc, cs_iface, rep)
@@ -819,70 +814,46 @@ def test_bug_29_strip_c_comments_triple_quote_edge_cases() -> None:
 
 
 def test_bug_30_asciidoc_table_multiparagraph_a_cells_and_blank_line_cells() -> None:
-    """Bug 30: _parse_asciidoc_table_block preserves multi-paragraph a| cells and blank-line-separated cells."""
-    # 1. Multi-paragraph a| cell with blank line separating paragraphs
-    multi_para_tbl = (
-        "== Endpoints\n"
-        '[cols="1,2,2", options="header"]\n'
-        "|===\n"
-        "| Method | Path | Auth\n\n"
-        "| `GET`\n"
-        "| `/orders`\n"
-        "a|\n"
-        "Requires authenticated session.\n\n"
-        'Enforces `[Authorize(Roles = "Auditor")]`.\n\n'
-        "| `POST`\n"
-        "| `/orders`\n"
-        "| Public\n"
-        "|===\n"
+    """Bug 30: iter_markdown_section_rows parses GFM pipe tables with auth annotations, empty cells, and inline code cleanly."""
+    # 1. GFM pipe table with inline Authorize attribute annotation in Auth cell
+    auth_tbl = (
+        "## Endpoints\n"
+        "| Method | Path | Auth |\n"
+        "| --- | --- | --- |\n"
+        '| `GET` | `/orders` | Requires authenticated session. Enforces `[Authorize(Roles = "Auditor")]`. |\n'
+        "| `POST` | `/orders` | Public |\n"
     )
-    rows = [cells for _, cells, _, _ in iter_asciidoc_section_rows(multi_para_tbl) if cells]
+    rows = [cells for _, cells, _, _ in iter_markdown_section_rows(auth_tbl) if cells]
     assert rows == [
         ["Method", "Path", "Auth"],
         ["GET", "/orders", 'Requires authenticated session. Enforces `[Authorize(Roles = "Auditor")]`.'],
         ["POST", "/orders", "Public"],
     ]
-    routes = ContractParityValidator()._extract_documented_rest_http_routes(multi_para_tbl)
+    routes = ContractParityValidator()._extract_documented_rest_http_routes(auth_tbl)
     assert routes[("GET", "/orders")] == ("authorize", (), ("Auditor",))
     assert routes[("POST", "/orders")] == ("allow_anonymous", (), ())
 
-    # 2. Blank-line-separated cells inside an incomplete row (must NOT flush early!)
-    blank_sep_tbl = (
-        "== Endpoints\n"
-        '[cols="1,2,1", options="header"]\n'
-        "|===\n"
-        "| Method | Path | Auth\n\n"
-        "| `GET`\n\n"
-        "| `/accounts`\n\n"
-        "| Required\n\n"
-        "| `DELETE`\n\n"
-        "| `/accounts/{id}`\n\n"
-        "| Public\n"
-        "|===\n"
+    # 2. GFM pipe table with parameterized path and auth column
+    acct_tbl = (
+        "## Endpoints\n"
+        "| Method | Path | Auth |\n"
+        "| --- | --- | --- |\n"
+        "| `GET` | `/accounts` | Required |\n"
+        "| `DELETE` | `/accounts/{id}` | Public |\n"
     )
-    sep_rows = [cells for _, cells, _, _ in iter_asciidoc_section_rows(blank_sep_tbl) if cells]
+    sep_rows = [cells for _, cells, _, _ in iter_markdown_section_rows(acct_tbl) if cells]
     assert sep_rows == [
         ["Method", "Path", "Auth"],
         ["GET", "/accounts", "Required"],
         ["DELETE", "/accounts/{id}", "Public"],
     ]
-    sep_routes = ContractParityValidator()._extract_documented_rest_http_routes(blank_sep_tbl)
+    sep_routes = ContractParityValidator()._extract_documented_rest_http_routes(acct_tbl)
     assert sep_routes[("GET", "/accounts")] == ("authorize", (), ())
     assert sep_routes[("DELETE", "/accounts/{*}")] == ("allow_anonymous", (), ())
 
-    # 3. Multi-paragraph a| cell in a middle column before the final cell
-    mid_a_tbl = (
-        '[cols="1,2,1"]\n'
-        "|===\n"
-        "| Method | Notes | Auth\n\n"
-        "| `GET`\n"
-        "a|\n"
-        "First detail.\n\n"
-        "Second detail.\n"
-        "| Required\n"
-        "|===\n"
-    )
-    mid_rows = [cells for _, cells, _, _ in iter_asciidoc_section_rows(mid_a_tbl) if cells]
+    # 3. GFM table with multi-sentence Notes cell
+    mid_tbl = "| Method | Notes | Auth |\n| --- | --- | --- |\n| `GET` | First detail. Second detail. | Required |\n"
+    mid_rows = [cells for _, cells, _, _ in iter_markdown_section_rows(mid_tbl) if cells]
     assert mid_rows == [
         ["Method", "Notes", "Auth"],
         ["GET", "First detail. Second detail.", "Required"],
@@ -920,7 +891,7 @@ def test_bug_31_typer_kwonly_positional_args(tmp_path: Path) -> None:
         "CTR-CLI-KW-OK",
         "cli_args",
         "kw_cli.py",
-        "= CLI\n\n=== `mycli deploy <ENV> [REGION]`\nDeploy app.\n\n=== `mycli push <DEST> [TAG]`\nPush artifact.\n",
+        "# CLI\n\n### `mycli deploy <ENV> [REGION]`\nDeploy app.\n\n### `mycli push <DEST> [TAG]`\nPush artifact.\n",
     )
     ok_rep = ValidationReport()
     verify_cli_contract_commands(ok_doc, cli_py, ok_rep)
@@ -932,7 +903,7 @@ def test_bug_31_typer_kwonly_positional_args(tmp_path: Path) -> None:
         "CTR-CLI-KW-BAD",
         "cli_args",
         "kw_cli.py",
-        "= CLI\n\n=== `mycli deploy [OPTIONS]`\nDeploy app.\n\n=== `mycli push [TAG]`\nPush artifact.\n",
+        "# CLI\n\n### `mycli deploy [OPTIONS]`\nDeploy app.\n\n### `mycli push [TAG]`\nPush artifact.\n",
     )
     bad_rep = ValidationReport()
     verify_cli_contract_commands(bad_doc, cli_py, bad_rep)
@@ -991,7 +962,7 @@ def test_bug_32_typer_posonly_registrar_and_sibling_register(tmp_path: Path) -> 
         "CTR-CLI-POSONLY-OK",
         "cli_args",
         "main.py",
-        "= CLI\n\n=== `mycli sync-now`\nSync.\n\n=== `mycli audit`\nAudit.\n",
+        "# CLI\n\n### `mycli sync-now`\nSync.\n\n### `mycli audit`\nAudit.\n",
     )
     ok_rep = ValidationReport()
     verify_cli_contract_commands(ok_doc, main_py, ok_rep)
@@ -1002,7 +973,7 @@ def test_bug_32_typer_posonly_registrar_and_sibling_register(tmp_path: Path) -> 
         "CTR-CLI-POSONLY-MISS",
         "cli_args",
         "main.py",
-        "= CLI\n\n=== `mycli ghost`\nGhost.\n",
+        "# CLI\n\n### `mycli ghost`\nGhost.\n",
     )
     miss_rep = ValidationReport()
     verify_cli_contract_commands(miss_doc, main_py, miss_rep)
@@ -1013,54 +984,24 @@ def test_bug_32_typer_posonly_registrar_and_sibling_register(tmp_path: Path) -> 
 
 
 def test_bug_33_asciidoc_semicolon_cols_inline_specifiers_and_empty_trailing_cells() -> None:
-    """Bug 33: Semicolon cols, inline cell specifiers on non-first cells, and trailing empty cells work cleanly."""
-    assert _parse_asciidoc_cols_count('[cols=1;2;3,options="header"]') == 3
-    assert _parse_asciidoc_cols_count('[cols="1;2;3",options="header"]') == 3
+    """Bug 33: split_markdown_table_cells preserves escaped pipes, backtick pipes, and empty trailing GFM cells."""
+    assert split_markdown_table_cells(r"| GET | a \| b | Notes |") == ["GET", "a | b", "Notes"]
+    assert split_markdown_table_cells("| GET | `a | b` | Notes |") == ["GET", "`a | b`", "Notes"]
+    assert split_markdown_table_cells("| GET | `/users` |  |") == ["GET", "`/users`", ""]
+    assert split_markdown_table_cells("| GET | `/users` |") == ["GET", "`/users`"]
 
-    # Inline cell specifiers on non-first cells must be stripped from the preceding cell
-    assert [c.strip() for c in _split_asciidoc_table_cells("| GET | `/users` a| Notes")] == ["GET", "`/users`", "Notes"]
-    assert [c.strip() for c in _split_asciidoc_table_cells("| GET | `/users` m| Mono")] == ["GET", "`/users`", "Mono"]
-    assert [c.strip() for c in _split_asciidoc_table_cells("| GET | `/users` 2+| Span")] == ["GET", "`/users`", "Span"]
-    assert [c.strip() for c in _split_asciidoc_table_cells("| GET | `/users` .2+| RowSpan")] == [
-        "GET",
-        "`/users`",
-        "RowSpan",
-    ]
-    assert [c.strip() for c in _split_asciidoc_table_cells("| GET | `/users` <a| LeftAdoc")] == [
-        "GET",
-        "`/users`",
-        "LeftAdoc",
-    ]
-    # Non-specifiers (no leading whitespace, space before `|`, or escaped `\|`) must NOT be corrupted
-    assert [c.strip() for c in _split_asciidoc_table_cells("| GET | fooa| Notes")] == ["GET", "fooa", "Notes"]
-    assert [c.strip() for c in _split_asciidoc_table_cells("| GET | a | Notes")] == ["GET", "a", "Notes"]
-    assert [c.strip() for c in _split_asciidoc_table_cells(r"| GET | a \| b | Notes")] == ["GET", "a | b", "Notes"]
-
-    # Trailing empty cell preserved when strip_trailing_empty=False (AsciiDoc |===) and popped when True (Markdown)
-    assert [c.strip() for c in _split_asciidoc_table_cells("| GET | `/users` |", strip_trailing_empty=False)] == [
-        "GET",
-        "`/users`",
-        "",
-    ]
-    assert [c.strip() for c in _split_asciidoc_table_cells("| GET | `/users` |", strip_trailing_empty=True)] == [
-        "GET",
-        "`/users`",
-    ]
-
-    # End-to-end table with semicolon cols, inline `a|`, and genuine empty trailing cell
+    # End-to-end GFM table with genuine empty trailing cell
     tbl = (
-        "== Endpoints\n"
-        '[cols=1;2;2,options="header"]\n'
-        "|===\n"
-        "| Method | Path | Notes\n"
-        "| `GET` | `/users` a| Lists users\n\nSecond paragraph.\n"
-        "| `POST` | `/users` |\n"
-        "|===\n"
+        "## Endpoints\n"
+        "| Method | Path | Notes |\n"
+        "| --- | --- | --- |\n"
+        "| `GET` | `/users` | Lists users. Second sentence. |\n"
+        "| `POST` | `/users` |  |\n"
     )
-    rows = [cells for _, cells, _, _ in iter_asciidoc_section_rows(tbl) if cells]
+    rows = [cells for _, cells, _, _ in iter_markdown_section_rows(tbl) if cells]
     assert rows == [
         ["Method", "Path", "Notes"],
-        ["GET", "/users", "Lists users Second paragraph."],
+        ["GET", "/users", "Lists users. Second sentence."],
         ["POST", "/users", ""],
     ]
     routes = ContractParityValidator()._extract_documented_rest_http_routes(tbl)
@@ -1103,7 +1044,7 @@ def test_bug_34_rust_clap_arg_function_call_long_syntax(tmp_path: Path) -> None:
         "CTR-CLAP-FN-OK",
         "cli_args",
         "cli.rs",
-        "= CLI\n\n* `command run-check`\n* Flags: `--custom-flag`, `--raw-flag`, `--double-hash`, `--eq-raw`\n",
+        "# CLI\n\n- `command run-check`\n- Flags: `--custom-flag`, `--raw-flag`, `--double-hash`, `--eq-raw`\n",
     )
     ok_rep = ValidationReport()
     verify_polyglot_cli_contract(ok_doc, rs_file, ok_rep)
@@ -1111,17 +1052,17 @@ def test_bug_34_rust_clap_arg_function_call_long_syntax(tmp_path: Path) -> None:
 
 
 def test_bug_35_extract_asciidoc_section_summary_skips_table_only_sections() -> None:
-    """Bug 35: extract_asciidoc_section_summary skips matching H2 sections with only tables/blocks."""
+    """Bug 35: extract_markdown_section_summary skips matching H2 sections with only tables/code blocks."""
     # 1. Table-only first matching H2 falls through to second matching H2 with prose
-    body_two_h2 = (
-        "= Spec\n\n== Overview\n|===\n| Key | Value\n| A | B\n|===\n\n== Summary\nReal prose summary paragraph.\n"
-    )
-    assert extract_asciidoc_section_summary(body_two_h2, r"Overview|Summary") == "Real prose summary paragraph."
+    body_two_h2 = "# Spec\n\n## Overview\n| Key | Value |\n| --- | --- |\n| A | B |\n\n## Summary\nReal prose summary paragraph.\n"
+    assert extract_markdown_section_summary(body_two_h2, r"Overview|Summary") == "Real prose summary paragraph."
 
     # 2. Code-block-only matching H2 falls through to bullet_label_pattern fallback
-    body_bullet_fb = "= Spec\n\n== Overview\n----\ncode only\n----\n\n== Notes\n*Summary:* Bullet fallback summary.\n"
+    body_bullet_fb = (
+        "# Spec\n\n## Overview\n```text\ncode only\n```\n\n## Notes\n- **Summary:** Bullet fallback summary.\n"
+    )
     assert (
-        extract_asciidoc_section_summary(
+        extract_markdown_section_summary(
             body_bullet_fb,
             r"Overview",
             bullet_label_pattern=r"Summary",
@@ -1130,39 +1071,33 @@ def test_bug_35_extract_asciidoc_section_summary_skips_table_only_sections() -> 
     )
 
     # 3. first_paragraph_only=False still returns raw content of the first matching section
-    raw_res = extract_asciidoc_section_summary(body_two_h2, r"Overview|Summary", first_paragraph_only=False)
-    assert "|===" in raw_res
+    raw_res = extract_markdown_section_summary(body_two_h2, r"Overview|Summary", first_paragraph_only=False)
+    assert "| Key | Value |" in raw_res
 
 
 def test_bug_36_scan_asciidoc_h2_unset_attrs_and_table_delimiters() -> None:
-    """Bug 36: scan_asciidoc_h2_sections handles unset header attributes and masks |=== table blocks."""
+    """Bug 36: scan_markdown_h2_sections skips H2 headings inside fenced code blocks and masks code in bullet fallback."""
     body = (
-        "= Document Title\n"
-        ":!toc:\n"
-        ":sectnums!:\n"
-        ":icons: font\n\n"
-        "== Overview\n"
-        "|===\n"
-        "| Col\n"
-        "a|\n"
-        "== Fake Heading Inside Table\n"
-        "*Summary:* Fake summary inside table.\n"
-        "|===\n\n"
-        "== Details\n"
+        "# Document Title\n\n"
+        "## Overview\n"
+        "```markdown\n"
+        "## Fake Heading Inside Fence\n"
+        "- **Summary:** Fake summary inside fence.\n"
+        "```\n\n"
+        "## Details\n"
         "Real details body.\n"
-        "*Summary:* Real summary outside table.\n"
+        "- **Summary:** Real summary outside fence.\n"
     )
-    sections, has_h2 = scan_asciidoc_h2_sections(body)
+    sections, has_h2 = scan_markdown_h2_sections(body)
     assert has_h2 is True
     headings = [h for h, _ in sections]
-    # Unset attributes must NOT leak into an empty-heading preamble, and fake H2 inside |=== must be ignored
     assert headings == ["Overview", "Details"]
-    assert "== Fake Heading Inside Table" in sections[0][1]
+    assert "## Fake Heading Inside Fence" in sections[0][1]
 
-    # extract_asciidoc_section_summary bullet fallback must mask |=== tables too
-    summary = extract_asciidoc_section_summary(
+    # extract_markdown_section_summary bullet fallback ignores fenced code blocks too
+    summary = extract_markdown_section_summary(
         body,
         r"Overview",
         bullet_label_pattern=r"Summary",
     )
-    assert summary == "Real summary outside table."
+    assert summary == "Real summary outside fence."

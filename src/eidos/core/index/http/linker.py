@@ -23,7 +23,8 @@ from eidos.core.spec.parser import (
     YamlError,
     safe_load_yaml,
     split_frontmatter_and_body,
-    strip_asciidoc_comments,
+    strip_markdown_comments,
+    strip_markdown_fenced_blocks,
 )
 
 
@@ -107,15 +108,15 @@ def _extract_contract_http_routes(
                                         bucket.append(entry)
 
         elif protocol == "rest_http" and ctr_fp:
-            adoc_abs = (eff_root / ctr_fp).resolve()
-            if not adoc_abs.is_file() and not ctr_fp.startswith("eidos/"):
-                adoc_abs = (eff_root / "eidos" / ctr_fp).resolve()
-            if adoc_abs.is_file() and adoc_abs.is_relative_to(eff_root):
+            spec_abs = (eff_root / ctr_fp).resolve()
+            if not spec_abs.is_file() and not ctr_fp.startswith("eidos/"):
+                spec_abs = (eff_root / "eidos" / ctr_fp).resolve()
+            if spec_abs.is_file() and spec_abs.is_relative_to(eff_root):
                 with contextlib.suppress(OSError):
-                    adoc_txt = adoc_abs.read_text(encoding="utf-8", errors="replace")
-                    _fm_raw, adoc_body = split_frontmatter_and_body(adoc_txt)
-                    cleaned_adoc = strip_asciidoc_comments(adoc_body)
-                    for m_row in _HTTP_JSON_TABLE_ROW_RE.finditer(cleaned_adoc):
+                    spec_txt = spec_abs.read_text(encoding="utf-8", errors="replace")
+                    _fm_raw, spec_body = split_frontmatter_and_body(spec_txt)
+                    cleaned_body = strip_markdown_fenced_blocks(strip_markdown_comments(spec_body))
+                    for m_row in _HTTP_JSON_TABLE_ROW_RE.finditer(cleaned_body):
                         methods_col, path_col = m_row.group(1), m_row.group(2)
                         norm_p = normalize_http_route_path(path_col)
                         if not norm_p:
@@ -126,7 +127,7 @@ def _extract_contract_http_routes(
                                 bucket = routes.setdefault((tok, norm_p), [])
                                 if entry not in bucket:
                                     bucket.append(entry)
-                    for m_bt in _HTTP_BACKTICK_ROUTE_RE.finditer(cleaned_adoc):
+                    for m_bt in _HTTP_BACKTICK_ROUTE_RE.finditer(cleaned_body):
                         verb_bt, path_bt = m_bt.group(1), m_bt.group(2)
                         if "..." in path_bt or "*" in path_bt:
                             continue

@@ -338,7 +338,7 @@ def _detect_source_and_test_trees(
             candidate_paths.extend(model.source_paths())
         elif doc.doc_type == "tech/contract":
             sf = model.specification_file
-            if isinstance(sf, str) and sf.strip() and not sf.strip().endswith(".adoc"):
+            if isinstance(sf, str) and sf.strip() and not sf.strip().lower().endswith(".md"):
                 candidate_paths.append(sf.strip())
         for inv in model.all_invariants():
             raw_bind = inv.effective_test_binding()
@@ -347,7 +347,7 @@ def _detect_source_and_test_trees(
                 if (
                     bind_val
                     and bind_val.upper() not in ("N/A", "TBD", "NONE")
-                    and not bind_val.endswith(".adoc")
+                    and not bind_val.lower().endswith(".md")
                     and "::" in bind_val
                 ):
                     tf = bind_val.split("::", 1)[0].strip()
@@ -485,7 +485,7 @@ def validate_source_and_contract_paths(
                 isinstance(sf, str)
                 and sf.strip()
                 and sf.strip().upper() not in ("N/A", "TBD", "NONE")
-                and not sf.strip().endswith(".adoc")
+                and not sf.strip().lower().endswith(".md")
             ):
                 protocol = str(model.protocol or "").strip().lower()
                 if protocol in _MULTI_TARGET_PROTOCOLS:

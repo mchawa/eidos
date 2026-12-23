@@ -55,24 +55,24 @@ def test_parallel_sync_lock_and_cli_no_semantic_json(tmp_path: Path, monkeypatch
     (tests_dir / "test_service.py").write_text(
         f"def test_process_item():\n    # {inv_pfx}-CORE-001\n    assert True\n", encoding="utf-8"
     )
-    (eidos_dir / "system.adoc").write_text(
-        "---\ntype: product/system\nid: SYS-PAR\ntitle: Parallel System\nstatus: active\narchetypes: [service]\n---\n= Sys\n",
+    (eidos_dir / "system.md").write_text(
+        "---\ntype: product/system\nid: SYS-PAR\ntitle: Parallel System\nstatus: active\narchetypes: [service]\n---\n# Sys\n",
         encoding="utf-8",
     )
-    (eidos_dir / "domains" / "core" / "domain.adoc").write_text(
-        "---\ntype: product/domain\nid: DOM-CORE\ntitle: Core Domain\nstatus: active\nclassification: core\nowners: [Team]\n---\n= Dom\n",
+    (eidos_dir / "domains" / "core" / "domain.md").write_text(
+        "---\ntype: product/domain\nid: DOM-CORE\ntitle: Core Domain\nstatus: active\nclassification: core\nowners: [Team]\n---\n# Dom\n",
         encoding="utf-8",
     )
-    (cnt_dir / "app.adoc").write_text(
-        "---\ntype: tech/container\nid: CNT-APP\ntitle: App Container\nstatus: active\ncontainer_type: service\nruntime: Python\nsource_path: src/app\ndomain: DOM-CORE\n---\n= App\n",
+    (cnt_dir / "app.md").write_text(
+        "---\ntype: tech/container\nid: CNT-APP\ntitle: App Container\nstatus: active\ncontainer_type: service\nruntime: Python\nsource_path: src/app\ndomain: DOM-CORE\n---\n# App\n",
         encoding="utf-8",
     )
-    (cmp_dir / "svc.adoc").write_text(
-        "---\ntype: tech/component\nid: CMP-SVC\ntitle: Service Component\ncontainer: CNT-APP\nstatus: active\nsource_path: src/app/service.py\n---\n= Svc\n",
+    (cmp_dir / "svc.md").write_text(
+        "---\ntype: tech/component\nid: CMP-SVC\ntitle: Service Component\ncontainer: CNT-APP\nstatus: active\nsource_path: src/app/service.py\n---\n# Svc\n",
         encoding="utf-8",
     )
-    (dom_dir / "cap-core.adoc").write_text(
-        f"---\ntype: product/capability\nid: CAP-CORE-001\ntitle: Core Cap\ndomain: DOM-CORE\nstatus: active\ntechnical:\n  containers: [CNT-APP]\n  components: [CMP-SVC]\n  invariants:\n    - id: {inv_pfx}-CORE-001\n      rule: Must increment.\n      test_binding: tests/test_service.py::test_process_item\n---\n= Cap\n",
+    (dom_dir / "cap-core.md").write_text(
+        f"---\ntype: product/capability\nid: CAP-CORE-001\ntitle: Core Cap\ndomain: DOM-CORE\nstatus: active\ntechnical:\n  containers: [CNT-APP]\n  components: [CMP-SVC]\n  invariants:\n    - id: {inv_pfx}-CORE-001\n      rule: Must increment.\n      test_binding: tests/test_service.py::test_process_item\n---\n# Cap\n",
         encoding="utf-8",
     )
 
@@ -425,17 +425,17 @@ def test_dotnet_test_detection_namespace_edges_and_public_surface(tmp_path: Path
     assert ast_idx.extract_declared_namespaces(gbf_model / "BaseEntity.cs") == ["GBF.Model.Library"]
 
     # 3. Author specs covering containers, components, OpenAPI contract, and capabilities
-    (eidos_dir / "system.adoc").write_text(
-        "---\ntype: product/system\nid: SYS-GBF\ntitle: GBF Solution\nstatus: active\narchetypes: [service]\n---\n= GBF\n",
+    (eidos_dir / "system.md").write_text(
+        "---\ntype: product/system\nid: SYS-GBF\ntitle: GBF Solution\nstatus: active\narchetypes: [service]\n---\n# GBF\n",
         encoding="utf-8",
     )
-    (eidos_dir / "domains" / "billing" / "domain.adoc").write_text(
-        "---\ntype: product/domain\nid: DOM-BILLING\ntitle: Billing\nstatus: active\nclassification: core\nowners: [Core]\n---\n= Billing\n",
+    (eidos_dir / "domains" / "billing" / "domain.md").write_text(
+        "---\ntype: product/domain\nid: DOM-BILLING\ntitle: Billing\nstatus: active\nclassification: core\nowners: [Core]\n---\n# Billing\n",
         encoding="utf-8",
     )
-    (cnt_dir / "model.adoc").write_text(
-        "---\ntype: tech/container\nid: CNT-MODEL\ntitle: GBF Model\nstatus: active\ncontainer_type: library\nruntime: .NET 8\nsource_path: GBFSolution/GBF.Model\ndomain: DOM-BILLING\n---\n= Model\n\n"
-        "== Public Surface\n"
+    (cnt_dir / "model.md").write_text(
+        "---\ntype: tech/container\nid: CNT-MODEL\ntitle: GBF Model\nstatus: active\ncontainer_type: library\nruntime: .NET 8\nsource_path: GBFSolution/GBF.Model\ndomain: DOM-BILLING\n---\n# Model\n\n"
+        "## Public Surface\n"
         "* `Party.Id`\n"
         "* `Party.DefaultCurrency`\n"
         "* `Party.Name`\n"
@@ -445,14 +445,14 @@ def test_dotnet_test_detection_namespace_edges_and_public_surface(tmp_path: Path
         "* `PartyRecord.PartyId`\n",
         encoding="utf-8",
     )
-    (cnt_dir / "service.adoc").write_text(
-        "---\ntype: tech/container\nid: CNT-SERVICE\ntitle: GBF Service\nstatus: active\ncontainer_type: service\nruntime: .NET 8\nsource_path: GBFSolution/GBF.Service\ndomain: DOM-BILLING\n---\n= Service\n",
+    (cnt_dir / "service.md").write_text(
+        "---\ntype: tech/container\nid: CNT-SERVICE\ntitle: GBF Service\nstatus: active\ncontainer_type: service\nruntime: .NET 8\nsource_path: GBFSolution/GBF.Service\ndomain: DOM-BILLING\n---\n# Service\n",
         encoding="utf-8",
     )
-    cmp_party = cmp_dir / "party.adoc"
+    cmp_party = cmp_dir / "party.md"
     cmp_party.write_text(
-        "---\ntype: tech/component\nid: CMP-GBF-PARTY\ntitle: Party Model\ncontainer: CNT-MODEL\nstatus: active\nsource_path: GBFSolution/GBF.Model\n---\n= Party\n\n"
-        "== Public Surface\n"
+        "---\ntype: tech/component\nid: CMP-GBF-PARTY\ntitle: Party Model\ncontainer: CNT-MODEL\nstatus: active\nsource_path: GBFSolution/GBF.Model\n---\n# Party\n\n"
+        "## Public Surface\n"
         "* `Party.Id` — Inherited base entity key via `SOAP` / `POST` wrappers (`Startup.cs`, `Customs.dll`, `Service.svc`, `Report.rdlc`, `Schema.wsdl`, `Default.aspx`, `Tool.exe`).\n"
         "* `Party.DefaultCurrency`\n"
         "* `Party.Name`\n"
@@ -463,16 +463,16 @@ def test_dotnet_test_detection_namespace_edges_and_public_surface(tmp_path: Path
         "Mentions `SOAP`, `POST`, and `BinArtifactOnly` in prose narrative without failing.\n",
         encoding="utf-8",
     )
-    (cmp_dir / "party-service.adoc").write_text(
-        "---\ntype: tech/component\nid: CMP-GBF-SERVICE\ntitle: Party Service\ncontainer: CNT-SERVICE\nstatus: active\nsource_path: GBFSolution/GBF.Service\n---\n= PartyService\n\n"
-        "== Public Surface\n"
+    (cmp_dir / "party-service.md").write_text(
+        "---\ntype: tech/component\nid: CMP-GBF-SERVICE\ntitle: Party Service\ncontainer: CNT-SERVICE\nstatus: active\nsource_path: GBFSolution/GBF.Service\n---\n# PartyService\n\n"
+        "## Public Surface\n"
         "* `PartyService.CreateParty()`\n"
         "* `PartyService.InternalSync()`\n",
         encoding="utf-8",
     )
-    (cmp_dir / "rust-store.adoc").write_text(
-        "---\ntype: tech/component\nid: CMP-RUST-STORE\ntitle: Rust Store\ncontainer: CNT-MODEL\nstatus: active\nsource_path: src/rust_store/lib.rs\n---\n= Rust Store\n\n"
-        "== Public Surface\n"
+    (cmp_dir / "rust-store.md").write_text(
+        "---\ntype: tech/component\nid: CMP-RUST-STORE\ntitle: Rust Store\ncontainer: CNT-MODEL\nstatus: active\nsource_path: src/rust_store/lib.rs\n---\n# Rust Store\n\n"
+        "## Public Surface\n"
         "* `SubStore.super_op()`\n"
         "* `SubStore.sub_op()`\n",
         encoding="utf-8",
@@ -481,16 +481,16 @@ def test_dotnet_test_detection_namespace_edges_and_public_surface(tmp_path: Path
         "openapi: 3.0.0\npaths:\n  /api/party:\n    post: {}\n",
         encoding="utf-8",
     )
-    ctr_api = ctr_dir / "party-api.adoc"
+    ctr_api = ctr_dir / "party-api.md"
     ctr_api.write_text(
-        "---\ntype: tech/contract\nid: CTR-PARTY-API\ntitle: Party API\nstatus: active\nprotocol: openapi\ncontainer: CNT-SERVICE\nspecification_file: openapi.yaml\n---\n= Party API\n\n"
-        "== Architectural Boundary\n"
+        "---\ntype: tech/contract\nid: CTR-PARTY-API\ntitle: Party API\nstatus: active\nprotocol: openapi\ncontainer: CNT-SERVICE\nspecification_file: openapi.yaml\n---\n# Party API\n\n"
+        "## Architectural Boundary\n"
         "Unlike legacy `POST /some/other/route`, this service delegates batch exports to an external gateway.\n\n"
-        "== Endpoints\n"
+        "## Endpoints\n"
         "* `POST /api/party` — Unlike legacy `POST /other/contrast/route`, creates a party.\n",
         encoding="utf-8",
     )
-    (dom_dir / "cap-gbf.adoc").write_text(
+    (dom_dir / "cap-gbf.md").write_text(
         "---\n"
         "type: product/capability\n"
         "id: CAP-GBF-001\n"
@@ -514,7 +514,7 @@ def test_dotnet_test_detection_namespace_edges_and_public_surface(tmp_path: Path
         f"    - id: {inv_pfx}-DOTNET-004\n"
         "      rule: MSTest TestMethod\n"
         "      test_binding: GBFSolution/MTSSupplyChainGateway.UnitTests/Gateway_Tests.cs::MsTestGateway\n"
-        "---\n= Cap\n",
+        "---\n# Cap\n",
         encoding="utf-8",
     )
 
@@ -523,7 +523,7 @@ def test_dotnet_test_detection_namespace_edges_and_public_surface(tmp_path: Path
     assert rep.is_clean, f"Expected clean validation, got: {rep.broken_references} | {rep.schema_errors}"
 
     # Verify strict visibility rejections + OpenAPI drift on Endpoints
-    cnt_model_path = cnt_dir / "model.adoc"
+    cnt_model_path = cnt_dir / "model.md"
     orig_cnt_model = cnt_model_path.read_text(encoding="utf-8")
     cnt_model_path.write_text(orig_cnt_model + "* `Party.InternalRevision`\n", encoding="utf-8")
     rep_cnt_internal = validator.validate_directory(eidos_dir)
@@ -610,8 +610,8 @@ def test_dotnet_test_detection_namespace_edges_and_public_surface(tmp_path: Path
         (many_dir / f"Item{i}.cs").write_text(
             f"public class Item{i} {{ public int Val{i} {{ get; set; }} }}\n", encoding="utf-8"
         )
-    (cnt_dir / "many.adoc").write_text(
-        "---\ntype: tech/container\nid: CNT-MANY\ntitle: Many\nstatus: active\ncontainer_type: library\nruntime: .NET\nsource_path: ManyCs\ndomain: DOM-BILLING\n---\n= Many\n\n== Public Surface\n* `Item0.Val0`\n* `Item549.Val549`\n",
+    (cnt_dir / "many.md").write_text(
+        "---\ntype: tech/container\nid: CNT-MANY\ntitle: Many\nstatus: active\ncontainer_type: library\nruntime: .NET\nsource_path: ManyCs\ndomain: DOM-BILLING\n---\n# Many\n\n## Public Surface\n* `Item0.Val0`\n* `Item549.Val549`\n",
         encoding="utf-8",
     )
     rep_many_1 = validator.validate_directory(eidos_dir)
@@ -714,7 +714,7 @@ def test_orphan_invariants_ignores_commented_out_csharp_blocks_and_invoice_numbe
     assert "fn f<'a>()" in rs_stripped
     assert f"{inv_pfx}-DEAD-RS" not in rs_stripped
 
-    cap_path = dom_dir / "attachments.adoc"
+    cap_path = dom_dir / "attachments.md"
     cap_path.write_text(
         "\n".join(
             [
@@ -734,7 +734,7 @@ def test_orphan_invariants_ignores_commented_out_csharp_blocks_and_invoice_numbe
                 "      rule: XML doc comment invariant binding remains intact.",
                 f"      test_binding: {cs_rel}",
                 "---",
-                "= Attachments",
+                "# Attachments",
                 "",
             ]
         ),

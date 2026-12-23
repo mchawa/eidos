@@ -13,7 +13,7 @@ import { DesignView } from "@/components/views/DesignView";
 import { ExplorationsView } from "@/components/views/ExplorationsView";
 import { HomeView } from "@/components/views/HomeView";
 import { MemoryView } from "@/components/views/MemoryView";
-import { renderAsciiDoc } from "@/lib/asciidoc";
+import { renderMarkdown } from "@/lib/markdown";
 import { sanitizeMermaidCode } from "@/lib/mermaid";
 import {
   EntityLabelProvider,
@@ -144,7 +144,7 @@ function buildGenericPortalData(overrides: Partial<PortalData> = {}): PortalData
         id: "DOM-BILLING",
         title: "Billing Domain",
         mission: "Handles invoicing and subscriptions.",
-        path: "eidos/domains/billing/domain.adoc",
+        path: "eidos/domains/billing/domain.md",
       },
     ],
     capabilities: [
@@ -158,7 +158,7 @@ function buildGenericPortalData(overrides: Partial<PortalData> = {}): PortalData
           { id: invId("CAP-REAL"), rule: "Invoice totals match line items.", test_binding: "tests/test_inv.py::test_sum" },
           { id: invId("CAP-TBD"), rule: "Placeholder test binding.", test_binding: "TBD" },
         ],
-        path: "eidos/domains/billing/capabilities/invoice.adoc",
+        path: "eidos/domains/billing/capabilities/invoice.md",
       },
       {
         id: "CAP-ORPHAN",
@@ -166,7 +166,7 @@ function buildGenericPortalData(overrides: Partial<PortalData> = {}): PortalData
         domain: "DOM-MISSING",
         summary: "Exports standalone compliance audit archives.",
         status: "active",
-        path: "eidos/domains/misc/capabilities/audit.adoc",
+        path: "eidos/domains/misc/capabilities/audit.md",
       },
     ],
     personas: [
@@ -175,7 +175,7 @@ function buildGenericPortalData(overrides: Partial<PortalData> = {}): PortalData
         title: "Enterprise Buyer",
         role: "Procurement Lead",
         archetype: "buyer",
-        path: "eidos/personas/buyer.adoc",
+        path: "eidos/personas/buyer.md",
       },
     ],
     policies: [
@@ -188,7 +188,7 @@ function buildGenericPortalData(overrides: Partial<PortalData> = {}): PortalData
           { id: invId("POL-NONE"), rule: "Placeholder policy binding.", test_binding: "none" },
           { id: invId("POL-REAL"), rule: "Real policy binding.", test_binding: "tests/test_sec.py::test_tls" },
         ],
-        path: "eidos/policies/sec.adoc",
+        path: "eidos/policies/sec.md",
       },
     ],
     invariants: [
@@ -227,14 +227,14 @@ function buildGenericPortalData(overrides: Partial<PortalData> = {}): PortalData
     ui_components: [],
     clients: [{ id: "CLT-WEB", title: "Acme Web Client", platform: "web", design_system: "DS-ACME" }],
     flows: [],
-    screens: [{ id: "SCR-HOME", title: "Home Screen", client: "CLT-WEB", route: "/", path: "eidos/design/screens/home.adoc" }],
+    screens: [{ id: "SCR-HOME", title: "Home Screen", client: "CLT-WEB", route: "/", path: "eidos/design/screens/home.md" }],
     explorations: [
       {
         id: "EXP-001",
         title: "Caching Investigation",
         status: "adopted",
         hypothesis: "Local caching reduces latency.",
-        path: "eidos/explorations/exp-001.adoc",
+        path: "eidos/explorations/exp-001.md",
       },
     ],
     memories: [
@@ -247,7 +247,7 @@ function buildGenericPortalData(overrides: Partial<PortalData> = {}): PortalData
         targets: { entities: [], paths: [] },
         expires_at: "2026-12-31",
         freshness: "fresh",
-        path: "eidos/memory/mem-expires-only.adoc",
+        path: "eidos/memory/mem-expires-only.md",
       },
       {
         id: "MEM-WITH-TARGET",
@@ -258,7 +258,7 @@ function buildGenericPortalData(overrides: Partial<PortalData> = {}): PortalData
         targets: { entities: ["CNT-APP"], paths: [] },
         expires_at: "2027-01-15",
         freshness: "fresh",
-        path: "eidos/memory/mem-with-target.adoc",
+        path: "eidos/memory/mem-with-target.md",
       },
     ],
     diagrams: {
@@ -272,10 +272,10 @@ function buildGenericPortalData(overrides: Partial<PortalData> = {}): PortalData
         title: "Acme Billing Suite",
         type: "product/system",
         schema: "product/system",
-        path: "eidos/system.adoc",
-        filename: "system.adoc",
+        path: "eidos/system.md",
+        filename: "system.md",
         frontmatter: { id: "SYS-ACME", title: "Acme Billing Suite" },
-        body: "= Acme Billing Suite\n",
+        body: "# Acme Billing Suite\n",
         is_valid: true,
       },
       {
@@ -283,10 +283,10 @@ function buildGenericPortalData(overrides: Partial<PortalData> = {}): PortalData
         title: "Billing Domain",
         type: "product/domain",
         schema: "product/domain",
-        path: "eidos/domains/billing/domain.adoc",
-        filename: "domain.adoc",
+        path: "eidos/domains/billing/domain.md",
+        filename: "domain.md",
         frontmatter: { id: "DOM-BILLING", title: "Billing Domain" },
-        body: "= Billing Domain\n",
+        body: "# Billing Domain\n",
         is_valid: true,
       },
     ],
@@ -295,32 +295,38 @@ function buildGenericPortalData(overrides: Partial<PortalData> = {}): PortalData
 }
 
 describe("v0.43 Portal Frontend Regression Suite (Bugs 60-63, 67-69)", () => {
-  test("Bug 60: renderAsciiDoc handles nested <pre> wrappers and nested .listingblock without DOMException", async () => {
-    const nestedWrapperDoc = [
-      "= Nested Listing",
+  test("Bug 60: renderMarkdown decorates fenced code blocks cleanly and escapes raw HTML wrappers without DOMException", async () => {
+    const markdownCodeDoc = [
+      "# Nested Listing",
       "",
-      "++++",
-      '<div class="listingblock"><div class="content"><div class="inner-wrap"><pre><code data-lang="ts">const a = 1;</code></pre></div></div></div>',
-      '<div class="listingblock outer"><div class="listingblock inner"><div class="content"><pre><code data-lang="python">x = 2</code></pre></div></div></div>',
-      "++++",
+      '<div class="listingblock"><div class="content"><div class="inner-wrap"><pre><code data-lang="ts">raw</code></pre></div></div></div>',
+      "",
+      "```ts",
+      "const a = 1;",
+      "```",
+      "",
+      "```python",
+      "x = 2",
+      "```",
       "",
     ].join("\n");
 
-    const rendered = await renderAsciiDoc(nestedWrapperDoc);
+    const rendered = await renderMarkdown(markdownCodeDoc);
     const tpl = document.createElement("template");
     tpl.innerHTML = rendered.html;
 
-    const innerWrap = tpl.content.querySelector(".inner-wrap")!;
-    expect(innerWrap).not.toBeNull();
-    const firstPre = innerWrap.querySelector("pre")!;
-    expect(firstPre.previousElementSibling?.classList.contains("adoc-code-bar")).toBe(true);
-    expect(firstPre.previousElementSibling?.textContent).toContain("ts");
+    // Raw HTML wrappers are escaped (never injected as DOM) under html: false
+    expect(tpl.content.querySelector(".inner-wrap")).toBeNull();
+    expect(tpl.content.querySelector(".listingblock")).toBeNull();
 
-    const outer = tpl.content.querySelector(".listingblock.outer")!;
-    expect(outer.querySelectorAll(".adoc-code-bar")).toHaveLength(1);
-    const innerPre = outer.querySelector(".listingblock.inner pre")!;
-    expect(innerPre.previousElementSibling?.classList.contains("adoc-code-bar")).toBe(true);
-    expect(innerPre.previousElementSibling?.textContent).toContain("python");
+    const blocks = Array.from(tpl.content.querySelectorAll(".md-code-block"));
+    expect(blocks).toHaveLength(2);
+    const firstPre = blocks[0].querySelector("pre")!;
+    expect(firstPre.previousElementSibling?.classList.contains("md-code-bar")).toBe(true);
+    expect(firstPre.previousElementSibling?.textContent).toContain("ts");
+    const secondPre = blocks[1].querySelector("pre")!;
+    expect(secondPre.previousElementSibling?.classList.contains("md-code-bar")).toBe(true);
+    expect(secondPre.previousElementSibling?.textContent).toContain("python");
   });
 
   test("Bug 61: sanitizeMermaidCode blocks CR-only line endings, indented frontmatter, and unclosed directives", async () => {
@@ -370,62 +376,62 @@ describe("v0.43 Portal Frontend Regression Suite (Bugs 60-63, 67-69)", () => {
 
   test("Bug 62: findMatchingSpecs never falls through on multi-segment explicit relative or root-escaping ../ paths", () => {
     const candidates = [
-      { id: "SCR-MOBILE-SETTINGS", path: "eidos/design/clients/mobile/screens/settings.adoc" },
-      { id: "SCR-ROOT-SETTINGS", path: "screens/settings.adoc" },
+      { id: "SCR-MOBILE-SETTINGS", path: "eidos/design/clients/mobile/screens/settings.md" },
+      { id: "SCR-ROOT-SETTINGS", path: "screens/settings.md" },
     ];
 
     // Root-escaping ../ must return [] immediately, NEVER fall through to stripped suffix matching
     expect(
       findMatchingSpecs(
-        "../../../../../../screens/settings.adoc",
+        "../../../../../../screens/settings.md",
         candidates,
-        "eidos/design/clients/web/client.adoc"
+        "eidos/design/clients/web/client.md"
       )
     ).toEqual([]);
 
-    expect(findMatchingSpecs("../settings.adoc", candidates, "client.adoc")).toEqual([]);
+    expect(findMatchingSpecs("../settings.md", candidates, "client.md")).toEqual([]);
 
     // Explicit multi-segment relative path must not match unrelated mobile client or root path
     expect(
       findMatchingSpecs(
-        "./screens/settings.adoc",
+        "./screens/settings.md",
         candidates,
-        "eidos/design/clients/web/client.adoc"
+        "eidos/design/clients/web/client.md"
       )
     ).toEqual([]);
 
     // Valid explicit relative match resolves ONLY to the web client screen
     const withWeb = [
       ...candidates,
-      { id: "SCR-WEB-SETTINGS", path: "eidos/design/clients/web/screens/settings.adoc" },
+      { id: "SCR-WEB-SETTINGS", path: "eidos/design/clients/web/screens/settings.md" },
     ];
     expect(
       findMatchingSpecs(
-        "./screens/settings.adoc",
+        "./screens/settings.md",
         withWeb,
-        "eidos/design/clients/web/client.adoc"
+        "eidos/design/clients/web/client.md"
       ).map((c) => c.id)
     ).toEqual(["SCR-WEB-SETTINGS"]);
 
     // F5: explicit ../ popping past eidos/ root must return [] instead of matching specs inside eidos/
     const withEidosRootSettings = [
       ...candidates,
-      { id: "SCR-EIDOS-SETTINGS", path: "eidos/screens/settings.adoc" },
+      { id: "SCR-EIDOS-SETTINGS", path: "eidos/screens/settings.md" },
     ];
     expect(
-      findMatchingSpecs("../screens/settings.adoc", withEidosRootSettings, "eidos/client.adoc")
+      findMatchingSpecs("../screens/settings.md", withEidosRootSettings, "eidos/client.md")
     ).toEqual([]);
 
-    // F5: explicit ./screens/settings.adoc from root client.adoc must NOT match unrelated nested mobile spec
+    // F5: explicit ./screens/settings.md from root client.md must NOT match unrelated nested mobile spec
     expect(
       findMatchingSpecs(
-        "./screens/settings.adoc",
-        [{ id: "SCR-MOBILE-SETTINGS", path: "eidos/design/clients/mobile/screens/settings.adoc" }],
-        "client.adoc"
+        "./screens/settings.md",
+        [{ id: "SCR-MOBILE-SETTINGS", path: "eidos/design/clients/mobile/screens/settings.md" }],
+        "client.md"
       )
     ).toEqual([]);
     expect(
-      findMatchingSpecs("./screens/settings.adoc", candidates, "client.adoc").map((c) => c.id)
+      findMatchingSpecs("./screens/settings.md", candidates, "client.md").map((c) => c.id)
     ).toEqual(["SCR-ROOT-SETTINGS"]);
   });
 
@@ -562,21 +568,21 @@ describe("v0.43 Portal Frontend Regression Suite (Bugs 60-63, 67-69)", () => {
 
   test("Bug 67: resolveSpecTarget and resolveEntityTitle pop '..' segments and safely decode percent-encoded paths", () => {
     const specs = [
-      { id: "DOM-BILLING", path: "eidos/domains/billing/domain.adoc" },
-      { id: "DOM-IDENTITY", path: "eidos/domains/identity/domain.adoc" },
-      { id: "CAP-SPACE", path: "eidos/domains/my area/cap one.adoc" },
+      { id: "DOM-BILLING", path: "eidos/domains/billing/domain.md" },
+      { id: "DOM-IDENTITY", path: "eidos/domains/identity/domain.md" },
+      { id: "CAP-SPACE", path: "eidos/domains/my area/cap one.md" },
     ];
 
-    expect(resolveSpecTarget(specs, "domains/identity/../billing/domain.adoc")?.id).toBe("DOM-BILLING");
-    expect(resolveSpecTarget(specs, "domains/billing/sub/../../identity/domain.html#sec")?.id).toBe("DOM-IDENTITY");
-    expect(resolveSpecTarget(specs, "domains%2Fbilling%2Fdomain.adoc")?.id).toBe("DOM-BILLING");
-    expect(resolveSpecTarget(specs, "domains/my%20area/cap%20one.adoc")?.id).toBe("CAP-SPACE");
+    expect(resolveSpecTarget(specs, "domains/identity/../billing/domain.md")?.id).toBe("DOM-BILLING");
+    expect(resolveSpecTarget(specs, "domains/billing/sub/../../identity/domain.md#sec")?.id).toBe("DOM-IDENTITY");
+    expect(resolveSpecTarget(specs, "domains%2Fbilling%2Fdomain.md")?.id).toBe("DOM-BILLING");
+    expect(resolveSpecTarget(specs, "domains/my%20area/cap%20one.md")?.id).toBe("CAP-SPACE");
     // Malformed percent encoding must not throw
-    expect(resolveSpecTarget(specs, "domains/%E0%A4%A/broken.adoc")).toBeUndefined();
+    expect(resolveSpecTarget(specs, "domains/%E0%A4%A/broken.md")).toBeUndefined();
 
     const data = buildGenericPortalData();
     const index = buildEntityLabelIndex(data);
-    expect(resolveEntityTitle("eidos/domains/identity/../billing/domain.adoc", index)).toBe("Billing Domain");
+    expect(resolveEntityTitle("eidos/domains/identity/../billing/domain.md", index)).toBe("Billing Domain");
   });
 
   test("Bug 68: hasSpecBodyOrChunk rejects empty-body specs and useResolvedSpecBody never leaks previous spec body/frontmatter", async () => {
@@ -586,8 +592,8 @@ describe("v0.43 Portal Frontend Regression Suite (Bugs 60-63, 67-69)", () => {
         title: "Empty Spec",
         type: "product/domain",
         schema: "product/domain",
-        path: "eidos/domains/empty.adoc",
-        filename: "empty.adoc",
+        path: "eidos/domains/empty.md",
+        filename: "empty.md",
         frontmatter: { id: "SPEC-EMPTY" },
         body: "",
         is_valid: true,
@@ -597,10 +603,10 @@ describe("v0.43 Portal Frontend Regression Suite (Bugs 60-63, 67-69)", () => {
         title: "Spec A",
         type: "product/domain",
         schema: "product/domain",
-        path: "eidos/domains/a.adoc",
-        filename: "a.adoc",
+        path: "eidos/domains/a.md",
+        filename: "a.md",
         frontmatter: { id: "SPEC-A", owner: "Team A" },
-        body: "= Spec A Body\n",
+        body: "# Spec A Body\n",
         is_valid: true,
       },
       {
@@ -608,8 +614,8 @@ describe("v0.43 Portal Frontend Regression Suite (Bugs 60-63, 67-69)", () => {
         title: "Spec B",
         type: "product/domain",
         schema: "product/domain",
-        path: "eidos/domains/b.adoc",
-        filename: "b.adoc",
+        path: "eidos/domains/b.md",
+        filename: "b.md",
         frontmatter: { id: "SPEC-B" },
         body: "",
         body_chunk: "specs/SPEC-B.json",
@@ -621,7 +627,7 @@ describe("v0.43 Portal Frontend Regression Suite (Bugs 60-63, 67-69)", () => {
     expect(hasSpecBodyOrChunk("SPEC-EMPTY", "")).toBe(false);
     expect(hasSpecBodyOrChunk("SPEC-A", "")).toBe(true);
     expect(hasSpecBodyOrChunk("SPEC-B", "")).toBe(true);
-    expect(hasSpecBodyOrChunk("SPEC-UNKNOWN", "= Inline")).toBe(true);
+    expect(hasSpecBodyOrChunk("SPEC-UNKNOWN", "# Inline")).toBe(true);
     expect(hasSpecBodyOrChunk("SPEC-UNKNOWN", "")).toBe(false);
 
     // Deferred fetch for SPEC-B chunk
@@ -649,7 +655,7 @@ describe("v0.43 Portal Frontend Regression Suite (Bugs 60-63, 67-69)", () => {
     await mountElement(React.createElement(Probe, { specId: "SPEC-A" }));
     expect(observedRenders[observedRenders.length - 1]).toEqual({
       specId: "SPEC-A",
-      body: "= Spec A Body\n",
+      body: "# Spec A Body\n",
       owner: "Team A",
       loading: false,
     });
@@ -670,12 +676,12 @@ describe("v0.43 Portal Frontend Regression Suite (Bugs 60-63, 67-69)", () => {
     await React.act(async () => {
       resolveChunk({
         ok: true,
-        json: async () => ({ id: "SPEC-B", body: "= Spec B Loaded\n", frontmatter: { id: "SPEC-B", owner: "Team B" } }),
+        json: async () => ({ id: "SPEC-B", body: "# Spec B Loaded\n", frontmatter: { id: "SPEC-B", owner: "Team B" } }),
       } as unknown as Response);
     });
     expect(observedRenders[observedRenders.length - 1]).toEqual({
       specId: "SPEC-B",
-      body: "= Spec B Loaded\n",
+      body: "# Spec B Loaded\n",
       owner: "Team B",
       loading: false,
     });
@@ -1154,7 +1160,7 @@ describe("v0.43 Portal Frontend Regression Suite (Bugs 60-63, 67-69)", () => {
             id: "CAP-READER-RULES",
             title: "Reader Rules Spec",
             type: "product/capability",
-            path: "eidos/domains/billing/capabilities/reader.adoc",
+            path: "eidos/domains/billing/capabilities/reader.md",
             body: "",
             frontmatter: {
               invariants: [

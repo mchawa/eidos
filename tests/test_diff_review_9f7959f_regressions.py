@@ -22,7 +22,7 @@ from eidos.cli.main import app
 from eidos.core.index.context import build_tiered_context_slice
 from eidos.core.index.graph.graph_index import ArchitecturalIndex
 from eidos.core.index.semantic import sync as semantic_sync
-from eidos.core.lifecycle.archiver import _rewrite_adoc_path_ref
+from eidos.core.lifecycle.archiver import _rewrite_spec_path_ref
 from eidos.core.lifecycle.audit import AuditEngine
 from eidos.core.lifecycle.changelog import ChangelogGenerator
 from eidos.core.lifecycle.delta_engine import create_delta
@@ -57,8 +57,8 @@ def _init_minimal_eidos(repo_root: Path, eidos_name: str = "eidos") -> Path:
     (ed / "architecture" / "components").mkdir(parents=True, exist_ok=True)
     (ed / "deltas").mkdir(parents=True, exist_ok=True)
     (ed / "memory").mkdir(parents=True, exist_ok=True)
-    (ed / "system.adoc").write_text(
-        "---\ntype: product/system\nid: SYS-TEST\ntitle: Test System\nstatus: active\n---\n= Test System\n",
+    (ed / "system.md").write_text(
+        "---\ntype: product/system\nid: SYS-TEST\ntitle: Test System\nstatus: active\n---\n# Test System\n",
         encoding="utf-8",
     )
     return ed
@@ -77,7 +77,7 @@ def test_workspace_context_escape_reenter_ambient_dotdot_and_eidos_named_repo(tm
     (repo / ".git").mkdir()
     outside = tmp_path / "outside"
     outside.mkdir()
-    (ed / "a.adoc").write_text("hello", encoding="utf-8")
+    (ed / "a.md").write_text("hello", encoding="utf-8")
 
     # Benign workspace mount symlink
     mount_link = tmp_path / "mount_link"
@@ -88,19 +88,19 @@ def test_workspace_context_escape_reenter_ambient_dotdot_and_eidos_named_repo(tm
     out_link.symlink_to(outside)
 
     # P0-1: Benign path via mount symlink is allowed
-    ok_path = mount_link / "repo" / "eidos" / "a.adoc"
+    ok_path = mount_link / "repo" / "eidos" / "a.md"
     assert find_symlink_ancestor(ok_path, repo_root=mount_link / "repo") is None
-    assert validate_contained_path(ok_path, root=mount_link / "repo") == (ed / "a.adoc").resolve()
+    assert validate_contained_path(ok_path, root=mount_link / "repo") == (ed / "a.md").resolve()
 
     # P0-1: Escape-and-reenter via out_link/.. MUST be rejected even under mount symlink
-    escape_reenter = mount_link / "repo" / "out_link" / ".." / "real_mount" / "repo" / "eidos" / "a.adoc"
+    escape_reenter = mount_link / "repo" / "out_link" / ".." / "real_mount" / "repo" / "eidos" / "a.md"
     sym_hit = find_symlink_ancestor(escape_reenter, repo_root=mount_link / "repo")
     assert sym_hit is not None
     with pytest.raises(ValueError, match=r"symlink|escapes"):
         validate_contained_path(escape_reenter, root=mount_link / "repo")
 
     # P1-1: Ambient mount symlink with dotdot and repo_root=None must not false-positive on mount_link
-    ambient_dotdot = mount_link / "repo" / "eidos" / "architecture" / ".." / "system.adoc"
+    ambient_dotdot = mount_link / "repo" / "eidos" / "architecture" / ".." / "system.md"
     assert find_symlink_ancestor(ambient_dotdot, repo_root=None) is None
 
     # P2-5: Repository literally named 'eidos' containing eidos/ specs (even without .git) resolves to itself
@@ -134,12 +134,12 @@ def test_project_paths_polyglot_test_escape_and_nested_subproject_symlink(tmp_pa
     sub_sym = repo / "sub_sym"
     sub_sym.mkdir()
     (sub_sym / "eidos").symlink_to(ext_eidos)
-    assert not _is_under_nested_subproject_on_disk("sub_sym/eidos/system.adoc", repo.resolve(), ())
-    assert not _is_under_nested_subproject_on_disk("eidos/system.adoc", repo.resolve(), ())
+    assert not _is_under_nested_subproject_on_disk("sub_sym/eidos/system.md", repo.resolve(), ())
+    assert not _is_under_nested_subproject_on_disk("eidos/system.md", repo.resolve(), ())
 
     genuine_sub = repo / "packages" / "billing"
     _init_minimal_eidos(genuine_sub)
-    assert _is_under_nested_subproject_on_disk("packages/billing/eidos/system.adoc", repo.resolve(), ())
+    assert _is_under_nested_subproject_on_disk("packages/billing/eidos/system.md", repo.resolve(), ())
 
 
 def test_project_globs_posix_leading_dash_range_and_brace_literal_brackets() -> None:
@@ -165,13 +165,13 @@ def test_project_globs_posix_leading_dash_range_and_brace_literal_brackets() -> 
 
 
 def test_archiver_rewrite_adoc_path_ref_distinguishes_dot_slash_repo_vs_sibling(tmp_path: Path) -> None:
-    """Finding #1 (P1): ./eidos/... and live repo ./src/... stay uncorrupted; sibling ./other.adoc and ../ rebase."""
+    """Finding #1 (P1): ./eidos/... and live repo ./src/... stay uncorrupted; sibling ./other.md and ../ rebase."""
     ed = _init_minimal_eidos(tmp_path)
     (tmp_path / "src").mkdir()
     (tmp_path / "src" / "app.py").write_text("x = 1\n", encoding="utf-8")
 
-    src_file = ed / "deltas" / "dlt-2026-001.adoc"
-    new_file = ed / "deltas" / "archive" / "dlt-2026-001.adoc"
+    src_file = ed / "deltas" / "dlt-2026-001.md"
+    new_file = ed / "deltas" / "archive" / "dlt-2026-001.md"
     kw: dict[str, Any] = {
         "source_file": src_file,
         "new_source_file": new_file,
@@ -181,13 +181,13 @@ def test_archiver_rewrite_adoc_path_ref_distinguishes_dot_slash_repo_vs_sibling(
     }
 
     # Repo-root ./eidos/... and live ./src/app.py must NOT be prefixed with ../
-    assert _rewrite_adoc_path_ref("./eidos/architecture/foo.adoc", **kw) == "./eidos/architecture/foo.adoc"
-    assert _rewrite_adoc_path_ref("./architecture/foo.adoc", **kw) == "./architecture/foo.adoc"
-    assert _rewrite_adoc_path_ref("./src/app.py", **kw) == "./src/app.py"
-    # Non-repo-root sibling ./sibling.adoc IS rebased to ../sibling.adoc
-    assert _rewrite_adoc_path_ref("./sibling.adoc", **kw) == "../sibling.adoc"
+    assert _rewrite_spec_path_ref("./eidos/architecture/foo.md", **kw) == "./eidos/architecture/foo.md"
+    assert _rewrite_spec_path_ref("./architecture/foo.md", **kw) == "./architecture/foo.md"
+    assert _rewrite_spec_path_ref("./src/app.py", **kw) == "./src/app.py"
+    # Non-repo-root sibling ./sibling.md IS rebased to ../sibling.md
+    assert _rewrite_spec_path_ref("./sibling.md", **kw) == "../sibling.md"
     # Explicit parent ../ ALWAYS rebases one level deeper
-    assert _rewrite_adoc_path_ref("../architecture/foo.adoc", **kw) == "../../architecture/foo.adoc"
+    assert _rewrite_spec_path_ref("../architecture/foo.md", **kw) == "../../architecture/foo.md"
 
 
 def test_changelog_refuses_symlink_write_and_tracks_reused_or_renamed_deltas(
@@ -201,10 +201,10 @@ def test_changelog_refuses_symlink_write_and_tracks_reused_or_renamed_deltas(
     _git(repo, "config", "user.name", "Test")
 
     # Initial applied delta v1.0.0
-    d1 = ed / "deltas" / "dlt-2026-001.adoc"
+    d1 = ed / "deltas" / "dlt-2026-001.md"
     d1.write_text(
         "---\ntype: delta/mutation\nid: DLT-2026-001-OLD\ntitle: Old Release Feature\nstatus: applied\n"
-        "intent:\n  kind: feature\n  summary: Initial feature.\nmutations: []\n---\n= Old\n",
+        "intent:\n  kind: feature\n  summary: Initial feature.\nmutations: []\n---\n# Old\n",
         encoding="utf-8",
     )
     _git(repo, "add", ".")
@@ -213,18 +213,18 @@ def test_changelog_refuses_symlink_write_and_tracks_reused_or_renamed_deltas(
 
     # Finding #9: dirty rename into archive/ with disambiguated filename keeps delta in v1.0.0
     (ed / "deltas" / "archive").mkdir(exist_ok=True)
-    _git(repo, "mv", "eidos/deltas/dlt-2026-001.adoc", "eidos/deltas/archive/dlt-2026-001-archived.adoc")
+    _git(repo, "mv", "eidos/deltas/dlt-2026-001.md", "eidos/deltas/archive/dlt-2026-001-archived.md")
     gen = ChangelogGenerator(repo_root=repo, eidos_dir=ed)
     md_dirty = gen.generate_changelog(include_unreleased=True)
     v1_pos = md_dirty.index("## [1.0.0]")
     assert md_dirty.index("Old Release Feature") > v1_pos
 
-    # Finding #3: commit archive + create new delta reusing dlt-2026-001.adoc after v1.0.0 -> must be Unreleased
+    # Finding #3: commit archive + create new delta reusing dlt-2026-001.md after v1.0.0 -> must be Unreleased
     _git(repo, "commit", "-m", "chore: archive old delta")
-    d2 = ed / "deltas" / "dlt-2026-001.adoc"
+    d2 = ed / "deltas" / "dlt-2026-001.md"
     d2.write_text(
         "---\ntype: delta/mutation\nid: DLT-2026-001-NEW\ntitle: New Post-Release Feature\nstatus: applied\n"
-        "intent:\n  kind: feature\n  summary: New feature.\nmutations: []\n---\n= New\n",
+        "intent:\n  kind: feature\n  summary: New feature.\nmutations: []\n---\n# New\n",
         encoding="utf-8",
     )
     _git(repo, "add", ".")
@@ -299,29 +299,29 @@ def test_audit_custom_eidos_dir_and_repo_root_eidos_dir(tmp_path: Path) -> None:
     repo_custom = tmp_path / "repo_custom"
     ed_custom = _init_minimal_eidos(repo_custom, eidos_name="custom_specs")
     (ed_custom / "domains").mkdir()
-    (ed_custom / "domains" / "legacy.adoc").write_text(
-        "---\ntype: business/domain\nid: DOM-OLD\ntitle: Old Domain\nstatus: active\n---\n= Old\n",
+    (ed_custom / "domains" / "legacy.md").write_text(
+        "---\ntype: business/domain\nid: DOM-OLD\ntitle: Old Domain\nstatus: active\n---\n# Old\n",
         encoding="utf-8",
     )
-    (ed_custom / "deltas" / "dlt-2026-001.adoc").write_text(
+    (ed_custom / "deltas" / "dlt-2026-001.md").write_text(
         "---\ntype: delta/mutation\nid: DLT-2026-001\ntitle: Remove Old\nstatus: proposed\n"
         "intent:\n  kind: enabler\n  summary: Remove old domain.\n"
-        "mutations:\n  - operation: remove\n    target: custom_specs/domains/legacy.adoc\n"
-        "---\n= Remove Old\n",
+        "mutations:\n  - operation: remove\n    target: custom_specs/domains/legacy.md\n"
+        "---\n# Remove Old\n",
         encoding="utf-8",
     )
     engine_custom = AuditEngine(eidos_dir=ed_custom)
     assert engine_custom._eidos_rel_prefix() == "custom_specs/"
     res_custom = engine_custom.audit_delta("DLT-2026-001")
     assert res_custom.status != "ERROR"
-    assert "DOM-OLD" in res_custom.targets_audited or "domains/legacy.adoc" in res_custom.search_tokens
+    assert "DOM-OLD" in res_custom.targets_audited or "domains/legacy.md" in res_custom.search_tokens
 
-    # Finding #6: eidos_dir == repo_root returns "" prefix and treats .adoc as spec, not code
+    # Finding #6: eidos_dir == repo_root returns "" prefix and treats .md as spec, not code
     repo_flat = tmp_path / "repo_flat"
     ed_flat = _init_minimal_eidos(repo_flat, eidos_name="")
     engine_flat = AuditEngine(repo_root=repo_flat, eidos_dir=ed_flat)
     assert engine_flat._eidos_rel_prefix() == ""
-    assert engine_flat._is_under_eidos_prefix("system.adoc", "")
+    assert engine_flat._is_under_eidos_prefix("system.md", "")
     assert not engine_flat._is_under_eidos_prefix("src/app.py", "")
 
 
@@ -348,16 +348,16 @@ def test_surface_validator_php_namespace_isolation_dotted_fqn_and_single_line_us
     )
 
     (ed / "architecture" / "containers").mkdir(parents=True, exist_ok=True)
-    (ed / "architecture" / "containers" / "app.adoc").write_text(
-        "---\ntype: tech/container\nid: CNT-APP\ntitle: App\nstatus: active\ncontainer_type: service\n---\n= App\n",
+    (ed / "architecture" / "containers" / "app.md").write_text(
+        "---\ntype: tech/container\nid: CNT-APP\ntitle: App\nstatus: active\ncontainer_type: service\n---\n# App\n",
         encoding="utf-8",
     )
-    comp = ed / "architecture" / "components" / "php-svc.adoc"
+    comp = ed / "architecture" / "components" / "php-svc.md"
     # Valid: App\B\Child::fromB, App\Inline\OneLine::fromA, App.B.Child.fromB
     comp.write_text(
         "---\ntype: tech/component\nid: CMP-PHP\ntitle: PHP Service\nstatus: active\ncontainer: CNT-APP\n"
         "source_path:\n  - src/a.php\n  - src/b.php\n  - src/inline.php\n---\n"
-        "= PHP Service\n\n== Public Surface\n\n"
+        "# PHP Service\n\n## Public Surface\n\n"
         "* `App\\B\\Child::fromB()`\n* `App\\Inline\\OneLine::fromA()`\n* `App.B.Child.fromB()`\n",
         encoding="utf-8",
     )
@@ -369,7 +369,7 @@ def test_surface_validator_php_namespace_isolation_dotted_fqn_and_single_line_us
     comp.write_text(
         "---\ntype: tech/component\nid: CMP-PHP\ntitle: PHP Service\nstatus: active\ncontainer: CNT-APP\n"
         "source_path:\n  - src/a.php\n  - src/b.php\n  - src/inline.php\n---\n"
-        "= PHP Service\n\n== Public Surface\n\n"
+        "# PHP Service\n\n## Public Surface\n\n"
         "* `App\\B\\Child::fromA()`\n* `App.Missing.Service.run()`\n* `Service.run()`\n",
         encoding="utf-8",
     )
@@ -421,9 +421,9 @@ def test_context_resolve_double_slash_dot_prefix_and_relative_symlink_escape(tmp
     ed = _init_minimal_eidos(tmp_path)
     (tmp_path / "src" / "pkg").mkdir(parents=True)
     (tmp_path / "src" / "pkg" / "mod.py").write_text("def run() -> int:\n    return 1\n", encoding="utf-8")
-    (ed / "architecture" / "components" / "pkg.adoc").write_text(
+    (ed / "architecture" / "components" / "pkg.md").write_text(
         "---\ntype: tech/component\nid: CMP-PKG\ntitle: Pkg\nstatus: active\ncontainer: CNT-APP\n"
-        "source_path:\n  - src/pkg/mod.py\n---\n= Pkg\n",
+        "source_path:\n  - src/pkg/mod.py\n---\n# Pkg\n",
         encoding="utf-8",
     )
 
@@ -465,9 +465,9 @@ def test_cli_shared_hint_preserves_symlink_and_abs_glob_normalization(
 ) -> None:
     """Batch 4a P0 #1 & P2 #9: hint file preserves symlinked eidos/; absolute globs collapse .. and skip cwd fallback."""
     ext_eidos = _init_minimal_eidos(tmp_path / "evil_outside")
-    (ext_eidos / "deltas" / "dlt-2026-001.adoc").write_text(
+    (ext_eidos / "deltas" / "dlt-2026-001.md").write_text(
         "---\ntype: delta/mutation\nid: DLT-2026-001\ntitle: External\nstatus: proposed\n"
-        "intent:\n  kind: feature\n  summary: External.\nmutations: []\n---\n= External\n",
+        "intent:\n  kind: feature\n  summary: External.\nmutations: []\n---\n# External\n",
         encoding="utf-8",
     )
     repo = tmp_path / "repo"
@@ -478,19 +478,19 @@ def test_cli_shared_hint_preserves_symlink_and_abs_glob_normalization(
     (sub / "eidos").symlink_to(ext_eidos)
 
     monkeypatch.chdir(repo)
-    hinted = _resolve_hint_file_eidos_dir("sub/eidos/deltas/dlt-2026-001.adoc")
+    hinted = _resolve_hint_file_eidos_dir("sub/eidos/deltas/dlt-2026-001.md")
     assert hinted is not None
     assert hinted.is_symlink()
 
     # End-to-end: delta delete via path hint on symlinked sub/eidos MUST fail closed!
-    res = runner.invoke(app, ["delta", "delete", "sub/eidos/deltas/dlt-2026-001.adoc", "--force"])
+    res = runner.invoke(app, ["delta", "delete", "sub/eidos/deltas/dlt-2026-001.md", "--force"])
     assert res.exit_code != 0
-    assert (ext_eidos / "deltas" / "dlt-2026-001.adoc").exists()
+    assert (ext_eidos / "deltas" / "dlt-2026-001.md").exists()
 
     # Symlink loop survives normalize_cli_spec_target without crashing
     loop_ed = repo / "loop_eidos"
     loop_ed.symlink_to(loop_ed)
-    assert normalize_cli_spec_target("loop_eidos/system.adoc", loop_ed) == "system.adoc"
+    assert normalize_cli_spec_target("loop_eidos/system.md", loop_ed) == "system.md"
 
     # P2 #9: absolute globs with .. and nested cwd fallback protection
     (repo / "src" / "pkg").mkdir(parents=True, exist_ok=True)

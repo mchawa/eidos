@@ -14,8 +14,8 @@ export interface DocumentMermaidBlockProps {
 }
 
 /**
- * Interactive embedded AsciiDoc Mermaid diagram card mounted post-DOMPurify inside
- * `.adoc-mermaid-slot` placeholders via React portals (DEC-PORTAL-DOCUMENT-MERMAID-RENDERING).
+ * Interactive embedded Markdown Mermaid diagram card mounted post-DOMPurify inside
+ * `.md-mermaid-slot` placeholders via React portals (DEC-PORTAL-DOCUMENT-MERMAID-RENDERING).
  */
 export function DocumentMermaidBlock({
   code,
@@ -160,7 +160,7 @@ export function DocumentMermaidBlock({
             <span>Unable to render diagram.</span>
           </div>
           {safeSource ? (
-            <pre className="adoc-mermaid-source-pre">
+            <pre className="md-mermaid-source-pre">
               <code>{safeSource}</code>
             </pre>
           ) : (
@@ -173,7 +173,7 @@ export function DocumentMermaidBlock({
 
       {viewMode === "source" &&
         (safeSource ? (
-          <pre className="adoc-mermaid-source-pre">
+          <pre className="md-mermaid-source-pre">
             <code>{safeSource}</code>
           </pre>
         ) : (

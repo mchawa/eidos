@@ -12,7 +12,7 @@ from eidos.core.lifecycle.delta_baseline import (
     _resolve_git_baseline_sha,
     _resolve_git_repo_root,
 )
-from eidos.core.spec.parser import extract_frontmatter, split_frontmatter_and_body, strip_asciidoc_comments
+from eidos.core.spec.parser import extract_frontmatter, split_frontmatter_and_body, strip_markdown_comments
 
 _PROSE_EXPECT_FIELDS: frozenset[str] = frozenset(
     {
@@ -67,12 +67,12 @@ def _resolve_frontmatter_path(target_dict: dict[str, Any], key_path: str) -> tup
 
 
 def _strip_spec_comments(raw_text: str) -> str:
-    """Strip YAML frontmatter '#' comment lines and AsciiDoc '//' comment lines/blocks."""
+    """Strip YAML frontmatter '#' comment lines and Markdown HTML comment lines/blocks."""
     raw_yaml, body = split_frontmatter_and_body(raw_text)
     if raw_yaml is not None:
         fm_lines = [ln for ln in raw_yaml.splitlines() if not ln.strip().startswith("#")]
         fm_out = ["---", *fm_lines, "---"]
-        body_clean = strip_asciidoc_comments(body)
+        body_clean = strip_markdown_comments(body)
         if body_clean:
             return "\n".join(fm_out) + "\n" + body_clean
         return "\n".join(fm_out)
@@ -81,7 +81,7 @@ def _strip_spec_comments(raw_text: str) -> str:
     if lines and lines[0].strip() == "---":
         fm_unclosed = [lines[0], *[ln for ln in lines[1:] if not ln.strip().startswith("#")]]
         return "\n".join(fm_unclosed)
-    return strip_asciidoc_comments(raw_text)
+    return strip_markdown_comments(raw_text)
 
 
 def _normalize_expect_spec(
@@ -190,7 +190,7 @@ def _evaluate_declarative_postcondition(
         if raw_text:
             fm_dict, extracted_body, fm_err = extract_frontmatter(raw_text)
             if fm_dict is not None and fm_err is None:
-                uncommented_body = strip_asciidoc_comments(extracted_body) if extracted_body else ""
+                uncommented_body = strip_markdown_comments(extracted_body) if extracted_body else ""
             else:
                 uncommented_body = _strip_spec_comments(raw_text)
 

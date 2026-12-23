@@ -1096,7 +1096,7 @@ class _PythonCliExtractor:
             if (self.typer_module_aliases or self.typer_class_aliases)
             else (set(), {}, set())
         )
-        has_structured_cli_body = any(tok in body for tok in ("==", "|===", "`")) or any(
+        has_structured_cli_body = any(tok in body for tok in ("##", "|", "`")) or any(
             line.lstrip().startswith(("* ", "- ")) for line in body.splitlines()
         )
         if not typer_app_vars and not has_structured_cli_body:

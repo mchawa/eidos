@@ -704,7 +704,7 @@ def test_cli_doctor_command(tmp_path, monkeypatch):
     subprocess.run(["git", "init"], cwd=custom_ws, capture_output=True, check=True)
     custom_specs = custom_ws / "custom_specs"
     custom_specs.mkdir(parents=True)
-    (custom_specs / "system.adoc").write_text(
+    (custom_specs / "system.md").write_text(
         """---
 type: product/system
 id: SYS-CUSTOM-001
@@ -713,7 +713,7 @@ status: active
 archetypes:
   - cli_tool
 ---
-= Custom System
+# Custom System
 """,
         encoding="utf-8",
     )
@@ -749,7 +749,7 @@ def test_cli_doctor_living_specs_failure_and_warning_details(tmp_path, monkeypat
 
     comp_dir = ws / "eidos" / "architecture" / "components"
     comp_dir.mkdir(parents=True, exist_ok=True)
-    comp_path = comp_dir / "broken-ref.adoc"
+    comp_path = comp_dir / "broken-ref.md"
     comp_path.write_text(
         """---
 type: tech/component
@@ -759,7 +759,7 @@ container: CNT-NONEXISTENT
 status: active
 source_path: src/does_not_exist.py
 ---
-= Component: Broken Ref
+# Component: Broken Ref
 """,
         encoding="utf-8",
     )
@@ -787,7 +787,7 @@ source_path: src/does_not_exist.py
     assert "eidos validate" in normalized_table
 
     # 2. Both schema errors and broken references reported together
-    bad_schema_path = comp_dir / "bad-schema.adoc"
+    bad_schema_path = comp_dir / "bad-schema.md"
     bad_schema_path.write_text(
         """---
 type: tech/component
@@ -796,7 +796,7 @@ title: Bad Schema Component
 container: CNT-NONEXISTENT
 status: invalid_status_value
 ---
-= Component: Bad Schema
+# Component: Bad Schema
 """,
         encoding="utf-8",
     )
@@ -817,7 +817,7 @@ status: invalid_status_value
     (ws / "src" / "app.py").write_text("x = 1\n", encoding="utf-8")
     cnt_dir = ws / "eidos" / "architecture" / "containers"
     cnt_dir.mkdir(parents=True, exist_ok=True)
-    (cnt_dir / "app.adoc").write_text(
+    (cnt_dir / "app.md").write_text(
         """---
 type: tech/container
 id: CNT-APP
@@ -827,11 +827,11 @@ runtime: Python 3.12
 source_path: src/app.py
 status: active
 ---
-= Container: App
+# Container: App
 """,
         encoding="utf-8",
     )
-    dep_domain = ws / "eidos" / "domains" / "legacy" / "domain.adoc"
+    dep_domain = ws / "eidos" / "domains" / "legacy" / "domain.md"
     dep_domain.parent.mkdir(parents=True, exist_ok=True)
     dep_domain.write_text(
         """---
@@ -841,11 +841,11 @@ title: Legacy Domain
 status: deprecated
 classification: supporting
 ---
-= Legacy Domain
+# Legacy Domain
 """,
         encoding="utf-8",
     )
-    active_comp = comp_dir / "legacy-ref.adoc"
+    active_comp = comp_dir / "legacy-ref.md"
     active_comp.write_text(
         """---
 type: tech/component
@@ -855,7 +855,7 @@ container: CNT-APP
 domain: DOM-LEGACY
 status: active
 ---
-= Component: Legacy Ref
+# Component: Legacy Ref
 """,
         encoding="utf-8",
     )
@@ -1077,7 +1077,7 @@ def test_dlt_2026_075_non_code_drift_diagnostics_in_report_and_cli(tmp_path):
     pol_dir = eidos_dir / "policies"
     pol_dir.mkdir(parents=True)
 
-    (pol_dir / "pol-001.adoc").write_text(
+    (pol_dir / "pol-001.md").write_text(
         """---
 type: product/policy
 id: POL-001
@@ -1090,7 +1090,7 @@ invariants:
     rule: Bound test must exist
     test_binding: tests/test_missing.py::test_noncode
 ---
-= Sample Policy
+# Sample Policy
 """,
         encoding="utf-8",
     )
@@ -1640,7 +1640,7 @@ def test_agents_md_and_conditional_claude_import_projection(tmp_path):
     # 3. Monorepo subproject discovery & refresh_agents_md_subprojects (works without legacy targets=)
     mono = tmp_path / "mono"
     (mono / "packages" / "api" / "eidos").mkdir(parents=True)
-    (mono / "packages" / "api" / "eidos" / "system.adoc").write_text("---\nid: SYS-API\n---\n", encoding="utf-8")
+    (mono / "packages" / "api" / "eidos" / "system.md").write_text("---\nid: SYS-API\n---\n", encoding="utf-8")
     assert discover_monorepo_subproject_eidos_paths(mono) == ["packages/api/eidos"]
     assert refresh_agents_md_subprojects(mono) is None  # not a git repo yet
 
@@ -1650,7 +1650,7 @@ def test_agents_md_and_conditional_claude_import_projection(tmp_path):
     project_agents_md_block(mono)
     assert "`packages/api/eidos`" in (mono / "AGENTS.md").read_text(encoding="utf-8")
     (mono / "packages" / "web" / "eidos").mkdir(parents=True)
-    (mono / "packages" / "web" / "eidos" / "system.adoc").write_text("---\nid: SYS-WEB\n---\n", encoding="utf-8")
+    (mono / "packages" / "web" / "eidos" / "system.md").write_text("---\nid: SYS-WEB\n---\n", encoding="utf-8")
     ref_res = refresh_agents_md_subprojects(mono)
     assert ref_res is not None and ref_res.status is BlockStatus.UPDATED
     assert "`packages/web/eidos`" in (mono / "AGENTS.md").read_text(encoding="utf-8")
@@ -1716,7 +1716,7 @@ def test_eidos_plan_skill_blast_radius_reconciliation_rules():
 
     validator = SpecValidator()
     dlt_doc = SpecDocument(
-        file_path=Path("eidos/deltas/dlt-2026-015.adoc"),
+        file_path=Path("eidos/deltas/dlt-2026-015.md"),
         frontmatter=dlt_fm,
         body=dlt_body,
         doc_type="delta/mutation",
@@ -1740,7 +1740,7 @@ def test_eidos_plan_skill_blast_radius_reconciliation_rules():
         == "tests/billing/test_webhooks.py::test_webhook_hmac_signature"
     )
 
-    plan_section = dlt_body.split("== Implementation Plan", 1)[1]
+    plan_section = dlt_body.split("## Implementation Plan", 1)[1]
     assert "CNT-BILLING-API" in plan_section
     assert "covered via `CMP-WEBHOOK-VERIFIER`" in plan_section or "covered via CMP-WEBHOOK-VERIFIER" in plan_section
 
@@ -1928,7 +1928,7 @@ def test_doctor_open_deltas_advisory_check(tmp_path, monkeypatch):
         is_delta_ready_to_apply(
             eidos_dir,
             str(dlt_path),
-            delta_rel_path="eidos/deltas/archive/dlt.adoc",
+            delta_rel_path="eidos/deltas/archive/dlt.md",
             delta_status="proposed",
         )
         is None

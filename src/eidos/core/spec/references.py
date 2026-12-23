@@ -243,12 +243,12 @@ def resolve_raw_config_roots(
     return raw_spec_root, resolved_repo_root
 
 
-def resolve_contained_adoc_ref(
+def resolve_contained_spec_ref(
     val: str,
     source_file: Path,
     root_dir: Path,
 ) -> tuple[Path | None, bool]:
-    """Resolve an ``.adoc`` reference strictly inside ``repo_root`` without reading file contents.
+    """Resolve a ``.md`` specification reference strictly inside ``repo_root`` without reading file contents.
 
     Returns ``(resolved_file, escaped_repo)``.
     """
@@ -421,14 +421,14 @@ def index_catalog_and_sibling_entities(
         resolved_root is not None
         and spec_root != resolved_root
         and resolved_root.is_relative_to(spec_root)
-        and ((spec_root / "system.adoc").is_file() or (spec_root / "architecture").is_dir())
+        and ((spec_root / "system.md").is_file() or (spec_root / "architecture").is_dir())
     ):
         from eidos.core.index.graph.storage import get_cached_spec_document
 
         scanned_paths = {d.file_path.resolve() for d in report.documents}
-        for ext_fp in sorted(spec_root.rglob("*.adoc")):
+        for ext_fp in sorted(spec_root.rglob("*.md")):
             if (
-                ext_fp.name.lower() == "readme.adoc"
+                ext_fp.name.lower() == "readme.md"
                 or ext_fp.name.startswith("_")
                 or ext_fp.is_symlink()
                 or ext_fp.resolve() in scanned_paths
@@ -451,8 +451,8 @@ def index_catalog_and_sibling_entities(
     return catalog_ids, entity_types, sibling_docs
 
 
-def _is_delta_adoc_ref_exempt(doc_type: str | None, fm: dict[str, Any] | None, ref_val: str) -> bool:
-    """Return True when a missing ``.adoc`` reference inside a SpecDelta is exempt from broken-reference checks."""
+def _is_delta_spec_ref_exempt(doc_type: str | None, fm: dict[str, Any] | None, ref_val: str) -> bool:
+    """Return True when a missing ``.md`` reference inside a SpecDelta is exempt from broken-reference checks."""
     if doc_type != "delta/mutation":
         return False
     fm_dict = fm if isinstance(fm, dict) else {}
@@ -486,16 +486,16 @@ def check_eidos_ref(
     val = raw_val.strip()
     if not val:
         return
-    if val.lower().endswith(".adoc"):
+    if val.lower().endswith(".md"):
         if root_dir is not None:
-            resolved_cand, escaped_repo = resolve_contained_adoc_ref(val, doc.file_path, root_dir)
+            resolved_cand, escaped_repo = resolve_contained_spec_ref(val, doc.file_path, root_dir)
             if escaped_repo:
                 msg = f"Broken reference in {doc.file_path.name}: '{val}' resolves outside repository root"
                 if msg not in report.broken_references:
                     report.broken_references.append(msg)
                 return
             if resolved_cand is None:
-                if not _is_delta_adoc_ref_exempt(doc.doc_type, doc.frontmatter, val):
+                if not _is_delta_spec_ref_exempt(doc.doc_type, doc.frontmatter, val):
                     msg = f"Broken reference in {doc.file_path.name}: cannot locate '{val}'"
                     if msg not in report.broken_references:
                         report.broken_references.append(msg)
@@ -838,7 +838,7 @@ def validate_architectural_invariants(
                 continue
             target_upper = target_val.upper()
             effective_target_upper = target_upper
-            if target_upper.endswith(".ADOC"):
+            if target_upper.endswith(".MD"):
                 inferred = infer_entity_type_from_path(target_val)
                 if inferred is not None:
                     effective_target_upper = inferred[2]
@@ -852,7 +852,7 @@ def validate_architectural_invariants(
         if owning_ref:
             ref_upper = owning_ref.upper()
             is_cmp_ref = ref_upper.startswith("CMP-") or (
-                ref_upper.endswith(".ADOC")
+                ref_upper.endswith(".MD")
                 and (
                     Path(owning_ref).stem.upper().startswith("CMP-")
                     or "components" in [p.lower() for p in Path(owning_ref.replace("\\", "/")).parts]
@@ -864,7 +864,7 @@ def validate_architectural_invariants(
                     f"Boundary Protocol Contracts (CTR-*) must be owned by a Container (CNT-*)."
                 )
     elif dtype == "tech/component":
-        if doc.file_path.suffix.lower() == ".adoc":
+        if doc.file_path.suffix.lower() == ".md":
             spec_root, _repo_root = resolve_spec_and_repo_roots(root_dir, doc.file_path)
             res_doc = doc.file_path.resolve()
             try:
@@ -886,7 +886,7 @@ def validate_architectural_invariants(
                 f"INV-INTERFACE-BOUNDARY-GOVERNANCE violation: Component '{doc.doc_id}' cannot declare boundary protocol contracts. "
                 f"Boundary contracts (CTR-*) must be declared on a Container (CNT-*)."
             )
-    elif dtype == "design/screen" and doc.file_path.suffix.lower() == ".adoc":
+    elif dtype == "design/screen" and doc.file_path.suffix.lower() == ".md":
         spec_root, _ = resolve_spec_and_repo_roots(root_dir, doc.file_path)
         res_doc = doc.file_path.resolve()
         res_spec_root = spec_root.resolve()
@@ -914,9 +914,9 @@ def validate_architectural_invariants(
         if not is_client_scoped:
             _record_err(
                 f"INV-DESIGN-SCREEN-CLIENT-OWNERSHIP violation: Screen manifest '{doc.doc_id}' must reside "
-                f"under 'eidos/design/clients/<client>/screens/<screen>.adoc'."
+                f"under 'eidos/design/clients/<client>/screens/<screen>.md'."
             )
-    elif dtype == "agent/memory" and doc.file_path.suffix.lower() == ".adoc" and root_dir is not None:
+    elif dtype == "agent/memory" and doc.file_path.suffix.lower() == ".md" and root_dir is not None:
         spec_root, _ = resolve_spec_and_repo_roots(root_dir, doc.file_path)
         res_doc = doc.file_path.resolve()
         res_spec_root = spec_root.resolve()
@@ -929,6 +929,18 @@ def validate_architectural_invariants(
                 )
 
 
+_NON_SPEC_PATH_FM_KEYS: frozenset[str] = frozenset(
+    {
+        "source_path",
+        "package_path",
+        "specification_file",
+        "test_binding",
+        "manifest",
+        "external_references",
+    }
+)
+
+
 def check_dict_references(
     val: Any,
     source_file: Path,
@@ -937,7 +949,7 @@ def check_dict_references(
     doc_type: str | None = None,
     _root_fm: dict[str, Any] | None = None,
 ) -> None:
-    """Recursively check string fields ending in .adoc to verify they exist inside the repository."""
+    """Recursively check string fields ending in .md to verify they exist inside the repository."""
     if _root_fm is None and isinstance(val, dict):
         _root_fm = val
     if doc_type is None and isinstance(val, dict):
@@ -950,7 +962,7 @@ def check_dict_references(
     is_delta = eff_doc_type == "delta/mutation"
     if isinstance(val, dict):
         for k, v in val.items():
-            if k in _PROSE_FM_KEYS:
+            if k in _PROSE_FM_KEYS or k in _NON_SPEC_PATH_FM_KEYS:
                 continue
             if is_delta:
                 if k in ("tombstone", "expect"):
@@ -977,13 +989,13 @@ def check_dict_references(
     elif isinstance(val, list):
         for item in val:
             check_dict_references(item, source_file, root_dir, report, doc_type=eff_doc_type, _root_fm=_root_fm)
-    elif isinstance(val, str) and val.lower().endswith(".adoc") and not any(ch.isspace() for ch in val):
-        resolved_cand, escaped_repo = resolve_contained_adoc_ref(val, source_file, root_dir)
+    elif isinstance(val, str) and val.lower().endswith(".md") and not any(ch.isspace() for ch in val):
+        resolved_cand, escaped_repo = resolve_contained_spec_ref(val, source_file, root_dir)
         if escaped_repo:
             msg = f"Broken reference in {source_file.name}: '{val}' resolves outside repository root"
             if msg not in report.broken_references:
                 report.broken_references.append(msg)
-        elif resolved_cand is None and not _is_delta_adoc_ref_exempt(eff_doc_type, _root_fm, val):
+        elif resolved_cand is None and not _is_delta_spec_ref_exempt(eff_doc_type, _root_fm, val):
             msg = f"Broken reference in {source_file.name}: cannot locate '{val}'"
             if msg not in report.broken_references:
                 report.broken_references.append(msg)

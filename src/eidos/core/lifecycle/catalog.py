@@ -37,7 +37,7 @@ def normalize_id(doc_type_key: str, raw_id: str) -> str:
 
 
 def _render_spec(frontmatter: dict[str, Any], body: str) -> str:
-    """Serialize a frontmatter dict with yaml.safe_dump and wrap it with an AsciiDoc body (DLT-2026-032)."""
+    """Serialize a frontmatter dict with yaml.safe_dump and wrap it with a Markdown body (DLT-2026-032)."""
     return dump_spec_document(frontmatter, body)
 
 
@@ -422,7 +422,7 @@ def _set_frontmatter_scalar(raw_content: str, key: str, value: str) -> str:
 
 
 def _single_line(text: str) -> str:
-    """Collapse whitespace/newlines so user input cannot break AsciiDoc headings."""
+    """Collapse whitespace/newlines so user input cannot break Markdown headings."""
     return " ".join(str(text).split())
 
 
@@ -453,16 +453,16 @@ def find_spec_by_id_or_path(
     def _allowed_archive(cand: Path) -> bool:
         return include_archived or not _is_archived_path(cand)
 
-    def _resolve_contained_adoc(cand: Path) -> Path | None:
-        if cand.suffix.lower() != ".adoc" or cand.is_symlink() or not cand.is_file():
+    def _resolve_contained_spec(cand: Path) -> Path | None:
+        if cand.suffix.lower() != ".md" or cand.is_symlink() or not cand.is_file():
             return None
         resolved = _safe_resolve_or_none(cand)
         if resolved is None or not resolved.is_relative_to(eidos_resolved):
             return None
         return resolved if _allowed_archive(resolved) else None
 
-    # 1. Exact path or relative path (must be a .adoc file inside eidos_dir)
-    resolved_direct = _resolve_contained_adoc(Path(target_clean))
+    # 1. Exact path or relative path (must be a .md file inside eidos_dir)
+    resolved_direct = _resolve_contained_spec(Path(target_clean))
     if resolved_direct is not None:
         return resolved_direct
 
@@ -472,35 +472,35 @@ def find_spec_by_id_or_path(
         candidates.append(norm_target.removeprefix(f"{eidos_resolved.name}/"))
 
     for cand_str in candidates:
-        resolved_rel = _resolve_contained_adoc(eidos_dir / cand_str)
+        resolved_rel = _resolve_contained_spec(eidos_dir / cand_str)
         if resolved_rel is not None:
             return resolved_rel
 
-        if not cand_str.lower().endswith(".adoc"):
-            resolved_adoc = _resolve_contained_adoc(eidos_dir / f"{cand_str}.adoc")
-            if resolved_adoc is not None:
-                return resolved_adoc
+        if not cand_str.lower().endswith(".md"):
+            resolved_spec = _resolve_contained_spec(eidos_dir / f"{cand_str}.md")
+            if resolved_spec is not None:
+                return resolved_spec
 
     # Explicit directory-qualified paths must never fall back to basename stripping or DLT-* prefix matching.
     if "/" in target_clean or "\\" in target_clean:
         return None
 
-    # 2. Search by ID or filename across .adoc files in eidos_dir
+    # 2. Search by ID or filename across .md files in eidos_dir
     target_lower = target_clean.lower()
-    is_explicit_adoc = target_lower.endswith(".adoc")
-    target_stem_lower = target_lower.removesuffix(".adoc")
+    is_explicit_md = target_lower.endswith(".md")
+    target_stem_lower = target_lower.removesuffix(".md")
     stem_only = target_stem_lower.replace("_", "-").rstrip("-")
-    is_bare_year_delta = not is_explicit_adoc and bool(re.fullmatch(r"dlt-\d{4}", stem_only, re.IGNORECASE))
+    is_bare_year_delta = not is_explicit_md and bool(re.fullmatch(r"dlt-\d{4}", stem_only, re.IGNORECASE))
     if is_bare_year_delta:
         return None
-    prefix_needle = f"{stem_only}-" if (not is_explicit_adoc and stem_only.startswith("dlt-")) else ""
+    prefix_needle = f"{stem_only}-" if (not is_explicit_md and stem_only.startswith("dlt-")) else ""
     prefix_candidates: list[tuple[Path, str]] = []
     stem_match: Path | None = None
-    adoc_candidates = sorted(
-        eidos_dir.rglob("*.adoc"),
+    spec_candidates = sorted(
+        eidos_dir.rglob("*.md"),
         key=lambda cand_p: (0 if cand_p.is_symlink() else (1 if _is_archived_path(cand_p) else 0), cand_p.as_posix()),
     )
-    for p in adoc_candidates:
+    for p in spec_candidates:
         if p.is_symlink() or not p.is_file():
             continue
         resolved_p = _safe_resolve_or_none(p)
@@ -508,9 +508,9 @@ def find_spec_by_id_or_path(
             continue
         if p.name.lower() == target_lower:
             return resolved_p
-        if not is_explicit_adoc and stem_match is None and p.stem.lower() == target_stem_lower:
+        if not is_explicit_md and stem_match is None and p.stem.lower() == target_stem_lower:
             stem_match = resolved_p
-        if is_explicit_adoc:
+        if is_explicit_md:
             continue
         matched_prefix = bool(prefix_needle and p.stem.lower().replace("_", "-").startswith(prefix_needle))
         doc_label = p.name
@@ -563,14 +563,14 @@ def find_references_to_spec(eidos_dir: Path, target_id: str, target_path: Path) 
     id_pattern = re.compile(rf"(?<![A-Za-z0-9_-]){re.escape(target_id)}(?![A-Za-z0-9_-])", re.IGNORECASE)
     eidos_prefix = rf"(?:{re.escape(eidos_resolved.name)}/|eidos/)?" if eidos_resolved.name else r"(?:eidos/)?"
     path_pattern = re.compile(rf"(?<![A-Za-z0-9_./-]){eidos_prefix}{re.escape(rel_path_str)}(?![A-Za-z0-9_./-])")
-    adoc_ref_pattern = re.compile(
-        r"(?<![A-Za-z0-9_./-])((?:(?:\.\.?|[A-Za-z0-9_.-]+)/)*[A-Za-z0-9_.-]+\.adoc)(?![A-Za-z0-9_./-])"
+    spec_ref_pattern = re.compile(
+        r"(?<![A-Za-z0-9_./-])((?:(?:\.\.?|[A-Za-z0-9_.-]+)/)*[A-Za-z0-9_.-]+\.md)(?![A-Za-z0-9_./-])"
     )
 
     def _matches_doc_relative_ref(cand_parent: Path, text: str) -> bool:
-        if ".adoc" not in text:
+        if ".md" not in text:
             return False
-        for m in adoc_ref_pattern.finditer(text):
+        for m in spec_ref_pattern.finditer(text):
             ref_str = m.group(1)
             if ref_str.startswith("/") or "\x00" in ref_str:
                 continue
@@ -604,7 +604,7 @@ def find_references_to_spec(eidos_dir: Path, target_id: str, target_path: Path) 
         r"^status[ \t]*:[ \t]*['\"]?(applied|rejected)['\"]?[ \t]*(?:#.*)?$",
         re.MULTILINE | re.IGNORECASE,
     )
-    for p in sorted(eidos_dir.rglob("*.adoc")):
+    for p in sorted(eidos_dir.rglob("*.md")):
         if p.is_symlink() or not p.is_file():
             continue
         resolved_p = _safe_resolve_or_none(p)
@@ -702,9 +702,9 @@ def resolve_safe_archive_dest(
     id_slug = re.sub(r"[^a-z0-9_-]+", "-", doc_id_upper.lower()).strip("-_") if doc_id_upper else ""
     fallback_names: list[str] = []
     if id_slug and id_slug != stem.lower():
-        fallback_names.append(f"{id_slug}.adoc")
-        fallback_names.append(f"{stem}-{id_slug}.adoc")
-    fallback_names.extend(f"{stem}-{idx}.adoc" for idx in range(1, 256))
+        fallback_names.append(f"{id_slug}.md")
+        fallback_names.append(f"{stem}-{id_slug}.md")
+    fallback_names.extend(f"{stem}-{idx}.md" for idx in range(1, 256))
 
     for fname in fallback_names:
         alt_ok = _check_candidate(archive_dir / fname, strict_symlink_error=False)

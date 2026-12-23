@@ -42,7 +42,7 @@ Eidos replaces scattered docs and oversized prompt files with machine-checked sp
 
 ### Living specs and declarative SpecDeltas
 
-Product domains (`DOM-*`), capabilities (`CAP-*`), C4 containers and components (`CNT-*`, `CMP-*`), contracts (`CTR-*`), design systems (`DS-*`, `UIC-*`, `SCR-*`, `FLOW-*`), and inline architectural decisions (`DEC-*`) live in Git as AsciiDoc files with YAML frontmatter validated against 17 JSON Schemas. Multi-component changes move through declarative SpecDeltas (`DLT-*`) that `eidos delta verify` and `eidos delta audit` check against the live spec graph.
+Product domains (`DOM-*`), capabilities (`CAP-*`), C4 containers and components (`CNT-*`, `CMP-*`), contracts (`CTR-*`), design systems (`DS-*`, `UIC-*`, `SCR-*`, `FLOW-*`), and inline architectural decisions (`DEC-*`) live in Git as strict portable Markdown (`.md`) files with YAML frontmatter validated against 17 JSON Schemas and a deterministic dialect linter. Multi-component changes move through declarative SpecDeltas (`DLT-*`) that `eidos delta verify` and `eidos delta audit` check against the live spec graph.
 
 ### Drift detection, contract parity, and test-bound invariants
 
@@ -207,7 +207,7 @@ Use the official OCI Dev Container Feature (`ghcr.io/mchawa/eidos/eidos:1`) in `
 | :--- | :--- | :--- |
 | **Agent context** | Large static `CLAUDE.md` / `AGENTS.md` files loaded wholesale | Compact root `AGENTS.md` plus on-demand `eidos context` slices scoped to the files or task |
 | **Code & spec indexing** | Repeated raw grep passes per agent turn | Persistent local SQLite + FTS5 + 17-language AST graph with blast radius, references, and optional ONNX Hybrid RRF |
-| **Architecture docs** | Wikis and separate ADR folders that drift after merges | Versioned YAML + AsciiDoc specs in Git with inline `DEC-*` decisions and `eidos validate` |
+| **Architecture docs** | Wikis and separate ADR folders that drift after merges | Versioned YAML + strict Markdown specs in Git with inline `DEC-*` decisions and `eidos validate` |
 | **Change governance** | Informal PR descriptions or narrative RFCs | Declarative `SpecDelta` mutations verified against specs and audited for dangling references |
 | **Shared agent memory** | Local per-developer notes outside version control | Git-tracked `MEM-*` notes with Git-verified freshness, surfaced in `eidos context` and promotable to specs |
 | **Agent lock-in** | Tied to a single editor or LLM provider | Works with any `agentskills.io` agent via CLI and `npx skills` / `uvx npx-skills` |
@@ -224,20 +224,20 @@ Use the official OCI Dev Container Feature (`ghcr.io/mchawa/eidos/eidos:1`) in `
 <details>
 <summary>Explore Eidos's own living specifications in <code>eidos/</code></summary>
 
-* **System definition**: [`eidos/system.adoc`](eidos/system.adoc)
+* **System definition**: [`eidos/system.md`](eidos/system.md)
 * **Product domains**:
-  * [`Spec Engine Domain`](eidos/domains/spec-engine/domain.adoc)
-  * [`Agent Intelligence Domain`](eidos/domains/agent-intelligence/domain.adoc)
-  * [`VCS Lifecycle Domain`](eidos/domains/vcs-lifecycle/domain.adoc)
-  * [`Experience Portal Domain`](eidos/domains/experience-portal/domain.adoc)
+  * [`Spec Engine Domain`](eidos/domains/spec-engine/domain.md)
+  * [`Agent Intelligence Domain`](eidos/domains/agent-intelligence/domain.md)
+  * [`VCS Lifecycle Domain`](eidos/domains/vcs-lifecycle/domain.md)
+  * [`Experience Portal Domain`](eidos/domains/experience-portal/domain.md)
 * **Policies**:
-  * [`POL-GIT-SOURCE-OF-TRUTH`](eidos/policies/git-source-of-truth.adoc)
-  * [`POL-INVARIANT-TEST-ENFORCEMENT`](eidos/policies/invariant-test-enforcement.adoc)
-  * [`POL-CONTINUOUS-DOCUMENTATION-SYNC`](eidos/policies/continuous-documentation-sync.adoc)
-  * [`POL-ZERO-AI-CALL-DEPENDENCY`](eidos/policies/zero-ai-call-dependency.adoc)
-  * [`POL-STATEMENT-TEST-COVERAGE`](eidos/policies/statement-test-coverage.adoc)
+  * [`POL-GIT-SOURCE-OF-TRUTH`](eidos/policies/git-source-of-truth.md)
+  * [`POL-INVARIANT-TEST-ENFORCEMENT`](eidos/policies/invariant-test-enforcement.md)
+  * [`POL-CONTINUOUS-DOCUMENTATION-SYNC`](eidos/policies/continuous-documentation-sync.md)
+  * [`POL-ZERO-AI-CALL-DEPENDENCY`](eidos/policies/zero-ai-call-dependency.md)
+  * [`POL-STATEMENT-TEST-COVERAGE`](eidos/policies/statement-test-coverage.md)
 * **Architecture & changes**:
-  * [`System Architecture`](eidos/architecture/system-architecture.adoc)
+  * [`System Architecture`](eidos/architecture/system-architecture.md)
   * [`Containers`](eidos/architecture/containers/) | [`Components`](eidos/architecture/components/) | [`Contracts`](eidos/architecture/contracts/)
   * [`Design`](eidos/design/) | [`Explorations`](eidos/explorations/) | [`SpecDeltas`](eidos/deltas/) | [`Team Memory`](eidos/memory/)
 

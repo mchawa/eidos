@@ -60,7 +60,7 @@ Before answering any query, search, or context extraction request, the index run
 * Compares nanosecond file modification timestamps (`mtime_ns`) against `indexed_files` across `eidos/`, `tests/`, and every container/component's declared `source_path`.
 * If `mtime_ns` changed, computes the file's `SHA-256` digest; if the content hash is unchanged, refreshes `mtime_ns` in-place without re-parsing.
 * Executes in **<5ms** on clean working trees.
-* If any `.adoc` spec, source file, or test file was edited, added, or deleted (or if a specification ID was renamed in-place), Eidos evicts stale entities by the previous `doc_id` stored in `indexed_files` and incrementally re-indexes only the modified files.
+* If any `.md` spec, source file, or test file was edited, added, or deleted (or if a specification ID was renamed in-place), Eidos evicts stale entities by the previous `doc_id` stored in `indexed_files` and incrementally re-indexes only the modified files.
 
 ---
 
@@ -196,13 +196,13 @@ eidos index blast-radius detect_drift --depth 2
 eidos index blast-radius src/eidos/vcs/drift.py --depth 2
 ```
 
-Every edge in `edges` carries an explicit epistemic `provenance` tag governed by precedence upserts (`declared_spec > ast_import > ast_http > ast_symbol > inferred_ownership`) and mapped to 3-tier `confidence` (`observed`, `derived`, `inferred`), alongside a `code_couplings` table preserving every individual `ast_import` and `ast_http` call site. `resolve_blast_radius_targets` resolves canonical entity IDs, `.adoc` specification paths, source file paths, and AST code symbols (`class`, `function`, `method`, `interface`, `struct`, `enum`, `http_endpoint`, `http_request`), filtering multi-match symbol/path resolutions to `tech/component` (`CMP-*`) seeds at `depth = 0` so ancestor `CNT-*` containers and shared `CTR-*` contracts appear at their true 1-hop distance.
+Every edge in `edges` carries an explicit epistemic `provenance` tag governed by precedence upserts (`declared_spec > ast_import > ast_http > ast_symbol > inferred_ownership`) and mapped to 3-tier `confidence` (`observed`, `derived`, `inferred`), alongside a `code_couplings` table preserving every individual `ast_import` and `ast_http` call site. `resolve_blast_radius_targets` resolves canonical entity IDs, `.md` specification paths, source file paths, and AST code symbols (`class`, `function`, `method`, `interface`, `struct`, `enum`, `http_endpoint`, `http_request`), filtering multi-match symbol/path resolutions to `tech/component` (`CMP-*`) seeds at `depth = 0` so ancestor `CNT-*` containers and shared `CTR-*` contracts appear at their true 1-hop distance.
 
 ---
 
 ## Polyglot AST Code Indexing, Static HTTP Auto-Linking & Code Graph
 
-In addition to living specifications (`eidos/*.adoc`), Eidos indexes source code and test suites across polyglot projects using structural Abstract Syntax Trees (AST):
+In addition to living specifications (`eidos/*.md`), Eidos indexes source code and test suites across polyglot projects using structural Abstract Syntax Trees (AST):
 
 * **Unified 17-Language `AstGrepIndexer` (`DLT-2026-096`)**: Powered by core dependency `ast-grep-py` (`SgRoot`), providing unified Tree-sitter AST symbol, import (`extract_imports`), HTTP endpoint/request (`extract_http_endpoints`, `extract_http_requests`), and signature extraction across **17 languages**: **Python (`.py`), TypeScript (`.ts`), TSX (`.tsx`), JavaScript (`.js`), JSX (`.jsx`), Go (`.go`, including `type_spec` and receiver methods), Rust (`.rs`), Java (`.java`), Kotlin (`.kt`, `.kts`), C (`.c`), C++ (`.cpp`, `.h`, `.hpp`), C# (`.cs`), Ruby (`.rb`), PHP (`.php`), Swift (`.swift`), Vue (`.vue`), and Svelte (`.svelte`)**.
 * **Static Frontend-to-Backend HTTP Auto-Linking (`ast_http`, `POL-ZERO-AI-CALL-DEPENDENCY`)**: Extracts server `http_endpoint` routes across FastAPI/Flask/Starlette, Express/Fastify/Hono/Koa/NestJS/Next.js App Router, Go, Rust (`axum`, `actix-web`), Spring, and ASP.NET Core, and links non-test (`is_test = 0`) client `http_request` calls (`fetch`, `EventSource`, `axios`, `ky`, Angular `this.http`, Python `requests`/`httpx`) to backend endpoints and `openapi`/`rest_http` `CTR-*` contracts (complementing Eidos's 17-value canonical `tech/contract` parity across `code_interface`, `wsdl`, `avro`, `sql_ddl`, `trpc`, `websocket`, `mcp`, polyglot `cli_args`, OpenAPI 3.1 `webhooks`, and bidirectional `json_schema` `$defs` parity) by normalizing dynamic parameters (`:id`, `{id}`, `<int:id>`, `[id]`, `${expr}`) to `{*}`.

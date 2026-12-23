@@ -48,7 +48,7 @@ def _write(path: Path, text: str) -> Path:
 
 def _make_contract_doc(tmp_path: Path, doc_id: str, protocol: str, spec_file: str, body: str) -> SpecDocument:
     return SpecDocument(
-        file_path=tmp_path / f"{doc_id.lower()}.adoc",
+        file_path=tmp_path / f"{doc_id.lower()}.md",
         doc_id=doc_id,
         doc_type="tech/contract",
         frontmatter={
@@ -127,7 +127,7 @@ export const appRouter = router({
         "CTR-TRPC-AST",
         "trpc",
         "router.ts",
-        "= tRPC\n\n* `query ping`\n* `subscription admin.audit`\n",
+        "# tRPC\n\n* `query ping`\n* `subscription admin.audit`\n",
     )
     trpc_rep = ValidationReport()
     verify_trpc_contract(trpc_doc, trpc_ts, trpc_rep)
@@ -243,7 +243,7 @@ function handle(req: { method: string }, method: string) {
         "CTR-MCP-MIXED",
         "mcp",
         "mcp_dir/",
-        "= MCP\n\n* `tool manifest_tool`\n* `resource res://items`\n* `prompt manifest_prompt`\n* `tool live_tool`\n",
+        "# MCP\n\n* `tool manifest_tool`\n* `resource res://items`\n* `prompt manifest_prompt`\n* `tool live_tool`\n",
     )
     mcp_rep = ValidationReport()
     verify_mcp_contract(mcp_doc, [yaml_manifest, bad_yaml, ts_server], mcp_rep)
@@ -340,7 +340,7 @@ var opt2 = new Option("""--strict""");
         "CTR-POLY-CLI-AST",
         "cli_args",
         "poly_cli/",
-        "= Polyglot CLI\n\n== Commands\n"
+        "# Polyglot CLI\n\n## Commands\n"
         "* `command deploy`\n* `command sync-state`\n* `command run-check`\n* `command inspect`\n"
         "* `command release`\n* `command sync`\n* `command verify`\n"
         "Flags: `--env-name`, `--dry-run`, `--workers`, `--type`, `--custom-opt`, `--raw-eq`, "

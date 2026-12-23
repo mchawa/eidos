@@ -42,8 +42,8 @@ def test_spike_a_vite_singlefile_bundler(repo_root):
     raw_size_kb = len(raw_content) / 1024
     gzip_size_kb = len(gzip.compress(raw_content)) / 1024
 
-    # Exit Criteria (revised by DLT-2026-041, which embeds Mermaid.js, Asciidoctor.js and Geist fonts so the portal
-    # is air-gapped): uncompressed <= 5 MiB (5120KB, see test_portal.py::test_portal_bundle_size_budget),
+    # Exit Criteria (revised by DLT-2026-041 / DLT-2026-243, which embed Mermaid.js, markdown-it and Geist fonts so the
+    # portal is air-gapped): uncompressed <= 5 MiB (5120KB, see test_portal.py::test_portal_bundle_size_budget),
     # compressed <= 2 MiB (2048KB). The original EXP-2026-003 limits were 1500KB / 1200KB.
     assert raw_size_kb <= 5120.0, f"Raw bundle size {raw_size_kb:.2f}KB exceeds 5120KB limit"
     assert gzip_size_kb <= 2048.0, f"Compressed bundle size {gzip_size_kb:.2f}KB exceeds 2048KB limit"
@@ -53,8 +53,8 @@ def test_spike_a_vite_singlefile_bundler(repo_root):
     assert "<!DOCTYPE html>" in html_text
     assert "<script" in html_text
     assert "<style" in html_text
-    # No external CSS or JS links: structural check over real elements (inline JS string literals, e.g. Asciidoctor's
-    # standalone-page templates, are script data and never become elements).
+    # No external CSS or JS links: structural check over real elements (inline JS string literals are script data
+    # and never become DOM elements).
     from html.parser import HTMLParser
 
     class _AssetLinks(HTMLParser):

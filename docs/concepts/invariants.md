@@ -10,7 +10,7 @@ Eidos enforces **Bidirectional Invariant-Test Traceability** using two complemen
 
 | Construct | Scope | Living Spec Location | Business vs. Technical |
 | :--- | :--- | :--- | :--- |
-| **`POL-*` (Policies)** | **System-wide** governance & architectural laws | Standalone documents in `eidos/policies/POL-*.adoc` (`type: product/policy`) | **Macro Governance**: Covers business compliance (GDPR, SOC2, ground truth) down to engineering rules (layering, test gates, zero-AI determinism). |
+| **`POL-*` (Policies)** | **System-wide** governance & architectural laws | Standalone documents in `eidos/policies/POL-*.md` (`type: product/policy`) | **Macro Governance**: Covers business compliance (GDPR, SOC2, ground truth) down to engineering rules (layering, test gates, zero-AI determinism). |
 | **`INV-*` (Invariants)** | **Feature & Component-level** falsifiable truth assertions | Inside Capability manifests (`CAP-*` under `technical.invariants`), Policy manifests (`POL-*` under `invariants`), and Container/Component manifests (`CNT-*` / `CMP-*` under `invariants`) | **Executable Contract**: Translates core business rules and technical constraints into AST-verified code test bindings (`file::func` or `file::Class::method`). |
 
 ---
@@ -19,9 +19,9 @@ Eidos enforces **Bidirectional Invariant-Test Traceability** using two complemen
 
 Policies define non-negotiable system invariants, compliance rules, structural guardrails, and quality gates across the entire repository.
 
-### Example Policy: [`invariant-test-enforcement.adoc`](../../eidos/policies/invariant-test-enforcement.adoc)
+### Example Policy (`eidos/policies/invariant-test-enforcement.md`)
 
-```asciidoc
+```markdown
 ---
 type: product/policy
 id: POL-INVARIANT-TEST-ENFORCEMENT
@@ -34,9 +34,9 @@ invariants:
     rule: "Every technical invariant declared in an active specification must specify a concrete test_binding path."
     test_binding: "tests/test_validator.py::test_validate_eidos_specifications"
 ---
-= Policy: Mandatory Invariant Test Binding
+# Policy: Mandatory Invariant Test Binding
 
-== Rationale
+## Rationale
 Specifications without verifiable test bindings are merely aspirations. By binding every system invariant to an automated test, the system ensures that AI agents cannot claim completion without providing green regression tests.
 ```
 
@@ -46,7 +46,7 @@ Specifications without verifiable test bindings are merely aspirations. By bindi
 
 Invariants are fine-grained, verifiable behavioral conditions that **must always remain true** for a specific capability (`CAP-*`), container (`CNT-*`), or component (`CMP-*`). Every capability invariant is explicitly mapped to a concrete test via `test_binding`.
 
-### Example Capability Invariants (`eidos/domains/spec-engine/capabilities/living-spec-engine.adoc`):
+### Example Capability Invariants (`eidos/domains/spec-engine/capabilities/living-spec-engine.md`):
 
 ```yaml
 technical:
@@ -61,7 +61,7 @@ technical:
   invariants:
     # 1. Technical Invariant:
     - id: INV-SPEC-VALIDATION
-      rule: "Every .adoc file with a YAML frontmatter across all 16 living specification types must extract frontmatter cleanly across YAML block scalars containing embedded horizontal rules ('---'), serialize safely via safe_dump_yaml, and validate against its type-derived JSON/YAML schema."
+      rule: "Every .md file with a YAML frontmatter across all 17 living specification types must extract frontmatter cleanly across YAML block scalars containing embedded horizontal rules ('---'), serialize safely via safe_dump_yaml, and validate against its type-derived JSON/YAML schema."
       test_binding: "tests/test_validator.py::test_validate_eidos_specifications"
 
     # 2. Structural Invariant:
@@ -71,7 +71,7 @@ technical:
 
     # 3. Documentation Sync Invariant (POL-CONTINUOUS-DOCUMENTATION-SYNC):
     - id: INV-DOCS-SYNCHRONIZATION
-      rule: "All 16 living specification schemas, CLI command interfaces, and C4 components must be accurately documented in docs/ and pass strict static site compilation."
+      rule: "All 17 living specification schemas, CLI command interfaces, and C4 components must be accurately documented in docs/ and pass strict static site compilation."
       test_binding: "tests/test_docs_sync.py::test_documentation_and_schemas_in_sync"
 ```
 

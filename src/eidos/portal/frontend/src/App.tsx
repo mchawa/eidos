@@ -676,7 +676,7 @@ export function App() {
     };
   }, [isStaticBundle]);
 
-  // Resolve xref:/<<ID>>/link:*.adoc[] and cross-entity badge clicks
+  // Resolve relative .md links, #SPEC-ID links, and cross-entity badge clicks
   React.useEffect(() => {
     if (!data) return;
     const onNavigate = (event: Event) => {

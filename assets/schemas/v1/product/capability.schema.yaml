@@ -55,7 +55,7 @@ properties:
           $ref: "#/$defs/client_ref"
       design_systems:
         type: array
-        description: "List of design system paths or IDs supporting this capability (e.g. eidos/design/systems/core/system.adoc or DS-CORE)."
+        description: "List of design system paths or IDs supporting this capability (e.g. eidos/design/systems/core/system.md or DS-CORE)."
         items:
           $ref: "#/$defs/design_system_ref"
       screens:

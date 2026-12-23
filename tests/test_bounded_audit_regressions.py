@@ -61,12 +61,12 @@ def _write(path: Path, text: str) -> Path:
 
 def _init_min_eidos(eidos_dir: Path, title: str = "Audit Repo") -> None:
     _write(
-        eidos_dir / "system.adoc",
-        f"---\ntype: product/system\nid: SYS-AUDIT\ntitle: {title}\nstatus: active\narchetypes:\n  - service\n---\n= {title}\n",
+        eidos_dir / "system.md",
+        f"---\ntype: product/system\nid: SYS-AUDIT\ntitle: {title}\nstatus: active\narchetypes:\n  - service\n---\n# {title}\n",
     )
     _write(
-        eidos_dir / "domains" / "core" / "domain.adoc",
-        "---\ntype: product/domain\nid: DOM-CORE\ntitle: Core\nclassification: core\nstatus: active\n---\n= Core\n",
+        eidos_dir / "domains" / "core" / "domain.md",
+        "---\ntype: product/domain\nid: DOM-CORE\ntitle: Core\nclassification: core\nstatus: active\n---\n# Core\n",
     )
 
 
@@ -87,9 +87,9 @@ def test_bug01_apply_commit_found_across_merge_and_archive_rename(tmp_path: Path
     ed = repo / "eidos"
     _init_min_eidos(ed)
     _write(
-        ed / "architecture" / "containers" / "api.adoc",
+        ed / "architecture" / "containers" / "api.md",
         "---\ntype: tech/container\nid: CNT-API\ntitle: API\nstatus: active\n"
-        "container_type: service\nruntime: Python\nsource_path: src/api.py\n---\n= API\n",
+        "container_type: service\nruntime: Python\nsource_path: src/api.py\n---\n# API\n",
     )
     _write(repo / "src" / "api.py", "def handle() -> int:\n    return 1\n")
     _init_git_repo(repo)
@@ -99,17 +99,17 @@ def test_bug01_apply_commit_found_across_merge_and_archive_rename(tmp_path: Path
 
     # Feature branch applies DLT-2026-801
     _git(repo, "checkout", "-b", "feat-delta")
-    dlt_live = ed / "deltas" / "dlt-2026-801-merge.adoc"
+    dlt_live = ed / "deltas" / "dlt-2026-801-merge.md"
     _write(
         dlt_live,
         "---\ntype: delta/mutation\nid: DLT-2026-801-MERGE\ntitle: Add helper\nstatus: applied\n"
         "mutations:\n  - operation: modify\n    target: CNT-API\n"
-        "    expect:\n      body:\n        contains: helper_v1\n---\n= DLT\n",
+        "    expect:\n      body:\n        contains: helper_v1\n---\n# DLT\n",
     )
     _write(
-        ed / "architecture" / "containers" / "api.adoc",
+        ed / "architecture" / "containers" / "api.md",
         "---\ntype: tech/container\nid: CNT-API\ntitle: API\nstatus: active\n"
-        "container_type: service\nruntime: Python\nsource_path: src/api.py\n---\n= API\n\nhelper_v1\n",
+        "container_type: service\nruntime: Python\nsource_path: src/api.py\n---\n# API\n\nhelper_v1\n",
     )
     _git(repo, "add", ".")
     _git(repo, "commit", "-m", "apply delta on feature branch")
@@ -123,9 +123,9 @@ def test_bug01_apply_commit_found_across_merge_and_archive_rename(tmp_path: Path
     _git(repo, "merge", "--no-ff", "feat-delta", "-m", "merge feat-delta")
 
     # Archive delta via git mv and touch another file
-    archived = ed / "deltas" / "archive" / "dlt-2026-801-merge.adoc"
+    archived = ed / "deltas" / "archive" / "dlt-2026-801-merge.md"
     archived.parent.mkdir(parents=True, exist_ok=True)
-    _git(repo, "mv", "eidos/deltas/dlt-2026-801-merge.adoc", "eidos/deltas/archive/dlt-2026-801-merge.adoc")
+    _git(repo, "mv", "eidos/deltas/dlt-2026-801-merge.md", "eidos/deltas/archive/dlt-2026-801-merge.md")
     _git(repo, "commit", "-m", "archive delta")
     head_sha = _git(repo, "rev-parse", "HEAD")
 
@@ -135,11 +135,11 @@ def test_bug01_apply_commit_found_across_merge_and_archive_rename(tmp_path: Path
         repo,
         base_sha,
         head_sha,
-        "eidos/deltas/archive/dlt-2026-801-merge.adoc",
+        "eidos/deltas/archive/dlt-2026-801-merge.md",
         commit_order,
         delta_id="DLT-2026-801-MERGE",
     )
-    assert found == (apply_sha, "eidos/deltas/dlt-2026-801-merge.adoc")
+    assert found == (apply_sha, "eidos/deltas/dlt-2026-801-merge.md")
 
 
 def test_bug02_target_superseded_by_path_removal_for_id_and_inline_invariant(tmp_path: Path) -> None:
@@ -148,9 +148,9 @@ def test_bug02_target_superseded_by_path_removal_for_id_and_inline_invariant(tmp
     ed = repo / "eidos"
     _init_min_eidos(ed)
     _write(
-        ed / "architecture" / "containers" / "core.adoc",
+        ed / "architecture" / "containers" / "core.md",
         "---\ntype: tech/container\nid: CNT-CORE\ntitle: Core\nstatus: active\n"
-        "container_type: library\nruntime: Python\nsource_path: src/core.py\n---\n= Core\n",
+        "container_type: library\nruntime: Python\nsource_path: src/core.py\n---\n# Core\n",
     )
     _write(repo / "src" / "core.py", "def core_fn() -> int:\n    return 1\n")
     _init_git_repo(repo)
@@ -159,38 +159,38 @@ def test_bug02_target_superseded_by_path_removal_for_id_and_inline_invariant(tmp
     base_sha = _git(repo, "rev-parse", "HEAD")
 
     inv_id = f"{'INV'}-LEGACY-PATH-REMOVE"
-    # Commit 1: DLT-1 adds CMP-LEGACY + inline invariant in eidos/architecture/components/legacy.adoc
+    # Commit 1: DLT-1 adds CMP-LEGACY + inline invariant in eidos/architecture/components/legacy.md
     _write(repo / "src" / "legacy.py", "def legacy_fn() -> int:\n    return 1\n")
     _write(
         repo / "tests" / "test_legacy.py",
         f"def test_legacy_inv() -> None:\n    assert '{inv_id}'\n",
     )
     _write(
-        ed / "architecture" / "components" / "legacy.adoc",
+        ed / "architecture" / "components" / "legacy.md",
         "---\ntype: tech/component\nid: CMP-LEGACY\ntitle: Legacy\nstatus: active\n"
         "container: CNT-CORE\nsource_path: src/legacy.py\n"
         f"invariants:\n  - id: {inv_id}\n    rule: Legacy rule holds.\n"
-        "    test_binding: tests/test_legacy.py::test_legacy_inv\n---\n= Legacy\n",
+        "    test_binding: tests/test_legacy.py::test_legacy_inv\n---\n# Legacy\n",
     )
     _write(
-        ed / "deltas" / "dlt-2026-802-add-legacy.adoc",
+        ed / "deltas" / "dlt-2026-802-add-legacy.md",
         "---\ntype: delta/mutation\nid: DLT-2026-802-ADD-LEGACY\ntitle: Add legacy\nstatus: applied\n"
         "mutations:\n"
         "  - operation: add\n    target: CMP-LEGACY\n"
-        f"  - operation: add\n    target: {inv_id}\n---\n= Add Legacy\n",
+        f"  - operation: add\n    target: {inv_id}\n---\n# Add Legacy\n",
     )
     _git(repo, "add", ".")
     _git(repo, "commit", "-m", "add legacy component and invariant")
 
-    # Commit 2: DLT-2 removes eidos/architecture/components/legacy.adoc BY PATH (not by ID)
-    (ed / "architecture" / "components" / "legacy.adoc").unlink()
+    # Commit 2: DLT-2 removes eidos/architecture/components/legacy.md BY PATH (not by ID)
+    (ed / "architecture" / "components" / "legacy.md").unlink()
     (repo / "src" / "legacy.py").unlink()
     (repo / "tests" / "test_legacy.py").unlink()
     _write(
-        ed / "deltas" / "dlt-2026-803-remove-legacy-by-path.adoc",
+        ed / "deltas" / "dlt-2026-803-remove-legacy-by-path.md",
         "---\ntype: delta/mutation\nid: DLT-2026-803-REMOVE-LEGACY\ntitle: Remove legacy\nstatus: applied\n"
         "mutations:\n"
-        "  - operation: remove\n    target: eidos/architecture/components/legacy.adoc\n---\n= Remove Legacy\n",
+        "  - operation: remove\n    target: eidos/architecture/components/legacy.md\n---\n# Remove Legacy\n",
     )
     _git(repo, "add", "-A")
     _git(repo, "commit", "-m", "remove legacy by path")
@@ -206,46 +206,46 @@ def test_bug03_canonicalize_delta_target_relative_and_eidos_prefixed_dotdot() ->
     """Bug #3: _canonicalize_delta_target only joins ./ and ../ against delta dir; eidos/.. collapses cleanly."""
     assert (
         _canonicalize_delta_target(
-            "../architecture/components/foo.adoc",
+            "../architecture/components/foo.md",
             {},
             "eidos",
-            delta_rel="eidos/deltas/dlt-1.adoc",
+            delta_rel="eidos/deltas/dlt-1.md",
         )
-        == "architecture/components/foo.adoc"
+        == "architecture/components/foo.md"
     )
     assert (
         _canonicalize_delta_target(
-            "../../architecture/components/foo.adoc",
+            "../../architecture/components/foo.md",
             {},
             "eidos",
-            delta_rel="eidos/deltas/archive/dlt-1.adoc",
+            delta_rel="eidos/deltas/archive/dlt-1.md",
         )
-        == "architecture/components/foo.adoc"
+        == "architecture/components/foo.md"
     )
     assert (
         _canonicalize_delta_target(
-            "eidos/architecture/containers/../components/foo.adoc",
+            "eidos/architecture/containers/../components/foo.md",
             {},
             "eidos",
-            delta_rel="eidos/deltas/dlt-1.adoc",
+            delta_rel="eidos/deltas/dlt-1.md",
         )
-        == "architecture/components/foo.adoc"
+        == "architecture/components/foo.md"
     )
     assert (
         _canonicalize_delta_target(
-            "architecture/containers/../components/foo.adoc",
+            "architecture/containers/../components/foo.md",
             {},
             "eidos",
-            delta_rel="eidos/deltas/dlt-1.adoc",
+            delta_rel="eidos/deltas/dlt-1.md",
         )
-        == "architecture/components/foo.adoc"
+        == "architecture/components/foo.md"
     )
     assert (
         _canonicalize_delta_target(
             "CMP-FOO",
             {},
             "eidos",
-            delta_rel="eidos/deltas/dlt-1.adoc",
+            delta_rel="eidos/deltas/dlt-1.md",
         )
         == "CMP-FOO"
     )
@@ -257,19 +257,19 @@ def test_bug04_diamond_merge_preserves_head_passing_mutation_on_partial_superses
     ed = repo / "eidos"
     _init_min_eidos(ed)
     _write(
-        ed / "architecture" / "containers" / "svc.adoc",
+        ed / "architecture" / "containers" / "svc.md",
         "---\ntype: tech/container\nid: CNT-SVC\ntitle: Svc\nstatus: active\n"
-        "container_type: service\nruntime: Python\nsource_path: src\n---\n= Svc\n",
+        "container_type: service\nruntime: Python\nsource_path: src\n---\n# Svc\n",
     )
     _write(
-        ed / "architecture" / "components" / "alpha.adoc",
+        ed / "architecture" / "components" / "alpha.md",
         "---\ntype: tech/component\nid: CMP-ALPHA\ntitle: Alpha\nstatus: active\n"
-        "container: CNT-SVC\nsource_path: src/alpha.py\n---\n= Alpha\n",
+        "container: CNT-SVC\nsource_path: src/alpha.py\n---\n# Alpha\n",
     )
     _write(
-        ed / "architecture" / "components" / "beta.adoc",
+        ed / "architecture" / "components" / "beta.md",
         "---\ntype: tech/component\nid: CMP-BETA\ntitle: Beta\nstatus: active\n"
-        "container: CNT-SVC\nsource_path: src/beta.py\n---\n= Beta\n",
+        "container: CNT-SVC\nsource_path: src/beta.py\n---\n# Beta\n",
     )
     _write(repo / "src" / "alpha.py", "def alpha_v0() -> int:\n    return 0\n")
     _write(repo / "src" / "beta.py", "def beta_v0() -> int:\n    return 0\n")
@@ -281,38 +281,38 @@ def test_bug04_diamond_merge_preserves_head_passing_mutation_on_partial_superses
     # Branch A: DLT-1 modifies both CMP-ALPHA and CMP-BETA
     _git(repo, "checkout", "-b", "branch-a")
     _write(
-        ed / "architecture" / "components" / "alpha.adoc",
+        ed / "architecture" / "components" / "alpha.md",
         "---\ntype: tech/component\nid: CMP-ALPHA\ntitle: Alpha\nstatus: active\n"
-        "container: CNT-SVC\nsource_path: src/alpha.py\n---\n= Alpha\n\nalpha_v1\n",
+        "container: CNT-SVC\nsource_path: src/alpha.py\n---\n# Alpha\n\nalpha_v1\n",
     )
     _write(
-        ed / "architecture" / "components" / "beta.adoc",
+        ed / "architecture" / "components" / "beta.md",
         "---\ntype: tech/component\nid: CMP-BETA\ntitle: Beta\nstatus: active\n"
-        "container: CNT-SVC\nsource_path: src/beta.py\n---\n= Beta\n\nbeta_v1\n",
+        "container: CNT-SVC\nsource_path: src/beta.py\n---\n# Beta\n\nbeta_v1\n",
     )
     _write(
-        ed / "deltas" / "dlt-2026-804-both.adoc",
+        ed / "deltas" / "dlt-2026-804-both.md",
         "---\ntype: delta/mutation\nid: DLT-2026-804-BOTH\ntitle: Update both\nstatus: applied\n"
         "mutations:\n"
         "  - operation: modify\n    target: CMP-ALPHA\n    expect:\n      body:\n        contains: alpha_v1\n"
         "  - operation: modify\n    target: CMP-BETA\n    expect:\n      body:\n        contains: beta_v1\n"
-        "---\n= Both\n",
+        "---\n# Both\n",
     )
     _git(repo, "add", ".")
     _git(repo, "commit", "-m", "dlt-1 modifies alpha and beta")
 
     # Still on branch-a: DLT-2 supersedes ONLY CMP-ALPHA (replaces alpha_v1 with alpha_v2); beta_v1 still passes at HEAD
     _write(
-        ed / "architecture" / "components" / "alpha.adoc",
+        ed / "architecture" / "components" / "alpha.md",
         "---\ntype: tech/component\nid: CMP-ALPHA\ntitle: Alpha\nstatus: active\n"
-        "container: CNT-SVC\nsource_path: src/alpha.py\n---\n= Alpha\n\nalpha_v2\n",
+        "container: CNT-SVC\nsource_path: src/alpha.py\n---\n# Alpha\n\nalpha_v2\n",
     )
     _write(
-        ed / "deltas" / "dlt-2026-805-alpha-v2.adoc",
+        ed / "deltas" / "dlt-2026-805-alpha-v2.md",
         "---\ntype: delta/mutation\nid: DLT-2026-805-ALPHA-V2\ntitle: Update alpha v2\nstatus: applied\n"
         "mutations:\n"
         "  - operation: modify\n    target: CMP-ALPHA\n    expect:\n      body:\n        contains: alpha_v2\n"
-        "---\n= Alpha v2\n",
+        "---\n# Alpha v2\n",
     )
     _git(repo, "add", ".")
     _git(repo, "commit", "-m", "dlt-2 supersedes alpha")
@@ -321,21 +321,21 @@ def test_bug04_diamond_merge_preserves_head_passing_mutation_on_partial_superses
     _git(repo, "checkout", "main")
     _git(repo, "checkout", "-b", "branch-b")
     _write(
-        ed / "architecture" / "components" / "beta.adoc",
+        ed / "architecture" / "components" / "beta.md",
         "---\ntype: tech/component\nid: CMP-BETA\ntitle: Beta\nstatus: active\n"
-        "container: CNT-SVC\nsource_path: src/beta.py\n---\n= Beta\n\nbeta_side\n",
+        "container: CNT-SVC\nsource_path: src/beta.py\n---\n# Beta\n\nbeta_side\n",
     )
     _write(
-        ed / "deltas" / "dlt-2026-806-beta-side.adoc",
+        ed / "deltas" / "dlt-2026-806-beta-side.md",
         "---\ntype: delta/mutation\nid: DLT-2026-806-BETA-SIDE\ntitle: Beta side\nstatus: applied\n"
         "mutations:\n"
         "  - operation: modify\n    target: CMP-BETA\n    expect:\n      body:\n        contains: beta_side\n"
-        "---\n= Beta side\n",
+        "---\n# Beta side\n",
     )
     _git(repo, "add", ".")
     _git(repo, "commit", "-m", "dlt-3 side beta")
 
-    # Merge branch-a and branch-b onto main resolving beta.adoc to beta_v1 (so DLT-1's beta_v1 passes at HEAD and supersedes DLT-3)
+    # Merge branch-a and branch-b onto main resolving beta.md to beta_v1 (so DLT-1's beta_v1 passes at HEAD and supersedes DLT-3)
     _git(repo, "checkout", "main")
     _git(repo, "merge", "--no-ff", "branch-b", "-m", "merge branch-b")
     merge_proc = sp.run(
@@ -347,9 +347,9 @@ def test_bug04_diamond_merge_preserves_head_passing_mutation_on_partial_superses
     )
     if merge_proc.returncode != 0:
         _write(
-            ed / "architecture" / "components" / "beta.adoc",
+            ed / "architecture" / "components" / "beta.md",
             "---\ntype: tech/component\nid: CMP-BETA\ntitle: Beta\nstatus: active\n"
-            "container: CNT-SVC\nsource_path: src/beta.py\n---\n= Beta\n\nbeta_v1\n",
+            "container: CNT-SVC\nsource_path: src/beta.py\n---\n# Beta\n\nbeta_v1\n",
         )
         _git(repo, "add", ".")
         _git(repo, "commit", "-m", "merge branch-a keeping beta_v1")
@@ -428,29 +428,29 @@ def test_bug08_delta_verifier_scalar_actual_vs_list_expectation(tmp_path: Path) 
     ed = tmp_path / "eidos"
     _init_min_eidos(ed)
     _write(
-        ed / "architecture" / "containers" / "api.adoc",
+        ed / "architecture" / "containers" / "api.md",
         "---\ntype: tech/container\nid: CNT-API\ntitle: API\nstatus: active\n"
         "container_type: service\nruntime: Python\nsource_path: src/foo.py\n"
-        "description: Handles incoming payment webhooks reliably.\n---\n= API\n",
+        "description: Handles incoming payment webhooks reliably.\n---\n# API\n",
     )
 
     # 1. Exact single-item list matches scalar string
     dlt_ok = _write(
-        ed / "deltas" / "dlt-2026-810-ok.adoc",
+        ed / "deltas" / "dlt-2026-810-ok.md",
         "---\ntype: delta/mutation\nid: DLT-2026-810-OK\ntitle: Ok\nstatus: applied\n"
         "mutations:\n  - operation: modify\n    target: CNT-API\n"
         "    expect:\n      frontmatter:\n        source_path: ['src/foo.py']\n"
-        "        description: ['payment webhooks']\n---\n= Ok\n",
+        "        description: ['payment webhooks']\n---\n# Ok\n",
     )
     ok, msg, _ = verify_delta_mutations(ed, str(dlt_ok))
     assert ok is True, msg
 
     # 2. Multi-item list missing second item fails cleanly
     dlt_miss = _write(
-        ed / "deltas" / "dlt-2026-811-miss.adoc",
+        ed / "deltas" / "dlt-2026-811-miss.md",
         "---\ntype: delta/mutation\nid: DLT-2026-811-MISS\ntitle: Miss\nstatus: applied\n"
         "mutations:\n  - operation: modify\n    target: CNT-API\n"
-        "    expect:\n      frontmatter:\n        source_path: ['src/foo.py', 'src/bar.py']\n---\n= Miss\n",
+        "    expect:\n      frontmatter:\n        source_path: ['src/foo.py', 'src/bar.py']\n---\n# Miss\n",
     )
     ok_miss, _msg_miss, rep_miss = verify_delta_mutations(ed, str(dlt_miss))
     assert ok_miss is False
@@ -458,10 +458,10 @@ def test_bug08_delta_verifier_scalar_actual_vs_list_expectation(tmp_path: Path) 
 
     # 3. Empty list expectation must NOT match a non-empty scalar string
     dlt_empty = _write(
-        ed / "deltas" / "dlt-2026-812-empty.adoc",
+        ed / "deltas" / "dlt-2026-812-empty.md",
         "---\ntype: delta/mutation\nid: DLT-2026-812-EMPTY\ntitle: Empty\nstatus: applied\n"
         "mutations:\n  - operation: modify\n    target: CNT-API\n"
-        "    expect:\n      frontmatter:\n        source_path: []\n---\n= Empty\n",
+        "    expect:\n      frontmatter:\n        source_path: []\n---\n# Empty\n",
     )
     ok_empty, _, _ = verify_delta_mutations(ed, str(dlt_empty))
     assert ok_empty is False
@@ -472,20 +472,20 @@ def test_bug09_delta_verifier_duplicate_decision_under_expect_custom(tmp_path: P
     ed = tmp_path / "eidos"
     _init_min_eidos(ed)
     _write(
-        ed / "architecture" / "containers" / "api.adoc",
+        ed / "architecture" / "containers" / "api.md",
         "---\ntype: tech/container\nid: CNT-API\ntitle: API\nstatus: active\n"
         "container_type: service\nruntime: Python\nsource_path: src/foo.py\n"
         "decisions:\n  - id: DEC-CUSTOM-DUP\n    title: Dup\n    decision: Yes\n    rationale: Test\n"
-        "  - id: DEC-CUSTOM-LIST\n    title: List\n    decision: Yes\n    rationale: Test\n---\n= API\n",
+        "  - id: DEC-CUSTOM-LIST\n    title: List\n    decision: Yes\n    rationale: Test\n---\n# API\n",
     )
 
     # 1. Bypass attempt via custom["decisions.id"] string
     dlt_str = _write(
-        ed / "deltas" / "dlt-2026-813-custom-str.adoc",
+        ed / "deltas" / "dlt-2026-813-custom-str.md",
         "---\ntype: delta/mutation\nid: DLT-2026-813-CUSTOM-STR\ntitle: Dup str\nstatus: applied\n"
         "decisions:\n  - id: DEC-CUSTOM-DUP\n    title: Dup\n    decision: Yes\n    rationale: Test\n"
         "mutations:\n  - operation: modify\n    target: CNT-API\n"
-        "    expect:\n      frontmatter:\n        custom:\n          decisions.id: DEC-CUSTOM-DUP\n---\n= Dup\n",
+        "    expect:\n      frontmatter:\n        custom:\n          decisions.id: DEC-CUSTOM-DUP\n---\n# Dup\n",
     )
     ok_str, _, rep_str = verify_delta_mutations(ed, str(dlt_str))
     assert ok_str is False
@@ -493,11 +493,11 @@ def test_bug09_delta_verifier_duplicate_decision_under_expect_custom(tmp_path: P
 
     # 2. Bypass attempt via custom["decisions.id"] list
     dlt_lst = _write(
-        ed / "deltas" / "dlt-2026-814-custom-list.adoc",
+        ed / "deltas" / "dlt-2026-814-custom-list.md",
         "---\ntype: delta/mutation\nid: DLT-2026-814-CUSTOM-LIST\ntitle: Dup list\nstatus: applied\n"
         "decisions:\n  - id: DEC-CUSTOM-LIST\n    title: List\n    decision: Yes\n    rationale: Test\n"
         "mutations:\n  - operation: modify\n    target: CNT-API\n"
-        "    expect:\n      frontmatter:\n        custom:\n          decisions.id:\n            - DEC-CUSTOM-LIST\n---\n= Dup\n",
+        "    expect:\n      frontmatter:\n        custom:\n          decisions.id:\n            - DEC-CUSTOM-LIST\n---\n# Dup\n",
     )
     ok_lst, _, rep_lst = verify_delta_mutations(ed, str(dlt_lst))
     assert ok_lst is False
@@ -521,10 +521,10 @@ def test_bug10_surface_validator_blocks_walked_escaping_and_cyclic_symlinks(tmp_
     (repo / "src" / "loop_b.py").symlink_to(repo / "src" / "loop_a.py")
 
     _write(
-        ed / "architecture" / "containers" / "svc.adoc",
+        ed / "architecture" / "containers" / "svc.md",
         "---\ntype: tech/container\nid: CNT-SVC\ntitle: Svc\nstatus: active\n"
-        "container_type: service\nruntime: Python\nsource_path: src\n---\n= Svc\n\n"
-        "== Public Surface\n* `real_api()`\n* `secret_leaked_symbol()`\n* `subdir_leaked_symbol()`\n",
+        "container_type: service\nruntime: Python\nsource_path: src\n---\n# Svc\n\n"
+        "## Public Surface\n* `real_api()`\n* `secret_leaked_symbol()`\n* `subdir_leaked_symbol()`\n",
     )
     report = SpecValidator().validate_directory(ed)
     assert any("secret_leaked_symbol" in err for err in report.broken_references)
@@ -582,11 +582,11 @@ def test_bug11_12_13_php_public_surface_inheritance_dotted_and_prose(tmp_path: P
         "namespace Beta { class BaseB { public function betaOnly(): void {} } class Worker extends BaseB {} }\n",
     )
     _write(
-        ed / "architecture" / "containers" / "billing.adoc",
+        ed / "architecture" / "containers" / "billing.md",
         "---\ntype: tech/container\nid: CNT-BILLING\ntitle: Billing\nstatus: active\n"
-        "container_type: service\nruntime: PHP 8.4\nsource_path: src/Billing\n---\n= Billing\n\n"
+        "container_type: service\nruntime: PHP 8.4\nsource_path: src/Billing\n---\n# Billing\n\n"
         "Calls `BaseService::charge()` and `StripeService::charge()` and `StripeService::audit()`.\n\n"
-        "== Public Surface\n"
+        "## Public Surface\n"
         "* `App\\Billing\\StripeService::charge()`\n"
         "* `StripeService::audit()`\n"
         "* `AbsChild::audit()`\n"
@@ -601,11 +601,11 @@ def test_bug11_12_13_php_public_surface_inheritance_dotted_and_prose(tmp_path: P
 
     # 2. Bogus dotted reference (Bug #11), private inherited method, missing method, and bogus prose member MUST be flagged!
     _write(
-        ed / "architecture" / "containers" / "billing.adoc",
+        ed / "architecture" / "containers" / "billing.md",
         "---\ntype: tech/container\nid: CNT-BILLING\ntitle: Billing\nstatus: active\n"
-        "container_type: service\nruntime: PHP 8.4\nsource_path: src/Billing\n---\n= Billing\n\n"
+        "container_type: service\nruntime: PHP 8.4\nsource_path: src/Billing\n---\n# Billing\n\n"
         "Calls `BaseService::bogusProseCall()`.\n\n"
-        "== Public Surface\n"
+        "## Public Surface\n"
         "* `StripeService.completelyFakeMethod()`\n"
         "* `StripeService::internalSecret()`\n"
         "* `StripeService::nonExistentMethod()`\n",
@@ -624,10 +624,10 @@ def test_bug11_12_13_php_public_surface_inheritance_dotted_and_prose(tmp_path: P
         "namespace Beta { class Dup { public function run(): void {} } }\n",
     )
     _write(
-        ed / "architecture" / "containers" / "multi.adoc",
+        ed / "architecture" / "containers" / "multi.md",
         "---\ntype: tech/container\nid: CNT-MULTI\ntitle: Multi\nstatus: active\n"
-        "container_type: service\nruntime: PHP 8.4\nsource_path: src/Multi\n---\n= Multi\n\n"
-        "== Public Surface\n"
+        "container_type: service\nruntime: PHP 8.4\nsource_path: src/Multi\n---\n# Multi\n\n"
+        "## Public Surface\n"
         "* `Alpha\\Worker::alphaOnly()`\n"
         "* `Alpha\\Worker::betaOnly()`\n"
         "* `Worker::alphaOnly()`\n"
@@ -692,14 +692,14 @@ def test_bug17_code_ownership_resolver_excludes_directory_from_declared_files(tm
     ed = repo / "eidos"
     _init_min_eidos(ed)
     _write(
-        ed / "architecture" / "containers" / "app.adoc",
+        ed / "architecture" / "containers" / "app.md",
         "---\ntype: tech/container\nid: CNT-APP\ntitle: App\nstatus: active\n"
-        "container_type: service\nruntime: Python\nsource_path: src\n---\n= App\n",
+        "container_type: service\nruntime: Python\nsource_path: src\n---\n# App\n",
     )
     _write(
-        ed / "architecture" / "components" / "billing.adoc",
+        ed / "architecture" / "components" / "billing.md",
         "---\ntype: tech/component\nid: CMP-BILLING\ntitle: Billing\nstatus: active\n"
-        "container: CNT-APP\nsource_path:\n  - src/billing\n  - src/explicit.py\n  - 'src/mod_[a-z].py'\n---\n= Billing\n",
+        "container: CNT-APP\nsource_path:\n  - src/billing\n  - src/explicit.py\n  - 'src/mod_[a-z].py'\n---\n# Billing\n",
     )
     _write(repo / "src" / "billing" / "core.py", "def charge() -> int:\n    return 1\n")
     _write(repo / "src" / "explicit.py", "def explicit_fn() -> int:\n    return 2\n")
@@ -768,24 +768,24 @@ def test_bug22_global_namespace_php_case_insensitive_blast_radius_and_callers(tm
     ed = repo / "eidos"
     _init_min_eidos(ed)
     _write(
-        ed / "architecture" / "containers" / "phpapp.adoc",
+        ed / "architecture" / "containers" / "phpapp.md",
         "---\ntype: tech/container\nid: CNT-PHPAPP\ntitle: PHP App\nstatus: active\n"
-        "container_type: service\nruntime: PHP 8.4\nsource_path: src\n---\n= PHP App\n",
+        "container_type: service\nruntime: PHP 8.4\nsource_path: src\n---\n# PHP App\n",
     )
     _write(
-        ed / "architecture" / "components" / "global-helper.adoc",
+        ed / "architecture" / "components" / "global-helper.md",
         "---\ntype: tech/component\nid: CMP-GLOBAL-HELPER\ntitle: Global Helper\nstatus: active\n"
-        "container: CNT-PHPAPP\nsource_path: src/GlobalHelper.php\n---\n= Global Helper\n",
+        "container: CNT-PHPAPP\nsource_path: src/GlobalHelper.php\n---\n# Global Helper\n",
     )
     _write(
-        ed / "architecture" / "components" / "ns-helper.adoc",
+        ed / "architecture" / "components" / "ns-helper.md",
         "---\ntype: tech/component\nid: CMP-NS-HELPER\ntitle: Namespaced Helper\nstatus: active\n"
-        "container: CNT-PHPAPP\nsource_path: src/NsHelper.php\n---\n= Namespaced Helper\n",
+        "container: CNT-PHPAPP\nsource_path: src/NsHelper.php\n---\n# Namespaced Helper\n",
     )
     _write(
-        ed / "architecture" / "components" / "caller.adoc",
+        ed / "architecture" / "components" / "caller.md",
         "---\ntype: tech/component\nid: CMP-CALLER\ntitle: Caller\nstatus: active\n"
-        "container: CNT-PHPAPP\nsource_path: src/Caller.php\n---\n= Caller\n",
+        "container: CNT-PHPAPP\nsource_path: src/Caller.php\n---\n# Caller\n",
     )
     _write(
         repo / "src" / "GlobalHelper.php",

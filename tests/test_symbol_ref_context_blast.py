@@ -52,21 +52,21 @@ def test_symbol_references_blast_radius_and_icf_gated_task_context(tmp_path: Pat
         (repo / "src" / sub).mkdir(parents=True)
     (repo / "tests").mkdir(parents=True)
 
-    (eidos_dir / "system.adoc").write_text(
-        "---\ntype: product/system\nid: SYS-SYMREF\ntitle: SymRef Repo\nstatus: active\nversion: 1.0.0\n---\n= SymRef Repo\n",
+    (eidos_dir / "system.md").write_text(
+        "---\ntype: product/system\nid: SYS-SYMREF\ntitle: SymRef Repo\nstatus: active\nversion: 1.0.0\n---\n# SymRef Repo\n",
         encoding="utf-8",
     )
-    (eidos_dir / "domains" / "payments" / "domain.adoc").write_text(
-        "---\ntype: product/domain\nid: DOM-PAYMENTS\ntitle: Payments\nstatus: active\nclassification: core\n---\n= Payments\n",
+    (eidos_dir / "domains" / "payments" / "domain.md").write_text(
+        "---\ntype: product/domain\nid: DOM-PAYMENTS\ntitle: Payments\nstatus: active\nclassification: core\n---\n# Payments\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "containers" / "app.adoc").write_text(
+    (eidos_dir / "architecture" / "containers" / "app.md").write_text(
         "---\ntype: tech/container\nid: CNT-APP\ntitle: App Runtime\nstatus: active\n"
-        "container_type: library\nruntime: Python 3.12\nsource_path: src\ndomain: DOM-PAYMENTS\n---\n= App Runtime\n",
+        "container_type: library\nruntime: Python 3.12\nsource_path: src\ndomain: DOM-PAYMENTS\n---\n# App Runtime\n",
         encoding="utf-8",
     )
     synth_inv = "INV" + "-SETTLEMENT-NONNEGATIVE"
-    (eidos_dir / "domains" / "payments" / "capabilities" / "settlement.adoc").write_text(
+    (eidos_dir / "domains" / "payments" / "capabilities" / "settlement.md").write_text(
         "---\ntype: product/capability\nid: CAP-SETTLEMENT\ntitle: Fee Settlement\n"
         "domain: DOM-PAYMENTS\nstatus: active\nversion: 1.0.0\n"
         "technical:\n  containers: [CNT-APP]\n  components: [CMP-CORE, CMP-BILLING]\n"
@@ -74,12 +74,12 @@ def test_symbol_references_blast_radius_and_icf_gated_task_context(tmp_path: Pat
         f"    - id: {synth_inv}\n"
         '      rule: "Settlement fees must never be negative."\n'
         '      test_binding: "tests/test_core.py::test_settlement_nonnegative"\n'
-        "---\n= Fee Settlement\n",
+        "---\n# Fee Settlement\n",
         encoding="utf-8",
     )
 
     def _write_cmp(cid: str, slug: str, title: str, spath: str, body: str = "", status: str = "active") -> None:
-        (eidos_dir / "architecture" / "components" / f"{slug}.adoc").write_text(
+        (eidos_dir / "architecture" / "components" / f"{slug}.md").write_text(
             f"---\ntype: tech/component\nid: {cid}\ntitle: {title}\ncontainer: CNT-APP\n"
             f"status: {status}\nsource_path: {spath}\n---\n= {title}\n\n{body}\n",
             encoding="utf-8",

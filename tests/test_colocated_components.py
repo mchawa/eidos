@@ -7,12 +7,12 @@ Verifies:
    - INV-COMPONENT-CONTAINER-AFFINITY: Must bind to valid CNT-* container
    - INV-INTERFACE-BOUNDARY-GOVERNANCE: Boundary contracts (CTR-*) owned by CNT-*, not CMP-*
 2. Spike 2: SQLite Knowledge Graph Centralized Discovery & Querying:
-   - Discovers centralized component .adoc files in eidos/architecture/components/
+   - Discovers centralized component .md files in eidos/architecture/components/
    - Indexes graph edges (contains_component, part_of, consumes_api, asserts)
    - Resolves reverse source paths and in-process API signatures without touching src/
 3. Spike 3: Scaffolding, Promotion & Inlining Lifecycle:
-   - promote_component transforms inline entry to eidos/architecture/components/<name>.adoc and ref:
-   - Verifies src/ remains 100% pure code with zero .adoc files
+   - promote_component transforms inline entry to eidos/architecture/components/<name>.md and ref:
+   - Verifies src/ remains 100% pure code with zero .md files
    - inline_component demotes dedicated spec back to inline representation and removes file
 4. Spike 4 / Exit Criteria:
    - Benchmark token retrieval efficiency >= 40% improvement
@@ -56,7 +56,7 @@ def repo_env(tmp_path):
     (tests_dir / "test_core.py").write_text("def test_parser(): pass\n", encoding="utf-8")
 
     # Container manifest (standalone components link bottom-up via container: CNT-*)
-    (containers_dir / "core.adoc").write_text(
+    (containers_dir / "core.md").write_text(
         "---\n"
         "type: tech/container\n"
         "id: CNT-SAMPLE-CORE\n"
@@ -69,11 +69,11 @@ def repo_env(tmp_path):
         "  provides:\n"
         "    - CTR-SAMPLE-API\n"
         "---\n"
-        "= Sample Core Engine\n",
+        "# Sample Core Engine\n",
         encoding="utf-8",
     )
 
-    (components_dir / "parser.adoc").write_text(
+    (components_dir / "parser.md").write_text(
         "---\n"
         "type: tech/component\n"
         "id: CMP-CORE-PARSER\n"
@@ -82,14 +82,14 @@ def repo_env(tmp_path):
         "status: active\n"
         "source_path: src/sample/core/parser.py\n"
         "---\n"
-        "= Component: SpecParser\n\n"
-        "== Responsibility\n"
+        "# Component: SpecParser\n\n"
+        "## Responsibility\n"
         "Parses specification documents with frontmatter.\n",
         encoding="utf-8",
     )
 
-    # Centralized dedicated component manifest in eidos/architecture/components/validator.adoc
-    (components_dir / "validator.adoc").write_text(
+    # Centralized dedicated component manifest in eidos/architecture/components/validator.md
+    (components_dir / "validator.md").write_text(
         "---\n"
         "type: tech/component\n"
         "id: CMP-CORE-VALIDATOR\n"
@@ -102,14 +102,14 @@ def repo_env(tmp_path):
         "    rule: All documents must conform to Draft 2020-12 schemas.\n"
         "    test_binding: tests/test_core.py::test_parser\n"
         "---\n"
-        "= Component: Specification Validator\n\n"
-        "== Responsibility\n"
+        "# Component: Specification Validator\n\n"
+        "## Responsibility\n"
         "Validates living specifications against Draft 2020-12 JSON schemas and cross-reference rules.\n",
         encoding="utf-8",
     )
 
     # Valid contract owned by CNT-SAMPLE-CORE
-    (contracts_dir / "api.adoc").write_text(
+    (contracts_dir / "api.md").write_text(
         "---\n"
         "type: tech/contract\n"
         "id: CTR-SAMPLE-API\n"
@@ -119,7 +119,7 @@ def repo_env(tmp_path):
         "container: CNT-SAMPLE-CORE\n"
         "specification_file: src/sample/core/parser.py\n"
         "---\n"
-        "= Core API Contract\n",
+        "# Core API Contract\n",
         encoding="utf-8",
     )
 
@@ -143,7 +143,7 @@ def test_spike_1_centralization_mandate_enforcement(repo_env):
     src_core = repo_root / "src" / "sample" / "core"
 
     # Illegally place component manifest in src/ code directory
-    illegal_comp = src_core / "illegal.adoc"
+    illegal_comp = src_core / "illegal.md"
     illegal_comp.write_text(
         "---\n"
         "type: tech/component\n"
@@ -153,7 +153,7 @@ def test_spike_1_centralization_mandate_enforcement(repo_env):
         "status: active\n"
         "source_path: src/sample/core/parser.py\n"
         "---\n"
-        "= Illegal\n",
+        "# Illegal\n",
         encoding="utf-8",
     )
 
@@ -166,7 +166,7 @@ def test_spike_1_centralization_mandate_enforcement(repo_env):
     # Also verify a tech/component placed inside eidos/domains/ (wrong subdir under eidos/) is rejected
     domains_dir = _eidos_dir / "domains"
     domains_dir.mkdir(parents=True, exist_ok=True)
-    wrong_subdir_comp = domains_dir / "misplaced_comp.adoc"
+    wrong_subdir_comp = domains_dir / "misplaced_comp.md"
     wrong_subdir_comp.write_text(
         "---\n"
         "type: tech/component\n"
@@ -176,7 +176,7 @@ def test_spike_1_centralization_mandate_enforcement(repo_env):
         "status: active\n"
         "source_path: src/sample/core/parser.py\n"
         "---\n"
-        "= Misplaced\n",
+        "# Misplaced\n",
         encoding="utf-8",
     )
     report2 = validator.validate_directory(_eidos_dir)
@@ -189,7 +189,7 @@ def test_spike_1_container_affinity_enforcement(repo_env):
     _repo_root, eidos_dir = repo_env
     comp_dir = eidos_dir / "architecture" / "components"
 
-    (comp_dir / "orphan.adoc").write_text(
+    (comp_dir / "orphan.md").write_text(
         "---\n"
         "type: tech/component\n"
         "id: CMP-ORPHAN\n"
@@ -198,10 +198,10 @@ def test_spike_1_container_affinity_enforcement(repo_env):
         "status: active\n"
         "source_path: src/sample/core/parser.py\n"
         "---\n"
-        "= Orphan\n",
+        "# Orphan\n",
         encoding="utf-8",
     )
-    (comp_dir / "wrong_parent_type.adoc").write_text(
+    (comp_dir / "wrong_parent_type.md").write_text(
         "---\n"
         "type: tech/component\n"
         "id: CMP-WRONG-PARENT\n"
@@ -210,7 +210,7 @@ def test_spike_1_container_affinity_enforcement(repo_env):
         "status: active\n"
         "source_path: src/sample/core/parser.py\n"
         "---\n"
-        "= Wrong Parent\n",
+        "# Wrong Parent\n",
         encoding="utf-8",
     )
 
@@ -218,7 +218,7 @@ def test_spike_1_container_affinity_enforcement(repo_env):
     report = validator.validate_directory(eidos_dir)
     assert not report.is_clean
     broken_str = " ".join(report.broken_references)
-    schema_str = " ".join(report.schema_errors.get(str(comp_dir / "wrong_parent_type.adoc"), []))
+    schema_str = " ".join(report.schema_errors.get(str(comp_dir / "wrong_parent_type.md"), []))
     assert "INV-COMPONENT-CONTAINER-AFFINITY" in broken_str
     assert "CNT-NONEXISTENT" in broken_str
     assert "CTR-SAMPLE-API" in broken_str or "pattern" in schema_str
@@ -230,7 +230,7 @@ def test_spike_1_interface_boundary_governance_enforcement(repo_env):
     contracts_dir = eidos_dir / "architecture" / "contracts"
 
     # Contract erroneously owned by a component instead of a container
-    (contracts_dir / "bad_owner.adoc").write_text(
+    (contracts_dir / "bad_owner.md").write_text(
         "---\n"
         "type: tech/contract\n"
         "id: CTR-BAD-OWNER\n"
@@ -239,14 +239,14 @@ def test_spike_1_interface_boundary_governance_enforcement(repo_env):
         "container: CMP-CORE-VALIDATOR\n"
         "specification_file: src/sample/core/parser.py\n"
         "---\n"
-        "= Bad Owner\n",
+        "# Bad Owner\n",
         encoding="utf-8",
     )
 
     validator = SpecValidator()
     report = validator.validate_directory(eidos_dir)
     assert not report.is_clean
-    errors_str = " ".join(report.schema_errors.get(str(contracts_dir / "bad_owner.adoc"), []))
+    errors_str = " ".join(report.schema_errors.get(str(contracts_dir / "bad_owner.md"), []))
     assert "INV-INTERFACE-BOUNDARY-GOVERNANCE" in errors_str
 
 
@@ -265,7 +265,7 @@ def test_spike_2_centralized_component_indexing(repo_env):
     comp_row = conn.execute("SELECT * FROM entities WHERE id = 'CMP-CORE-VALIDATOR';").fetchone()
     assert comp_row is not None
     assert comp_row["type"] == "tech/component"
-    assert "architecture/components/validator.adoc" in comp_row["file_path"].replace("\\", "/")
+    assert "architecture/components/validator.md" in comp_row["file_path"].replace("\\", "/")
 
     # Verify contains_component and part_of edges
     edge_contains = conn.execute(
@@ -303,8 +303,8 @@ def test_spike_3_standalone_component_scaffolding_and_cli_unmounted(repo_env):
     assert created_spec.exists()
     assert created_spec.parent == eidos_dir / "architecture" / "components"
 
-    # Verify src/ contains ZERO .adoc files - Eidos never touches code!
-    src_adocs = list((repo_root / "src").rglob("*.adoc"))
+    # Verify src/ contains ZERO .md files - Eidos never touches code!
+    src_adocs = list((repo_root / "src").rglob("*.md"))
     assert len(src_adocs) == 0, f"Specs illegally created in src/: {src_adocs}"
 
     doc = parse_spec_file(created_spec)
@@ -327,7 +327,7 @@ def test_spike_4_exit_criteria_token_budget_benchmark(repo_env):
     # Add additional sibling components/policies in the catalog so raw workspace spec size reflects a multi-spec repo
     comp_dir = eidos_dir / "architecture" / "components"
     for i in range(4):
-        (comp_dir / f"extra_{i}.adoc").write_text(
+        (comp_dir / f"extra_{i}.md").write_text(
             "---\n"
             "type: tech/component\n"
             f"id: CMP-EXTRA-{i}\n"
@@ -336,8 +336,8 @@ def test_spike_4_exit_criteria_token_budget_benchmark(repo_env):
             "status: active\n"
             "source_path: src/sample/core/parser.py\n"
             "---\n"
-            f"= Extra Component {i}\n\n"
-            "== Responsibility\n"
+            f"# Extra Component {i}\n\n"
+            "## Responsibility\n"
             + ("Handles auxiliary domain orchestration and telemetry routing. " * 8)
             + "\n\n"
             + ("Detailed component design narrative and architectural notes.\n" * 12),
@@ -355,7 +355,7 @@ def test_spike_4_exit_criteria_token_budget_benchmark(repo_env):
     slice_deep = index.get_tiered_context_slice(component="CMP-CORE-VALIDATOR", tier="deep")
 
     # Compute baseline tokens directly from the raw specification files on disk
-    raw_chars = sum(len(p.read_text(encoding="utf-8")) for p in eidos_dir.rglob("*.adoc"))
+    raw_chars = sum(len(p.read_text(encoding="utf-8")) for p in eidos_dir.rglob("*.md"))
     baseline_centralized_tokens = max(raw_chars // 4, 1)
     anchor_savings = (1.0 - (slice_anchor.token_estimate / baseline_centralized_tokens)) * 100.0
     guardrails_savings = (1.0 - (slice_guardrails.token_estimate / baseline_centralized_tokens)) * 100.0
@@ -377,7 +377,7 @@ def test_centralization_mandate_parent_path_named_src(tmp_path):
     comp_dir.mkdir(parents=True)
 
     # Valid component in eidos/architecture/components/
-    valid_comp = comp_dir / "valid_component.adoc"
+    valid_comp = comp_dir / "valid_component.md"
     valid_comp.write_text(
         "---\n"
         "type: tech/component\n"
@@ -387,7 +387,7 @@ def test_centralization_mandate_parent_path_named_src(tmp_path):
         "status: active\n"
         "source_path: src/sample/core/parser.py\n"
         "---\n"
-        "= Valid Component\n",
+        "# Valid Component\n",
         encoding="utf-8",
     )
 

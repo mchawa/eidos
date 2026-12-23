@@ -358,19 +358,16 @@ html, body {
 }
 
 /* Give narrative prose a comfortable wide reading measure while letting tables, code, and Mermaid expand full width */
-.prose-measure-narrative .paragraph,
 .prose-measure-narrative > p,
-.prose-measure-narrative .ulist,
-.prose-measure-narrative .olist,
-.prose-measure-narrative .dlist,
-.prose-measure-narrative .quoteblock,
-.prose-measure-narrative .verseblock,
-.prose-measure-narrative .admonitionblock {
+.prose-measure-narrative > ul,
+.prose-measure-narrative > ol,
+.prose-measure-narrative > blockquote,
+.prose-measure-narrative > .md-alert {
   max-width: 90ch;
 }
 
-/* Deduplicate leading AsciiDoc H1 when reader header already presents the title */
-.adoc-hide-leading-h1 > h1:first-child {
+/* Deduplicate leading Markdown H1 when reader header already presents the title */
+.md-hide-leading-h1 > h1:first-child {
   display: none;
 }
 
@@ -445,38 +442,35 @@ dialog::backdrop {
 }
 
 /* ------------------------------------------------------------------ */
-/* AsciiDoc reader (Asciidoctor.js HTML5 output) — UIC-PORTAL-READER   */
-/* Styles the stock Asciidoctor class names; no remote assets.         */
+/* Markdown reader (markdown-it CommonMark + GFM) — UIC-PORTAL-READER */
+/* Semantic HTML + GitHub/GitLab 5 Alerts; no remote assets.           */
 /* ------------------------------------------------------------------ */
-.adoc-body {
+.md-body {
   color: color-mix(in srgb, var(--foreground) 90%, transparent);
   overflow-wrap: anywhere;
 }
-.adoc-body > * + *,
-.adoc-body .sectionbody > * + *,
-.adoc-body .sect2 > * + *,
-.adoc-body .sect3 > * + * {
+.md-body > * + * {
   margin-top: 0.875rem;
 }
 
 /* Headings: document title (h1), sections (h2/h3/h4) */
-.adoc-body h1,
-.adoc-body h2,
-.adoc-body h3,
-.adoc-body h4,
-.adoc-body h5 {
+.md-body h1,
+.md-body h2,
+.md-body h3,
+.md-body h4,
+.md-body h5 {
   color: var(--foreground);
   letter-spacing: -0.02em;
   line-height: 1.25;
 }
-.adoc-body h1 {
+.md-body h1 {
   font-size: var(--text-prose-h1);
   font-weight: 800;
   padding-bottom: 0.75rem;
   margin-bottom: 1rem;
   border-bottom: 1px solid color-mix(in srgb, var(--border) 80%, transparent);
 }
-.adoc-body h2 {
+.md-body h2 {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -487,7 +481,7 @@ dialog::backdrop {
   margin-top: 1rem;
   border-bottom: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
 }
-.adoc-body h3 {
+.md-body h3 {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -497,8 +491,8 @@ dialog::backdrop {
   padding-bottom: 0.25rem;
   margin-top: 0.5rem;
 }
-.adoc-body h4,
-.adoc-body h5 {
+.md-body h4,
+.md-body h5 {
   font-size: var(--text-prose-h4);
   font-weight: 700;
   text-transform: uppercase;
@@ -506,43 +500,48 @@ dialog::backdrop {
   color: var(--muted-foreground);
   padding-top: 0.5rem;
 }
-.adoc-body .heading-anchor-link {
+.md-body .heading-anchor-link {
   color: color-mix(in srgb, var(--muted-foreground) 60%, transparent);
   padding: 0 0.25rem;
   border-radius: 0.25rem;
   text-decoration: none;
   font-weight: 600;
 }
-.adoc-body .heading-anchor-link:hover {
+.md-body .heading-anchor-link:hover {
   color: var(--primary);
 }
 
 /* Inline text */
-.adoc-body a {
+.md-body a {
   color: var(--link);
   font-weight: 500;
   text-decoration: none;
 }
-.adoc-body a:hover {
+.md-body a:hover {
   text-decoration: underline;
 }
-.adoc-body a.adoc-external-link::after {
+.md-body a.md-external-link::after {
   content: "\2197";
   font-size: 0.75em;
   margin-left: 0.2em;
   opacity: 0.7;
 }
-.adoc-body a.adoc-spec-link {
+.md-body a.md-spec-link {
   border-bottom: 1px dashed color-mix(in oklab, var(--link) 55%, transparent);
 }
-.adoc-body strong {
+.md-body strong {
   font-weight: 700;
   color: var(--foreground);
 }
-.adoc-body em {
+.md-body em {
   font-style: italic;
 }
-.adoc-body :not(pre) > code {
+.md-body del,
+.md-body s {
+  text-decoration: line-through;
+  opacity: 0.75;
+}
+.md-body :not(pre) > code {
   font-family: var(--font-mono);
   font-size: var(--text-prose-code);
   font-weight: 500;
@@ -552,127 +551,57 @@ dialog::backdrop {
   color: var(--inline-code-fg);
   border: 1px solid color-mix(in oklab, var(--border) 75%, transparent);
 }
-.adoc-body kbd {
-  font-family: var(--font-mono);
-  font-size: 0.8em;
-  padding: 0.05rem 0.35rem;
-  border-radius: 0.25rem;
-  border: 1px solid var(--border);
-  background: var(--muted);
-}
-.adoc-body hr {
+.md-body hr {
   border: 0;
   border-top: 1px solid var(--border);
   margin: 1.5rem 0;
 }
-.adoc-body .title {
-  font-weight: 600;
-  font-size: 0.875rem;
-  color: var(--muted-foreground);
-  margin-bottom: 0.375rem;
-}
 
 /* Lists */
-.adoc-body ul,
-.adoc-body ol {
+.md-body ul,
+.md-body ol {
   padding-left: 1.5rem;
 }
-.adoc-body ul {
+.md-body ul {
   list-style: disc;
 }
-.adoc-body ol {
+.md-body ol {
   list-style: decimal;
 }
-.adoc-body ul ul {
+.md-body ul ul {
   list-style: circle;
 }
-.adoc-body li + li {
+.md-body li + li {
   margin-top: 0.375rem;
 }
-.adoc-body li > p {
+.md-body li > p {
   margin: 0;
 }
-.adoc-body li > ul,
-.adoc-body li > ol,
-.adoc-body li > .ulist,
-.adoc-body li > .olist {
+.md-body li > ul,
+.md-body li > ol {
   margin-top: 0.375rem;
 }
-.adoc-body ul li::marker,
-.adoc-body ol li::marker {
+.md-body ul li::marker,
+.md-body ol li::marker {
   color: var(--primary);
 }
-.adoc-body ol.loweralpha { list-style: lower-alpha; }
-.adoc-body ol.upperalpha { list-style: upper-alpha; }
-.adoc-body ol.lowerroman { list-style: lower-roman; }
-.adoc-body ol.upperroman { list-style: upper-roman; }
 
-/* Definition lists */
-.adoc-body .dlist dt {
-  font-weight: 700;
-  color: var(--foreground);
-  margin-top: 0.75rem;
-}
-.adoc-body .dlist dt:first-child {
-  margin-top: 0;
-}
-.adoc-body .dlist dd {
-  margin: 0.25rem 0 0 0;
-  padding-left: 1rem;
-  border-left: 2px solid color-mix(in srgb, var(--border) 80%, transparent);
-}
-.adoc-body .dlist dd > p {
-  margin: 0;
-}
-.adoc-body .dlist.horizontal td,
-.adoc-body .hdlist td {
-  padding: 0.25rem 0.75rem 0.25rem 0;
-  vertical-align: top;
-}
-
-/* Quote / verse blocks */
-.adoc-body .quoteblock,
-.adoc-body .verseblock {
+/* Blockquotes */
+.md-body blockquote {
   margin: 1.25rem 0;
   padding: 0.875rem 1.25rem;
   border-left: 4px solid var(--primary);
   border-radius: 0 var(--radius-lg) var(--radius-lg) 0;
   background: color-mix(in srgb, var(--primary) 6%, transparent);
-}
-.adoc-body .quoteblock blockquote,
-.adoc-body .verseblock pre {
-  margin: 0;
-  padding: 0;
-  border: 0;
   font-style: italic;
-  font-family: inherit;
-  white-space: normal;
-  background: transparent;
   color: var(--foreground);
 }
-.adoc-body .verseblock pre {
-  white-space: pre-wrap;
-}
-.adoc-body .quoteblock blockquote > .paragraph + .paragraph {
+.md-body blockquote > * + * {
   margin-top: 0.5rem;
-}
-.adoc-body .quoteblock .attribution,
-.adoc-body .verseblock .attribution {
-  margin-top: 0.5rem;
-  text-align: right;
-  font-size: 0.875rem;
-  font-style: normal;
-  font-weight: 600;
-  color: var(--muted-foreground);
-}
-.adoc-body .quoteblock .attribution cite {
-  font-style: normal;
-  display: block;
-  font-weight: 500;
 }
 
-/* Admonitions: NOTE / TIP / IMPORTANT / WARNING / CAUTION */
-.adoc-body .admonitionblock {
+/* Canonical GitHub/GitLab 5 Alerts: NOTE / TIP / IMPORTANT / WARNING / CAUTION */
+.md-body .md-alert {
   --adm: 37, 99, 235;
   margin: 0.875rem 0;
   border: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
@@ -681,21 +610,11 @@ dialog::backdrop {
   background: rgba(var(--adm), 0.1);
   padding: 0.875rem 1rem;
 }
-.adoc-body .admonitionblock.tip { --adm: 16, 185, 129; }
-.adoc-body .admonitionblock.important { --adm: 168, 85, 247; }
-.adoc-body .admonitionblock.warning { --adm: 245, 158, 11; }
-.adoc-body .admonitionblock.caution { --adm: 244, 63, 94; }
-.adoc-body .admonitionblock table,
-.adoc-body .admonitionblock tbody,
-.adoc-body .admonitionblock tr,
-.adoc-body .admonitionblock td {
-  display: block;
-  width: 100%;
-  border: 0;
-  padding: 0;
-  background: transparent;
-}
-.adoc-body .admonitionblock td.icon .title {
+.md-body .md-alert-tip { --adm: 16, 185, 129; }
+.md-body .md-alert-important { --adm: 168, 85, 247; }
+.md-body .md-alert-warning { --adm: 245, 158, 11; }
+.md-body .md-alert-caution { --adm: 244, 63, 94; }
+.md-body .md-alert-title {
   font-family: var(--font-mono);
   font-size: 0.6875rem;
   font-weight: 700;
@@ -704,30 +623,23 @@ dialog::backdrop {
   color: rgb(var(--adm));
   margin-bottom: 0.25rem;
 }
-.adoc-body .admonitionblock td.content {
+.md-body .md-alert-content {
   font-weight: 500;
   color: var(--foreground);
 }
-.adoc-body .admonitionblock td.content > * + * {
+.md-body .md-alert-content > * + * {
   margin-top: 0.5rem;
 }
 
-/* Source / literal blocks with copy bar (adaptive light & dark surfaces) */
-.adoc-body .listingblock,
-.adoc-body .literalblock {
+/* Fenced code blocks with copy bar (adaptive light & dark surfaces) */
+.md-body .md-code-block {
   border-radius: var(--radius-xl);
   overflow: hidden;
   border: 1px solid var(--code-border);
   background: var(--code-bg);
   color: var(--code-fg);
 }
-.adoc-body .listingblock > .title,
-.adoc-body .literalblock > .title {
-  padding: 0.375rem 1rem 0;
-  margin: 0;
-  color: var(--code-muted);
-}
-.adoc-body .adoc-code-bar {
+.md-body .md-code-bar {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -736,14 +648,14 @@ dialog::backdrop {
   border-bottom: 1px solid var(--code-border);
   font-family: var(--font-mono);
 }
-.adoc-body .adoc-code-lang {
+.md-body .md-code-lang {
   font-size: 0.6875rem;
   font-weight: 600;
   letter-spacing: 0.05em;
   text-transform: uppercase;
   color: var(--code-muted);
 }
-.adoc-body .adoc-copy-btn {
+.md-body .md-copy-btn {
   font-size: 0.6875rem;
   padding: 0.25rem 0.5rem;
   border-radius: 0.25rem;
@@ -753,16 +665,15 @@ dialog::backdrop {
   border: 0;
   transition: background-color 150ms ease, color 150ms ease;
 }
-.adoc-body .adoc-copy-btn:hover {
+.md-body .md-copy-btn:hover {
   background: color-mix(in oklab, var(--foreground) 10%, transparent);
   color: var(--code-fg);
 }
-.adoc-body .adoc-copy-btn.is-copied {
+.md-body .md-copy-btn.is-copied {
   color: var(--md-tertiary);
   font-weight: 600;
 }
-.adoc-body .listingblock pre,
-.adoc-body .literalblock pre {
+.md-body .md-code-block pre {
   margin: 0;
   padding: 1rem;
   overflow-x: auto;
@@ -772,8 +683,7 @@ dialog::backdrop {
   background: transparent;
   color: var(--code-fg);
 }
-.adoc-body .listingblock pre code,
-.adoc-body .literalblock pre code {
+.md-body .md-code-block pre code {
   font-family: inherit;
   font-size: inherit;
   padding: 0;
@@ -782,86 +692,46 @@ dialog::backdrop {
   color: inherit;
 }
 
-/* Callouts */
-.adoc-body b.conum {
-  display: inline-block;
-  font-style: normal;
-  font-weight: 700;
-  color: var(--primary);
-  user-select: none;
-}
-.adoc-body .colist ol {
-  list-style: none;
-  counter-reset: adoc-callout;
-  padding-left: 0;
-}
-.adoc-body .colist ol > li {
-  counter-increment: adoc-callout;
-  display: flex;
-  gap: 0.625rem;
-}
-.adoc-body .colist ol > li::before {
-  content: "(" counter(adoc-callout) ")";
-  flex: none;
-  font-weight: 700;
-  color: var(--primary);
-}
-
 /* Tables */
-.adoc-body .adoc-table-scroll {
+.md-body .md-table-scroll {
   overflow-x: auto;
   border-radius: var(--radius-xl);
   border: 1px solid color-mix(in srgb, var(--border) 80%, transparent);
   margin: 0.875rem 0;
 }
-.adoc-body table.tableblock {
+.md-body table {
   width: 100%;
   border-collapse: collapse;
   text-align: left;
   font-size: var(--text-sm);
 }
-.adoc-body table.tableblock th,
-.adoc-body table.tableblock td {
+.md-body table th,
+.md-body table td {
   padding: 0.75rem 1rem;
   vertical-align: top;
   border-bottom: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
 }
-.adoc-body table.tableblock thead th {
+.md-body table thead th {
   background: color-mix(in srgb, var(--muted) 70%, transparent);
   font-weight: 600;
   color: var(--foreground);
 }
-.adoc-body table.tableblock tbody tr:hover {
+.md-body table tbody tr:hover {
   background: color-mix(in srgb, var(--muted) 30%, transparent);
 }
-.adoc-body table.tableblock tr:last-child td {
+.md-body table tr:last-child td {
   border-bottom: 0;
 }
-.adoc-body table.tableblock p.tableblock {
-  margin: 0;
-}
-.adoc-body table.tableblock p.tableblock + p.tableblock {
-  margin-top: 0.5rem;
-}
-.adoc-body table.tableblock .halign-center { text-align: center; }
-.adoc-body table.tableblock .halign-right { text-align: right; }
 
-/* Example / sidebar / image blocks */
-.adoc-body .exampleblock > .content,
-.adoc-body .sidebarblock > .content {
-  padding: 1rem 1.25rem;
-  border: 1px solid color-mix(in srgb, var(--border) 80%, transparent);
-  border-radius: var(--radius-xl);
-  background: color-mix(in srgb, var(--muted) 40%, transparent);
-}
-.adoc-body .imageblock img {
+/* Images */
+.md-body img {
   max-width: 100%;
   height: auto;
 }
 
-/* Embedded AsciiDoc Mermaid diagram slots (DEC-PORTAL-DOCUMENT-MERMAID-RENDERING) */
-.adoc-mermaid-slot,
-.adoc-body .adoc-mermaid-slot {
+/* Embedded Markdown Mermaid diagram slots (DEC-PORTAL-DOCUMENT-MERMAID-RENDERING) */
+.md-mermaid-slot,
+.md-body .md-mermaid-slot {
   margin: 1.25rem 0;
   overflow-wrap: normal;
   word-break: normal;
@@ -872,24 +742,24 @@ dialog::backdrop {
   font-weight: 400;
   text-align: left;
 }
-.adoc-mermaid-slot svg,
-.adoc-body .adoc-mermaid-slot svg {
+.md-mermaid-slot svg,
+.md-body .md-mermaid-slot svg {
   max-width: none;
   display: block;
 }
-.adoc-mermaid-slot svg .title,
-.adoc-body .adoc-mermaid-slot svg .title {
+.md-mermaid-slot svg .title,
+.md-body .md-mermaid-slot svg .title {
   font-size: inherit;
   font-weight: inherit;
   color: inherit;
   margin-bottom: 0;
 }
-.adoc-mermaid-slot svg strong,
-.adoc-body .adoc-mermaid-slot svg strong {
+.md-mermaid-slot svg strong,
+.md-body .md-mermaid-slot svg strong {
   color: inherit;
 }
-.adoc-mermaid-slot svg :not(pre) > code,
-.adoc-body .adoc-mermaid-slot svg :not(pre) > code {
+.md-mermaid-slot svg :not(pre) > code,
+.md-body .md-mermaid-slot svg :not(pre) > code {
   padding: 0;
   border: 0;
   border-radius: 0;
@@ -898,23 +768,23 @@ dialog::backdrop {
   font-size: inherit;
   font-weight: inherit;
 }
-.adoc-mermaid-slot svg ul,
-.adoc-mermaid-slot svg ol,
-.adoc-body .adoc-mermaid-slot svg ul,
-.adoc-body .adoc-mermaid-slot svg ol {
+.md-mermaid-slot svg ul,
+.md-mermaid-slot svg ol,
+.md-body .md-mermaid-slot svg ul,
+.md-body .md-mermaid-slot svg ol {
   padding-left: 1.25em;
   margin: 0;
 }
-.adoc-mermaid-slot svg h1,
-.adoc-mermaid-slot svg h2,
-.adoc-mermaid-slot svg h3,
-.adoc-mermaid-slot svg h4,
-.adoc-mermaid-slot svg h5,
-.adoc-body .adoc-mermaid-slot svg h1,
-.adoc-body .adoc-mermaid-slot svg h2,
-.adoc-body .adoc-mermaid-slot svg h3,
-.adoc-body .adoc-mermaid-slot svg h4,
-.adoc-body .adoc-mermaid-slot svg h5 {
+.md-mermaid-slot svg h1,
+.md-mermaid-slot svg h2,
+.md-mermaid-slot svg h3,
+.md-mermaid-slot svg h4,
+.md-mermaid-slot svg h5,
+.md-body .md-mermaid-slot svg h1,
+.md-body .md-mermaid-slot svg h2,
+.md-body .md-mermaid-slot svg h3,
+.md-body .md-mermaid-slot svg h4,
+.md-body .md-mermaid-slot svg h5 {
   display: block;
   margin: 0;
   padding: 0;
@@ -926,8 +796,8 @@ dialog::backdrop {
   text-transform: none;
   color: inherit;
 }
-.adoc-mermaid-slot .adoc-mermaid-source-pre,
-.adoc-body .adoc-mermaid-slot .adoc-mermaid-source-pre {
+.md-mermaid-slot .md-mermaid-source-pre,
+.md-body .md-mermaid-slot .md-mermaid-source-pre {
   margin: 0;
   padding: 1rem;
   overflow-x: auto;
@@ -938,8 +808,8 @@ dialog::backdrop {
   background: var(--code-bg);
   color: var(--code-fg);
 }
-.adoc-mermaid-slot .adoc-mermaid-source-pre code,
-.adoc-body .adoc-mermaid-slot .adoc-mermaid-source-pre code {
+.md-mermaid-slot .md-mermaid-source-pre code,
+.md-body .md-mermaid-slot .md-mermaid-source-pre code {
   font-family: inherit;
   font-size: inherit;
   padding: 0;

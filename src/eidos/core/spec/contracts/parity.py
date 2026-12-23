@@ -27,12 +27,12 @@ from eidos.core.spec.contracts.schema import (
     CONTRAST_CUE_RE as _CONTRAST_CUE_RE,
 )
 from eidos.core.spec.contracts.schema import (
-    _split_asciidoc_table_cells,
     check_forward_and_reverse_symbols,
     collect_protocol_source_files,
-    iter_asciidoc_section_rows,
     iter_contract_interface_sections,
+    iter_markdown_section_rows,
     load_contract_mapping_file,
+    split_markdown_table_cells,
     verify_avro_contract,
     verify_sql_ddl_contract,
     verify_wsdl_contract,
@@ -64,7 +64,7 @@ from eidos.core.spec.contracts.source_parity import (
     verify_websocket_contract,
 )
 from eidos.core.spec.models import SpecDocument, ValidationReport
-from eidos.core.spec.parser import strip_asciidoc_comments
+from eidos.core.spec.parser import strip_markdown_comments
 
 _HTTP_VERBS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"})
 _OPENAPI_HTTP_VERBS = frozenset({"get", "post", "put", "patch", "delete", "head", "options", "trace"})
@@ -117,9 +117,9 @@ class ContractParityValidator:
         verify_cli_contract_commands(doc, cli_file, report)
 
     @staticmethod
-    def _strip_asciidoc_comments(body: str) -> str:
-        """Strip AsciiDoc block comments (//// ... ////) and single-line comments (// ...) from contract body."""
-        return strip_asciidoc_comments(body)
+    def _strip_markdown_comments(body: str) -> str:
+        """Strip HTML comments (``<!-- ... -->``) outside code spans and fences from contract body."""
+        return strip_markdown_comments(body)
 
     def _verify_python_protocol_contract(self, doc: SpecDocument, spec_file: Path, report: ValidationReport) -> None:
         """Verify bidirectional parity between Python Protocol / ABC classes/methods in specification_file and the contract (DLT-2026-082)."""
@@ -192,7 +192,7 @@ class ContractParityValidator:
                         allowed_dunders.add(item.name)
 
         protocol_symbols = list(dict.fromkeys(protocol_symbols))
-        body = self._strip_asciidoc_comments(doc.body or "")
+        body = self._strip_markdown_comments(doc.body or "")
         for sym in protocol_symbols:
             if not re.search(rf"(?:`|\b){re.escape(sym)}\b", body):
                 report.broken_references.append(
@@ -230,7 +230,7 @@ class ContractParityValidator:
         has_webhooks = isinstance(webhooks, dict) and bool(webhooks)
         if not has_paths and not has_webhooks:
             return
-        body = self._strip_asciidoc_comments(doc.body or "")
+        body = self._strip_markdown_comments(doc.body or "")
         if has_paths:
             base_prefixes = extract_openapi_base_prefixes(data)
             defined_routes: set[str] = set()
@@ -284,7 +284,7 @@ class ContractParityValidator:
 
             doc_route_candidates: list[tuple[str | None, str]] = []
             for sec_chunk in sections_to_scan:
-                for raw_line, cells, _in_delimited, _is_first_row in iter_asciidoc_section_rows(sec_chunk):
+                for raw_line, cells, _in_delimited, _is_first_row in iter_markdown_section_rows(sec_chunk):
                     if cells is not None:
                         row_verbs: list[str] = []
                         row_paths: list[str] = []
@@ -439,7 +439,7 @@ class ContractParityValidator:
         if not has_props and not defs_names:
             return
 
-        body = self._strip_asciidoc_comments(doc.body or "")
+        body = self._strip_markdown_comments(doc.body or "")
         if has_props:
             req_source = composed_req if composed_req else composed_props.keys()
             forward_targets = list(dict.fromkeys(str(p) for p in req_source if str(p) in composed_props))
@@ -476,7 +476,7 @@ class ContractParityValidator:
         ordered_syms = list(dict.fromkeys([*proto.services, *proto.rpcs]))
         service_set = set(proto.services)
         rpc_set = set(proto.rpcs)
-        body = self._strip_asciidoc_comments(doc.body or "")
+        body = self._strip_markdown_comments(doc.body or "")
         for sym in ordered_syms:
             if not re.search(rf"(?:`|\b){re.escape(sym)}\b", body):
                 report.broken_references.append(
@@ -540,7 +540,7 @@ class ContractParityValidator:
         gql = parse_graphql_declarations(text)
         operations = list(gql.operations)
         non_root_fields = gql.non_root_fields
-        body = self._strip_asciidoc_comments(doc.body or "")
+        body = self._strip_markdown_comments(doc.body or "")
         defined_ops = set(operations)
         for op in operations:
             if not re.search(rf"(?:`|\b){re.escape(op)}\b", body):
@@ -671,7 +671,7 @@ class ContractParityValidator:
                 documented[key] = auth_exp
 
         def _strip_row_contrast_clauses(row_text: str) -> str:
-            parts = _split_asciidoc_table_cells(row_text, strip_trailing_empty=False)
+            parts = split_markdown_table_cells(row_text)
             cleaned_parts: list[str] = []
             for part in parts:
                 m_c = _CONTRAST_CUE_RE.search(part)
@@ -689,7 +689,7 @@ class ContractParityValidator:
         for sec_chunk in self._iter_contract_interface_sections(body):
             auth_col_idx: int | None = None
             path_col_idx: int | None = None
-            for raw_line, clean_cells, in_delimited, is_first_row in iter_asciidoc_section_rows(sec_chunk):
+            for raw_line, clean_cells, in_delimited, is_first_row in iter_markdown_section_rows(sec_chunk):
                 if clean_cells is None:
                     auth_col_idx = None
                     path_col_idx = None
@@ -758,7 +758,7 @@ class ContractParityValidator:
                             for path_val in row_paths:
                                 _record(verb, path_val, row_auth)
                     if not matched_primary:
-                        raw_cells = _split_asciidoc_table_cells(raw_line.strip(), strip_trailing_empty=False)
+                        raw_cells = split_markdown_table_cells(raw_line.strip())
                         for raw_cell in raw_cells:
                             cell_matched = False
                             for m in backtick_route_re.finditer(raw_cell):
@@ -833,7 +833,7 @@ class ContractParityValidator:
         if not code_endpoints:
             return
 
-        body = self._strip_asciidoc_comments(doc.body or "")
+        body = self._strip_markdown_comments(doc.body or "")
         doc_routes = self._extract_documented_rest_http_routes(body)
 
         for method, norm_path in sorted(code_endpoints):
@@ -924,7 +924,7 @@ class ContractParityValidator:
         if not defined_channels and not defined_ops:
             return
 
-        body = self._strip_asciidoc_comments(doc.body or "")
+        body = self._strip_markdown_comments(doc.body or "")
         for addr_s, key_s in defined_channels:
             matched = bool(
                 re.search(rf"(?<![A-Za-z0-9_./:-]){re.escape(addr_s)}(?![A-Za-z0-9_./:-])", body)
@@ -1021,7 +1021,7 @@ class ContractParityValidator:
         if not defined_methods:
             return
 
-        body = self._strip_asciidoc_comments(doc.body or "")
+        body = self._strip_markdown_comments(doc.body or "")
         for meth in defined_methods:
             if not re.search(rf"(?<![A-Za-z0-9_./:-]){re.escape(meth)}(?![A-Za-z0-9_./:-])", body):
                 report.broken_references.append(
@@ -1032,7 +1032,7 @@ class ContractParityValidator:
         seen_phantom: set[str] = set()
         for sec_chunk in self._iter_contract_interface_sections(body):
             method_col_idx: int | None = None
-            for raw_line, cells, in_delimited, is_first_row in iter_asciidoc_section_rows(sec_chunk):
+            for raw_line, cells, in_delimited, is_first_row in iter_markdown_section_rows(sec_chunk):
                 if cells is not None:
                     if in_delimited and is_first_row:
                         method_col_idx = None

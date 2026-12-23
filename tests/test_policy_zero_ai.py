@@ -111,7 +111,7 @@ def test_src_ast_contains_zero_ai_sdk_imports_or_endpoints():
 def test_pol_zero_ai_spec_is_valid():
     """Verify POL-ZERO-AI-CALL-DEPENDENCY specification document parses and passes schema validation."""
     repo_root = Path(__file__).parent.parent
-    policy_path = repo_root / "eidos/policies/zero-ai-call-dependency.adoc"
+    policy_path = repo_root / "eidos/policies/zero-ai-call-dependency.md"
     assert policy_path.exists(), "POL-ZERO-AI-CALL-DEPENDENCY policy document must exist"
 
     doc = parse_spec_file(policy_path)

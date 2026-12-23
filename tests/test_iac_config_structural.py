@@ -82,7 +82,7 @@ def _seed_minimal_eidos_project(root: Path) -> Path:
     """Create a minimal valid Eidos workspace with HCL, Vault, GitLab CI, K8s, Helm, and Python files."""
     eidos_dir = root / "eidos"
     _write(
-        eidos_dir / "architecture" / "containers" / "platform.adoc",
+        eidos_dir / "architecture" / "containers" / "platform.md",
         "---\n"
         "id: CNT-PLATFORM\n"
         "type: tech/container\n"
@@ -92,11 +92,11 @@ def _seed_minimal_eidos_project(root: Path) -> Path:
         "runtime: OpenTofu / Kubernetes / Python\n"
         "source_path: src\n"
         "---\n"
-        "= Platform Container\n\n"
+        "# Platform Container\n\n"
         "Owns infrastructure, Kubernetes manifests, CI pipelines, and application code.\n",
     )
     _write(
-        eidos_dir / "architecture" / "components" / "infra.adoc",
+        eidos_dir / "architecture" / "components" / "infra.md",
         "---\n"
         "id: CMP-INFRA\n"
         "type: tech/component\n"
@@ -109,12 +109,12 @@ def _seed_minimal_eidos_project(root: Path) -> Path:
         "  - .gitlab-ci.yml\n"
         "  - .gitlab/ci/*.yml\n"
         "---\n"
-        "= Infrastructure & CI Component\n\n"
+        "# Infrastructure & CI Component\n\n"
         "Manages `module.vpc`, `resource.aws_s3_bucket.logs`, `removed.aws_s3_bucket.old[0]`, "
         "`path:secret/data/*`, `path:pki/issue/*`, `build:docker`, and `deploy:prod`.\n",
     )
     _write(
-        eidos_dir / "architecture" / "components" / "k8s.adoc",
+        eidos_dir / "architecture" / "components" / "k8s.md",
         "---\n"
         "id: CMP-K8S\n"
         "type: tech/component\n"
@@ -125,11 +125,11 @@ def _seed_minimal_eidos_project(root: Path) -> Path:
         "  - k8s/deploy.yaml\n"
         "  - charts/\n"
         "---\n"
-        "= Kubernetes & Helm Component\n\n"
+        "# Kubernetes & Helm Component\n\n"
         "Deploys `Deployment.api-server`, `Service.api-svc`, and Helm values (`replicaCount`, `image`).\n",
     )
     _write(
-        eidos_dir / "architecture" / "components" / "app.adoc",
+        eidos_dir / "architecture" / "components" / "app.md",
         "---\n"
         "id: CMP-APP\n"
         "type: tech/component\n"
@@ -139,7 +139,7 @@ def _seed_minimal_eidos_project(root: Path) -> Path:
         "source_path:\n"
         "  - src/app.py\n"
         "---\n"
-        "= Application Component\n\n"
+        "# Application Component\n\n"
         "Exposes `run_service`.\n",
     )
     _write(
@@ -637,40 +637,40 @@ def test_inv_drift_iac_config_structural(tmp_path: Path) -> None:
         cf="vault/policy.hcl",
         cid="CMP-INFRA",
         all_comp_mappings=[
-            ("vault/policy.hcl", "CMP-INFRA", "eidos/architecture/components/infra.adoc"),
-            ("vault/sibling.hcl", "CMP-INFRA", "eidos/architecture/components/infra.adoc"),
+            ("vault/policy.hcl", "CMP-INFRA", "eidos/architecture/components/infra.md"),
+            ("vault/sibling.hcl", "CMP-INFRA", "eidos/architecture/components/infra.md"),
         ],
         smap=vault_cache,
     )
     assert rem_after_filter == ["path:secret/data/*"]
 
     spec_versions = {
-        "spec_hyphen.adoc": (
+        "spec_hyphen.md": (
             "---\nid: CMP-X\n---\nOld line.\n",
             "---\nid: CMP-X\n---\nOld line.\nUses build-system for packaging.\n",
         ),
-        "spec_build.adoc": (
+        "spec_build.md": (
             "---\nid: CMP-X\n---\nOld line.\n",
             "---\nid: CMP-X\n---\nOld line.\nDefines `build` stage in pipeline.\n",
         ),
-        "spec_vault.adoc": (
+        "spec_vault.md": (
             "---\nid: CMP-X\n---\nOld line.\n",
             "---\nid: CMP-X\n---\nOld line.\nManages `path:secret/data/*`.\n",
         ),
-        "spec_stale_vault.adoc": (None, "---\nid: CMP-X\n---\nManages `path:secret/data/*` and `path:pki/issue/*`.\n"),
-        "spec_clean_vault.adoc": (None, "---\nid: CMP-X\n---\nManages `path:pki/issue/*` only.\n"),
-        "spec_stale_removed.adoc": (None, "---\nid: CMP-X\n---\nTracks `removed.aws_s3_bucket.old[0]` migration.\n"),
-        "spec_stale_ci.adoc": (None, "---\nid: CMP-X\n---\nRuns `build:docker` and `build:binary`.\n"),
+        "spec_stale_vault.md": (None, "---\nid: CMP-X\n---\nManages `path:secret/data/*` and `path:pki/issue/*`.\n"),
+        "spec_clean_vault.md": (None, "---\nid: CMP-X\n---\nManages `path:pki/issue/*` only.\n"),
+        "spec_stale_removed.md": (None, "---\nid: CMP-X\n---\nTracks `removed.aws_s3_bucket.old[0]` migration.\n"),
+        "spec_stale_ci.md": (None, "---\nid: CMP-X\n---\nRuns `build:docker` and `build:binary`.\n"),
     }
     inspector = _SpecDiffInspector(tmp_path, None, "HEAD", True, versions_fn=lambda s: spec_versions[s])
     # Short YAML key must NOT false-anchor on hyphenated compound `build-system`
-    assert inspector.is_anchored("spec_hyphen.adoc", "ci.yml", ["build"]) is False
-    assert inspector.is_anchored("spec_build.adoc", "ci.yml", ["build"]) is True
-    assert inspector.is_anchored("spec_vault.adoc", "vault/policy.hcl", ["path:secret/data/*"]) is True
-    assert inspector.has_stale_removed_symbols("spec_stale_vault.adoc", ["path:secret/data/*"]) is True
-    assert inspector.has_stale_removed_symbols("spec_clean_vault.adoc", ["path:secret/data/*"]) is False
-    assert inspector.has_stale_removed_symbols("spec_stale_removed.adoc", ["removed.aws_s3_bucket.old[0]"]) is True
-    assert inspector.has_stale_removed_symbols("spec_stale_ci.adoc", ["build:docker"]) is True
+    assert inspector.is_anchored("spec_hyphen.md", "ci.yml", ["build"]) is False
+    assert inspector.is_anchored("spec_build.md", "ci.yml", ["build"]) is True
+    assert inspector.is_anchored("spec_vault.md", "vault/policy.hcl", ["path:secret/data/*"]) is True
+    assert inspector.has_stale_removed_symbols("spec_stale_vault.md", ["path:secret/data/*"]) is True
+    assert inspector.has_stale_removed_symbols("spec_clean_vault.md", ["path:secret/data/*"]) is False
+    assert inspector.has_stale_removed_symbols("spec_stale_removed.md", ["removed.aws_s3_bucket.old[0]"]) is True
+    assert inspector.has_stale_removed_symbols("spec_stale_ci.md", ["build:docker"]) is True
 
     # Verify _SymbolMapCache handles STRUCTURAL_CONFIG_EXTS cleanly
     cache = _SymbolMapCache({"infra/main.tf": (tf_txt, tf_txt + 'output "x" { value = 1 }\n')})
@@ -732,16 +732,16 @@ def test_inv_drift_iac_config_structural(tmp_path: Path) -> None:
     assert "CMP-INFRA" in drift_report.touched_components
 
     # 4c. 1-hop container spec update without anchoring new boundary symbol -> rejected as trivially covered
-    plat_path = eidos_dir / "architecture" / "containers" / "platform.adoc"
+    plat_path = eidos_dir / "architecture" / "containers" / "platform.md"
     plat_orig = plat_path.read_text(encoding="utf-8")
     _write(plat_path, plat_orig + "\nGeneral platform notes updated without naming the new module.\n")
     unanchored_report = detect_drift(repo, uncommitted=True)
     assert unanchored_report.is_clean is False
     assert any(item["file"] == "infra/main.tf" for item in unanchored_report.trivially_covered_files)
 
-    # Restore platform.adoc and anchor in owning CMP-INFRA -> clean!
+    # Restore platform.md and anchor in owning CMP-INFRA -> clean!
     _write(plat_path, plat_orig)
-    infra_spec = eidos_dir / "architecture" / "components" / "infra.adoc"
+    infra_spec = eidos_dir / "architecture" / "components" / "infra.md"
     infra_orig = infra_spec.read_text(encoding="utf-8")
     _write(
         infra_spec,
@@ -834,7 +834,7 @@ def test_iac_config_adversarial_regressions(tmp_path: Path) -> None:
         )
 
         # Edit prose in CMP-K8S (coarse source_path: charts/) -> restore_code_mappings must NOT fabricate charts/api/values.yaml
-        k8s_spec = eidos_dir / "architecture" / "components" / "k8s.adoc"
+        k8s_spec = eidos_dir / "architecture" / "components" / "k8s.md"
         _write(k8s_spec, k8s_spec.read_text(encoding="utf-8") + "\nUpdated K8s deployment prose.\n")
         idx.sync(force=False)
         conn = idx._get_connection()
@@ -856,8 +856,8 @@ def test_iac_config_adversarial_regressions(tmp_path: Path) -> None:
     # 2. Symlinked eidos/architecture/components pointing outside repo_root is rejected by _discover_leaf_config_source_patterns
     ext_dir = tmp_path / "external_specs"
     _write(
-        ext_dir / "evil.adoc",
-        "---\nid: CMP-EVIL\ntype: tech/component\nstatus: active\nsource_path: ['secrets/*.yaml']\n---\n= Evil\n",
+        ext_dir / "evil.md",
+        "---\nid: CMP-EVIL\ntype: tech/component\nstatus: active\nsource_path: ['secrets/*.yaml']\n---\n# Evil\n",
     )
     sym_repo = tmp_path / "sym_repo"
     (sym_repo / "eidos" / "architecture").mkdir(parents=True)
@@ -866,26 +866,26 @@ def test_iac_config_adversarial_regressions(tmp_path: Path) -> None:
 
     # 3. Right-hand regex boundaries (: / * [ and unbackticked hyphen prose)
     spec_versions = {
-        "spec_colon_sib.adoc": (None, "---\nid: CMP-X\n---\nRuns `build:docker:prod` only.\n"),
-        "spec_build_colon.adoc": ("---\nid: CMP-X\n---\nOld.\n", "---\nid: CMP-X\n---\nOld.\nRuns `build:docker`.\n"),
-        "spec_vault_glob.adoc": (None, "---\nid: CMP-X\n---\nGrants `path:secret/data/**`.\n"),
-        "spec_tf_idx.adoc": (None, "---\nid: CMP-X\n---\nUses `removed.aws_s3_bucket.old[0]`.\n"),
-        "spec_prose_hyphen.adoc": (None, "---\nid: CMP-X\n---\nSupports read-only mode.\n"),
-        "spec_tick_hyphen.adoc": (None, "---\nid: CMP-X\n---\nConfigures `read-only` flag.\n"),
+        "spec_colon_sib.md": (None, "---\nid: CMP-X\n---\nRuns `build:docker:prod` only.\n"),
+        "spec_build_colon.md": ("---\nid: CMP-X\n---\nOld.\n", "---\nid: CMP-X\n---\nOld.\nRuns `build:docker`.\n"),
+        "spec_vault_glob.md": (None, "---\nid: CMP-X\n---\nGrants `path:secret/data/**`.\n"),
+        "spec_tf_idx.md": (None, "---\nid: CMP-X\n---\nUses `removed.aws_s3_bucket.old[0]`.\n"),
+        "spec_prose_hyphen.md": (None, "---\nid: CMP-X\n---\nSupports read-only mode.\n"),
+        "spec_tick_hyphen.md": (None, "---\nid: CMP-X\n---\nConfigures `read-only` flag.\n"),
     }
     inspector = _SpecDiffInspector(tmp_path, None, "HEAD", True, versions_fn=lambda s: spec_versions[s])
-    assert inspector.has_stale_removed_symbols("spec_colon_sib.adoc", ["build:docker"]) is False
-    assert inspector.is_anchored("spec_build_colon.adoc", "ci.yml", ["build"]) is False
-    assert inspector.has_stale_removed_symbols("spec_vault_glob.adoc", ["path:secret/data/*"]) is False
-    assert inspector.has_stale_removed_symbols("spec_tf_idx.adoc", ["removed.aws_s3_bucket.old"]) is False
-    assert inspector.has_stale_removed_symbols("spec_prose_hyphen.adoc", ["read-only"]) is False
-    assert inspector.has_stale_removed_symbols("spec_tick_hyphen.adoc", ["read-only"]) is True
+    assert inspector.has_stale_removed_symbols("spec_colon_sib.md", ["build:docker"]) is False
+    assert inspector.is_anchored("spec_build_colon.md", "ci.yml", ["build"]) is False
+    assert inspector.has_stale_removed_symbols("spec_vault_glob.md", ["path:secret/data/*"]) is False
+    assert inspector.has_stale_removed_symbols("spec_tf_idx.md", ["removed.aws_s3_bucket.old"]) is False
+    assert inspector.has_stale_removed_symbols("spec_prose_hyphen.md", ["read-only"]) is False
+    assert inspector.has_stale_removed_symbols("spec_tick_hyphen.md", ["read-only"]) is True
 
     # 4. Mixed-extension brace globs, coarse owned_yaml_patterns rejection, case-insensitive lockfile, owned test-dir .tf
     brace_repo = tmp_path / "brace_repo"
     _write(
-        brace_repo / "eidos" / "architecture" / "components" / "mix.adoc",
-        "---\nid: CMP-MIX\ntype: tech/component\nstatus: active\nsource_path:\n  - 'src/**/*.{py,yaml}'\n---\n= Mix\n",
+        brace_repo / "eidos" / "architecture" / "components" / "mix.md",
+        "---\nid: CMP-MIX\ntype: tech/component\nstatus: active\nsource_path:\n  - 'src/**/*.{py,yaml}'\n---\n# Mix\n",
     )
     brace_pats = _discover_leaf_config_source_patterns(brace_repo / "eidos", repo_root=brace_repo)
     assert "src/**/*.yaml" in brace_pats

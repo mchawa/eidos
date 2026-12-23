@@ -24,7 +24,7 @@ from eidos.core.lifecycle.design_engine import _resolve_design_entity_ref, build
 from eidos.core.lifecycle.initializer import _ensure_eidos_gitignore, init_repository
 from eidos.core.spec.models import ArchitectureImportBoundariesModel, DeltaMutationModel, FrontmatterModel
 from eidos.core.spec.parser import parse_spec_file
-from eidos.core.spec.references import resolve_contained_adoc_ref
+from eidos.core.spec.references import resolve_contained_spec_ref
 from eidos.core.spec.validator import SpecValidator
 from eidos.core.workspace.project import resolve_workspace_context
 from eidos.portal.builder import build_static_portal
@@ -39,7 +39,7 @@ def _make_symlink(link_path: Path, target: Path, *, target_is_directory: bool = 
         pytest.skip(f"Symlink creation unsupported in this environment: {exc}")
 
 
-def _write_spec(path: Path, frontmatter: dict[str, Any], body: str = "= Spec\n\nBody text.\n") -> Path:
+def _write_spec(path: Path, frontmatter: dict[str, Any], body: str = "# Spec\n\nBody text.\n") -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     fm_yaml = yaml.safe_dump(frontmatter, sort_keys=False).strip()
     path.write_text(f"---\n{fm_yaml}\n---\n\n{body}", encoding="utf-8")
@@ -50,7 +50,7 @@ def _scaffold_minimal_repo(repo_root: Path) -> Path:
     repo_root.mkdir(parents=True, exist_ok=True)
     eidos_dir = repo_root / "eidos"
     _write_spec(
-        eidos_dir / "system.adoc",
+        eidos_dir / "system.md",
         {
             "type": "product/system",
             "id": "SYS-DEMO",
@@ -58,7 +58,7 @@ def _scaffold_minimal_repo(repo_root: Path) -> Path:
             "status": "active",
             "archetypes": ["service"],
         },
-        "= Demo System\n\nCore demo overview.\n",
+        "# Demo System\n\nCore demo overview.\n",
     )
     return eidos_dir
 
@@ -74,11 +74,11 @@ class TestScopeASpecCoreRegressions:
     def test_a1_symlinked_eidos_dir_aborts_before_reading_external_adoc_or_creating_cache(self, tmp_path: Path) -> None:
         external = tmp_path / "external_secret"
         _write_spec(
-            external / "system.adoc",
+            external / "system.md",
             {"type": "product/system", "id": "SYS-EXT", "title": "External", "status": "active"},
         )
         _write_spec(
-            external / "domains" / "billing.adoc",
+            external / "domains" / "billing.md",
             {"type": "product/domain", "id": "DOM-EXT", "title": "External Billing", "status": "active"},
         )
         repo = tmp_path / "repo"
@@ -100,7 +100,7 @@ class TestScopeASpecCoreRegressions:
     def test_a1_symlinked_eidos_dir_with_invalid_config_still_aborts_before_scanning(self, tmp_path: Path) -> None:
         external = tmp_path / "external_with_bad_cfg"
         _write_spec(
-            external / "system.adoc",
+            external / "system.md",
             {"type": "product/system", "id": "SYS-EXT2", "title": "External 2", "status": "active"},
         )
         (external / "eidos.yaml").write_text("schema_version: 999\nunknown_key: true\n", encoding="utf-8")
@@ -146,10 +146,10 @@ class TestScopeASpecCoreRegressions:
         assert len(report.documents) == 1
         assert report.documents[0].doc_id == "SYS-DEMO"
 
-        # Symlinked subdirectory passed directly to validate_directory aborts before scanning external .adoc
+        # Symlinked subdirectory passed directly to validate_directory aborts before scanning external .md
         ext_sub = tmp_path / "ext_sub"
         _write_spec(
-            ext_sub / "leaked.adoc",
+            ext_sub / "leaked.md",
             {
                 "type": "product/domain",
                 "id": "DOM-LEAK",
@@ -168,13 +168,13 @@ class TestScopeASpecCoreRegressions:
         repo = tmp_path / "repo"
         (repo / ".git").mkdir(parents=True)
         eidos_dir = _scaffold_minimal_repo(repo)
-        outside_doc = tmp_path / "outside.adoc"
+        outside_doc = tmp_path / "outside.md"
         _write_spec(
             outside_doc,
             {"type": "product/domain", "id": "DOM-OUT", "title": "Outside", "status": "active"},
         )
         _write_spec(
-            eidos_dir / "domains" / "billing.adoc",
+            eidos_dir / "domains" / "billing.md",
             {
                 "type": "product/domain",
                 "id": "DOM-BILLING",
@@ -184,29 +184,29 @@ class TestScopeASpecCoreRegressions:
             },
         )
         _write_spec(
-            eidos_dir / "domains" / "win_ok.adoc",
+            eidos_dir / "domains" / "win_ok.md",
             {
                 "type": "product/capability",
                 "id": "CAP-WIN-OK",
                 "title": "Windows Link OK",
                 "status": "active",
-                "domain": "domains\\billing.adoc",
+                "domain": "domains\\billing.md",
             },
         )
         _write_spec(
-            eidos_dir / "domains" / "win_escape.adoc",
+            eidos_dir / "domains" / "win_escape.md",
             {
                 "type": "product/capability",
                 "id": "CAP-WIN-ESC",
                 "title": "Windows Escape",
                 "status": "active",
-                "domain": "..\\..\\..\\outside.adoc",
+                "domain": "..\\..\\..\\outside.md",
             },
         )
 
         report = SpecValidator().validate_directory(eidos_dir)
-        assert any("outside.adoc" in br and "outside repository root" in br.lower() for br in report.broken_references)
-        assert not any("billing.adoc" in br for br in report.broken_references)
+        assert any("outside.md" in br and "outside repository root" in br.lower() for br in report.broken_references)
+        assert not any("billing.md" in br for br in report.broken_references)
 
     def test_a3_missing_adoc_reference_with_whitespace_reported_and_delta_exemptions_respected(
         self, tmp_path: Path
@@ -215,17 +215,17 @@ class TestScopeASpecCoreRegressions:
         (repo / ".git").mkdir(parents=True)
         eidos_dir = _scaffold_minimal_repo(repo)
         _write_spec(
-            eidos_dir / "domains" / "cap.adoc",
+            eidos_dir / "domains" / "cap.md",
             {
                 "type": "product/capability",
                 "id": "CAP-SPACE",
                 "title": "Whitespace Ref",
                 "status": "active",
-                "domain": "eidos/domains/missing domain.adoc",
+                "domain": "eidos/domains/missing domain.md",
             },
         )
         _write_spec(
-            eidos_dir / "deltas" / "dlt-applied.adoc",
+            eidos_dir / "deltas" / "dlt-applied.md",
             {
                 "type": "delta/mutation",
                 "id": "DLT-2026-001",
@@ -235,14 +235,14 @@ class TestScopeASpecCoreRegressions:
                 "mutations": [
                     {
                         "operation": "modify",
-                        "target": "eidos/domains/historical gone.adoc",
+                        "target": "eidos/domains/historical gone.md",
                         "title": "Historical gone",
                     }
                 ],
             },
         )
         _write_spec(
-            eidos_dir / "deltas" / "dlt-add.adoc",
+            eidos_dir / "deltas" / "dlt-add.md",
             {
                 "type": "delta/mutation",
                 "id": "DLT-2026-002",
@@ -252,7 +252,7 @@ class TestScopeASpecCoreRegressions:
                 "mutations": [
                     {
                         "operation": "add",
-                        "target": "eidos/domains/future domain.adoc",
+                        "target": "eidos/domains/future domain.md",
                         "title": "Future domain",
                     }
                 ],
@@ -260,9 +260,9 @@ class TestScopeASpecCoreRegressions:
         )
 
         report = SpecValidator().validate_directory(eidos_dir)
-        assert any("missing domain.adoc" in br for br in report.broken_references)
-        assert not any("historical gone.adoc" in br for br in report.broken_references)
-        assert not any("future domain.adoc" in br for br in report.broken_references)
+        assert any("missing domain.md" in br for br in report.broken_references)
+        assert not any("historical gone.md" in br for br in report.broken_references)
+        assert not any("future domain.md" in br for br in report.broken_references)
 
     def test_a4_design_validation_normalizes_backslashes_for_parent_manifest_and_screens(self, tmp_path: Path) -> None:
         repo = tmp_path / "repo"
@@ -275,7 +275,7 @@ class TestScopeASpecCoreRegressions:
             encoding="utf-8",
         )
         _write_spec(
-            base_dir / "system.adoc",
+            base_dir / "system.md",
             {
                 "type": "design/system",
                 "id": "DS-BASE",
@@ -291,19 +291,19 @@ class TestScopeASpecCoreRegressions:
             encoding="utf-8",
         )
         _write_spec(
-            child_dir / "system.adoc",
+            child_dir / "system.md",
             {
                 "type": "design/system",
                 "id": "DS-CHILD",
                 "title": "Child DS",
                 "status": "active",
-                "extends": "..\\base\\system.adoc",
+                "extends": "..\\base\\system.md",
                 "tokens": {"spec_format": "w3c_design_tokens", "manifest": "tokens.json"},
             },
         )
         client_dir = eidos_dir / "design" / "clients" / "web"
         _write_spec(
-            client_dir / "screens" / "home.adoc",
+            client_dir / "screens" / "home.md",
             {
                 "type": "design/screen",
                 "id": "SCR-HOME",
@@ -313,7 +313,7 @@ class TestScopeASpecCoreRegressions:
             },
         )
         _write_spec(
-            client_dir / "client.adoc",
+            client_dir / "client.md",
             {
                 "type": "design/client",
                 "id": "CLT-WEB",
@@ -321,7 +321,7 @@ class TestScopeASpecCoreRegressions:
                 "status": "active",
                 "platform": "web",
                 "design_system": "DS-CHILD",
-                "screens": ["screens\\home.adoc"],
+                "screens": ["screens\\home.md"],
             },
         )
 
@@ -335,8 +335,8 @@ class TestScopeASpecCoreRegressions:
         (cyc_repo / ".git").mkdir(parents=True)
         cyc_eidos = _scaffold_minimal_repo(cyc_repo)
         for slug, ds_id, target_rel in (
-            ("alpha", "DS-ALPHA", "..\\beta\\system.adoc"),
-            ("beta", "DS-BETA", "..\\alpha\\system.adoc"),
+            ("alpha", "DS-ALPHA", "..\\beta\\system.md"),
+            ("beta", "DS-BETA", "..\\alpha\\system.md"),
         ):
             ds_dir = cyc_eidos / "design" / "systems" / slug
             ds_dir.mkdir(parents=True)
@@ -345,7 +345,7 @@ class TestScopeASpecCoreRegressions:
                 encoding="utf-8",
             )
             _write_spec(
-                ds_dir / "system.adoc",
+                ds_dir / "system.md",
                 {
                     "type": "design/system",
                     "id": ds_id,
@@ -367,7 +367,7 @@ class TestScopeASpecCoreRegressions:
         (repo / ".git").mkdir(parents=True)
         eidos_dir = _scaffold_minimal_repo(repo)
         _write_spec(
-            eidos_dir / "domains" / "billing.adoc",
+            eidos_dir / "domains" / "billing.md",
             {
                 "type": "product/domain",
                 "id": "DOM-BILLING",
@@ -397,7 +397,7 @@ class TestScopeASpecCoreRegressions:
         eidos_dir = _scaffold_minimal_repo(repo)
         # All three fixtures are schema-valid except for directory placement, asserting exact placement violations
         _write_spec(
-            eidos_dir / "domains" / "misplaced_component.ADOC",
+            eidos_dir / "domains" / "misplaced_component.MD",
             {
                 "type": "tech/component",
                 "id": "CMP-BAD-LOC",
@@ -407,7 +407,7 @@ class TestScopeASpecCoreRegressions:
             },
         )
         _write_spec(
-            eidos_dir / "domains" / "misplaced_screen.ADOC",
+            eidos_dir / "domains" / "misplaced_screen.MD",
             {
                 "type": "design/screen",
                 "id": "SCR-BAD-LOC",
@@ -417,7 +417,7 @@ class TestScopeASpecCoreRegressions:
             },
         )
         _write_spec(
-            eidos_dir / "domains" / "misplaced_memory.ADOC",
+            eidos_dir / "domains" / "misplaced_memory.MD",
             {
                 "type": "agent/memory",
                 "id": "MEM-BAD-LOC",
@@ -430,9 +430,9 @@ class TestScopeASpecCoreRegressions:
         )
 
         validator = SpecValidator()
-        comp_doc = parse_spec_file(eidos_dir / "domains" / "misplaced_component.ADOC")
-        scr_doc = parse_spec_file(eidos_dir / "domains" / "misplaced_screen.ADOC")
-        mem_doc = parse_spec_file(eidos_dir / "domains" / "misplaced_memory.ADOC")
+        comp_doc = parse_spec_file(eidos_dir / "domains" / "misplaced_component.MD")
+        scr_doc = parse_spec_file(eidos_dir / "domains" / "misplaced_screen.MD")
+        mem_doc = parse_spec_file(eidos_dir / "domains" / "misplaced_memory.MD")
         validator.validate_document(comp_doc, root_dir=eidos_dir)
         validator.validate_document(scr_doc, root_dir=eidos_dir)
         validator.validate_document(mem_doc, root_dir=eidos_dir)
@@ -441,7 +441,7 @@ class TestScopeASpecCoreRegressions:
         assert any("eidos/memory/" in e for e in mem_doc.errors), mem_doc.errors
 
     def test_a7_non_string_yaml_keys_preserved_without_collapsing_frontmatter_model(self, tmp_path: Path) -> None:
-        doc_path = tmp_path / "non_str_keys.adoc"
+        doc_path = tmp_path / "non_str_keys.md"
         doc_path.write_text(
             "---\n"
             "type: product/domain\n"
@@ -451,7 +451,7 @@ class TestScopeASpecCoreRegressions:
             "200: ok_status\n"
             "true: bool_key\n"
             "null: null_key\n"
-            "---\n\n= Numeric Keys Domain\n",
+            "---\n\n# Numeric Keys Domain\n",
             encoding="utf-8",
         )
         parsed = parse_spec_file(doc_path)
@@ -523,7 +523,7 @@ class TestScopeBIndexLifecycleRegressions:
         with pytest.raises(ValueError):
             init_repository(repo_sym_sub, force=True)
         assert not (outside / ".gitkeep").exists()
-        assert not (repo_sym_sub / "eidos" / "system.adoc").exists()
+        assert not (repo_sym_sub / "eidos" / "system.md").exists()
 
         # 6. Symlinked CI workflow fails before writing to outside target
         repo_sym_ci = tmp_path / "repo_sym_ci"
@@ -559,12 +559,12 @@ class TestScopeBIndexLifecycleRegressions:
         _ensure_eidos_gitignore(real_ed)
         assert ".cache/" in (real_ed / ".gitignore").read_text(encoding="utf-8")
 
-        # 9. Clean init with title=None and ci="github" creates empty system.adoc and CI workflow atomically
+        # 9. Clean init with title=None and ci="github" creates empty system.md and CI workflow atomically
         clean_ci_repo = tmp_path / "clean_ci_repo"
         clean_ci_repo.mkdir()
         ok_ci, _msg_ci, files_ci = init_repository(clean_ci_repo, title=None, ci="github")
         assert ok_ci
-        assert (clean_ci_repo / "eidos" / "system.adoc").read_bytes() == b""
+        assert (clean_ci_repo / "eidos" / "system.md").read_bytes() == b""
         assert (clean_ci_repo / ".github" / "workflows" / "eidos-drift.yml").is_file()
         assert any(p.name == "eidos-drift.yml" for p in files_ci)
 
@@ -666,7 +666,7 @@ class TestScopeBIndexLifecycleRegressions:
                 heading="Alpha",
             )
         with pytest.raises(ValueError, match=r"cannot be resolved|symlink"):
-            _resolve_design_entity_ref("systems/core/system.adoc", "DS-", "system.adoc", loop_a)
+            _resolve_design_entity_ref("systems/core/system.md", "DS-", "system.md", loop_a)
 
         # 2. Symlinked design system destination or tokens.json fails without writing outside
         repo = tmp_path / "repo"
@@ -712,7 +712,7 @@ class TestScopeBIndexLifecycleRegressions:
             title="Gamma",
             heading="Gamma",
         )
-        assert dest_file == dest_dir / "system.adoc"
+        assert dest_file == dest_dir / "system.md"
         assert (dest_dir / "tokens.json").is_file()
         assert fm["id"] == "DS-GAMMA"
 
@@ -731,7 +731,7 @@ class TestScopeCCLIPortalBuildRegressions:
         # 1. Ancestor symlinked eidos/ rejected when invoked on a subdirectory
         outside_eidos = tmp_path / "outside_eidos"
         _write_spec(
-            outside_eidos / "system.adoc",
+            outside_eidos / "system.md",
             {"type": "product/system", "id": "SYS-OUT", "title": "Out", "status": "active"},
         )
         repo = tmp_path / "repo"
@@ -881,7 +881,7 @@ class TestScopeCCLIPortalBuildRegressions:
     def test_c3_c8_context_cli_rejects_symlink_eidos_and_uses_subproject_config_roots(self, tmp_path: Path) -> None:
         outside_eidos = tmp_path / "outside_eidos"
         _write_spec(
-            outside_eidos / "system.adoc",
+            outside_eidos / "system.md",
             {"type": "product/system", "id": "SYS-OUT", "title": "Out", "status": "active"},
         )
         repo = tmp_path / "repo"
@@ -910,7 +910,7 @@ class TestScopeCCLIPortalBuildRegressions:
         target_repo.mkdir()
         res_init = _RUNNER.invoke(app, ["init", str(target_repo / "eidos"), "--title", "My Service"])
         assert res_init.exit_code == 0, res_init.output
-        assert (target_repo / "eidos" / "system.adoc").is_file()
+        assert (target_repo / "eidos" / "system.md").is_file()
         assert not (tmp_path / "eidos").exists()
 
         # 2. Symlink loop fails cleanly without raw traceback
@@ -1051,7 +1051,7 @@ class TestReview41553b3FollowUpRegressions:
         # RA-2: Non-git symlinked subdirectory and nested symlink ancestor inside eidos/ fail closed
         external = tmp_path / "ext_nongit"
         _write_spec(
-            external / "sub" / "leaked.adoc",
+            external / "sub" / "leaked.md",
             {
                 "type": "product/domain",
                 "id": "DOM-LEAK",
@@ -1102,12 +1102,12 @@ class TestReview41553b3FollowUpRegressions:
         assert any("loop" in m.lower() for m in rep_loop.schema_errors["eidos/loop_a"])
 
     def test_ra5_ra6_ra7_uppercase_adoc_refs_abs_backslash_and_tier_rules_keys(self, tmp_path: Path) -> None:
-        # RA-5: Uppercase .ADOC references in design/flow must NOT bypass validation or containment
+        # RA-5: Uppercase .MD references in design/flow must NOT bypass validation or containment
         repo = tmp_path / "repo"
         (repo / ".git").mkdir(parents=True)
         eidos_dir = _scaffold_minimal_repo(repo)
         _write_spec(
-            eidos_dir / "design" / "flows" / "test.adoc",
+            eidos_dir / "design" / "flows" / "test.md",
             {
                 "type": "design/flow",
                 "id": "FLOW-TEST",
@@ -1117,21 +1117,21 @@ class TestReview41553b3FollowUpRegressions:
                     {
                         "step": 1,
                         "title": "Step 1",
-                        "screen": "../../../../outside.ADOC",
-                        "client": "eidos/design/clients/web/missing client.ADOC",
+                        "screen": "../../../../outside.MD",
+                        "client": "eidos/design/clients/web/missing client.MD",
                     }
                 ],
             },
         )
         rep = SpecValidator().validate_directory(eidos_dir)
         assert not rep.is_clean
-        assert any("outside.ADOC" in br and "outside repository root" in br.lower() for br in rep.broken_references)
-        assert any("missing client.ADOC" in br for br in rep.broken_references)
+        assert any("outside.MD" in br and "outside repository root" in br.lower() for br in rep.broken_references)
+        assert any("missing client.MD" in br for br in rep.broken_references)
 
         # RA-6: Absolute path containing backslash traversal returns escaped_repo=True on POSIX
         if os.name != "nt":
-            abs_bs = f"{repo.resolve().as_posix()}/eidos/domains\\..\\..\\..\\outside.adoc"
-            resolved_c, escaped = resolve_contained_adoc_ref(abs_bs, eidos_dir / "system.adoc", eidos_dir)
+            abs_bs = f"{repo.resolve().as_posix()}/eidos/domains\\..\\..\\..\\outside.md"
+            resolved_c, escaped = resolve_contained_spec_ref(abs_bs, eidos_dir / "system.md", eidos_dir)
             assert resolved_c is None
             assert escaped is True
 
@@ -1194,7 +1194,7 @@ class TestReview41553b3FollowUpRegressions:
         # RB-3: get_context_slice rejects external and in-repo symlinked eidos_dir before loading config/creating cache
         outside = tmp_path / "outside_ctx"
         _write_spec(
-            outside / "system.adoc",
+            outside / "system.md",
             {"type": "product/system", "id": "SYS-OUT", "title": "Out", "status": "active"},
         )
         (outside / "eidos.yaml").write_text("version: 1\ncontext:\n  default_tier: anchor\n", encoding="utf-8")
@@ -1220,12 +1220,12 @@ class TestReview41553b3FollowUpRegressions:
             _ensure_eidos_gitignore(init_repo / "services" / "eidos")
         assert not (init_outside / "eidos").exists()
 
-        # RB-5: Dangling symlink system.adoc fails BEFORE writing tokens.json
+        # RB-5: Dangling symlink system.md fails BEFORE writing tokens.json
         ds_repo = tmp_path / "ds_repo"
         ds_eidos = _scaffold_minimal_repo(ds_repo)
         alpha_dir = ds_eidos / "design" / "systems" / "alpha"
         alpha_dir.mkdir(parents=True)
-        _make_symlink(alpha_dir / "system.adoc", tmp_path / "nonexistent_outside.adoc")
+        _make_symlink(alpha_dir / "system.md", tmp_path / "nonexistent_outside.md")
         with pytest.raises(ValueError, match="symlink"):
             build_design_spec(
                 "design-system",
@@ -1241,7 +1241,7 @@ class TestReview41553b3FollowUpRegressions:
         # RB-7: _resolve_design_entity_ref ID/slug scan refuses symlinked design/systems/ outside eidos_dir
         ext_sys = tmp_path / "ext_sys"
         _write_spec(
-            ext_sys / "evil" / "system.adoc",
+            ext_sys / "evil" / "system.md",
             {"type": "design/system", "id": "DS-LEAKED", "title": "Leaked", "status": "active"},
         )
         ds_repo2 = tmp_path / "ds_repo2"
@@ -1260,9 +1260,9 @@ class TestReview41553b3FollowUpRegressions:
         assert fm["design_system"] == "DS-EVIL"
         assert fm["design_system"] != "DS-LEAKED"
 
-        # Real contained design/systems/<slug>/system.adoc still resolves cleanly
+        # Real contained design/systems/<slug>/system.md still resolves cleanly
         _write_spec(
-            ds_eidos / "design" / "systems" / "brand" / "system.adoc",
+            ds_eidos / "design" / "systems" / "brand" / "system.md",
             {"type": "design/system", "id": "DS-BRAND-MAIN", "title": "Brand", "status": "active"},
         )
         _dd, _df, fm_ok, _b = build_design_spec(
@@ -1279,16 +1279,16 @@ class TestReview41553b3FollowUpRegressions:
     def test_rc1_rc2_rc3_portal_commands_alignment_and_mount_parity(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        # RC-1: `repo/docs/guide.adoc` with symlinked `repo/eidos -> outside` must fail closed
+        # RC-1: `repo/docs/guide.md` with symlinked `repo/eidos -> outside` must fail closed
         outside_eidos = tmp_path / "rc1_outside"
         _write_spec(
-            outside_eidos / "system.adoc",
+            outside_eidos / "system.md",
             {"type": "product/system", "id": "SYS-OUT", "title": "Out", "status": "active"},
         )
         rc1_repo = tmp_path / "rc1_repo"
         (rc1_repo / ".git").mkdir(parents=True)
         (rc1_repo / "docs").mkdir()
-        (rc1_repo / "docs" / "guide.adoc").write_text("= Guide\n", encoding="utf-8")
+        (rc1_repo / "docs" / "guide.md").write_text("# Guide\n", encoding="utf-8")
         _make_symlink(rc1_repo / "eidos", outside_eidos, target_is_directory=True)
         rc1_out = tmp_path / "rc1_out"
         res_rc1 = _RUNNER.invoke(app, ["portal", "build", "-p", str(rc1_repo / "docs"), "-o", str(rc1_out)])
@@ -1300,7 +1300,7 @@ class TestReview41553b3FollowUpRegressions:
         (rc2_repo / ".git").mkdir(parents=True)
         rc2_eidos = _scaffold_minimal_repo(rc2_repo)
         _write_spec(
-            rc2_eidos / "domains" / "billing.adoc",
+            rc2_eidos / "domains" / "billing.md",
             {
                 "type": "product/domain",
                 "id": "DOM-BILL",
@@ -1318,14 +1318,14 @@ class TestReview41553b3FollowUpRegressions:
 
         # RC-2a2: Sibling docs/ subdir inside a repo with valid eidos/ aligns raw_spec to repo/eidos
         (rc2_repo / "docs").mkdir()
-        (rc2_repo / "docs" / "guide.adoc").write_text("= Guide\n", encoding="utf-8")
+        (rc2_repo / "docs" / "guide.md").write_text("# Guide\n", encoding="utf-8")
         captured.clear()
         res_rc2_docs = _RUNNER.invoke(app, ["portal", "serve", "-p", str(rc2_repo / "docs")])
         assert res_rc2_docs.exit_code == 0, res_rc2_docs.output
         assert captured["port"] == 4321
         assert captured["eidos_dir"] == rc2_eidos.resolve()
 
-        # Custom spec dir with system.adoc or architecture/containers/ is recognized as a spec root
+        # Custom spec dir with system.md or architecture/containers/ is recognized as a spec root
         custom_spec_root = tmp_path / "custom_specs"
         (custom_spec_root / "architecture" / "containers").mkdir(parents=True)
         res_custom = _RUNNER.invoke(
@@ -1385,7 +1385,7 @@ class TestReview41553b3FollowUpRegressions:
         # RC-5: build_static_portal rejects symlinked eidos_dir and symlink loops before creating out_dir
         outside = tmp_path / "rc5_outside"
         _write_spec(
-            outside / "system.adoc",
+            outside / "system.md",
             {"type": "product/system", "id": "SYS-OUT", "title": "Out", "status": "active"},
         )
         sym_eidos = tmp_path / "rc5_sym_eidos"

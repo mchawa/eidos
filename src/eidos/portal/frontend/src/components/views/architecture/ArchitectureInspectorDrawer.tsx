@@ -8,7 +8,7 @@ import {
   ShieldCheck,
   Sparkles,
 } from "lucide-react";
-import { AsciiDocRenderer } from "@/components/ui/AsciiDocRenderer";
+import { MarkdownRenderer } from "@/components/ui/MarkdownRenderer";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { EntityMemoriesStrip } from "@/components/ui/EntityMemoriesStrip";
@@ -261,7 +261,7 @@ export function ArchitectureInspectorDrawer({
                         <p className="text-muted-foreground">{sub.responsibility}</p>
                         {subHasBody && isSubExpanded && sub.id !== focusedSubComponentId && (
                           <div className="pt-2">
-                            <AsciiDocRenderer
+                            <MarkdownRenderer
                               measure="full"
                               hideLeadingTitle={true}
                               specId={sub.id}

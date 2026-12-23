@@ -24,7 +24,7 @@ from eidos.core.index.graph.storage import (
     parse_json_dict,
     save_memory_freshness_cache,
 )
-from eidos.core.spec.parser import scan_asciidoc_h2_sections
+from eidos.core.spec.parser import scan_markdown_h2_sections
 from eidos.core.workspace.config import EidosConfig, load_repo_config_with_errors
 from eidos.core.workspace.project import (
     _safe_rel_parts,
@@ -68,7 +68,7 @@ _FRESHNESS_ORDER: dict[str, int] = {
 _HEX40_RE = re.compile(r"^[0-9a-fA-F]{40}$")
 _FRONTMATTER_RE = re.compile(r"\A---[ \t]*\r?\n.*?\r?\n---[ \t]*(?:\r?\n|\Z)", re.DOTALL)
 
-_scan_memory_h2_sections = scan_asciidoc_h2_sections
+_scan_memory_h2_sections = scan_markdown_h2_sections
 
 
 def _run_git(repo_root: Path, *args: str) -> subprocess.CompletedProcess[str]:
@@ -111,7 +111,7 @@ def _compute_memory_digest(
 
 
 def extract_memory_sections(raw_text: str) -> dict[str, str]:
-    """Extract compact ``guidance`` and ``why`` sections from an ``agent/memory`` AsciiDoc document."""
+    """Extract compact ``guidance`` and ``why`` sections from an ``agent/memory`` Markdown document."""
     if not raw_text:
         return {}
     body = _FRONTMATTER_RE.sub("", raw_text, count=1)

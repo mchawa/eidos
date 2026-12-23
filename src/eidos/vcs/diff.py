@@ -711,8 +711,8 @@ def _discover_leaf_config_source_patterns(
             if res_sub is None or not res_sub.is_relative_to(resolved_root):
                 continue
         with contextlib.suppress(OSError):
-            for spec_file in sorted(sub.glob("*.adoc")):
-                if spec_file.name.startswith("_") or spec_file.name.lower() == "readme.adoc":
+            for spec_file in sorted(sub.glob("*.md")):
+                if spec_file.name.startswith("_") or spec_file.name.lower() == "readme.md":
                     continue
                 if not _safe_is_file(spec_file) or spec_file.is_symlink():
                     continue
@@ -852,7 +852,7 @@ def classify_changed_files(
         is_eidos_ignored = (
             is_repo_config or f.name == ".gitkeep" or (is_in_eidos and any(p.startswith(".") for p in sub_parts))
         )
-        is_eidos_spec = is_in_eidos and not is_repo_config and sfx in {".adoc", ".json", ".yaml", ".yml"}
+        is_eidos_spec = is_in_eidos and not is_repo_config and sfx in {".md", ".json", ".yaml", ".yml"}
         is_ws_excluded = bool(ws_exclude and not is_in_eidos and is_excluded_by_config(rel_str_norm, ws_exclude))
         is_std_excluded = any(skip in STANDARD_EXCLUDED_DIRS for skip in parts[:-1])
         is_drift_ignored = bool(ignore_paths and is_excluded_by_config(rel_str_norm, ignore_paths))
@@ -954,7 +954,7 @@ def classify_changed_files(
             classification.other_files.append(f_str)
             continue
 
-        if is_in_eidos and sfx in {".adoc", ".json", ".yaml", ".yml"}:
+        if is_in_eidos and sfx in {".md", ".json", ".yaml", ".yml"}:
             if sub_parts and sub_parts[0] == "deltas":
                 classification.delta_files.append(f_str)
             elif sub_parts and sub_parts[0] == "memory":

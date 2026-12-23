@@ -41,10 +41,10 @@ _SLIM_FRONTMATTER_DROP_KEYS: frozenset[str] = frozenset(
 
 
 def _deduplicate_portal_payload(data: dict[str, Any]) -> dict[str, Any]:
-    """Deduplicate multi-kilobyte AsciiDoc bodies that are already stored in data['specs'].
+    """Deduplicate multi-kilobyte Markdown bodies that are already stored in data['specs'].
 
     Single-source spec body hydration (DEC-PORTAL-PAYLOAD-DEDUP-AND-CLIENT-BFS,
-    INV-PORTAL-STATIC-SCALABILITY): each specification's AsciiDoc prose lives once in
+    INV-PORTAL-STATIC-SCALABILITY): each specification's Markdown prose lives once in
     `data["specs"][]` and is hydrated by ID on the client, cutting `window.__EIDOS_DATA__`
     and `data.json` payload size by ~40-50%.
     """

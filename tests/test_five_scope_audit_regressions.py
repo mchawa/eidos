@@ -26,7 +26,7 @@ from eidos.core.index.graph.storage import (
     open_cache_connection,
 )
 from eidos.core.index.sync import sync_index
-from eidos.core.lifecycle.archiver import _rewrite_adoc_path_ref
+from eidos.core.lifecycle.archiver import _rewrite_spec_path_ref
 from eidos.core.lifecycle.audit import AuditEngine
 from eidos.core.lifecycle.changelog import ChangelogGenerator
 from eidos.core.lifecycle.initializer import init_repository
@@ -178,17 +178,17 @@ def test_scope1_php_surface_validator_namespaces_aliases_and_sigils(tmp_path: Pa
 
     # Wire into a component spec and run SpecValidator end-to-end
     (eidos_dir / "architecture" / "containers").mkdir(parents=True, exist_ok=True)
-    (eidos_dir / "architecture" / "containers" / "app.adoc").write_text(
-        "---\ntype: tech/container\nid: CNT-PHP\ntitle: PHP App\nstatus: active\ncontainer_type: service\nruntime: PHP 8.3\nsource_path: src\n---\n= Container: PHP App\n",
+    (eidos_dir / "architecture" / "containers" / "app.md").write_text(
+        "---\ntype: tech/container\nid: CNT-PHP\ntitle: PHP App\nstatus: active\ncontainer_type: service\nruntime: PHP 8.3\nsource_path: src\n---\n# Container: PHP App\n",
         encoding="utf-8",
     )
-    comp_file = eidos_dir / "architecture" / "components" / "php-comp.adoc"
+    comp_file = eidos_dir / "architecture" / "components" / "php-comp.md"
     comp_file.parent.mkdir(parents=True, exist_ok=True)
 
     # Positive valid surface
     comp_file.write_text(
         "---\ntype: tech/component\nid: CMP-PHP\ntitle: PHP Comp\ncontainer: CNT-PHP\nstatus: active\nsource_path: src\n---\n"
-        "= Component: PHP Comp\n\n== Public Surface\n"
+        "# Component: PHP Comp\n\n## Public Surface\n"
         "* `GlobalChild::v1Only()`\n"
         "* `App\\Child::fromReal()`\n"
         "* `A\\MultiChild::fromReal()`\n"
@@ -213,7 +213,7 @@ def test_scope1_php_surface_validator_namespaces_aliases_and_sigils(tmp_path: Pa
     ):
         comp_file.write_text(
             "---\ntype: tech/component\nid: CMP-PHP\ntitle: PHP Comp\ncontainer: CNT-PHP\nstatus: active\nsource_path: src\n---\n"
-            f"= Component: PHP Comp\n\n== Public Surface\n* `{bad_symbol}`\n",
+            f"# Component: PHP Comp\n\n## Public Surface\n* `{bad_symbol}`\n",
             encoding="utf-8",
         )
         bad_rep = val.validate_directory(eidos_dir)
@@ -251,15 +251,15 @@ def test_scope2_workspace_context_symlink_containment_and_eidos_repo_root(tmp_pa
     with pytest.raises(ValueError):
         validate_contained_path(repo / "sub" / "escape" / "sub" / "a" / ".." / "secret.txt", root=repo / "sub")
 
-    # P1-1: Repository directory itself named 'eidos' with root design/ or *.adoc must not escape to parent
+    # P1-1: Repository directory itself named 'eidos' with root design/ or *.md must not escape to parent
     eidos_repo = tmp_path / "workspaces" / "eidos"
     (eidos_repo / ".git").mkdir(parents=True)
     (eidos_repo / "eidos").mkdir(parents=True)
-    (eidos_repo / "eidos" / "system.adoc").write_text(
-        "---\ntype: product/system\nid: SYS-X\n---\n= X\n", encoding="utf-8"
+    (eidos_repo / "eidos" / "system.md").write_text(
+        "---\ntype: product/system\nid: SYS-X\n---\n# X\n", encoding="utf-8"
     )
     (eidos_repo / "design").mkdir()
-    (eidos_repo / "notes.adoc").write_text("= Notes\n", encoding="utf-8")
+    (eidos_repo / "notes.md").write_text("# Notes\n", encoding="utf-8")
     assert _is_repo_named_eidos_path(eidos_repo) is True
     assert find_repo_root(eidos_repo) == eidos_repo.resolve()
 
@@ -275,7 +275,7 @@ def test_scope2_project_git_paths_and_globs(tmp_path: Path, monkeypatch: pytest.
     os.symlink(repo / "eidos", sneaky / "eidos")
     ext_eidos = tmp_path / "ext_eidos"
     ext_eidos.mkdir()
-    (ext_eidos / "system.adoc").write_text("---\ntype: product/system\nid: SYS-EXT\n---\n= Ext\n", encoding="utf-8")
+    (ext_eidos / "system.md").write_text("---\ntype: product/system\nid: SYS-EXT\n---\n# Ext\n", encoding="utf-8")
     sneaky_ext = repo / "services" / "sneaky_ext"
     sneaky_ext.mkdir(parents=True)
     os.symlink(ext_eidos, sneaky_ext / "eidos")
@@ -415,8 +415,8 @@ def test_scope3_external_eidos_dir_sync_clean(tmp_path: Path) -> None:
     (repo / "src").mkdir(parents=True)
     ext_eidos = tmp_path / "external_eidos"
     ext_eidos.mkdir(parents=True)
-    (ext_eidos / "system.adoc").write_text(
-        "---\ntype: product/system\nid: SYS-EXT\ntitle: External Specs\nstatus: active\n---\n= System: External\n",
+    (ext_eidos / "system.md").write_text(
+        "---\ntype: product/system\nid: SYS-EXT\ntitle: External Specs\nstatus: active\n---\n# System: External\n",
         encoding="utf-8",
     )
     idx = ArchitecturalIndex(repo_root=repo, eidos_dir=ext_eidos)
@@ -487,15 +487,15 @@ def test_scope3_affected_tests_and_fts_find_symbol(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     (eidos_dir / "architecture" / "containers").mkdir(parents=True, exist_ok=True)
-    (eidos_dir / "architecture" / "containers" / "core.adoc").write_text(
-        "---\ntype: tech/container\nid: CNT-CORE\ntitle: Core\nstatus: active\ncontainer_type: library\nruntime: Python\nsource_path: src\n---\n= Core\n",
+    (eidos_dir / "architecture" / "containers" / "core.md").write_text(
+        "---\ntype: tech/container\nid: CNT-CORE\ntitle: Core\nstatus: active\ncontainer_type: library\nruntime: Python\nsource_path: src\n---\n# Core\n",
         encoding="utf-8",
     )
     (eidos_dir / "architecture" / "components").mkdir(parents=True, exist_ok=True)
     inv_id = f"{'INV'}-AUTH-OK"
-    (eidos_dir / "architecture" / "components" / "auth.adoc").write_text(
+    (eidos_dir / "architecture" / "components" / "auth.md").write_text(
         "---\ntype: tech/component\nid: CMP-AUTH\ntitle: Auth\ncontainer: CNT-CORE\nstatus: active\nsource_path: src/auth.py\n"
-        f"invariants:\n  - id: {inv_id}\n    rule: Auth must pass\n    test_binding: tests/slow/test_auth.py::test_ok\n---\n= Auth\n",
+        f"invariants:\n  - id: {inv_id}\n    rule: Auth must pass\n    test_binding: tests/slow/test_auth.py::test_ok\n---\n# Auth\n",
         encoding="utf-8",
     )
     (eidos_dir / "eidos.yaml").write_text(
@@ -536,7 +536,7 @@ def test_scope3_affected_tests_and_fts_find_symbol(tmp_path: Path) -> None:
             conn,
             repo,
             Path("eidos"),
-            ["eidos/architecture/components/auth.adoc"],
+            ["eidos/architecture/components/auth.md"],
             include_cochange=False,
         )
         assert rel_res == []
@@ -596,10 +596,10 @@ def test_scope4_changelog_symlinks_and_renamed_delta_tag(tmp_path: Path) -> None
     _git(tag_repo, "config", "user.name", "Test")
     deltas_dir = tag_repo / "eidos" / "deltas"
     deltas_dir.mkdir(parents=True, exist_ok=True)
-    d1 = deltas_dir / "dlt-2026-001.adoc"
+    d1 = deltas_dir / "dlt-2026-001.md"
     d1.write_text(
         "---\ntype: delta/mutation\nid: DLT-2026-001\ntitle: Original Feature\nstatus: applied\n"
-        "intent:\n  kind: feature\n  motivation: Ship v1.\nmutations:\n  - operation: add\n    target: CMP-V1\n---\n= D1\n",
+        "intent:\n  kind: feature\n  motivation: Ship v1.\nmutations:\n  - operation: add\n    target: CMP-V1\n---\n# D1\n",
         encoding="utf-8",
     )
     _git(tag_repo, "add", ".")
@@ -608,7 +608,7 @@ def test_scope4_changelog_symlinks_and_renamed_delta_tag(tmp_path: Path) -> None
 
     # Rename/archive under disambiguated filename in a later commit
     (deltas_dir / "archive").mkdir(exist_ok=True)
-    d1_arch = deltas_dir / "archive" / "dlt-2026-001-1.adoc"
+    d1_arch = deltas_dir / "archive" / "dlt-2026-001-1.md"
     d1.rename(d1_arch)
     _git(tag_repo, "add", "-A")
     _git(tag_repo, "commit", "-m", "chore: archive dlt 1 disambiguated")
@@ -646,8 +646,8 @@ def test_scope4_scaffolder_symlinks_archives_and_blueprint(tmp_path: Path) -> No
     # P2 #9: archived exploration doc_id collision raises FileExistsError even with different stem
     exp_arch = eidos_dir / "explorations" / "archive"
     exp_arch.mkdir(parents=True, exist_ok=True)
-    (exp_arch / "exp-2026-001-spike.adoc").write_text(
-        "---\ntype: product/exploration\nid: EXP-2026-001\ntitle: Old Spike\nstatus: archived\n---\n= Old Spike\n",
+    (exp_arch / "exp-2026-001-spike.md").write_text(
+        "---\ntype: product/exploration\nid: EXP-2026-001\ntitle: Old Spike\nstatus: archived\n---\n# Old Spike\n",
         encoding="utf-8",
     )
     with pytest.raises(FileExistsError):
@@ -667,23 +667,23 @@ def test_scope4_scaffolder_symlinks_archives_and_blueprint(tmp_path: Path) -> No
 
 
 def test_scope4_audit_engine_and_archiver(tmp_path: Path) -> None:
-    """Verify AuditEngine self_delta, cleanup_routine, changelog basename, backslash/.ADOC, FTS hyphen fallback, custom prefix, and archiver rebasing."""
+    """Verify AuditEngine self_delta, cleanup_routine, changelog basename, backslash/.MD, FTS hyphen fallback, custom prefix, and archiver rebasing."""
     repo = tmp_path / "aud_repo"
     custom_eidos = repo / "services" / "billing" / "eidos"
     custom_eidos.mkdir(parents=True)
-    (custom_eidos / "system.adoc").write_text(
-        "---\ntype: product/system\nid: SYS-BILL\ntitle: Billing\nstatus: active\n---\n= Billing\n",
+    (custom_eidos / "system.md").write_text(
+        "---\ntype: product/system\nid: SYS-BILL\ntitle: Billing\nstatus: active\n---\n# Billing\n",
         encoding="utf-8",
     )
     engine = AuditEngine(repo_root=repo, eidos_dir=custom_eidos)
 
     # P1 #5: self_delta exact repo-relative match only (never bare basename)
     f_other = engine._classify_occurrence(
-        Path("packages/other/eidos/deltas/dlt-2026-001.adoc"),
+        Path("packages/other/eidos/deltas/dlt-2026-001.md"),
         1,
         "Ref CMP-OLD",
         "CMP-OLD",
-        Path("services/billing/eidos/deltas/dlt-2026-001.adoc"),
+        Path("services/billing/eidos/deltas/dlt-2026-001.md"),
         [],
         "",
         doc_type="delta/mutation",
@@ -692,11 +692,11 @@ def test_scope4_audit_engine_and_archiver(tmp_path: Path) -> None:
 
     # P1 #6: cleanup_routine must NEVER exempt active living specs
     f_spec_cleanup = engine._classify_occurrence(
-        Path("services/billing/eidos/architecture/components/sync.adoc"),
+        Path("services/billing/eidos/architecture/components/sync.md"),
         5,
         "Syncs removed_files from CMP-OLD.",
         "CMP-OLD",
-        Path("services/billing/eidos/deltas/dlt-2026-001.adoc"),
+        Path("services/billing/eidos/deltas/dlt-2026-001.md"),
         [],
         "",
         doc_type="tech/component",
@@ -709,7 +709,7 @@ def test_scope4_audit_engine_and_archiver(tmp_path: Path) -> None:
         3,
         "Uses CMP-OLD directly.",
         "CMP-OLD",
-        Path("services/billing/eidos/deltas/dlt-2026-001.adoc"),
+        Path("services/billing/eidos/deltas/dlt-2026-001.md"),
         [],
         "",
         doc_type="code/source",
@@ -720,7 +720,7 @@ def test_scope4_audit_engine_and_archiver(tmp_path: Path) -> None:
         3,
         "Removed CMP-OLD.",
         "CMP-OLD",
-        Path("services/billing/eidos/deltas/dlt-2026-001.adoc"),
+        Path("services/billing/eidos/deltas/dlt-2026-001.md"),
         [],
         "",
     )
@@ -728,21 +728,21 @@ def test_scope4_audit_engine_and_archiver(tmp_path: Path) -> None:
 
     # P2 #14: custom eidos_dir prefix classifies historical explorations under services/billing/eidos/
     f_hist_exp = engine._classify_occurrence(
-        Path("services/billing/eidos/explorations/exp-1.adoc"),
+        Path("services/billing/eidos/explorations/exp-1.md"),
         2,
         "Explored CMP-OLD.",
         "CMP-OLD",
-        Path("services/billing/eidos/deltas/dlt-2026-001.adoc"),
+        Path("services/billing/eidos/deltas/dlt-2026-001.md"),
         [],
         "",
     )
     assert f_hist_exp.classification == "historical_ledger" and f_hist_exp.is_approved is True
 
-    # P2 #12: Windows backslash non-.adoc and uppercase .ADOC are treated as paths, not concrete IDs
+    # P2 #12: Windows backslash non-.md and uppercase .MD are treated as paths, not concrete IDs
     from eidos.core.spec.models import SpecDocument
 
     delta_doc = SpecDocument(
-        file_path=custom_eidos / "deltas" / "dlt-2026-001.adoc",
+        file_path=custom_eidos / "deltas" / "dlt-2026-001.md",
         doc_type="delta/mutation",
         doc_id="DLT-2026-001",
         title="Remove legacy",
@@ -751,15 +751,15 @@ def test_scope4_audit_engine_and_archiver(tmp_path: Path) -> None:
             "id": "DLT-2026-001",
             "status": "applied",
             "mutations": [
-                {"operation": "remove", "target": r"eidos\architecture\components\old-auth.ADOC"},
+                {"operation": "remove", "target": r"eidos\architecture\components\old-auth.MD"},
                 {"operation": "remove", "target": r"src\legacy\old_auth.py"},
             ],
         },
-        body="= Remove",
+        body="# Remove",
     )
     targets, tokens, _ = engine._extract_targets_and_tokens(delta_doc)
     assert r"src\legacy\old_auth.py" not in targets
-    assert r"eidos\architecture\components\old-auth.ADOC" not in targets
+    assert r"eidos\architecture\components\old-auth.MD" not in targets
     assert "CMP-OLD-AUTH" in targets or "src/legacy/old_auth.py" in tokens
 
     # P2 #13: punctuated tokens fall back to full scan so hyphen-adjacent leaks are never missed
@@ -767,15 +767,15 @@ def test_scope4_audit_engine_and_archiver(tmp_path: Path) -> None:
     assert needs_full is True and fts_q
 
     # P1 #7: archiver rebases doc-relative '../' deletion target even after target file is deleted
-    rebased = _rewrite_adoc_path_ref(
-        "../architecture/components/removed-legacy.adoc",
-        source_file=custom_eidos / "deltas" / "dlt-2026-999.adoc",
-        new_source_file=custom_eidos / "deltas" / "archive" / "dlt-2026-999.adoc",
+    rebased = _rewrite_spec_path_ref(
+        "../architecture/components/removed-legacy.md",
+        source_file=custom_eidos / "deltas" / "dlt-2026-999.md",
+        new_source_file=custom_eidos / "deltas" / "archive" / "dlt-2026-999.md",
         moved_map={},
         spec_root=custom_eidos,
         repo_root=repo,
     )
-    assert rebased == "../../architecture/components/removed-legacy.adoc"
+    assert rebased == "../../architecture/components/removed-legacy.md"
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX symlink loop test")
@@ -787,13 +787,13 @@ def test_scope4_context_resolve_interior_dot_and_symlink_loop(tmp_path: Path) ->
     (repo / "src" / "pkg").mkdir(parents=True)
     (repo / "src" / "pkg" / "mod.py").write_text("def run(): return 1\n", encoding="utf-8")
     (eidos_dir / "architecture" / "containers").mkdir(parents=True, exist_ok=True)
-    (eidos_dir / "architecture" / "containers" / "core.adoc").write_text(
-        "---\ntype: tech/container\nid: CNT-CORE\ntitle: Core\nstatus: active\ncontainer_type: library\nruntime: Python\nsource_path: src\n---\n= Core\n",
+    (eidos_dir / "architecture" / "containers" / "core.md").write_text(
+        "---\ntype: tech/container\nid: CNT-CORE\ntitle: Core\nstatus: active\ncontainer_type: library\nruntime: Python\nsource_path: src\n---\n# Core\n",
         encoding="utf-8",
     )
     (eidos_dir / "architecture" / "components").mkdir(parents=True, exist_ok=True)
-    (eidos_dir / "architecture" / "components" / "mod.adoc").write_text(
-        "---\ntype: tech/component\nid: CMP-MOD\ntitle: Mod\ncontainer: CNT-CORE\nstatus: active\nsource_path: src/pkg/mod.py\n---\n= Mod\n",
+    (eidos_dir / "architecture" / "components" / "mod.md").write_text(
+        "---\ntype: tech/component\nid: CMP-MOD\ntitle: Mod\ncontainer: CNT-CORE\nstatus: active\nsource_path: src/pkg/mod.py\n---\n# Mod\n",
         encoding="utf-8",
     )
     loop_link = repo / "loop_link"
@@ -805,7 +805,7 @@ def test_scope4_context_resolve_interior_dot_and_symlink_loop(tmp_path: Path) ->
         for variant in (
             "src/./pkg/mod.py",
             "src//pkg/mod.py",
-            "eidos/./architecture/components/mod.adoc",
+            "eidos/./architecture/components/mod.md",
             str(repo / "src" / "pkg" / "mod.py"),
             "src/pkg/../pkg/mod.py",
             ".",
@@ -832,10 +832,10 @@ def test_scope5_cli_symlink_guards_and_config_env_fail_closed(tmp_path: Path, mo
     outside = tmp_path / "outside_repo"
     init_repository(outside, title="Outside Repo")
     (outside / "eidos" / "deltas").mkdir(parents=True, exist_ok=True)
-    ext_delta = outside / "eidos" / "deltas" / "dlt-2026-001.adoc"
+    ext_delta = outside / "eidos" / "deltas" / "dlt-2026-001.md"
     ext_delta.write_text(
         "---\ntype: delta/mutation\nid: DLT-2026-001\ntitle: External Delta\nstatus: proposed\n"
-        "intent:\n  kind: feature\n  motivation: Test.\nmutations:\n  - operation: add\n    target: CMP-X\n---\n= D\n",
+        "intent:\n  kind: feature\n  motivation: Test.\nmutations:\n  - operation: add\n    target: CMP-X\n---\n# D\n",
         encoding="utf-8",
     )
     proj = tmp_path / "proj"
@@ -860,7 +860,7 @@ def test_scope5_cli_symlink_guards_and_config_env_fail_closed(tmp_path: Path, mo
 
     # P1 #2: spec delete refuses symlinked eidos_dir
     assert runner.invoke(app, ["spec", "delete", "SYS-OUTSIDE-REPO", "-f", "-p", str(proj / "eidos")]).exit_code == 1
-    assert (outside / "eidos" / "system.adoc").is_file()
+    assert (outside / "eidos" / "system.md").is_file()
 
     # P1 #3: index sync/status refuse symlinked eidos_dir without writing .cache/index.db outside
     import shutil
@@ -884,8 +884,8 @@ def test_scope5_cli_symlink_guards_and_config_env_fail_closed(tmp_path: Path, mo
     dot_repo = tmp_path / "dot_spec_repo"
     (dot_repo / ".git").mkdir(parents=True)
     (dot_repo / ".spec").mkdir(parents=True)
-    (dot_repo / ".spec" / "system.adoc").write_text(
-        "---\ntype: product/system\nid: SYS-DOT\ntitle: Dot Spec\nstatus: active\n---\n= Dot\n",
+    (dot_repo / ".spec" / "system.md").write_text(
+        "---\ntype: product/system\nid: SYS-DOT\ntitle: Dot Spec\nstatus: active\n---\n# Dot\n",
         encoding="utf-8",
     )
     (dot_repo / ".spec" / "eidos.yaml").write_text("workspace:\n  exclude:\n    - ignored/**\n", encoding="utf-8")
@@ -897,8 +897,8 @@ def test_scope5_cli_symlink_guards_and_config_env_fail_closed(tmp_path: Path, mo
     specs_repo = tmp_path / "specs_dir_repo"
     (specs_repo / ".git").mkdir(parents=True)
     (specs_repo / "specs").mkdir(parents=True)
-    (specs_repo / "specs" / "system.adoc").write_text(
-        "---\ntype: product/system\nid: SYS-SPECS\ntitle: Specs Dir\nstatus: active\n---\n= Specs\n",
+    (specs_repo / "specs" / "system.md").write_text(
+        "---\ntype: product/system\nid: SYS-SPECS\ntitle: Specs Dir\nstatus: active\n---\n# Specs\n",
         encoding="utf-8",
     )
     monkeypatch.chdir(specs_repo)
@@ -960,8 +960,8 @@ def test_scope5_cli_robustness_limits_globs_and_markup_escaping(
 
     # P2 #13: delta show handles non-list mutations cleanly
     (doc_repo / "eidos" / "deltas").mkdir(exist_ok=True)
-    (doc_repo / "eidos" / "deltas" / "dlt-2026-009.adoc").write_text(
-        "---\ntype: delta/mutation\nid: DLT-2026-009\ntitle: Bad Mut\nstatus: proposed\nmutations: 123\n---\n= M\n",
+    (doc_repo / "eidos" / "deltas" / "dlt-2026-009.md").write_text(
+        "---\ntype: delta/mutation\nid: DLT-2026-009\ntitle: Bad Mut\nstatus: proposed\nmutations: 123\n---\n# M\n",
         encoding="utf-8",
     )
     res_show = runner.invoke(app, ["delta", "show", "DLT-2026-009", "-p", str(doc_repo / "eidos"), "--json"])
@@ -1061,7 +1061,7 @@ def test_scope5_portal_mermaid_sanitization_and_directives() -> None:
         "FLW-1",
         "single_client",
         [],
-        "[mermaid]\n----\nflowchart LR\n  SCR-1 --> SCR-2\n----\n",
+        "```mermaid\nflowchart LR\n  SCR-1 --> SCR-2\n```\n",
         screens_by_id={"SCR-1": "Home %%{init: {theme: base}}%%", "SCR-2": "Done"},
     )
     assert "%%{" not in flow_mmd
