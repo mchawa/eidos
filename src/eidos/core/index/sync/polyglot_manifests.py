@@ -341,6 +341,7 @@ def _check_polyglot_manifests_dirty(
     """Compute a combined SHA-256 digest over ``go.mod``, ``Cargo.toml``, and ``.*proj`` manifests."""
     root_str = str(root_res)
     root_pref = root_str if root_str.endswith(("/", "\\")) else root_str + os.sep
+    root_pref_cmp = os.path.normcase(root_pref)
     eff_nested = (
         nested_dir_strs
         if nested_dir_strs is not None
@@ -351,19 +352,22 @@ def _check_polyglot_manifests_dirty(
         if source_rel_paths is not None
         else [
             str(r[0])
-            for r in conn.execute("SELECT rel_path FROM indexed_files WHERE doc_type = 'code/source';").fetchall()
+            for r in conn.execute(
+                "SELECT rel_path FROM indexed_files WHERE doc_type IN ('code/source', 'code/test');"
+            ).fetchall()
             if r[0]
         ]
     )
     cand_paths: set[str] = set()
     visited_dirs: set[Path] = set()
+    visited_dotnet_dirs: set[Path] = set()
     for rel_f in rel_sources:
         low = str(rel_f).lower()
         if not low.endswith((".go", ".rs", ".cs", ".fs", ".vb")):
             continue
         is_dotnet = low.endswith((".cs", ".fs", ".vb"))
         cur = (root_res / str(rel_f)).parent
-        while str(cur).startswith(root_pref) or cur == root_res:
+        while os.path.normcase(str(cur)).startswith(root_pref_cmp) or cur == root_res:
             cur_s = os.path.normpath(str(cur))
             if cur_s in eff_nested:
                 break
@@ -373,7 +377,8 @@ def _check_polyglot_manifests_dirty(
                     mp = cur / m_name
                     if mp.is_file() and not mp.is_symlink():
                         cand_paths.add(str(mp))
-            if is_dotnet:
+            if is_dotnet and cur not in visited_dotnet_dirs:
+                visited_dotnet_dirs.add(cur)
                 with contextlib.suppress(OSError), os.scandir(cur) as it:
                     for entry in it:
                         if entry.name.lower().endswith((".csproj", ".fsproj", ".vbproj")) and entry.is_file(
@@ -411,7 +416,7 @@ def _check_polyglot_manifests_dirty(
     digest_items: list[tuple[str, str]] = []
     for full_p in sorted(cand_paths):
         norm_p = os.path.normpath(full_p)
-        if not norm_p.startswith(root_pref):
+        if not os.path.normcase(norm_p).startswith(root_pref_cmp):
             continue
         rel_m = norm_p[len(root_pref) :].replace("\\", "/")
         if ws_exclude and is_excluded_by_config(rel_m, ws_exclude):
@@ -531,3 +536,43 @@ def _check_php_composer_dirty(
     stored_sha = str(meta_row[0]) if meta_row is not None else None
     is_dirty = (stored_sha is None and current_sha != "") or (stored_sha is not None and stored_sha != current_sha)
     return is_dirty, current_sha
+
+
+def _refresh_test_manifest_digests(
+    conn: sqlite3.Connection,
+    repo_root: Path,
+    root_res: Path,
+    ws_exclude: tuple[str, ...],
+    candidate_test_files: Iterable[str],
+    *,
+    current_composer_sha: str,
+    current_manifests_sha: str,
+    nested_dir_strs: set[str],
+    repo_config: Any = None,
+) -> tuple[str, str, bool]:
+    """Refresh PHP Composer and Go/Rust/.NET manifest digests after Phase 6 test indexing."""
+    test_rels = [rel_t.lower() for rel_t in candidate_test_files]
+    new_composer = current_composer_sha
+    composer_updated = False
+    if any(rel_t.endswith(".php") for rel_t in test_rels):
+        _, refreshed_composer = _check_php_composer_dirty(
+            conn,
+            repo_root,
+            ws_exclude,
+            nested_dir_strs=nested_dir_strs,
+        )
+        if refreshed_composer != current_composer_sha:
+            new_composer = refreshed_composer
+            composer_updated = True
+    new_manifests = current_manifests_sha
+    if any(rel_t.endswith((".go", ".rs", ".cs", ".fs", ".vb")) for rel_t in test_rels):
+        _, refreshed_manifests = _check_polyglot_manifests_dirty(
+            conn,
+            root_res,
+            ws_exclude,
+            nested_dir_strs=nested_dir_strs,
+            repo_config=repo_config,
+        )
+        if refreshed_manifests != current_manifests_sha:
+            new_manifests = refreshed_manifests
+    return new_composer, new_manifests, composer_updated

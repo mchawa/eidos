@@ -488,3 +488,171 @@ def test_stage2_index_sync_edge_cases(tmp_path: Path, monkeypatch: pytest.Monkey
         )
     finally:
         tr_idx.close()
+
+
+def test_polyglot_manifests_dirty_parity_with_nested_test_projects(tmp_path: Path) -> None:
+    """Verify check_index_dirty and sync_index stay in parity when Go/Rust/.NET manifests live under nested code/test trees."""
+    # 1. Deep .NET skeleton under a non-src container source_path (exercises both doc_type IN ('code/source', 'code/test')
+    #    and Phase 6 test-discovery refresh on force=True rebuilds + co-change fast-path guard on git commits).
+    dotnet_repo = tmp_path / "dotnet_deep_repo"
+    dotnet_repo.mkdir()
+    _git(dotnet_repo, "init")
+    init_repository(dotnet_repo, title="Dotnet Deep Repo")
+
+    skel_src = dotnet_repo / "apps" / "idp" / "skeleton" / "src"
+    skel_tests = dotnet_repo / "apps" / "idp" / "skeleton" / "tests"
+    skel_src.mkdir(parents=True)
+    skel_tests.mkdir(parents=True)
+    (skel_src / "Service.csproj").write_text('<Project Sdk="Microsoft.NET.Sdk"></Project>\n', encoding="utf-8")
+    (skel_src / "Program.cs").write_text("namespace Demo; public class Program {}\n", encoding="utf-8")
+    tests_csproj = skel_tests / "Tests.csproj"
+    tests_csproj.write_text('<Project Sdk="Microsoft.NET.Sdk"></Project>\n', encoding="utf-8")
+    (skel_tests / "AppTests.cs").write_text("namespace Demo.Tests; public class AppTests {}\n", encoding="utf-8")
+
+    cnt_path = dotnet_repo / "eidos" / "architecture" / "containers" / "idp.md"
+    cnt_path.parent.mkdir(parents=True, exist_ok=True)
+    cnt_path.write_text(
+        "---\n"
+        "type: tech/container\n"
+        "id: CNT-IDP\n"
+        "title: IDP Templates\n"
+        "status: active\n"
+        "container_type: library\n"
+        "runtime: .NET\n"
+        "domain: DOM-CORE\n"
+        "source_path:\n"
+        "  - apps/idp\n"
+        "---\n"
+        "# IDP Templates\n",
+        encoding="utf-8",
+    )
+
+    _git(dotnet_repo, "add", ".")
+    _git(dotnet_repo, "commit", "-m", "init dotnet skeleton")
+
+    idx = ArchitecturalIndex(
+        db_path=dotnet_repo / "eidos" / ".cache" / "index.db",
+        repo_root=dotnet_repo,
+        eidos_dir=dotnet_repo / "eidos",
+    )
+    try:
+        idx.sync()
+        conn = idx._get_connection()
+        doc_types = {row[0]: row[1] for row in conn.execute("SELECT rel_path, doc_type FROM indexed_files;").fetchall()}
+        assert doc_types.get("apps/idp/skeleton/src/Program.cs") == "code/source"
+        assert doc_types.get("apps/idp/skeleton/tests/AppTests.cs") == "code/test"
+        assert idx.is_dirty() == (False, [], [])
+        assert idx.sync().was_clean is True
+
+        # force=True wipes symbol_mappings before is_dirty(), so apps/idp/.../AppTests.cs is discovered in Phase 6.
+        # Phase 6 must refresh polyglot_manifests_sha256 so force=True converges cleanly in a single pass.
+        idx.sync(force=True)
+        assert idx.is_dirty() == (False, [], [])
+
+        # Editing Tests.csproj AND advancing Git HEAD must NOT take the cochange-only fast path;
+        # sync() must update polyglot_manifests_sha256 and settle clean immediately.
+        tests_csproj.write_text(
+            '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><RootNamespace>Demo.Tests</RootNamespace></PropertyGroup></Project>\n',
+            encoding="utf-8",
+        )
+        _git(dotnet_repo, "add", ".")
+        _git(dotnet_repo, "commit", "-m", "update test csproj")
+        assert idx.is_dirty()[0] is True
+        idx.sync()
+        assert idx.is_dirty() == (False, [], [])
+
+        # Excluding the template tree via workspace.exclude must settle clean and ignore later edits.
+        (dotnet_repo / "eidos" / "eidos.yaml").write_text(
+            "version: 1\nworkspace:\n  exclude:\n    - apps/idp/skeleton/**\n",
+            encoding="utf-8",
+        )
+        idx.sync()
+        assert idx.is_dirty() == (False, [], [])
+        tests_csproj.write_text('<Project Sdk="Microsoft.NET.Sdk"><!-- excluded --></Project>\n', encoding="utf-8")
+        assert idx.is_dirty() == (False, [], [])
+    finally:
+        idx.close()
+
+    # 2. Nested Go test module (depth >= 2) and nested Rust test crate (depth >= 2)
+    go_rust_repo = tmp_path / "go_rust_nested_tests"
+    go_rust_repo.mkdir()
+    init_repository(go_rust_repo, title="Go Rust Nested Tests")
+    (go_rust_repo / "src" / "pkg").mkdir(parents=True)
+    (go_rust_repo / "src" / "pkg" / "app.go").write_text("package pkg\nfunc Foo() {}\n", encoding="utf-8")
+    (go_rust_repo / "src" / "lib.rs").write_text("pub fn a() {}\n", encoding="utf-8")
+
+    go_test_dir = go_rust_repo / "tests" / "e2e" / "sub"
+    go_test_dir.mkdir(parents=True)
+    go_test_mod = go_test_dir / "go.mod"
+    go_test_mod.write_text("module example.com/e2e\ngo 1.22\n", encoding="utf-8")
+    (go_test_dir / "e2e_test.go").write_text("package sub\nfunc TestFoo() {}\n", encoding="utf-8")
+
+    rs_test_dir = go_rust_repo / "tests" / "integ" / "sub"
+    rs_test_dir.mkdir(parents=True)
+    rs_test_toml = rs_test_dir / "Cargo.toml"
+    rs_test_toml.write_text('[package]\nname = "integ_sub"\nversion = "0.1.0"\n', encoding="utf-8")
+    (rs_test_dir / "foo_test.rs").write_text("fn test_a() {}\n", encoding="utf-8")
+
+    gr_idx = ArchitecturalIndex(
+        db_path=go_rust_repo / "eidos" / ".cache" / "index.db",
+        repo_root=go_rust_repo,
+        eidos_dir=go_rust_repo / "eidos",
+    )
+    try:
+        gr_idx.sync()
+        assert gr_idx.is_dirty() == (False, [], [])
+        gr_idx.sync(force=True)
+        assert gr_idx.is_dirty() == (False, [], [])
+
+        go_test_mod.write_text("module example.com/e2e\ngo 1.23\n", encoding="utf-8")
+        assert gr_idx.is_dirty()[0] is True
+        gr_idx.sync()
+        assert gr_idx.is_dirty() == (False, [], [])
+
+        rs_test_toml.write_text('[package]\nname = "integ_sub"\nversion = "0.2.0"\n', encoding="utf-8")
+        assert gr_idx.is_dirty()[0] is True
+        gr_idx.sync()
+        assert gr_idx.is_dirty() == (False, [], [])
+    finally:
+        gr_idx.close()
+
+    # 3. Nested PHP test composer.json discovered in Phase 6 on force=True rebuild
+    php_repo = tmp_path / "php_nested_test_repo"
+    php_repo.mkdir()
+    init_repository(php_repo, title="PHP Nested Tests")
+    php_test_dir = php_repo / "apps" / "web" / "tests" / "sub"
+    php_test_dir.mkdir(parents=True)
+    php_composer = php_test_dir / "composer.json"
+    php_composer.write_text('{"name": "demo/tests"}\n', encoding="utf-8")
+    (php_test_dir / "AppTest.php").write_text("<?php class AppTest {}\n", encoding="utf-8")
+    php_cnt = php_repo / "eidos" / "architecture" / "containers" / "web.md"
+    php_cnt.parent.mkdir(parents=True, exist_ok=True)
+    php_cnt.write_text(
+        "---\n"
+        "type: tech/container\n"
+        "id: CNT-WEB\n"
+        "title: Web\n"
+        "status: active\n"
+        "container_type: service\n"
+        "runtime: PHP\n"
+        "domain: DOM-CORE\n"
+        "source_path:\n"
+        "  - apps/web\n"
+        "---\n"
+        "# Web\n",
+        encoding="utf-8",
+    )
+    php_idx = ArchitecturalIndex(
+        db_path=php_repo / "eidos" / ".cache" / "index.db",
+        repo_root=php_repo,
+        eidos_dir=php_repo / "eidos",
+    )
+    try:
+        php_idx.sync(force=True)
+        assert php_idx.is_dirty() == (False, [], [])
+        php_composer.write_text('{"name": "demo/tests", "version": "1.0.0"}\n', encoding="utf-8")
+        assert php_idx.is_dirty()[0] is True
+        php_idx.sync()
+        assert php_idx.is_dirty() == (False, [], [])
+    finally:
+        php_idx.close()
