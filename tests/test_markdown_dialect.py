@@ -535,6 +535,9 @@ def test_surface_extract_project_paths_memory_and_affected_tests_edge_cases(tmp_
         "<!--\nmulti-line comment\nstill inside\n-->\n<!-- inline --> First real guidance sentence. Second sentence.\n",
     )
     assert summary == "First real guidance sentence."
+    assert _derive_memory_summary("Fallback Title", "```python\nconn.execute('PRAGMA journal_mode=WAL')") == (
+        "Fallback Title"
+    )
 
     # affected_tests with external eidos_dir outside repo_root
     ext_repo = tmp_path / "ext_repo"

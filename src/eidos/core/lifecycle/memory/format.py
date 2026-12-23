@@ -345,6 +345,8 @@ def _derive_memory_summary(title: str, guidance: str) -> str:
     )
     for raw_line in cleaned.splitlines():
         stripped = raw_line.strip()
+        if _match_md_fence_open(stripped) is not None:
+            break
         if not stripped or _HR_OR_SETEXT_RE.match(stripped) or _PREPROC_RE.match(raw_line):
             continue
 
