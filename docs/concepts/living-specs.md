@@ -57,7 +57,7 @@ To combine universal Markdown ergonomics (native previews on GitHub, GitLab, VS 
 | GFM pipe tables (`\| Col \|`) and strikethrough (`~~text~~`) | Raw HTML / JSX tags (only pure `<!-- ... -->` HTML comments are allowed) |
 | Fenced code blocks (```` ```lang ```` / `~~~lang`) and embedded ```` ```mermaid ```` diagrams | Obsidian `[[wikilinks]]` / `![[embeds]]` and alert folding (`[!NOTE]+`) |
 | Top-level GitHub/GitLab 5 Alerts (`> [!NOTE]`, `TIP`, `IMPORTANT`, `WARNING`, `CAUTION`) | MkDocs `!!!` / `???` admonitions, Pandoc `:::` fenced divs & `{#id .class}` attribute lists |
-| Standard relative Markdown links (`[label](./other.md)`) and entity anchors (`#SPEC-ID`) | GitLab `>>>` multiline blockquotes, footnotes (`[^id]`), and AsciiDoc syntax (`= Title`, `\|===`, `xref:...[]`, `include::`) |
+| Standard relative Markdown links (`[label](./other.md)`) and entity anchors (`#SPEC-ID`) | GitLab `>>>` multiline blockquotes and footnotes (`[^id]`) |
 
 Both the Python CLI (`markdown-it-py`) and the Living Web Portal (`markdown-it`, `html: false`) share identical parser rules, guaranteeing that every validated `.md` spec renders consistently everywhere.
 

@@ -41,10 +41,9 @@ _PROMOTE_KIND_ENTITY_TYPE: dict[str, str] = {
     "policy": "product/policy",
 }
 
-_PREPROC_RE = re.compile(r"^(?:\s*(?:include|ifdef|ifndef|ifeval|endif)::|\s*\|===\s*$)", re.IGNORECASE)
 _MD_HEADING_RE = re.compile(r"^#{1,6}\s+(.+)$")
 _BULLET_RE = re.compile(r"^(\s*)([-*+])\s+(.+)$")
-_ORDERED_LIST_RE = re.compile(r"^(\s*)\d+\.\s+(.+)$")
+_ORDERED_LIST_RE = re.compile(r"^(\s*)\d{1,9}[.)]\s+(.+)$")
 _VALID_LANG_RE = re.compile(r"^[A-Za-z0-9_+-]+$")
 _HR_OR_SETEXT_RE = re.compile(r"^(?:={3,}|-{3,}|'{3,})$")
 _NON_COMMENT_HTML_RE = re.compile(
@@ -253,14 +252,7 @@ def sanitize_memory_markdown_body(raw_text: str) -> str:
             idx += 1
             continue
 
-        # 3. Preprocessor directives or legacy table delimiters -> inline code span
-        if _PREPROC_RE.match(line):
-            in_list = False
-            out.append(f"`{stripped}`")
-            idx += 1
-            continue
-
-        # 4. Markdown headings inside memory sections -> bold sub-label so H2 structure stays clean
+        # 3. Markdown headings inside memory sections -> bold sub-label so H2 structure stays clean
         m_h = _MD_HEADING_RE.match(stripped)
         if m_h:
             in_list = False
@@ -347,7 +339,7 @@ def _derive_memory_summary(title: str, guidance: str) -> str:
         stripped = raw_line.strip()
         if _match_md_fence_open(stripped) is not None:
             break
-        if not stripped or _HR_OR_SETEXT_RE.match(stripped) or _PREPROC_RE.match(raw_line):
+        if not stripped or _HR_OR_SETEXT_RE.match(stripped):
             continue
 
         candidate = stripped.lstrip(">").strip()

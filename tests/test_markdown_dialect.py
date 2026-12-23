@@ -91,17 +91,6 @@ def test_inv_markdown_dialect_enforcement(tmp_path: Path) -> None:
     assert "invalid_alert" in _rules("> Outer\n>\n> > [!NOTE]\n> > Nested alert.\n")
     assert "invalid_alert" in _rules("- List item\n\n  > [!NOTE]\n  > Nested in list.\n")
 
-    # Leftover AsciiDoc syntax (including backtick-split link:/xref: macros)
-    assert "asciidoc_syntax" in _rules("= AsciiDoc Title\n")
-    assert "asciidoc_syntax" in _rules(":toc: left\n")
-    assert "asciidoc_syntax" in _rules("|===\n| A | B\n|===\n")
-    assert "asciidoc_syntax" in _rules("[source,python]\n")
-    assert "asciidoc_syntax" in _rules("[mermaid]\n")
-    assert "asciidoc_syntax" in _rules("[NOTE]\n")
-    assert "asciidoc_syntax" in _rules("include::partial.adoc[]\n")
-    assert "asciidoc_syntax" in _rules("See xref:other.adoc[Other].\n")
-    assert "asciidoc_syntax" in _rules("- link:containers/core.adoc[`CNT-CORE` Spec]\n")
-
     # Unclosed fenced code blocks (including CommonMark tilde spans and blockquoted fences)
     assert "unclosed_fence" in _rules("```python\nx = 1\n")
     assert "unclosed_fence" in _rules("~~~strike~~~\n<div>hidden</div>\n")
@@ -552,3 +541,32 @@ def test_surface_extract_project_paths_memory_and_affected_tests_edge_cases(tmp_
     idx.sync(force=True)
     res = idx.get_affected_tests(["README.md"])
     assert isinstance(res, list)
+
+
+def test_dialect_leading_inline_code_not_false_positive_and_memory_paren_lists() -> None:
+    """Verify inline code/image/HTML spans use a non-whitespace sentinel in dialect linting and 1) ordered lists normalize cleanly."""
+    from eidos.core.lifecycle.memory.format import _derive_memory_summary, sanitize_memory_markdown_body
+
+    # 1. Valid Markdown starting with inline code or image followed by `=`, `!!!`, or `:::` must pass
+    valid_md = (
+        "# Mapping Rules\n\n"
+        "- `metadata.name` = squad `slug`\n"
+        "- `foo` !!! bar\n"
+        "- `foo` ::: bar\n"
+        "- ![badge](./badge.svg) ::: active\n"
+        "- ![badge](./badge.svg) !!! note\n"
+        "## Heading `{#id}`\n"
+    )
+    assert lint_markdown_dialect(valid_md) == []
+
+    # Real violations must still be caught (including Pandoc heading attr list after inline code)
+    assert any(v.rule == "pandoc_attr_list" for v in lint_markdown_dialect("## `code` {#id}\n"))
+    # Raw inline HTML followed by `:::` or `!!!` reports only raw_html, not a bogus secondary dialect error
+    assert {v.rule for v in lint_markdown_dialect("<span>x</span> ::: y\n")} == {"raw_html"}
+    assert {v.rule for v in lint_markdown_dialect("<span>x</span> !!! note\n")} == {"raw_html"}
+
+    # 2. CommonMark `1)` ordered list markers strip cleanly in _derive_memory_summary and normalize in sanitize_memory_markdown_body
+    assert _derive_memory_summary("T", "1) First rule; 2) Second rule.") == "First rule; 2) Second rule."
+    assert _derive_memory_summary("T", "1) First step. 2) Second step.") == "First step."
+    assert sanitize_memory_markdown_body("1) First\n2) Second\n") == "1. First\n1. Second"
+    assert lint_markdown_dialect(sanitize_memory_markdown_body("1) First\n2) Second\n")) == []

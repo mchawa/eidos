@@ -40,9 +40,6 @@ from eidos.core.lifecycle.memory.format import (
     _ORDERED_LIST_RE as _ORDERED_LIST_RE,
 )
 from eidos.core.lifecycle.memory.format import (
-    _PREPROC_RE as _PREPROC_RE,
-)
-from eidos.core.lifecycle.memory.format import (
     _PROMOTE_KIND_ENTITY_TYPE,
     _PROMOTE_KIND_PREFIX,
     VALID_MEMORY_CATEGORIES,
