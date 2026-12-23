@@ -11,7 +11,13 @@ from typing import Any
 
 from eidos.core.index.graph.graph_index import get_architectural_index
 from eidos.core.spec.models import SpecDocument
-from eidos.core.spec.parser import dump_spec_document, match_markdown_fence_open, scan_markdown_h2_sections
+from eidos.core.spec.parser import (
+    dump_spec_document,
+    match_markdown_fence_open,
+    scan_markdown_h2_sections,
+    strip_markdown_comments,
+    strip_markdown_fenced_blocks,
+)
 from eidos.core.spec.validator import SpecValidator
 from eidos.core.workspace.project import (
     _safe_resolve_or_none,
@@ -37,14 +43,10 @@ _PROMOTE_KIND_ENTITY_TYPE: dict[str, str] = {
 
 _PREPROC_RE = re.compile(r"^(?:\s*(?:include|ifdef|ifndef|ifeval|endif)::|\s*\|===\s*$)", re.IGNORECASE)
 _MD_HEADING_RE = re.compile(r"^#{1,6}\s+(.+)$")
-_LEGACY_HEADING_RE = re.compile(r"^={1,6}\s+(.+)$")
 _BULLET_RE = re.compile(r"^(\s*)([-*+])\s+(.+)$")
-_ORDERED_LIST_RE = re.compile(r"^(\s*)(?:\d+\.|\.)\s+(.+)$")
+_ORDERED_LIST_RE = re.compile(r"^(\s*)\d+\.\s+(.+)$")
 _VALID_LANG_RE = re.compile(r"^[A-Za-z0-9_+-]+$")
-_DASH_RUN_RE = re.compile(r"^-{4,}$")
-_DOT_RUN_RE = re.compile(r"^\.{4,}$")
 _HR_OR_SETEXT_RE = re.compile(r"^(?:={3,}|-{3,}|'{3,})$")
-_LEGACY_SOURCE_RE = re.compile(r"^\[source(?:\s*,\s*([^\],]+))?\]$", re.IGNORECASE)
 _NON_COMMENT_HTML_RE = re.compile(
     r"<(?!!--)(?!(?:https?|mailto):)([/?!][A-Za-z0-9_?!-]|[A-Za-z0-9][A-Za-z0-9_.:-]*\b[^>]*>)"
 )
@@ -241,28 +243,7 @@ def sanitize_memory_markdown_body(raw_text: str) -> str:
             _emit_fenced_block(out, buf, lang)
             continue
 
-        # 2. Legacy [source,lang] + ---- listing block -> Markdown fenced block
-        m_src = _LEGACY_SOURCE_RE.match(stripped)
-        if m_src and idx + 1 < total and _DASH_RUN_RE.match(lines[idx + 1].strip()):
-            delim = lines[idx + 1].strip()
-            close_idx = next((k for k in range(idx + 2, total) if lines[k].strip() == delim), None)
-            if close_idx is not None:
-                in_list = False
-                lang = _normalize_code_lang(m_src.group(1) or "")
-                _emit_fenced_block(out, lines[idx + 2 : close_idx], lang)
-                idx = close_idx + 1
-                continue
-
-        # 3. Paired ---- or .... blocks -> Markdown fenced block
-        if _DASH_RUN_RE.match(stripped) or _DOT_RUN_RE.match(stripped):
-            close_idx = next((k for k in range(idx + 1, total) if lines[k].strip() == stripped), None)
-            if close_idx is not None:
-                in_list = False
-                _emit_fenced_block(out, lines[idx + 1 : close_idx], "text")
-                idx = close_idx + 1
-                continue
-
-        # 4. Standalone horizontal rules / Setext underline traps (---, ----, ===, ''')
+        # 2. Standalone horizontal rules / Setext underline traps (---, ----, ===, ''')
         if _HR_OR_SETEXT_RE.match(stripped):
             in_list = False
             if out and out[-1] != "":
@@ -272,15 +253,15 @@ def sanitize_memory_markdown_body(raw_text: str) -> str:
             idx += 1
             continue
 
-        # 5. Legacy preprocessor directives, AsciiDoc table fences, or unpaired literal dot runs -> inline code span
-        if _PREPROC_RE.match(line) or _DOT_RUN_RE.match(stripped):
+        # 3. Preprocessor directives or legacy table delimiters -> inline code span
+        if _PREPROC_RE.match(line):
             in_list = False
             out.append(f"`{stripped}`")
             idx += 1
             continue
 
-        # 6. Markdown or legacy headings inside memory sections -> bold sub-label so H2 structure stays clean
-        m_h = _MD_HEADING_RE.match(stripped) or _LEGACY_HEADING_RE.match(stripped)
+        # 4. Markdown headings inside memory sections -> bold sub-label so H2 structure stays clean
+        m_h = _MD_HEADING_RE.match(stripped)
         if m_h:
             in_list = False
             if out and out[-1] != "":
@@ -290,7 +271,7 @@ def sanitize_memory_markdown_body(raw_text: str) -> str:
             idx += 1
             continue
 
-        # 7. Bullet lists (-, *, +) clamped to max 2-space indent to avoid indented code blocks
+        # 5. Bullet lists (-, *, +) clamped to max 2-space indent to avoid indented code blocks
         m_bul = _BULLET_RE.match(line)
         if m_bul:
             indent_len = len(m_bul.group(1).replace("\t", "  "))
@@ -303,7 +284,7 @@ def sanitize_memory_markdown_body(raw_text: str) -> str:
             idx += 1
             continue
 
-        # 8. Ordered lists
+        # 6. Ordered lists
         m_ord = _ORDERED_LIST_RE.match(line)
         if m_ord:
             if not in_list and out and out[-1] != "":
@@ -313,7 +294,7 @@ def sanitize_memory_markdown_body(raw_text: str) -> str:
             idx += 1
             continue
 
-        # 9. Blank lines or plain paragraphs (strip 4+ space indent outside lists so no indented code block forms)
+        # 7. Blank lines or plain paragraphs (strip 4+ space indent outside lists so no indented code block forms)
         if not stripped:
             in_list = False
             if out and out[-1] != "":
@@ -359,38 +340,18 @@ def _first_sentence(text: str) -> str:
 
 def _derive_memory_summary(title: str, guidance: str) -> str:
     """Deterministically derive a concise single-line summary (<= 220 chars) from guidance or title."""
-    lines = (guidance or "").replace("\r\n", "\n").replace("\r", "\n").splitlines()
-    in_fence_char: str | None = None
-    in_fence_len = 0
-    in_html_comment = False
-
-    for raw_line in lines:
+    cleaned = strip_markdown_fenced_blocks(
+        strip_markdown_comments((guidance or "").replace("\r\n", "\n").replace("\r", "\n"))
+    )
+    for raw_line in cleaned.splitlines():
         stripped = raw_line.strip()
-        if in_fence_char is not None:
-            if re.fullmatch(rf"{re.escape(in_fence_char)}{{{in_fence_len},}}", stripped):
-                in_fence_char = None
-            continue
-        if in_html_comment:
-            if "-->" in stripped:
-                in_html_comment = False
-            continue
-        if not stripped:
-            continue
-        fence_open = _match_md_fence_open(stripped)
-        if fence_open is not None:
-            in_fence_char, in_fence_len, _raw_lang = fence_open
-            continue
-        if stripped.startswith("<!--"):
-            if "-->" not in stripped[4:]:
-                in_html_comment = True
-            continue
-        if _HR_OR_SETEXT_RE.match(stripped) or _PREPROC_RE.match(raw_line):
+        if not stripped or _HR_OR_SETEXT_RE.match(stripped) or _PREPROC_RE.match(raw_line):
             continue
 
         candidate = stripped.lstrip(">").strip()
         if re.fullmatch(r"\[!(?:NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]", candidate, re.IGNORECASE):
             continue
-        m_h = _MD_HEADING_RE.match(candidate) or _LEGACY_HEADING_RE.match(candidate)
+        m_h = _MD_HEADING_RE.match(candidate)
         if m_h:
             candidate = m_h.group(1).strip()
         else:

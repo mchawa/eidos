@@ -11,7 +11,8 @@ import { safeDecodeURIComponent } from "@/lib/utils";
  *  - Pure `<!-- ... -->` HTML comments outside fenced/inline code are stripped before parsing so
  *    comments stay invisible just as on GitHub, GitLab, and VS Code.
  *  - Supports the 5 canonical GitHub/GitLab alerts (`> [!NOTE]`, `TIP`, `IMPORTANT`, `WARNING`,
- *    `CAUTION`) at top level, plus CSPRNG-nonced embedded Mermaid blocks (` ```mermaid `).
+ *    `CAUTION`) at top level, plus embedded Mermaid blocks (` ```mermaid `) emitted directly as
+ *    `.md-mermaid-slot` placeholders (raw HTML spoofing is prevented by `html: false`).
  *  - HTML output is sanitized via DOMPurify and decorated with `spec-` heading anchors,
  *    code-block copy bars, horizontal table wrappers, external-link hardening, and in-portal
  *    specification navigation for relative `.md` links and `#SPEC-ID` references.
@@ -66,26 +67,9 @@ const SANITIZE_CONFIG = {
   SANITIZE_DOM: true,
 };
 
-const MERMAID_ROLE_CLASS_PREFIX = "md-mermaid-";
 const CANONICAL_ALERTS = new Set(["NOTE", "TIP", "IMPORTANT", "WARNING", "CAUTION"]);
 const ALERT_MARKER_RE = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\][ \t]*(?:\r?\n|$)/;
 const FRONTMATTER_RE = /^(?:\uFEFF)?---[ \t]*\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/;
-
-let fallbackNonceCounter = 0;
-
-function generateMermaidSlotNonce(): string {
-  const cryptoObj = typeof globalThis !== "undefined" ? globalThis.crypto : undefined;
-  if (cryptoObj?.getRandomValues) {
-    const bytes = new Uint8Array(12);
-    cryptoObj.getRandomValues(bytes);
-    return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
-  }
-  if (cryptoObj?.randomUUID) {
-    return cryptoObj.randomUUID().replace(/-/g, "");
-  }
-  fallbackNonceCounter += 1;
-  return `${Date.now().toString(36)}${fallbackNonceCounter.toString(36)}${Math.random().toString(36).slice(2, 10)}`;
-}
 
 function escapeHtmlAttr(value: string): string {
   return value
@@ -208,7 +192,6 @@ function preprocessMarkdown(raw: string): string {
 type MdToken = ReturnType<MarkdownIt["parse"]>[number];
 
 interface RenderEnv {
-  mermaidRolePrefix: string;
   mermaidBlocks: MarkdownMermaidBlock[];
 }
 
@@ -227,7 +210,7 @@ function createMarkdownParser(): MarkdownIt {
     if (lang === "mermaid") {
       const blockIdx = env.mermaidBlocks.length;
       env.mermaidBlocks.push({ index: blockIdx, code: token.content.replace(/\r?\n$/, "") });
-      return `<div class="${env.mermaidRolePrefix}${blockIdx}"></div>\n`;
+      return `<div class="md-mermaid-slot" data-mermaid-index="${blockIdx}"></div>\n`;
     }
 
     const langAttr = lang ? ` data-lang="${escapeHtmlAttr(lang)}"` : "";
@@ -311,7 +294,6 @@ function transformTokens(tokens: MdToken[]): {
       bqDepth += 1;
       if (!isTopLevel) continue;
 
-      // Find matching blockquote_close
       let closeIdx = -1;
       let innerDepth = 1;
       for (let j = i + 1; j < tokens.length; j += 1) {
@@ -348,43 +330,24 @@ function transformTokens(tokens: MdToken[]): {
       tokens[closeIdx].type = "md_alert_close";
       tokens[closeIdx].tag = "div";
 
-      // Strip the `[!TYPE]` marker (and optional following break) from inline children.
+      // Strip the `[!TYPE]` marker (and optional following break) from the leading text token.
       const children = inlineTok.children || [];
-      let remainingMarker = `[!${alertKind}]`;
+      const marker = `[!${alertKind}]`;
       let cutIdx = 0;
-      let acc = "";
-      for (let c = 0; c < children.length; c += 1) {
-        const ch = children[c];
-        if (ch.type === "text") {
-          acc += ch.content;
-          if (acc.trimStart().startsWith(remainingMarker)) {
-            const leadPos = ch.content.indexOf(remainingMarker);
-            const afterText =
-              leadPos >= 0
-                ? ch.content.slice(leadPos + remainingMarker.length)
-                : acc.trimStart().slice(remainingMarker.length);
-            if (afterText.trim()) {
-              ch.content = afterText.replace(/^\s+/, "");
-              cutIdx = c;
-            } else {
-              cutIdx = c + 1;
-              if (
-                cutIdx < children.length &&
-                (children[cutIdx].type === "softbreak" || children[cutIdx].type === "hardbreak")
-              ) {
-                cutIdx += 1;
-              }
-            }
-            break;
-          }
+      if (children[0]?.type === "text" && children[0].content.trimStart().startsWith(marker)) {
+        const after = children[0].content.trimStart().slice(marker.length).trimStart();
+        if (after) {
+          children[0].content = after;
         } else {
-          break;
+          cutIdx = 1;
+          if (children[1]?.type === "softbreak" || children[1]?.type === "hardbreak") {
+            cutIdx = 2;
+          }
         }
       }
 
       const trimmedChildren = children.slice(cutIdx);
       if (trimmedChildren.length === 0) {
-        // Marker was its own standalone paragraph (`> [!NOTE]\n>\n> Body...`); hide empty paragraph.
         pOpen.hidden = true;
         inlineTok.hidden = true;
         inlineTok.children = [];
@@ -432,17 +395,10 @@ function isolateSanitizedDom(root: HTMLElement): void {
     const isHeading = /^H[1-6]$/.test(el.tagName);
     let candidate = base;
     if (
-      !isHeading &&
-      (usedIds.has(candidate) ||
-        candidate === "spec-verified-rules" ||
-        candidate === "spec-frontmatter-verified-rules")
+      usedIds.has(candidate) ||
+      (!isHeading &&
+        (candidate === "spec-verified-rules" || candidate === "spec-frontmatter-verified-rules"))
     ) {
-      let suffix = 2;
-      while (usedIds.has(`${base}-${suffix}`)) {
-        suffix += 1;
-      }
-      candidate = `${base}-${suffix}`;
-    } else if (usedIds.has(candidate)) {
       let suffix = 2;
       while (usedIds.has(`${base}-${suffix}`)) {
         suffix += 1;
@@ -454,57 +410,6 @@ function isolateSanitizedDom(root: HTMLElement): void {
   }
 }
 
-function stripAndReplaceMermaidSlots(
-  root: HTMLElement,
-  rolePrefix: string,
-  mermaidBlockCount: number
-): void {
-  const verifiedBlocks: Array<{ element: HTMLElement; index: number }> = [];
-  const claimedIndices = new Set<number>();
-
-  root
-    .querySelectorAll<HTMLElement>(
-      ".md-mermaid-slot, [data-mermaid-index], [class*='md-mermaid-']"
-    )
-    .forEach((el) => {
-      if (mermaidBlockCount > 0) {
-        for (const cls of Array.from(el.classList)) {
-          if (!cls.startsWith(rolePrefix)) continue;
-          const suffix = cls.slice(rolePrefix.length);
-          if (!/^\d+$/.test(suffix)) continue;
-          const idx = Number.parseInt(suffix, 10);
-          if (idx >= 0 && idx < mermaidBlockCount && !claimedIndices.has(idx)) {
-            claimedIndices.add(idx);
-            verifiedBlocks.push({ element: el, index: idx });
-            break;
-          }
-        }
-      }
-
-      el.classList.remove("md-mermaid-slot");
-      el.removeAttribute("data-mermaid-index");
-      for (const cls of Array.from(el.classList)) {
-        if (cls.startsWith(MERMAID_ROLE_CLASS_PREFIX)) {
-          el.classList.remove(cls);
-        }
-      }
-      if (el.getAttribute("class") === "") {
-        el.removeAttribute("class");
-      }
-    });
-
-  for (const { element, index } of verifiedBlocks) {
-    if (!element.isConnected && element.parentNode === null) continue;
-    const slot = document.createElement("div");
-    slot.className = "md-mermaid-slot";
-    slot.setAttribute("data-mermaid-index", String(index));
-    if (element.id) {
-      slot.id = element.id;
-    }
-    element.replaceWith(slot);
-  }
-}
-
 function markSpecLink(a: HTMLAnchorElement, target: string): void {
   a.setAttribute("data-spec-ref", target);
   a.setAttribute("href", `#spec/${encodeURIComponent(target)}`);
@@ -512,9 +417,8 @@ function markSpecLink(a: HTMLAnchorElement, target: string): void {
   a.removeAttribute("target");
 }
 
-function decorate(root: HTMLElement, mermaidRolePrefix: string, mermaidBlockCount: number): void {
+function decorate(root: HTMLElement): void {
   isolateSanitizedDom(root);
-  stripAndReplaceMermaidSlots(root, mermaidRolePrefix, mermaidBlockCount);
 
   // Headings: scroll margin and copyable anchor links
   root.querySelectorAll<HTMLElement>("h1, h2, h3, h4").forEach((h) => {
@@ -610,12 +514,7 @@ function decorate(root: HTMLElement, mermaidRolePrefix: string, mermaidBlockCoun
 /** Convert an Eidos Markdown specification body to sanitized, decorated HTML plus outline and Mermaid blocks. */
 export async function renderMarkdown(content: string): Promise<RenderedMarkdown> {
   const preprocessed = preprocessMarkdown(content);
-  const mermaidNonce = generateMermaidSlotNonce();
-  const mermaidRolePrefix = `${MERMAID_ROLE_CLASS_PREFIX}m${mermaidNonce}-`;
-  const env: RenderEnv = {
-    mermaidRolePrefix,
-    mermaidBlocks: [],
-  };
+  const env: RenderEnv = { mermaidBlocks: [] };
 
   const tokens = mdParser.parse(preprocessed, env);
   const { outline, title } = transformTokens(tokens);
@@ -626,7 +525,7 @@ export async function renderMarkdown(content: string): Promise<RenderedMarkdown>
   tpl.innerHTML = clean;
   const wrapper = document.createElement("div");
   wrapper.append(tpl.content);
-  decorate(wrapper, mermaidRolePrefix, env.mermaidBlocks.length);
+  decorate(wrapper);
 
   return { html: wrapper.innerHTML, outline, mermaidBlocks: env.mermaidBlocks, title };
 }

@@ -3272,8 +3272,8 @@ def test_portal_team_memory_payload_crosslinks_and_empty_state(tmp_path: Path) -
 
 def test_portal_document_mermaid_rendering() -> None:
     """Verify INV-PORTAL-DOCUMENT-MERMAID-RENDERING: MarkdownRenderer (UIC-PORTAL-READER) extracts
-    embedded fenced ```mermaid Markdown blocks at the markdown-it token level with
-    CSPRNG per-parse nonced anti-spoofing roles, preserves untouched DOMPurify SANITIZE_DOM=true and
+    embedded fenced ```mermaid Markdown blocks at the markdown-it (html: false) token level into
+    deterministic .md-mermaid-slot placeholders, preserves untouched DOMPurify SANITIZE_DOM=true and
     FORBID_TAGS (svg/style/button), mounts interactive DocumentMermaidBlock cards post-DOMPurify via
     sibling React portals and one serialized securityLevel='strict' renderMermaidSvg queue shared
     with ArchitectureView, provides modifier-wheel zoom and View Source / Copy / role='alert'
@@ -3293,13 +3293,13 @@ def test_portal_document_mermaid_rendering() -> None:
     renderer_src = (frontend_src / "components" / "ui" / "MarkdownRenderer.tsx").read_text(encoding="utf-8")
     css_src = (frontend_src / "theme" / "theme.css").read_text(encoding="utf-8")
 
-    # 1. Token extraction, CSPRNG nonced anti-spoofing slots, and untouched DOMPurify SANITIZE_CONFIG
+    # 1. Token extraction, html: false raw-HTML slot spoofing prevention, and untouched DOMPurify SANITIZE_CONFIG
     for token in (
         "MarkdownMermaidBlock",
         "mermaidBlocks",
         "md-mermaid-slot",
         "data-mermaid-index",
-        "getRandomValues",
+        "html: false",
         "SANITIZE_DOM: true",
         '"svg"',
         '"style"',

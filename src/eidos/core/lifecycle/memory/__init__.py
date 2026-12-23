@@ -34,9 +34,6 @@ from eidos.core.lifecycle.memory.format import (
     _BULLET_RE as _BULLET_RE,
 )
 from eidos.core.lifecycle.memory.format import (
-    _DASH_RUN_RE as _DASH_RUN_RE,
-)
-from eidos.core.lifecycle.memory.format import (
     _MD_HEADING_RE as _MD_HEADING_RE,
 )
 from eidos.core.lifecycle.memory.format import (

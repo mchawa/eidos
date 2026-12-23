@@ -876,11 +876,11 @@ def test_inv_lifecycle_and_delta_hardening(tmp_path: Path, monkeypatch: pytest.M
     assert resolved_mem.is_file()
     assert _has_symlink_component(resolved_mem, Path("eidos/memory")) is False
 
-    # Exercise sanitize_memory_asciidoc_body, extra_sections, and infer_memory_entities_for_paths (>200 files & brace fallback)
+    # Exercise sanitize_memory_markdown_body, extra_sections, and infer_memory_entities_for_paths (>200 files & brace fallback)
     sanitized_md = sanitize_memory_markdown_body(
         "Intro line\n----\nBody\n# Section One\nText\n## Section Two\nMore\n1. Step one\n"
     )
-    assert "*Section One*" in sanitized_md and "*Section Two*" in sanitized_md and ". Step one" in sanitized_md
+    assert "**Section One**" in sanitized_md and "**Section Two**" in sanitized_md and "1. Step one" in sanitized_md
     rendered_extra = _render_memory_body_from_sections(
         "Title",
         "Guidance body",

@@ -516,19 +516,23 @@ def test_surface_extract_project_paths_memory_and_affected_tests_edge_cases(tmp_
     # memory/format.py sanitizer & summary edge cases
     sanitized = sanitize_memory_markdown_body(
         "Preserve `<span>` inline code while escaping <div>raw</div>.\n\n"
-        "[source,python]\n"
         "----\n"
+        "Prose between two horizontal rules stays prose.\n"
+        "----\n\n"
+        "~~~~python\n"
         "x = '```nested```'\n"
-        "----\n"
+        "~~~~\n"
     )
     assert "`<span>`" in sanitized
     assert r"\<div>" in sanitized
+    assert "Prose between two horizontal rules stays prose." in sanitized
+    assert sanitized.count("\n---\n") == 2
     assert "````python\nx = '```nested```'\n````" in sanitized
     assert lint_markdown_dialect(sanitized) == []
 
     summary = _derive_memory_summary(
         "Fallback Title",
-        "<!--\nmulti-line comment\nstill inside\n-->\nFirst real guidance sentence. Second sentence.\n",
+        "<!--\nmulti-line comment\nstill inside\n-->\n<!-- inline --> First real guidance sentence. Second sentence.\n",
     )
     assert summary == "First real guidance sentence."
 

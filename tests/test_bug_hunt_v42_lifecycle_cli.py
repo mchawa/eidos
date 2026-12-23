@@ -122,20 +122,20 @@ def test_bug_01_memory_resolve_repo_root_subprojects_and_nongit(tmp_path: Path) 
 
 
 def test_bug_02_sanitize_memory_asciidoc_literal_blocks_paired_and_unpaired(tmp_path: Path) -> None:
-    """Bug 2: Paired .... / ..... preserve verbatim content & escape preprocessors; unpaired never eat == Why."""
-    # 1. Paired 4-dot and 5-dot literal blocks preserve comments/bullets/headings and escape preprocessors
+    """Bug 2: Fenced Markdown blocks preserve verbatim content, paired ---- stay horizontal rules, and unclosed fences never eat ## Why."""
+    # 1. Fenced backtick/tilde blocks preserve comments/bullets/headings/directives verbatim
     paired_raw = (
         "Intro text.\n\n"
-        "....\n"
+        "```text\n"
         "# shell comment should stay verbatim\n"
         "- bullet should stay verbatim\n"
         "## Fake Heading inside literal\n"
         "include::secret.md[]\n"
-        "....\n\n"
-        ".....\n"
+        "```\n\n"
+        "~~~~text\n"
         "ifdef::env-github[]\n"
-        "# five-dot verbatim\n"
-        ".....\n"
+        "# tilde verbatim\n"
+        "~~~~\n"
     )
     sanitized = sanitize_memory_markdown_body(paired_raw)
     assert "# shell comment should stay verbatim" in sanitized
@@ -144,40 +144,39 @@ def test_bug_02_sanitize_memory_asciidoc_literal_blocks_paired_and_unpaired(tmp_
     assert "```text\n# shell comment should stay verbatim" in sanitized
     assert "include::secret.md[]" in sanitized
     assert "ifdef::env-github[]" in sanitized
-    assert "# five-dot verbatim" in sanitized
+    assert "# tilde verbatim" in sanitized
     assert "**shell comment should stay verbatim**" not in sanitized
     # Idempotent on second pass
     assert sanitize_memory_markdown_body(sanitized) == sanitized
 
-    # 2. Unpaired standalone .... / ..... are neutralized so they never open an unterminated literal block
-    unpaired = sanitize_memory_markdown_body("Before\n....\nAfter\n.....\nEnd")
-    assert "`....`" in unpaired
-    assert "`.....`" in unpaired
-    assert "\n....\n" not in f"\n{unpaired}\n"
-    assert "\n.....\n" not in f"\n{unpaired}\n"
+    # 2. Multiple ---- horizontal rules normalize to --- without swallowing prose between them
+    hr_prose = sanitize_memory_markdown_body("Before\n----\nMiddle prose\n----\nEnd")
+    assert "Middle prose" in hr_prose
+    assert hr_prose.count("\n---\n") == 2
+    assert "```" not in hr_prose
 
     # 3. _derive_memory_summary skips fenced code blocks cleanly
     assert _derive_memory_summary("Fallback", "```text\nignored code line\n```\nActual summary sentence.") == (
         "Actual summary sentence."
     )
 
-    # 4. End-to-end add_memory + update_memory with unpaired .... in both guidance and why preserves == Why
+    # 4. End-to-end add_memory + update_memory with unclosed fence in guidance preserves ## Why
     ws = tmp_path / "mem_literal_ws"
     init_repository(ws, title="Literal Block Test")
     eidos_dir = ws / "eidos"
     res = add_memory(
         eidos_dir,
-        title="Guard unpaired literal dots",
+        title="Guard unclosed fences",
         category="feedback",
-        guidance="Do not break on dots:\n....\nCheck carefully.",
-        why="Because unpaired dots:\n....\nshould not swallow the Why section.",
+        guidance="Do not break on unclosed fence:\n```text\nsample line",
+        why="Because unclosed fences should not swallow the Why section.",
         auto_entities=False,
     )
     mem_path = Path(res["path"])
     assert SpecValidator().validate_document(parse_spec_file(mem_path), root_dir=eidos_dir) == []
 
-    # Update title only — == Why must survive intact!
-    update_memory(eidos_dir, res["id"], title="Guard unpaired literal dots updated")
+    # Update title only — ## Why must survive intact!
+    update_memory(eidos_dir, res["id"], title="Guard unclosed fences updated")
     updated_text = mem_path.read_text(encoding="utf-8")
     assert "## Guidance" in updated_text
     assert "## Why" in updated_text

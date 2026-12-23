@@ -421,9 +421,9 @@ def test_memory_lifecycle_sanitizer_overlap_and_promotion(tmp_path: Path, monkey
     from eidos.core.lifecycle.memory import _derive_memory_summary, _extract_raw_memory_sections
 
     assert _derive_memory_summary("T", "```bash\necho hi\n```\n\n## Heading summary") == "Heading summary"
-    assert _derive_memory_summary("T", "---\n## Adoc Heading") == "Adoc Heading"
+    assert _derive_memory_summary("T", "---\n## Markdown Heading") == "Markdown Heading"
     assert _derive_memory_summary("T", "1. Ordered step one.") == "Ordered step one."
-    assert _derive_memory_summary("T", ". Adoc ordered step.") == "Adoc ordered step."
+    assert _derive_memory_summary("T", "2. Second ordered step.") == "Second ordered step."
     assert _derive_memory_summary("T", "Pass flags (e.g. --no-cov) to pytest for fast runs. Second.") == (
         "Pass flags (e.g. --no-cov) to pytest for fast runs."
     )
@@ -1259,7 +1259,8 @@ def test_memory_deep_review_hardening_regressions(tmp_path: Path) -> None:
     assert "```python\ninclude::/etc/passwd[]\nifdef::env[]\n----\nprint(1)\n```" in sanitized
     assert "```csharp\nvar x = 1;\n```" in sanitized
     assert "```fsharp\nlet y = 2\n```" in sanitized
-    assert "```text\ninclude::/etc/hosts[]\necho hi\n```" in sanitized
+    assert "`include::/etc/hosts[]`" in sanitized
+    assert "echo hi" in sanitized
     assert "`include::/etc/shadow[]`" in sanitized
     assert "1. first" in sanitized and "1. third" in sanitized
     assert "\\<1> callout item" in sanitized
