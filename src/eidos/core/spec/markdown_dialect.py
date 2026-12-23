@@ -7,7 +7,7 @@ VS Code, and the Eidos Living Web Portal:
 - ATX headings (``#``, ``##``, ...) and fenced code blocks (`` ``` `` / ``~~~``) only
 - Standard HTML comments (``<!-- ... -->``) permitted; raw HTML/JSX, Setext headings, 4-space indented
   code blocks, Obsidian wikilinks, MkDocs admonitions, Pandoc fenced divs/attribute lists, GitLab
-  multiline quotes, footnotes, and leftover AsciiDoc syntax are rejected.
+  multiline quotes, and footnotes are rejected.
 """
 
 from __future__ import annotations
@@ -30,16 +30,6 @@ _PANDOC_FENCED_DIV_RE = re.compile(r"^:{3,}(?:[ \t]+|\{|$)")
 _PANDOC_ATTR_LIST_RE = re.compile(r"[ \t]+\{[.#][A-Za-z0-9_.:=# \t-]+\}[ \t]*$")
 _GITLAB_MULTILINE_QUOTE_RE = re.compile(r"^>>>(?:[ \t]|$)")
 _FOOTNOTE_RE = re.compile(r"\[\^[^\s\]]+\]")
-_ASCIIDOC_LINE_RE = re.compile(
-    r"^(?:"
-    r"={1,6}[ \t]+\S"
-    r"|:(?:toc|doctype|icons|sectnums|source-highlighter|nofooter|showtitle|idprefix|idseparator)!?:"
-    r"|\|===$"
-    r"|\[(?:source,[^\]]*|mermaid(?:[#.][^\]]*)?|quote(?:,[^\]]*)?|NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]$"
-    r"|(?:include|ifdef|ifndef|endif)::"
-    r")"
-)
-_ASCIIDOC_INLINE_MACRO_RE = re.compile(r"\b(?:xref|link):[^\s\[]+\[")
 
 
 @dataclass(frozen=True)
@@ -270,12 +260,6 @@ def lint_markdown_dialect(body: str) -> list[DialectViolation]:
                         child_line,
                         "Markdown footnote syntax ('[^id]') is not portable across CommonMark viewers; inline the note or use a standard section.",
                     )
-                if _ASCIIDOC_INLINE_MACRO_RE.search(txt):
-                    _add(
-                        "asciidoc_syntax",
-                        child_line,
-                        "AsciiDoc 'xref:' / 'link:' macros are forbidden in Eidos Markdown; use standard Markdown links '[label](./file.md)'.",
-                    )
 
         prose_lines = _iter_plain_text_lines(tok, line_1)
 
@@ -321,7 +305,7 @@ def lint_markdown_dialect(body: str) -> list[DialectViolation]:
                         "Obsidian/GitLab-only collapsible flags ('+'/'-') and custom inline alert titles are forbidden; keep '> [!TYPE]' alone on the first line.",
                     )
 
-        # Paragraph line-level dialect checks (MkDocs admonitions, Pandoc fenced divs, leftover AsciiDoc)
+        # Paragraph line-level dialect checks (MkDocs admonitions, Pandoc fenced divs)
         if in_paragraph:
             for pline, ptext in prose_lines:
                 s_txt = ptext.strip()
@@ -338,12 +322,6 @@ def lint_markdown_dialect(body: str) -> list[DialectViolation]:
                         "pandoc_fenced_div",
                         pline,
                         "Pandoc/Docusaurus ':::' fenced divs are forbidden; use standard Markdown headings or '> [!NOTE]' alerts.",
-                    )
-                elif _ASCIIDOC_LINE_RE.match(s_txt):
-                    _add(
-                        "asciidoc_syntax",
-                        pline,
-                        "AsciiDoc syntax is forbidden in Eidos Markdown specifications; use CommonMark/GFM syntax.",
                     )
 
     return violations

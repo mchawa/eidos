@@ -138,12 +138,12 @@ def test_memory_lifecycle_sanitizer_overlap_and_promotion(tmp_path: Path, monkey
     mid_empty, _ = generate_memory_id("!!!   ---")
     assert mid_empty.startswith("MEM-NOTE-")
 
-    # 2. Zero-warning AsciiDoc body sanitizer on adversarial agent inputs
+    # 2. Strict Eidos Markdown body sanitizer on adversarial agent inputs
     raw_adv = (
         "## Do Not Mock SQLite\r\n"
         "#### Skipped Level 4\r\n"
         "Before\r\n---\r\nAfter\r\n"
-        "include::/etc/passwd[]\r\n"
+        "Raw <script>alert(1)</script> tag\r\n"
         "Items:\r\n"
         "- Top item\r\n"
         "\t\t- Deep jump clamped\r\n"
@@ -159,7 +159,7 @@ def test_memory_lifecycle_sanitizer_overlap_and_promotion(tmp_path: Path, monkey
     assert "**Do Not Mock SQLite**" in san
     assert "**Skipped Level 4**" in san
     assert "\n---\n" in san
-    assert "`include::/etc/passwd[]`" in san
+    assert r"\<script>alert(1)\</script>" in san
     assert "- Top item" in san
     assert "  - Deep jump clamped" in san
     assert "```python\ndef test_ok(tmp_path):" in san
@@ -1246,26 +1246,20 @@ def test_memory_deep_review_hardening_regressions(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="eidos memory list"):
         list_specs(eidos_dir, type_filter="memory")
 
-    # 3. Sanitizer hardening (multiline title, preprocessor directives in fences, ---- inside fences, ordered lists,
-    #    native AsciiDoc blocks, standalone dividers, callouts, c#/f# langs)
+    # 3. Sanitizer hardening (info strings, ---- inside fences, standalone dividers, ordered lists, raw HTML, c#/f# langs)
     sanitized = sanitize_memory_markdown_body(
-        '```python title="demo.py"\ninclude::/etc/passwd[]\nifdef::env[]\n----\nprint(1)\n```\n\n'
+        '```python title="demo.py"\n----\nprint(1)\n```\n\n'
         "```c#\nvar x = 1;\n```\n\n```f#\nlet y = 2\n```\n\n"
-        "----\ninclude::/etc/hosts[]\necho hi\n----\n\n"
+        "----\necho hi\n----\n\n"
         "-----\n\n"
-        "====\ninclude::/etc/shadow[]\ninside example\n====\n\n"
-        "|===\n\n"
-        "1. first\n3. third\n\n<1> callout item\n\nHeading\n=======\n"
+        "1. first\n3) third\n\n<1> callout item\n\nHeading\n=======\n"
     )
-    assert "```python\ninclude::/etc/passwd[]\nifdef::env[]\n----\nprint(1)\n```" in sanitized
+    assert "```python\n----\nprint(1)\n```" in sanitized
     assert "```csharp\nvar x = 1;\n```" in sanitized
     assert "```fsharp\nlet y = 2\n```" in sanitized
-    assert "`include::/etc/hosts[]`" in sanitized
     assert "echo hi" in sanitized
-    assert "`include::/etc/shadow[]`" in sanitized
     assert "1. first" in sanitized and "1. third" in sanitized
     assert "\\<1> callout item" in sanitized
-    assert "`|===`" in sanitized
     assert "=======" not in sanitized
 
     # 4. Pure raw-BM25 overlap (no -1000/-50 false positives when referencing same entity ID)
