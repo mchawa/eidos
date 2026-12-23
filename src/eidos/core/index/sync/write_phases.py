@@ -35,6 +35,7 @@ from eidos.core.index.sync.dirty import (
     _evict_spec_entity_cascade,
     _extract_test_include_targets,
 )
+from eidos.core.index.sync.polyglot_manifests import _refresh_test_manifest_digests
 from eidos.core.index.sync.spec_edges import (
     _is_allowed_test_binding_for_repo,
     _is_under_nested_prefixes,
@@ -121,6 +122,7 @@ class _SyncWriteContext:
     current_composer_sha: str = ""
     manifests_changed: bool = False
     current_manifests_sha: str = ""
+    import_edges_rebuilt: bool = False
 
 
 def _prune_deleted_entries(ctx: _SyncWriteContext) -> None:
@@ -802,6 +804,7 @@ def _rebuild_graphs_and_fts_projection(ctx: _SyncWriteContext) -> None:
         or ctx.manifests_changed
     ):
         _derive_ast_import_edges(conn, resolver, repo_root=ctx.index.root, repo_config=ctx.cfg)
+        ctx.import_edges_rebuilt = True
 
     if (
         ctx.force
@@ -1119,25 +1122,19 @@ def _discover_and_sync_test_files(ctx: _SyncWriteContext) -> None:
                 conn, ctx.ast_idx, tp, rel_t, sha=t_sha, raw_bytes=t_raw_bytes, mtime_ns=stat.st_mtime_ns
             )
 
-    if any(rel_t.lower().endswith(".php") for rel_t in candidate_test_files):
-        _, refreshed_composer_sha = _check_php_composer_dirty(
-            conn,
-            ctx.index.root,
-            ctx.ws_exclude,
-            nested_dir_strs=ctx.nested_dir_strs,
-        )
-        if refreshed_composer_sha != ctx.current_composer_sha:
-            ctx.current_composer_sha = refreshed_composer_sha
-            if not (
-                ctx.force
-                or ctx.spec_updates
-                or ctx.specs_deleted
-                or ctx.processed_code
-                or ctx.code_deleted
-                or ctx.config_changed
-                or ctx.composer_changed
-            ):
-                _derive_ast_import_edges(conn, resolver, repo_root=ctx.index.root, repo_config=ctx.cfg)
+    ctx.current_composer_sha, ctx.current_manifests_sha, composer_refreshed = _refresh_test_manifest_digests(
+        conn,
+        ctx.index.root,
+        ctx.root_res,
+        ctx.ws_exclude,
+        candidate_test_files,
+        current_composer_sha=ctx.current_composer_sha,
+        current_manifests_sha=ctx.current_manifests_sha,
+        nested_dir_strs=ctx.nested_dir_strs,
+        repo_config=ctx.cfg,
+    )
+    if composer_refreshed and not ctx.import_edges_rebuilt:
+        _derive_ast_import_edges(conn, resolver, repo_root=ctx.index.root, repo_config=ctx.cfg)
 
 
 def _finalize_sync_metadata_and_cochange(ctx: _SyncWriteContext) -> None:
