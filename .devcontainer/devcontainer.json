@@ -90,10 +90,7 @@
         "donjayamanne.githistory",
         // --- AI Agents & Harness ---
         "google.google-antigravity"
-      ],
-      "settings": {
-        "markdown.preview.frontMatter": "codeBlock"
-      }
+      ]
     }
   }
 }
