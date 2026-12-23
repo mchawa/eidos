@@ -61,7 +61,7 @@ def _is_pure_html_comment(raw_html: str) -> bool:
 
 
 def _iter_plain_text_lines(inline_tok: Token, base_line: int) -> list[tuple[int, str]]:
-    """Reconstruct prose lines from an ``inline`` token, replacing inline code spans with neutral spaces."""
+    """Reconstruct prose lines from an ``inline`` token, replacing inline code/image/HTML spans with a neutral sentinel."""
     children = getattr(inline_tok, "children", None) or []
     if not children:
         return [(base_line, getattr(inline_tok, "content", ""))]
@@ -74,15 +74,15 @@ def _iter_plain_text_lines(inline_tok: Token, base_line: int) -> list[tuple[int,
             lines_out.append((cur_line, "".join(cur_parts)))
             cur_parts = []
             cur_line += 1
-        elif ctype == "code_inline":
-            cur_parts.append(" ")
+        elif ctype in ("code_inline", "image"):
+            cur_parts.append("_")
         elif ctype == "text":
             cur_parts.append(child.content)
         elif ctype == "html_inline":
             if _is_pure_html_comment(child.content):
                 cur_line += child.content.count("\n")
             else:
-                cur_parts.append(" ")
+                cur_parts.append("_")
     lines_out.append((cur_line, "".join(cur_parts)))
     return lines_out
 

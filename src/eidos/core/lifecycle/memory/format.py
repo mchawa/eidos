@@ -44,7 +44,7 @@ _PROMOTE_KIND_ENTITY_TYPE: dict[str, str] = {
 _PREPROC_RE = re.compile(r"^(?:\s*(?:include|ifdef|ifndef|ifeval|endif)::|\s*\|===\s*$)", re.IGNORECASE)
 _MD_HEADING_RE = re.compile(r"^#{1,6}\s+(.+)$")
 _BULLET_RE = re.compile(r"^(\s*)([-*+])\s+(.+)$")
-_ORDERED_LIST_RE = re.compile(r"^(\s*)\d+\.\s+(.+)$")
+_ORDERED_LIST_RE = re.compile(r"^(\s*)\d{1,9}[.)]\s+(.+)$")
 _VALID_LANG_RE = re.compile(r"^[A-Za-z0-9_+-]+$")
 _HR_OR_SETEXT_RE = re.compile(r"^(?:={3,}|-{3,}|'{3,})$")
 _NON_COMMENT_HTML_RE = re.compile(

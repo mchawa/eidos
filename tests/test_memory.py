@@ -424,6 +424,7 @@ def test_memory_lifecycle_sanitizer_overlap_and_promotion(tmp_path: Path, monkey
     assert _derive_memory_summary("T", "---\n## Markdown Heading") == "Markdown Heading"
     assert _derive_memory_summary("T", "1. Ordered step one.") == "Ordered step one."
     assert _derive_memory_summary("T", "2. Second ordered step.") == "Second ordered step."
+    assert _derive_memory_summary("T", "1) Paren ordered step; 2) Next step.") == "Paren ordered step; 2) Next step."
     assert _derive_memory_summary("T", "Pass flags (e.g. --no-cov) to pytest for fast runs. Second.") == (
         "Pass flags (e.g. --no-cov) to pytest for fast runs."
     )
