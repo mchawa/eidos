@@ -75,7 +75,7 @@
         // --- Containers & Virtualization ---
         "ms-azuretools.vscode-containers",
         // --- Living Architecture & Specifications ---
-        "asciidoctor.asciidoctor-vscode",
+        "bierner.markdown-mermaid",
         "mathematic.vscode-pdf",
         // --- Configuration & Schemas ---
         "tamasfe.even-better-toml",
@@ -90,7 +90,10 @@
         "donjayamanne.githistory",
         // --- AI Agents & Harness ---
         "google.google-antigravity"
-      ]
+      ],
+      "settings": {
+        "markdown.preview.frontMatter": "codeBlock"
+      }
     }
   }
 }

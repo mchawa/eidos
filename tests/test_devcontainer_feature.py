@@ -37,9 +37,11 @@ def test_devcontainer_feature_manifest_and_installer_conformance(tmp_path: Path)
     assert options["pythonVersion"]["type"] == "string"
     assert options["pythonVersion"]["default"] == "3.14"
 
-    vscode_exts = manifest.get("customizations", {}).get("vscode", {}).get("extensions", [])
+    vscode_cfg = manifest.get("customizations", {}).get("vscode", {})
+    vscode_exts = vscode_cfg.get("extensions", [])
     assert "bierner.markdown-mermaid" in vscode_exts
     assert "redhat.vscode-yaml" in vscode_exts
+    assert vscode_cfg.get("settings", {}).get("markdown.preview.frontMatter") == "codeBlock"
 
     installs_after = manifest.get("installsAfter", [])
     assert "ghcr.io/devcontainers/features/common-utils" in installs_after

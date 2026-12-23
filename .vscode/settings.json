@@ -18,13 +18,12 @@
   "[markdown]": {
     "editor.wordWrap": "on"
   },
+  "markdown.preview.frontMatter": "codeBlock",
   "markdown.validate.enabled": true,
   "markdown.validate.fileLinks.enabled": "warning",
   "markdown.validate.fragmentLinks.enabled": "warning",
   "editor.formatOnSave": true,
   "files.eol": "\n",
   "files.trimTrailingWhitespace": true,
-  "files.insertFinalNewline": true,
-  "asciidoc.extensions.enableKroki": true,
-  "asciidoc.extensions.kroki.serverUrl": "https://kroki.io"
+  "files.insertFinalNewline": true
 }

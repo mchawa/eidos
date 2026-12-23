@@ -46,7 +46,10 @@
       "extensions": [
         "bierner.markdown-mermaid",
         "redhat.vscode-yaml"
-      ]
+      ],
+      "settings": {
+        "markdown.preview.frontMatter": "codeBlock"
+      }
     }
   },
   "installsAfter": [
