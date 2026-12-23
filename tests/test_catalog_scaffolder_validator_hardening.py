@@ -8,8 +8,8 @@ Covers Findings A1-A11 from the v0.45.0 Wave 2 deep audit:
 - A5: check_dict_references and check_eidos_ref share unified SpecDelta .md exemption and deduplication.
 - A6: validate_architectural_invariants enforces INV-DESIGN-SCREEN-CLIENT-OWNERSHIP without prefix slicing bypass
       and avoids false positives on INV-COMPONENT-CENTRALIZATION-MANDATE when a subdirectory is named 'src'.
-- A7: extract_mermaid_blocks aligns with spec/parser.py (inline tilde spans, [[anchor]], [mermaid#id], [,mermaid],
-      unclosed //// comments, and rejecting unattached [mermaid] before [source,python]).
+- A7: extract_mermaid_blocks aligns with spec/parser.py (inline tilde spans, HTML comments, nested non-mermaid fences,
+      and unclosed fenced mermaid blocks).
 - A8: _validate_mermaid_structural aligns with bundled Mermaid 12.1.0 & shared mermaid_syntax.py (BOM, multiline
       quoted labels, trailing \\" labels, ';'-separated subgraph/end, unclosed %%{ directives, zenuml rejection).
 - A9: validate_document resolves spec_root for Mermaid bytecode .cache and _QuickJSMermaidWorker uses safe_fs.

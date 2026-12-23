@@ -87,6 +87,20 @@ def _iter_plain_text_lines(inline_tok: Token, base_line: int) -> list[tuple[int,
     return lines_out
 
 
+_FOOTNOTE_DEF_LINE_RE = re.compile(r"^[ \t]{0,3}\[\^[^\s\]]+\]:")
+
+
+def _find_footnote_def_lines(raw_lines: list[str], fenced_ranges: list[tuple[int, int]]) -> list[int]:
+    """Return 1-based line numbers of non-fenced lines defining CommonMark footnote references (``[^id]:``)."""
+    lines_out: list[int] = []
+    for idx, raw_line in enumerate(raw_lines):
+        if any(start <= idx < end for start, end in fenced_ranges):
+            continue
+        if _FOOTNOTE_DEF_LINE_RE.match(raw_line):
+            lines_out.append(idx + 1)
+    return lines_out
+
+
 def lint_markdown_dialect(body: str) -> list[DialectViolation]:
     """Lint a Markdown specification body against the strict Eidos Markdown (CommonMark/GFM) dialect."""
     if not body or not body.strip():
@@ -94,7 +108,8 @@ def lint_markdown_dialect(body: str) -> list[DialectViolation]:
 
     normalized = body.replace("\r\n", "\n").replace("\r", "\n")
     raw_lines = normalized.split("\n")
-    tokens = _MD_LINT_PARSER.parse(normalized)
+    env: dict[str, object] = {}
+    tokens = _MD_LINT_PARSER.parse(normalized, env)
 
     violations: list[DialectViolation] = []
     seen_keys: set[tuple[str, int, str]] = set()
@@ -105,10 +120,23 @@ def lint_markdown_dialect(body: str) -> list[DialectViolation]:
             seen_keys.add(key)
             violations.append(DialectViolation(rule=rule, body_line=body_line, message=message))
 
+    fenced_ranges: list[tuple[int, int]] = [
+        (tok.map[0], tok.map[1]) for tok in tokens if tok.type == "fence" and tok.map is not None
+    ]
+    refs = env.get("references")
+    if isinstance(refs, dict) and any(str(k).startswith("^") for k in refs):
+        def_lines = _find_footnote_def_lines(raw_lines, fenced_ranges) or [1]
+        for ln in def_lines:
+            _add(
+                "footnote_syntax",
+                ln,
+                "Markdown footnote syntax ('[^id]') is not portable across CommonMark viewers; inline the note or use a standard section.",
+            )
+
     blockquote_depth = 0
     in_heading = False
     in_paragraph = False
-    first_para_in_blockquote: list[bool] = []
+    first_block_in_blockquote: list[bool] = []
 
     for idx, tok in enumerate(tokens):
         ttype = tok.type
@@ -116,7 +144,7 @@ def lint_markdown_dialect(body: str) -> list[DialectViolation]:
 
         if ttype == "blockquote_open":
             blockquote_depth += 1
-            first_para_in_blockquote.append(True)
+            first_block_in_blockquote.append(True)
             if tok.map and tok.map[0] < len(raw_lines):
                 src_line = raw_lines[tok.map[0]].lstrip(" \t")
                 if blockquote_depth == 1 and _GITLAB_MULTILINE_QUOTE_RE.match(src_line):
@@ -129,8 +157,10 @@ def lint_markdown_dialect(body: str) -> list[DialectViolation]:
 
         if ttype == "blockquote_close":
             blockquote_depth = max(0, blockquote_depth - 1)
-            if first_para_in_blockquote:
-                first_para_in_blockquote.pop()
+            if first_block_in_blockquote:
+                first_block_in_blockquote.pop()
+            if first_block_in_blockquote:
+                first_block_in_blockquote[-1] = False
             continue
 
         if ttype == "heading_open":
@@ -145,6 +175,8 @@ def lint_markdown_dialect(body: str) -> list[DialectViolation]:
 
         if ttype == "heading_close":
             in_heading = False
+            if first_block_in_blockquote:
+                first_block_in_blockquote[-1] = False
             continue
 
         if ttype == "paragraph_open":
@@ -153,11 +185,18 @@ def lint_markdown_dialect(body: str) -> list[DialectViolation]:
 
         if ttype == "paragraph_close":
             in_paragraph = False
-            if first_para_in_blockquote:
-                first_para_in_blockquote[-1] = False
+            if first_block_in_blockquote:
+                first_block_in_blockquote[-1] = False
+            continue
+
+        if ttype in ("hr", "bullet_list_close", "ordered_list_close", "table_close"):
+            if first_block_in_blockquote:
+                first_block_in_blockquote[-1] = False
             continue
 
         if ttype == "fence":
+            if first_block_in_blockquote:
+                first_block_in_blockquote[-1] = False
             if tok.map is not None:
                 start_ln, end_ln = tok.map
                 fence_char = tok.markup[0] if tok.markup else "`"
@@ -176,6 +215,8 @@ def lint_markdown_dialect(body: str) -> list[DialectViolation]:
             continue
 
         if ttype == "code_block":
+            if first_block_in_blockquote:
+                first_block_in_blockquote[-1] = False
             _add(
                 "indented_code",
                 line_1,
@@ -184,6 +225,8 @@ def lint_markdown_dialect(body: str) -> list[DialectViolation]:
             continue
 
         if ttype == "html_block":
+            if first_block_in_blockquote:
+                first_block_in_blockquote[-1] = False
             if not _is_pure_html_comment(tok.content):
                 _add(
                     "raw_html",
@@ -246,29 +289,35 @@ def lint_markdown_dialect(body: str) -> list[DialectViolation]:
                     "Pandoc/Kramdown heading attribute lists ('{#id .class}') are forbidden in Eidos Markdown.",
                 )
 
-        # Blockquote alert validation (first paragraph inside blockquote)
-        if blockquote_depth > 0 and in_paragraph and first_para_in_blockquote and first_para_in_blockquote[-1]:
-            first_ln, first_txt = prose_lines[0] if prose_lines else (line_1, "")
-            m_alert = _ALERT_MARKER_RE.match(first_txt.strip())
+        # Blockquote alert validation (raw first line catches inline code/comment suffixes on `[!TYPE]`)
+        if blockquote_depth > 0 and in_paragraph and first_block_in_blockquote:
+            raw_first = (tok.content.split("\n", 1)[0] if tok.content else "").strip()
+            m_alert = _ALERT_MARKER_RE.match(raw_first)
             if m_alert:
                 raw_type, fold_flag, trailing = m_alert.group(1), m_alert.group(2), m_alert.group(3)
                 parent_tok_level = tokens[idx - 1].level if idx > 0 else 0
-                if blockquote_depth > 1 or parent_tok_level > 1:
+                if not first_block_in_blockquote[-1]:
                     _add(
                         "invalid_alert",
-                        first_ln,
+                        line_1,
+                        "Alert marker ('> [!NOTE]') must appear as the first block of a top-level blockquote.",
+                    )
+                elif blockquote_depth > 1 or parent_tok_level > 1:
+                    _add(
+                        "invalid_alert",
+                        line_1,
                         "Alert blockquotes ('> [!NOTE]') must be top-level and cannot be nested inside another blockquote or list.",
                     )
                 elif raw_type not in CANONICAL_ALERT_TYPES:
                     _add(
                         "invalid_alert",
-                        first_ln,
+                        line_1,
                         f"Non-canonical alert marker '[!{raw_type}]'; use uppercase GitHub/GitLab standard alerts: [!NOTE], [!TIP], [!IMPORTANT], [!WARNING], or [!CAUTION].",
                     )
                 elif fold_flag or trailing.strip():
                     _add(
                         "invalid_alert",
-                        first_ln,
+                        line_1,
                         "Obsidian/GitLab-only collapsible flags ('+'/'-') and custom inline alert titles are forbidden; keep '> [!TYPE]' alone on the first line.",
                     )
 

@@ -24,6 +24,7 @@ from eidos.core.spec.parser import (
     safe_load_yaml,
     split_frontmatter_and_body,
     strip_markdown_comments,
+    strip_markdown_fenced_blocks,
 )
 
 
@@ -114,7 +115,7 @@ def _extract_contract_http_routes(
                 with contextlib.suppress(OSError):
                     spec_txt = spec_abs.read_text(encoding="utf-8", errors="replace")
                     _fm_raw, spec_body = split_frontmatter_and_body(spec_txt)
-                    cleaned_body = strip_markdown_comments(spec_body)
+                    cleaned_body = strip_markdown_fenced_blocks(strip_markdown_comments(spec_body))
                     for m_row in _HTTP_JSON_TABLE_ROW_RE.finditer(cleaned_body):
                         methods_col, path_col = m_row.group(1), m_row.group(2)
                         norm_p = normalize_http_route_path(path_col)

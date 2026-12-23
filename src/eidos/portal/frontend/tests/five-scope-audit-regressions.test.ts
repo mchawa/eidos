@@ -151,14 +151,14 @@ describe("Scope 5 frontend audit regressions", () => {
             },
           },
         },
-        body: "= DTCG",
+        body: "# DTCG",
       },
     ];
     data.clients = [
-      { id: "CLT-WEB", title: "Web App", status: "active", client_type: "web", framework: "React", body: "= Web" },
+      { id: "CLT-WEB", title: "Web App", status: "active", client_type: "web", framework: "React", body: "# Web" },
     ];
     data.screens = [
-      { id: "SCR-HOME", title: "Home", status: "active", route: "/", states: ["idle"], body: "= Home" },
+      { id: "SCR-HOME", title: "Home", status: "active", route: "/", states: ["idle"], body: "# Home" },
     ];
 
     const html = renderToStaticMarkup(
@@ -216,7 +216,7 @@ describe("Scope 5 frontend audit regressions", () => {
         path: "eidos/design/system.md",
         is_valid: true,
         frontmatter: { type: "design/system", id: "DS-BASE", status: "active" },
-        body: "= Core DS",
+        body: "# Core DS",
       },
       {
         id: "DS-MOBILE",
@@ -225,7 +225,7 @@ describe("Scope 5 frontend audit regressions", () => {
         path: "eidos/design/mobile/system.md",
         is_valid: true,
         frontmatter: { type: "design/system", id: "DS-MOBILE", status: "active" },
-        body: "= Mobile DS",
+        body: "# Mobile DS",
       },
       {
         id: "UIC-TAB",
@@ -234,7 +234,7 @@ describe("Scope 5 frontend audit regressions", () => {
         path: "eidos/design/mobile/components/tab.md",
         is_valid: true,
         frontmatter: { type: "design/ui-component", id: "UIC-TAB", design_system: "DS-MOBILE", status: "active" },
-        body: "= Mobile Tab",
+        body: "# Mobile Tab",
       },
       {
         id: "CMP-CORE",
@@ -243,7 +243,7 @@ describe("Scope 5 frontend audit regressions", () => {
         path: "eidos/architecture/components/core.md",
         is_valid: true,
         frontmatter: { type: "tech/component", id: "CMP-CORE", status: "active" },
-        body: "= Core Engine",
+        body: "# Core Engine",
       },
       {
         id: "DLT-2026-BAD",
@@ -252,7 +252,7 @@ describe("Scope 5 frontend audit regressions", () => {
         path: "eidos/deltas/dlt-2026-bad.md",
         is_valid: false,
         frontmatter: { type: "delta/mutation", id: "DLT-2026-BAD", status: true as unknown as string },
-        body: "= Bad Delta",
+        body: "# Bad Delta",
       },
     ];
 
@@ -305,7 +305,7 @@ describe("Scope 5 frontend audit regressions", () => {
         status: "active",
         mission: "Keep scope clean",
         boundaries: { responsibilities: [], out_of_scope: [] },
-        body: "= Domain",
+        body: "# Domain",
       },
     ];
     data.personas = [
@@ -317,7 +317,7 @@ describe("Scope 5 frontend audit regressions", () => {
         goals: [],
         pain_points: [],
         interaction_modes: [],
-        body: "= Empty Persona",
+        body: "# Empty Persona",
       },
       {
         id: "PER-MODES",
@@ -327,7 +327,7 @@ describe("Scope 5 frontend audit regressions", () => {
         goals: [],
         pain_points: [],
         interaction_modes: ["CLI", "IDE"],
-        body: "= CLI Persona",
+        body: "# CLI Persona",
       },
     ];
 
@@ -484,7 +484,7 @@ describe("Scope 5 frontend audit regressions", () => {
             md: { $value: { value: 16, unit: "px" }, $type: "dimension" },
           },
         },
-        body: "= Alpha DS",
+        body: "# Alpha DS",
       },
     ];
     const html = renderToStaticMarkup(
@@ -509,7 +509,7 @@ describe("Scope 5 frontend audit regressions", () => {
         path: "eidos/design/system-a.md",
         is_valid: true,
         frontmatter: { type: "design/system", id: "DS-ALPHA", status: "active" },
-        body: "= Alpha",
+        body: "# Alpha",
       },
       {
         id: "DS-BETA",
@@ -518,7 +518,7 @@ describe("Scope 5 frontend audit regressions", () => {
         path: "eidos/design/system-b.md",
         is_valid: true,
         frontmatter: { type: "design/system", id: "DS-BETA", status: "active" },
-        body: "= Beta",
+        body: "# Beta",
       },
       {
         id: "UIC-BETA-BTN",
@@ -532,7 +532,7 @@ describe("Scope 5 frontend audit regressions", () => {
           design_system: "DS-BETA",
           status: "active",
         },
-        body: "= Beta Button",
+        body: "# Beta Button",
       },
       {
         id: "UIC-UNBOUND",
@@ -541,7 +541,7 @@ describe("Scope 5 frontend audit regressions", () => {
         path: "eidos/design/components/card.md",
         is_valid: true,
         frontmatter: { type: "design/ui-component", id: "UIC-UNBOUND", status: "active" },
-        body: "= Unbound Card",
+        body: "# Unbound Card",
       },
       {
         id: "CLT-WEB",
@@ -550,7 +550,7 @@ describe("Scope 5 frontend audit regressions", () => {
         path: "eidos/design/clients/web.md",
         is_valid: true,
         frontmatter: { type: "design/client", id: "CLT-WEB", status: "active" },
-        body: "= Web",
+        body: "# Web",
       },
       {
         id: "CLT-IOS",
@@ -559,7 +559,7 @@ describe("Scope 5 frontend audit regressions", () => {
         path: "eidos/design/clients/ios.md",
         is_valid: true,
         frontmatter: { type: "design/client", id: "CLT-IOS", status: "active" },
-        body: "= iOS",
+        body: "# iOS",
       },
       {
         id: "SCR-IOS",
@@ -568,7 +568,7 @@ describe("Scope 5 frontend audit regressions", () => {
         path: "eidos/design/clients/screens/home.md",
         is_valid: true,
         frontmatter: { type: "design/screen", id: "SCR-IOS", client: "CLT-IOS", status: "active" },
-        body: "= iOS Home",
+        body: "# iOS Home",
       },
       {
         id: "FLOW-IOS",
@@ -582,7 +582,7 @@ describe("Scope 5 frontend audit regressions", () => {
           steps: [{ client: "CLT-IOS", action: "Sign in" }],
           status: "active",
         },
-        body: "= iOS Login",
+        body: "# iOS Login",
       },
     ];
 

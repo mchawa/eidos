@@ -258,7 +258,7 @@ decisions:
 * **Location**: Centralized in `eidos/architecture/components/<component>.md` (`INV-COMPONENT-CENTRALIZATION-MANDATE`; never placed inside `src/`)
 * **Required Properties**: `type`, `id`, `title`, `container`, `status`
 * **Optional Governance**: `import_boundary` (`{ allow: [CNT-*|CMP-*...], deny: [CNT-*|CMP-*...] }`, disjoint sets enforced against cross-component/container couplings)
-* **Intent**: Standalone C4 Level 3 Component specification in the Centralized C4 Architecture. Binds to its parent `CNT-*` container (`INV-COMPONENT-CONTAINER-AFFINITY`), maps to implementation files via `source_path` (intra-container `CMP-*` -> `CMP-*` dependencies are derived automatically via AST import and static HTTP analysis), documents its responsibility in the `== Responsibility` Markdown section, and declares optional `import_boundary`, component invariants (`INV-*`), and embedded decisions (`DEC-*`).
+* **Intent**: Standalone C4 Level 3 Component specification in the Centralized C4 Architecture. Binds to its parent `CNT-*` container (`INV-COMPONENT-CONTAINER-AFFINITY`), maps to implementation files via `source_path` (intra-container `CMP-*` -> `CMP-*` dependencies are derived automatically via AST import and static HTTP analysis), documents its responsibility in the `## Responsibility` Markdown section, and declares optional `import_boundary`, component invariants (`INV-*`), and embedded decisions (`DEC-*`).
 
 ```yaml
 ---

@@ -372,3 +372,176 @@ def test_migrated_applied_legacy_adoc_delta_drift_behavior(tmp_path: Path) -> No
     (eidos_dir / "deltas" / "archive" / "dlt-2026-001.adoc").unlink()
     rep_migrated = detect_drift(repo, eidos_dir=eidos_dir, uncommitted=True)
     assert rep_migrated.is_clean, f"Expected clean migration drift, got: {rep_migrated.validation_errors}"
+
+
+def test_markdown_dialect_review_regressions_and_validator_parity(tmp_path: Path) -> None:
+    """Verify review findings: link-ref-consumed footnotes, alert inline code/comments, non-first-block alerts,
+    and validate_document skipping historical applied/rejected SpecDeltas in parity with validate_directory."""
+    # CommonMark link-reference-consumed footnote definitions (single-word or URL targets)
+    assert "footnote_syntax" in _rules("Claim[^1].\n\n[^1]: note\n")
+    assert "footnote_syntax" in _rules("Claim[^1].\n\n[^1]: https://example.com\n")
+    assert "footnote_syntax" in _rules("[^ref]: https://example.com\n")
+    # Footnote syntax inside fenced code block must remain exempt even alongside a real ref
+    assert _rules("```markdown\n[^1]: https://example.com\n```\n") == []
+
+    # Alert headers with trailing inline code or inline HTML comment must be rejected
+    assert "invalid_alert" in _rules("> [!NOTE] `custom title`\n> Body.\n")
+    assert "invalid_alert" in _rules("> [!NOTE] <!-- trailing comment -->\n> Body.\n")
+    # Alert marker appearing after another block inside a blockquote must be rejected
+    assert "invalid_alert" in _rules("> ## Heading\n>\n> [!NOTE]\n> Body.\n")
+    assert "invalid_alert" in _rules("> ---\n>\n> [!TIP]\n> Body.\n")
+    assert "invalid_alert" in _rules("> ```text\n> code\n> ```\n>\n> [!WARNING]\n> Body.\n")
+
+    # validate_document must match validate_directory by exempting applied/rejected SpecDeltas
+    validator = SpecValidator()
+    for status in ("applied", "rejected"):
+        delta_doc = SpecDocument(
+            file_path=tmp_path / f"dlt-{status}.md",
+            doc_type="delta/mutation",
+            doc_id=f"DLT-2026-{status.upper()}",
+            frontmatter={
+                "type": "delta/mutation",
+                "id": f"DLT-2026-{status.upper()}",
+                "title": f"Historical {status} delta",
+                "status": status,
+                "intent": {"kind": "enabler", "motivation": "Historical ledger entry"},
+                "mutations": [{"operation": "modify", "target": "SYS-ONE"}],
+            },
+            body="# Historical\n\nLegacy [[wikilink]] and <div>html</div>.\n",
+        )
+        assert validator.validate_document(delta_doc, check_markdown_dialect=True) == []
+
+    proposed_doc = SpecDocument(
+        file_path=tmp_path / "dlt-proposed.md",
+        doc_type="delta/mutation",
+        doc_id="DLT-2026-PROPOSED",
+        frontmatter={
+            "type": "delta/mutation",
+            "id": "DLT-2026-PROPOSED",
+            "title": "Proposed delta",
+            "status": "proposed",
+            "intent": {"kind": "enabler", "motivation": "Active proposal"},
+            "mutations": [{"operation": "modify", "target": "SYS-ONE"}],
+        },
+        body="# Proposed\n\nDisallowed [[wikilink]].\n",
+    )
+    errs_prop = validator.validate_document(proposed_doc, check_markdown_dialect=True)
+    assert any("obsidian_wikilink" in e for e in errs_prop)
+
+
+def test_http_linker_ignores_fenced_routes_and_resolves_eidos_relative_paths(tmp_path: Path) -> None:
+    """Verify http/linker.py strips fenced code blocks from rest_http contracts and resolves eidos/-relative paths."""
+    import sqlite3
+
+    from eidos.core.index.http.linker import _extract_contract_http_routes
+
+    repo = tmp_path / "http_repo"
+    ctr_dir = repo / "eidos" / "architecture" / "contracts"
+    ctr_dir.mkdir(parents=True)
+    ctr_file = ctr_dir / "orders.md"
+    ctr_file.write_text(
+        "---\n"
+        "type: tech/contract\n"
+        "id: CTR-ORDERS-HTTP\n"
+        "title: Orders HTTP\n"
+        "owning_container: CNT-ORDERS\n"
+        "protocol: rest_http\n"
+        "status: active\n"
+        "---\n"
+        "# Orders HTTP\n\n"
+        "| Method | Path |\n"
+        "| --- | --- |\n"
+        "| `POST` | `/v1/orders` |\n\n"
+        "```markdown\n"
+        "| Method | Path |\n"
+        "| --- | --- |\n"
+        "| `DELETE` | `/v1/fenced-example` |\n\n"
+        "`GET /v1/fenced-backtick`\n"
+        "```\n",
+        encoding="utf-8",
+    )
+
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    conn.execute("CREATE TABLE metadata (key TEXT PRIMARY KEY, value TEXT)")
+    conn.execute("INSERT INTO metadata VALUES ('repo_root', ?)", (str(repo),))
+    conn.execute("CREATE TABLE entities (id TEXT, type TEXT, status TEXT, file_path TEXT, data_json TEXT)")
+    # Store spec-root-relative path without 'eidos/' prefix to exercise the eidos/ fallback path as well
+    conn.execute(
+        "INSERT INTO entities VALUES (?, 'tech/contract', 'active', ?, ?)",
+        (
+            "CTR-ORDERS-HTTP",
+            "architecture/contracts/orders.md",
+            '{"protocol":"rest_http","owning_container":"CNT-ORDERS"}',
+        ),
+    )
+    routes = _extract_contract_http_routes(conn, repo)
+    assert ("POST", "/v1/orders") in routes
+    assert ("DELETE", "/v1/fenced-example") not in routes
+    assert ("GET", "/v1/fenced-backtick") not in routes
+
+
+def test_surface_extract_project_paths_memory_and_affected_tests_edge_cases(tmp_path: Path) -> None:
+    """Cover spec-root-relative .md filtering, frontmatter probing, memory Markdown sanitizer/summary, and external eidos_dir."""
+    from eidos.core.index.graph.graph_index import ArchitecturalIndex
+    from eidos.core.lifecycle.memory.format import _derive_memory_summary, sanitize_memory_markdown_body
+    from eidos.core.spec.surface_extract import _is_spec_md_path, resolve_all_source_paths
+    from eidos.core.workspace.project_paths import _has_eidos_spec_frontmatter
+
+    repo = tmp_path / "repo"
+    spec_root = repo / "custom_specs"
+    (spec_root / "architecture" / "components").mkdir(parents=True)
+    comp_spec = spec_root / "architecture" / "components" / "foo.md"
+    comp_spec.write_text("# Foo\n", encoding="utf-8")
+    readme_src = repo / "README.md"
+    readme_src.write_text("# Repo Readme\n", encoding="utf-8")
+
+    # _is_spec_md_path and resolve_all_source_paths filter ./eidos/*.md, custom_specs/*.md, and spec-root-relative .md
+    assert _is_spec_md_path("./eidos/system.md", repo.resolve(), spec_root.resolve()) is True
+    assert _is_spec_md_path("custom_specs/architecture/components/foo.md", repo.resolve(), spec_root.resolve()) is True
+    assert _is_spec_md_path("architecture/components/foo.md", repo.resolve(), spec_root.resolve()) is True
+    assert _is_spec_md_path("README.md", repo.resolve(), spec_root.resolve()) is False
+    assert resolve_all_source_paths(repo, spec_root, "architecture/components/foo.md") == []
+    assert resolve_all_source_paths(repo, spec_root, "./eidos/system.md") == []
+
+    # _has_eidos_spec_frontmatter edge cases: missing file (OSError), empty YAML closing delimiter, valid frontmatter
+    assert _has_eidos_spec_frontmatter(tmp_path / "does-not-exist.md") is False
+    plain_fm = tmp_path / "plain.md"
+    plain_fm.write_text("---\ntitle: Just Docs\n---\n# Docs\n", encoding="utf-8")
+    assert _has_eidos_spec_frontmatter(plain_fm) is False
+    eidos_fm = tmp_path / "spec.md"
+    eidos_fm.write_text("---\ntype: product/system\n---\n# Sys\n", encoding="utf-8")
+    assert _has_eidos_spec_frontmatter(eidos_fm) is True
+
+    # memory/format.py sanitizer & summary edge cases
+    sanitized = sanitize_memory_markdown_body(
+        "Preserve `<span>` inline code while escaping <div>raw</div>.\n\n"
+        "[source,python]\n"
+        "----\n"
+        "x = '```nested```'\n"
+        "----\n"
+    )
+    assert "`<span>`" in sanitized
+    assert r"\<div>" in sanitized
+    assert "````python\nx = '```nested```'\n````" in sanitized
+    assert lint_markdown_dialect(sanitized) == []
+
+    summary = _derive_memory_summary(
+        "Fallback Title",
+        "<!--\nmulti-line comment\nstill inside\n-->\nFirst real guidance sentence. Second sentence.\n",
+    )
+    assert summary == "First real guidance sentence."
+
+    # affected_tests with external eidos_dir outside repo_root
+    ext_repo = tmp_path / "ext_repo"
+    ext_eidos = tmp_path / "ext_eidos"
+    ext_repo.mkdir()
+    ext_eidos.mkdir()
+    (ext_eidos / "system.md").write_text(
+        "---\ntype: product/system\nid: SYS-EXT\ntitle: Ext\nstatus: active\narchetypes: [cli_tool]\n---\n# Ext\n",
+        encoding="utf-8",
+    )
+    idx = ArchitecturalIndex(repo_root=ext_repo, eidos_dir=ext_eidos)
+    idx.sync(force=True)
+    res = idx.get_affected_tests(["README.md"])
+    assert isinstance(res, list)

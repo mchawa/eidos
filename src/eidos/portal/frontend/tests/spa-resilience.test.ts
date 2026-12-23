@@ -71,7 +71,7 @@ function makePortalFixture(): PortalData {
         path: "specs/architecture/components/billing.md",
         is_valid: true,
         frontmatter: { id: "CMP-BILLING", title: "Billing Engine", container: "CNT-API" },
-        body: "= Billing Engine\n\nSee <<DOM-BILLING>> for domain context.\n",
+        body: "# Billing Engine\n\nSee [DOM-BILLING](#DOM-BILLING) for domain context.\n",
       },
       {
         id: "DOM-BILLING",
@@ -90,7 +90,7 @@ function makePortalFixture(): PortalData {
         path: "specs/deltas/dlt-2026-001.md",
         is_valid: true,
         frontmatter: { id: "DLT-2026-001", status: "approved" },
-        body: "= Add Invoice Retry\n\nRetry transient gateway failures.\n",
+        body: "# Add Invoice Retry\n\nRetry transient gateway failures.\n",
       },
       {
         id: "POL-SEC",
@@ -99,7 +99,7 @@ function makePortalFixture(): PortalData {
         path: "specs/policies/security.md",
         is_valid: true,
         frontmatter: { id: "POL-SEC", title: "Security Baseline", category: "security" },
-        body: "= Security Baseline\n\nEnforce TLS everywhere.\n",
+        body: "# Security Baseline\n\nEnforce TLS everywhere.\n",
       },
     ],
     components: [
@@ -176,7 +176,7 @@ function makePortalFixture(): PortalData {
           kind: "feature",
           motivation: "Handle transient errors.",
           mutations: [],
-          body: "= Add Invoice Retry\n",
+          body: "# Add Invoice Retry\n",
         },
       ],
       applied: [],
@@ -315,7 +315,7 @@ describe("Portal SPA URI decoding, CatalogView filtering, and chunk selection re
         return new Response(
           JSON.stringify({
             id: "DOM-BILLING",
-            body: "= Billing Domain\n\nHydrated lazy chunk body.\n",
+            body: "# Billing Domain\n\nHydrated lazy chunk body.\n",
             frontmatter: { id: "DOM-BILLING", title: "Billing Domain" },
           }),
           { status: 200, headers: { "Content-Type": "application/json" } },

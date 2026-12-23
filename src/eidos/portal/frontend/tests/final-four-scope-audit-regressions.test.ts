@@ -222,7 +222,7 @@ function buildGenericPortalData(overrides: Partial<PortalData> = {}): PortalData
         type: "product/system",
         path: "eidos/system.md",
         is_valid: true,
-        body: "= Acme Ledger Suite",
+        body: "# Acme Ledger Suite",
         frontmatter: { id: "SYS-ACME", type: "product/system", title: "Acme Ledger Suite", status: "active" },
       },
       {

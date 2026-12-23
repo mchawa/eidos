@@ -275,7 +275,7 @@ function buildGenericPortalData(overrides: Partial<PortalData> = {}): PortalData
         path: "eidos/system.md",
         filename: "system.md",
         frontmatter: { id: "SYS-ACME", title: "Acme Billing Suite" },
-        body: "= Acme Billing Suite\n",
+        body: "# Acme Billing Suite\n",
         is_valid: true,
       },
       {
@@ -286,7 +286,7 @@ function buildGenericPortalData(overrides: Partial<PortalData> = {}): PortalData
         path: "eidos/domains/billing/domain.md",
         filename: "domain.md",
         frontmatter: { id: "DOM-BILLING", title: "Billing Domain" },
-        body: "= Billing Domain\n",
+        body: "# Billing Domain\n",
         is_valid: true,
       },
     ],
@@ -606,7 +606,7 @@ describe("v0.43 Portal Frontend Regression Suite (Bugs 60-63, 67-69)", () => {
         path: "eidos/domains/a.md",
         filename: "a.md",
         frontmatter: { id: "SPEC-A", owner: "Team A" },
-        body: "= Spec A Body\n",
+        body: "# Spec A Body\n",
         is_valid: true,
       },
       {
@@ -627,7 +627,7 @@ describe("v0.43 Portal Frontend Regression Suite (Bugs 60-63, 67-69)", () => {
     expect(hasSpecBodyOrChunk("SPEC-EMPTY", "")).toBe(false);
     expect(hasSpecBodyOrChunk("SPEC-A", "")).toBe(true);
     expect(hasSpecBodyOrChunk("SPEC-B", "")).toBe(true);
-    expect(hasSpecBodyOrChunk("SPEC-UNKNOWN", "= Inline")).toBe(true);
+    expect(hasSpecBodyOrChunk("SPEC-UNKNOWN", "# Inline")).toBe(true);
     expect(hasSpecBodyOrChunk("SPEC-UNKNOWN", "")).toBe(false);
 
     // Deferred fetch for SPEC-B chunk
@@ -655,7 +655,7 @@ describe("v0.43 Portal Frontend Regression Suite (Bugs 60-63, 67-69)", () => {
     await mountElement(React.createElement(Probe, { specId: "SPEC-A" }));
     expect(observedRenders[observedRenders.length - 1]).toEqual({
       specId: "SPEC-A",
-      body: "= Spec A Body\n",
+      body: "# Spec A Body\n",
       owner: "Team A",
       loading: false,
     });
@@ -676,12 +676,12 @@ describe("v0.43 Portal Frontend Regression Suite (Bugs 60-63, 67-69)", () => {
     await React.act(async () => {
       resolveChunk({
         ok: true,
-        json: async () => ({ id: "SPEC-B", body: "= Spec B Loaded\n", frontmatter: { id: "SPEC-B", owner: "Team B" } }),
+        json: async () => ({ id: "SPEC-B", body: "# Spec B Loaded\n", frontmatter: { id: "SPEC-B", owner: "Team B" } }),
       } as unknown as Response);
     });
     expect(observedRenders[observedRenders.length - 1]).toEqual({
       specId: "SPEC-B",
-      body: "= Spec B Loaded\n",
+      body: "# Spec B Loaded\n",
       owner: "Team B",
       loading: false,
     });

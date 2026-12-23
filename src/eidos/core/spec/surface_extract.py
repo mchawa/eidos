@@ -111,9 +111,13 @@ def _is_spec_md_path(raw_path: str, resolved_repo: Path | None, resolved_root: P
     if norm.startswith(("eidos/", ".spec/")):
         return True
     if resolved_root is not None and resolved_repo is not None and resolved_root != resolved_repo:
-        cand = _safe_resolve_or_none(resolved_repo / raw_path)
-        if cand is not None and cand.is_relative_to(resolved_root):
+        cand_repo = _safe_resolve_or_none(resolved_repo / raw_path)
+        if cand_repo is not None and cand_repo.is_relative_to(resolved_root):
             return True
+        if cand_repo is None or not cand_repo.is_file():
+            cand_root = _safe_resolve_or_none(resolved_root / raw_path)
+            if cand_root is not None and cand_root.is_relative_to(resolved_root) and cand_root.is_file():
+                return True
     return False
 
 

@@ -68,7 +68,7 @@ const SANITIZE_CONFIG = {
 
 const MERMAID_ROLE_CLASS_PREFIX = "md-mermaid-";
 const CANONICAL_ALERTS = new Set(["NOTE", "TIP", "IMPORTANT", "WARNING", "CAUTION"]);
-const ALERT_MARKER_RE = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\](?:\r?\n|$)/;
+const ALERT_MARKER_RE = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\][ \t]*(?:\r?\n|$)/;
 const FRONTMATTER_RE = /^(?:\uFEFF)?---[ \t]*\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/;
 
 let fallbackNonceCounter = 0;
@@ -112,10 +112,11 @@ function preprocessMarkdown(raw: string): string {
   let inFenceLen = 0;
   let inHtmlComment = false;
 
-  for (const line of lines) {
+  for (const rawLine of lines) {
+    let line = rawLine;
     if (inFenceChar) {
       out.push(line);
-      const closeRe = new RegExp(`^ {0,3}${inFenceChar}{${inFenceLen},}[ \\t]*$`);
+      const closeRe = new RegExp(`^(?: {0,3}>)* {0,3}${inFenceChar}{${inFenceLen},}[ \\t]*$`);
       if (closeRe.test(line)) {
         inFenceChar = "";
         inFenceLen = 0;
@@ -124,7 +125,7 @@ function preprocessMarkdown(raw: string): string {
     }
 
     if (!inHtmlComment) {
-      const fenceMatch = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+      const fenceMatch = /^(?: {0,3}>)* {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
       if (fenceMatch) {
         const ch = fenceMatch[1][0];
         const rest = fenceMatch[2];
@@ -138,8 +139,7 @@ function preprocessMarkdown(raw: string): string {
         }
         if (isInlineTilde) {
           const tildePos = line.indexOf("~");
-          out.push(`${line.slice(0, tildePos)}\\${line.slice(tildePos)}`);
-          continue;
+          line = `${line.slice(0, tildePos)}\\${line.slice(tildePos)}`;
         }
       }
     }

@@ -876,4 +876,30 @@ describe("INV-PORTAL-DOCUMENT-MERMAID-RENDERING: token Mermaid extraction, seria
       globalThis.ResizeObserver = OriginalResizeObserver;
     }
   });
+
+  test("handles trailing spaces on alert headers, comments inside blockquoted fences, and inline tilde lines with comments", async () => {
+    const md = [
+      "> [!NOTE]  ",
+      "> Hardbreak alert body.",
+      "",
+      "> ```html",
+      "> <!-- preserved inside blockquoted fence -->",
+      "> ```",
+      "",
+      "~~~strike~~~ <!-- hidden trailing comment -->",
+    ].join("\n");
+
+    const res = await renderMarkdown(md);
+    const tpl = document.createElement("template");
+    tpl.innerHTML = res.html;
+
+    const alert = tpl.content.querySelector(".md-alert-note");
+    expect(alert).not.toBeNull();
+    expect(alert?.textContent).toContain("Hardbreak alert body.");
+
+    const code = tpl.content.querySelector("blockquote pre code");
+    expect(code?.textContent).toContain("<!-- preserved inside blockquoted fence -->");
+
+    expect(res.html).not.toContain("hidden trailing comment");
+  });
 });

@@ -80,7 +80,7 @@ function makeGenericPortalFixture(): PortalData {
         path: "eidos/policies/compliance.md",
         is_valid: true,
         frontmatter: { category: "compliance" },
-        body: "= Tax Compliance Policy\n\n== Mandate\nRetain tax records for 7 years.\n",
+        body: "# Tax Compliance Policy\n\n## Mandate\nRetain tax records for 7 years.\n",
       },
       {
         id: "CNT-BILLING",
@@ -88,7 +88,7 @@ function makeGenericPortalFixture(): PortalData {
         type: "tech/container",
         path: "eidos/architecture/containers/billing.md",
         is_valid: true,
-        body: "= Container: Billing Service\n\n== Architectural Boundary\nProcesses invoices.\n",
+        body: "# Container: Billing Service\n\n## Architectural Boundary\nProcesses invoices.\n",
       },
       {
         id: "CMP-LEDGER",
@@ -97,7 +97,7 @@ function makeGenericPortalFixture(): PortalData {
         path: "eidos/architecture/components/ledger.md",
         is_valid: true,
         frontmatter: { container: "CNT-BILLING" },
-        body: "= Component: Ledger Engine\n\n== Responsibility\nAppends immutable double-entry rows.\n",
+        body: "# Component: Ledger Engine\n\n## Responsibility\nAppends immutable double-entry rows.\n",
       },
       {
         id: "MEM-CACHE-1234",
@@ -106,7 +106,7 @@ function makeGenericPortalFixture(): PortalData {
         path: "eidos/memory/mem-cache-1234.md",
         is_valid: true,
         frontmatter: { status: "promoted", category: "feedback" },
-        body: "= Avoid Stale Ledger Cache\n\nInvalidate cache keys on write.\n",
+        body: "# Avoid Stale Ledger Cache\n\nInvalidate cache keys on write.\n",
       },
     ],
     components: [
@@ -118,7 +118,7 @@ function makeGenericPortalFixture(): PortalData {
         source_path: "src/billing",
         domain: "DOM-COMMERCE",
         responsibility: "Processes invoices.",
-        description: "= Container: Billing Service\n\n== Architectural Boundary\nProcesses invoices.\n",
+        description: "# Container: Billing Service\n\n## Architectural Boundary\nProcesses invoices.\n",
         internal_components: [
           {
             id: "CMP-LEDGER",
@@ -126,7 +126,7 @@ function makeGenericPortalFixture(): PortalData {
             responsibility: "Appends immutable double-entry rows.",
             source_path: "src/billing/ledger.py",
             description:
-              "= Component: Ledger Engine\n\n== Responsibility\nAppends immutable double-entry rows.\n",
+              "# Component: Ledger Engine\n\n## Responsibility\nAppends immutable double-entry rows.\n",
           },
         ],
         dependencies: {
@@ -154,7 +154,7 @@ function makeGenericPortalFixture(): PortalData {
         title: "Billing HTTP API",
         protocol: "rest_http",
         container: "CNT-BILLING",
-        description: "= Contract: Billing HTTP API\n\n== Endpoints\nPOST /v1/invoices.\n",
+        description: "# Contract: Billing HTTP API\n\n## Endpoints\nPOST /v1/invoices.\n",
       },
     ],
     domains: [
@@ -429,12 +429,15 @@ describe("INV-PORTAL-UNIFIED-STAGE-DRAWER-AND-SELECTION: Wave 4 Portal SPA Conso
 
       const drawer = document.getElementById("c4InspectorDrawer")!;
       expect(drawer).not.toBeNull();
-      // Leading `= Component: Ledger Engine` and `= Container: Billing Service` H1s must be suppressed inside MarkdownRenderer
-      expect(drawer.querySelectorAll(".asciidoc-prose h1")).toHaveLength(0);
+      // Leading `# Component: Ledger Engine` and `# Container: Billing Service` H1s must be suppressed via .md-hide-leading-h1
+      const drawerMdBodies = Array.from(drawer.querySelectorAll<HTMLElement>(".md-body"));
+      expect(drawerMdBodies.length).toBeGreaterThan(0);
+      expect(drawer.querySelectorAll(".md-body:not(.md-hide-leading-h1) > h1")).toHaveLength(0);
+      expect(drawer.querySelectorAll(".md-body.md-hide-leading-h1 > h1:first-child").length).toBeGreaterThan(0);
       expect(drawer.textContent).toContain("Appends immutable double-entry rows.");
       expect(drawer.textContent).toContain("Processes invoices.");
 
-      // Also verify contract drawer suppresses `= Contract: Billing HTTP API` leading H1
+      // Also verify contract drawer suppresses `# Contract: Billing HTTP API` leading H1
       await React.act(async () => {
         mountedRoot!.render(
           React.createElement(
@@ -450,7 +453,8 @@ describe("INV-PORTAL-UNIFIED-STAGE-DRAWER-AND-SELECTION: Wave 4 Portal SPA Conso
         await new Promise((r) => setTimeout(r, 40));
       });
       expect(document.body.textContent).toContain("POST /v1/invoices.");
-      expect(document.querySelectorAll(".asciidoc-prose h1")).toHaveLength(0);
+      expect(document.querySelectorAll(".md-body:not(.md-hide-leading-h1) > h1")).toHaveLength(0);
+      expect(document.querySelectorAll(".md-body.md-hide-leading-h1 > h1:first-child").length).toBeGreaterThan(0);
 
       // Direct unit check on OpenInReaderButton + DrawerSpecDocumentSection
       const btnContainer = document.createElement("div");
@@ -464,7 +468,7 @@ describe("INV-PORTAL-UNIFIED-STAGE-DRAWER-AND-SELECTION: Wave 4 Portal SPA Conso
             React.createElement(OpenInReaderButton, { specId: "POL-COMPLIANCE", compact: true }),
             React.createElement(DrawerSpecDocumentSection, {
               specId: "POL-COMPLIANCE",
-              content: "= Tax Compliance Policy\n\n== Mandate\nRetain records.",
+              content: "# Tax Compliance Policy\n\n## Mandate\nRetain records.",
               heading: "Policy Specification",
             })
           )
@@ -473,7 +477,8 @@ describe("INV-PORTAL-UNIFIED-STAGE-DRAWER-AND-SELECTION: Wave 4 Portal SPA Conso
       });
       btnContainer.querySelector("button")!.click();
       expect(navEvents).toContainEqual({ target: "POL-COMPLIANCE", mode: "reader" });
-      expect(btnContainer.querySelectorAll(".asciidoc-prose h1")).toHaveLength(0);
+      expect(btnContainer.querySelectorAll(".md-body:not(.md-hide-leading-h1) > h1")).toHaveLength(0);
+      expect(btnContainer.querySelectorAll(".md-body.md-hide-leading-h1 > h1:first-child")).toHaveLength(1);
       expect(resolvePrecomputedTitle("Billing Service", "CNT-BILLING", labelIndex, "Area")).toBe(
         "Billing Service"
       );
@@ -649,7 +654,7 @@ describe("INV-PORTAL-UNIFIED-STAGE-DRAWER-AND-SELECTION: Wave 4 Portal SPA Conso
           ok: true,
           json: async () => ({
             id: "POL-RETENTION",
-            body: "= Data Retention Policy\n\n== Ephemeral Purge Window\nPurge ephemeral audit buffers after 90 days.\n",
+            body: "# Data Retention Policy\n\n## Ephemeral Purge Window\nPurge ephemeral audit buffers after 90 days.\n",
             frontmatter: { severity: "blocking" },
           }),
         } as Response);

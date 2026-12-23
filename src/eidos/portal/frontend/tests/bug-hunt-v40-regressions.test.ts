@@ -72,7 +72,7 @@ function makeDemoPortalData(): PortalData {
         path: "specs/architecture/components/billing.md",
         is_valid: true,
         frontmatter: { id: "CMP-BILLING", title: "Billing Service", container: "CNT-API" },
-        body: `= Billing\n\nSee <<${demoInvId}>> and <<DEC-DEMO-1>>.\n`,
+        body: `# Billing\n\nSee [${demoInvId}](#${demoInvId}) and [DEC-DEMO-1](#DEC-DEMO-1).\n`,
       },
       {
         id: "DOM-CORE",
@@ -81,7 +81,7 @@ function makeDemoPortalData(): PortalData {
         path: "specs/domains/core/domain.md",
         is_valid: true,
         frontmatter: { id: "DOM-CORE", title: "Core Domain" },
-        body: "= Core\n",
+        body: "# Core\n",
       },
       {
         id: "DOM-CORE-BILLING",
@@ -90,7 +90,7 @@ function makeDemoPortalData(): PortalData {
         path: "specs/domains/core-billing/domain.md",
         is_valid: true,
         frontmatter: { id: "DOM-CORE-BILLING", title: "Core Billing Subdomain" },
-        body: "= Core Billing\n",
+        body: "# Core Billing\n",
       },
       {
         id: "CUSTOM-UNKNOWN",
@@ -99,7 +99,7 @@ function makeDemoPortalData(): PortalData {
         path: "specs/legacy/custom.md",
         is_valid: false,
         frontmatter: { id: "CUSTOM-UNKNOWN", title: "Legacy Artifact" },
-        body: "= Legacy\n",
+        body: "# Legacy\n",
       },
     ],
     components: [
@@ -273,7 +273,7 @@ describe("v0.40 Portal Frontend Regression Suite", () => {
       vi.fn(async () => ({
         ok: true,
         json: async () => ({
-          body: "= Spec A Chunk\n",
+          body: "# Spec A Chunk\n",
           frontmatter: { id: "SPEC-A", title: "Spec A", invariants: [{ id: "RULE-A" }] },
         }),
       }))

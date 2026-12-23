@@ -337,7 +337,7 @@ def test_inv_core_shared_primitives_dedup(tmp_path: Path) -> None:
     cpv._verify_contract_protocol("rest_http", rest_doc, api_dir, rest_report)
     assert rest_report.broken_references == []
 
-    # 8. Headerless |=== table row 1 auth contradiction detection on SignalR websocket contracts
+    # 8. Headerless GFM pipe table row 1 auth contradiction detection on SignalR websocket contracts
     hub_cs = tmp_path / "OrdersHub.cs"
     hub_cs.write_text(
         "using Microsoft.AspNetCore.Authorization;\n"

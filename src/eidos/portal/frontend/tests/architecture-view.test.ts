@@ -58,7 +58,7 @@ function buildPortalFixture(): PortalData {
         status: "active",
         is_valid: true,
         frontmatter: { id: "CNT-CHECKOUT-API" },
-        body: "== Container Boundary\nHandles resilient checkout orchestration across regions.",
+        body: "## Container Boundary\nHandles resilient checkout orchestration across regions.",
       },
       {
         id: "CMP-PAYMENT-ROUTER",
@@ -68,7 +68,7 @@ function buildPortalFixture(): PortalData {
         status: "active",
         is_valid: true,
         frontmatter: { id: "CMP-PAYMENT-ROUTER", container: "CNT-CHECKOUT-API" },
-        body: "== Routing Rules\nRoutes payment intents to active acquiring gateways with failover.",
+        body: "## Routing Rules\nRoutes payment intents to active acquiring gateways with failover.",
       },
     ],
     domains: [],
@@ -86,21 +86,21 @@ function buildPortalFixture(): PortalData {
         tier_name: "Service Layer",
         source_path: "src/checkout/",
         responsibility: "Orchestrates shopping cart finalization and payment capture.",
-        description: "== Container Boundary\nHandles resilient checkout orchestration across regions.",
+        description: "## Container Boundary\nHandles resilient checkout orchestration across regions.",
         internal_components: [
           {
             id: "CMP-PAYMENT-ROUTER",
             title: "Payment Router",
             responsibility: "Routes payment intents to active acquiring gateways.",
             description:
-              "== Routing Rules\nRoutes payment intents to active acquiring gateways with failover.",
+              "## Routing Rules\nRoutes payment intents to active acquiring gateways with failover.",
             source_path: "src/checkout/router.py",
           },
           {
             id: "CMP-LEDGER-SYNC",
             title: "Ledger Synchronizer",
             responsibility: "Writes immutable accounting journal entries.",
-            description: "== Accounting Journal\nAppends double-entry ledger records atomically.",
+            description: "## Accounting Journal\nAppends double-entry ledger records atomically.",
             source_path: "src/checkout/ledger.py",
           },
         ],
@@ -117,7 +117,7 @@ function buildPortalFixture(): PortalData {
         status: "active",
         protocol: "rest_http",
         container: "CNT-CHECKOUT-API",
-        description: "== Endpoint Contract\nPOST /v1/checkouts creates an idempotent session.",
+        description: "## Endpoint Contract\nPOST /v1/checkouts creates an idempotent session.",
       },
     ],
     decisions: [],
@@ -154,7 +154,7 @@ afterEach(async () => {
 describe("INV-PORTAL-INSPECTOR-FULL-SPEC-READING: uncramped inspector prose & reader escalation", () => {
   test("MarkdownRenderer honors measure='prose' (default) vs measure='full'", () => {
     const proseHtml = renderToStaticMarkup(
-      React.createElement(MarkdownRenderer, { content: "== Heading\nProse body." })
+      React.createElement(MarkdownRenderer, { content: "## Heading\nProse body." })
     );
     expect(proseHtml).toContain("max-w-4xl");
     expect(proseHtml).toContain("xl:max-w-5xl");
@@ -162,7 +162,7 @@ describe("INV-PORTAL-INSPECTOR-FULL-SPEC-READING: uncramped inspector prose & re
     const fullHtml = renderToStaticMarkup(
       React.createElement(MarkdownRenderer, {
         measure: "full",
-        content: "== Heading\nFull width prose body.",
+        content: "## Heading\nFull width prose body.",
       })
     );
     expect(fullHtml).not.toContain("max-w-4xl");

@@ -465,7 +465,7 @@ function buildFixture(): PortalData {
         is_archived: false,
         path: "specs/memory/mem-real-db-tests-a1b2.md",
         relative_path: "specs/memory/mem-real-db-tests-a1b2.md",
-        body: "== Guidance\nUse temporary databases.",
+        body: "## Guidance\nUse temporary databases.",
       },
       {
         id: "MEM-RELEASE-FREEZE-C3D4",
@@ -487,7 +487,7 @@ function buildFixture(): PortalData {
         is_archived: false,
         path: "specs/memory/mem-release-freeze-c3d4.md",
         relative_path: "specs/memory/mem-release-freeze-c3d4.md",
-        body: "== Guidance\nCoordinate freezes before merging.",
+        body: "## Guidance\nCoordinate freezes before merging.",
       },
       {
         id: "MEM-PROMOTED-NOTE-E5F6",
@@ -505,7 +505,7 @@ function buildFixture(): PortalData {
         is_archived: true,
         path: "specs/memory/archive/mem-promoted-note-e5f6.md",
         relative_path: "specs/memory/archive/mem-promoted-note-e5f6.md",
-        body: "== Guidance\nEnforced formally.",
+        body: "## Guidance\nEnforced formally.",
       },
     ],
     memory_audit: {

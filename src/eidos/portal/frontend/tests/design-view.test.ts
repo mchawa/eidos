@@ -192,7 +192,7 @@ describe("INV-PORTAL-LIVE-DRIFT-SSE: DesignView schema resilience", () => {
           type: "product/system",
           path: "eidos/system.md",
           is_valid: true,
-          body: "= Acme Platform\n\n== Overview\nPlatform overview prose.",
+          body: "# Acme Platform\n\n## Overview\nPlatform overview prose.",
         },
         {
           id: "DOM-BILLING",
@@ -200,7 +200,7 @@ describe("INV-PORTAL-LIVE-DRIFT-SSE: DesignView schema resilience", () => {
           type: "product/domain",
           path: "eidos/domains/billing/domain.md",
           is_valid: true,
-          body: "= Billing Domain\n\n== Vision\nManages invoices.",
+          body: "# Billing Domain\n\n## Vision\nManages invoices.",
         },
         {
           id: "CAP-INVOICING",
@@ -220,7 +220,7 @@ describe("INV-PORTAL-LIVE-DRIFT-SSE: DesignView schema resilience", () => {
               ],
             },
           },
-          body: "= Automated Invoicing\n\n== Intent\nGenerates monthly invoices.",
+          body: "# Automated Invoicing\n\n## Intent\nGenerates monthly invoices.",
         },
       ],
       components: [],

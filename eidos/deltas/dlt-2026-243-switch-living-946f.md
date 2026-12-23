@@ -5,7 +5,7 @@ title: Switch living specifications from AsciiDoc to strict Eidos Markdown
 status: applied
 intent:
   kind: enabler
-  motivation: "Replace AsciiDoc (.adoc / @asciidoctor/core) across Eidos with strict portable Eidos Markdown (.md) backed by mirrored markdown-it-py and markdown-it parsers plus deterministic dialect linting (drift.checks.markdown_dialect) so specifications render natively on GitHub, GitLab, VS Code, and the Living Web Portal without multi-flavour drift."
+  motivation: "Replace AsciiDoc (.adoc / @asciidoctor/core) across Eidos with strict portable Eidos Markdown backed by mirrored markdown-it-py and markdown-it parsers plus deterministic dialect linting (drift.checks.markdown_dialect) so specifications render natively on GitHub, GitLab, VS Code, and the Living Web Portal without multi-flavour drift."
 mutations:
   - operation: modify
     target: CMP-SPEC-PARSER

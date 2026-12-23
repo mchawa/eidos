@@ -188,7 +188,7 @@ function buildV42PortalData(): PortalData {
         path: "eidos/system.md",
         is_valid: true,
         frontmatter: { id: "SYS-ACME", title: "Acme Platform" },
-        body: "= Acme Platform\n",
+        body: "# Acme Platform\n",
       },
       {
         id: "DOM-BILLING",
@@ -197,7 +197,7 @@ function buildV42PortalData(): PortalData {
         path: "eidos/domains/billing/domain.md",
         is_valid: true,
         frontmatter: { id: "DOM-BILLING", title: "Billing Operations" },
-        body: "= Billing Operations\n",
+        body: "# Billing Operations\n",
       },
       {
         id: "DOM-IDENTITY",
@@ -206,7 +206,7 @@ function buildV42PortalData(): PortalData {
         path: "eidos/domains/identity/domain.md",
         is_valid: true,
         frontmatter: { id: "DOM-IDENTITY", title: "Identity Access" },
-        body: "= Identity Access\n",
+        body: "# Identity Access\n",
       },
       {
         id: "CAP-INVOICE",
@@ -215,7 +215,7 @@ function buildV42PortalData(): PortalData {
         path: "eidos/domains/billing/capabilities/invoice.md",
         is_valid: true,
         frontmatter: { id: "CAP-INVOICE", title: "Invoice Generation", domain: "../domain.md" },
-        body: "= Invoice Generation\n",
+        body: "# Invoice Generation\n",
       },
       {
         id: "CAP-TAX",
@@ -228,7 +228,7 @@ function buildV42PortalData(): PortalData {
           title: "Tax Calculation",
           domain: "domains/billing/domain.md",
         },
-        body: "= Tax Calculation\n",
+        body: "# Tax Calculation\n",
       },
       {
         id: "CNT-PORTAL-SVC",
@@ -237,7 +237,7 @@ function buildV42PortalData(): PortalData {
         path: "eidos/architecture/containers/portal.md",
         is_valid: true,
         frontmatter: { id: "CNT-PORTAL-SVC", title: "Web Portal Container" },
-        body: "= Web Portal Container\n",
+        body: "# Web Portal Container\n",
       },
       {
         id: "DS-ACME",
@@ -246,7 +246,7 @@ function buildV42PortalData(): PortalData {
         path: "eidos/design/systems/acme/system.md",
         is_valid: true,
         frontmatter: { id: "DS-ACME", title: "Acme Design System" },
-        body: "= Acme Design System\n",
+        body: "# Acme Design System\n",
       },
       {
         id: "CLT-WEB",
@@ -260,7 +260,7 @@ function buildV42PortalData(): PortalData {
           screens: ["./screens/dashboard.md", "home.md"],
           flows: ["../flows/sync.md"],
         },
-        body: "= Web Portal Client\n",
+        body: "# Web Portal Client\n",
       },
       {
         id: "CLT-CLI",
@@ -274,7 +274,7 @@ function buildV42PortalData(): PortalData {
           screens: [],
           flows: ["../flows/sync.md"],
         },
-        body: "= Command Line Client\n",
+        body: "# Command Line Client\n",
       },
       {
         id: "SCR-DASHBOARD",
@@ -283,7 +283,7 @@ function buildV42PortalData(): PortalData {
         path: "eidos/design/clients/screens/dashboard.md",
         is_valid: true,
         frontmatter: { id: "SCR-DASHBOARD", title: "Billing Dashboard" },
-        body: "= Billing Dashboard\n",
+        body: "# Billing Dashboard\n",
       },
       {
         id: "SCR-WELCOME-HOME",
@@ -292,7 +292,7 @@ function buildV42PortalData(): PortalData {
         path: "eidos/design/other/welcome-home.md",
         is_valid: true,
         frontmatter: { id: "SCR-WELCOME-HOME", title: "Welcome Home Screen" },
-        body: "= Welcome Home Screen\n",
+        body: "# Welcome Home Screen\n",
       },
       {
         id: "FLOW-SYNC",
@@ -309,7 +309,7 @@ function buildV42PortalData(): PortalData {
             { step: 2, client: "CLT-CLI", action: "Confirm sync" },
           ],
         },
-        body: "= Cross-Client Sync\n",
+        body: "# Cross-Client Sync\n",
       },
     ],
     domains: [
@@ -401,7 +401,7 @@ function buildV42PortalData(): PortalData {
         protocol: "rest_http",
         container: "CNT-BILLING",
         specification_file: "openapi.yaml",
-        description: "== Orders Interface\nPOST /v1/orders",
+        description: "## Orders Interface\nPOST /v1/orders",
       },
     ],
     decisions: [],

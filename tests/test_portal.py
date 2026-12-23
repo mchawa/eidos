@@ -2896,7 +2896,7 @@ def test_validation_warnings_in_portal_and_cli_fail_on_warnings(tmp_path: Path):
 def test_portal_inspector_full_specification_ergonomics() -> None:
     """Verify INV-PORTAL-INSPECTOR-FULL-SPEC-READING: #c4InspectorDrawer renders uncramped Full Specification prose
     for both containers (CNT-*) and focused internal components (CMP-*) without nested max-h-[360px] scroll traps,
-    honors AsciiDocRenderer measure='full', exposes 'Open in Full Reader' with mode='reader' into CatalogView/SpecReader,
+    honors MarkdownRenderer measure='full', exposes 'Open in Full Reader' with mode='reader' into CatalogView/SpecReader,
     and preserves INV-PORTAL-READING-ERGONOMICS and #c4InspectorDrawer hooks."""
     from eidos.portal.assets import get_portal_html_template
 
@@ -3271,8 +3271,8 @@ def test_portal_team_memory_payload_crosslinks_and_empty_state(tmp_path: Path) -
 
 
 def test_portal_document_mermaid_rendering() -> None:
-    """Verify INV-PORTAL-DOCUMENT-MERMAID-RENDERING: AsciiDocRenderer (UIC-PORTAL-READER) extracts
-    embedded [mermaid] and [source,mermaid] AsciiDoc blocks at the Asciidoctor AST level with
+    """Verify INV-PORTAL-DOCUMENT-MERMAID-RENDERING: MarkdownRenderer (UIC-PORTAL-READER) extracts
+    embedded fenced ```mermaid Markdown blocks at the markdown-it token level with
     CSPRNG per-parse nonced anti-spoofing roles, preserves untouched DOMPurify SANITIZE_DOM=true and
     FORBID_TAGS (svg/style/button), mounts interactive DocumentMermaidBlock cards post-DOMPurify via
     sibling React portals and one serialized securityLevel='strict' renderMermaidSvg queue shared

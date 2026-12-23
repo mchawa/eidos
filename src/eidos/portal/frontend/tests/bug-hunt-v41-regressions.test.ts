@@ -124,7 +124,7 @@ function buildGenericPortalData(): PortalData {
         status: "active",
         is_valid: true,
         frontmatter: { id: "DOM-COMMERCE", title: "Commerce Operations" },
-        body: "= Commerce Operations\n",
+        body: "# Commerce Operations\n",
       },
       {
         id: "CAP-INVOICE",
@@ -134,7 +134,7 @@ function buildGenericPortalData(): PortalData {
         status: "active",
         is_valid: true,
         frontmatter: { id: "CAP-INVOICE", title: "Invoice Export", domain: "DOM-COMMERCE" },
-        body: "= Invoice Export\n",
+        body: "# Invoice Export\n",
       },
       {
         id: "CAP-REFUND",
@@ -144,7 +144,7 @@ function buildGenericPortalData(): PortalData {
         status: "beta",
         is_valid: true,
         frontmatter: { id: "CAP-REFUND", title: "Refund Processing", domain: "DOM-COMMERCE" },
-        body: "= Refund Processing\n",
+        body: "# Refund Processing\n",
       },
       {
         id: "DOM-IDENTITY",
@@ -154,7 +154,7 @@ function buildGenericPortalData(): PortalData {
         status: "active",
         is_valid: true,
         frontmatter: { id: "DOM-IDENTITY", title: "Identity Access" },
-        body: "= Identity Access\n",
+        body: "# Identity Access\n",
       },
       {
         id: "CAP-SSO",
@@ -164,7 +164,7 @@ function buildGenericPortalData(): PortalData {
         status: "active",
         is_valid: true,
         frontmatter: { id: "CAP-SSO", title: "Single Sign-On", domain: "DOM-IDENTITY" },
-        body: "= Single Sign-On\n",
+        body: "# Single Sign-On\n",
       },
     ],
     domains: [

@@ -203,7 +203,11 @@ class SpecValidator:
             if err_msg not in doc.errors:
                 doc.errors.append(err_msg)
         self._validate_architectural_invariants(doc, doc.frontmatter, report=None, root_dir=root_dir)
-        if check_markdown_dialect and doc.body:
+        if (
+            check_markdown_dialect
+            and doc.body
+            and not (doc.doc_type == "delta/mutation" and (doc.model.status or "").lower() in ("applied", "rejected"))
+        ):
             for violation in lint_markdown_dialect(doc.body):
                 line_no = resolve_spec_line_offset(doc.file_path, violation.body_line)
                 msg = f"Markdown dialect error [{violation.rule}] at line {line_no}: {violation.message}"

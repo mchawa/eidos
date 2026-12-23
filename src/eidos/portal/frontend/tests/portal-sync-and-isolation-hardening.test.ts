@@ -52,7 +52,7 @@ async function flushAsync(turns = 6): Promise<void> {
 
 describe("DLT-2026-234: Portal live-reload sync, DOM isolation, rooted links, and Mermaid hardening", () => {
   test("useResolvedSpecBody + SpecReader immediately reflect frontmatter-only SSE live reloads", async () => {
-    const body = "= Billing Service\n\n== Overview\nHandles invoices.\n";
+    const body = "# Billing Service\n\n## Overview\nHandles invoices.\n";
     const v1: SpecReaderItem = {
       id: "CAP-BILLING",
       title: "Billing Service",
@@ -172,20 +172,20 @@ describe("DLT-2026-234: Portal live-reload sync, DOM isolation, rooted links, an
         registerSpecChunks([
           {
             id: "CAP-STALE",
-            body: "= Fresh Live Body\n",
+            body: "# Fresh Live Body\n",
             frontmatter: { id: "CAP-STALE", status: "active" },
           } as any,
         ]);
       });
-      expect(latestBody).toBe("= Fresh Live Body\n");
+      expect(latestBody).toBe("# Fresh Live Body\n");
 
       // Resolving the stale fetch must NOT overwrite the fresher generation's cache
       resolveFirst({
         ok: true,
-        json: async () => ({ body: "= Stale Chunk Body\n", frontmatter: { status: "stale" } }),
+        json: async () => ({ body: "# Stale Chunk Body\n", frontmatter: { status: "stale" } }),
       });
       await flushAsync(4);
-      expect(latestBody).toBe("= Fresh Live Body\n");
+      expect(latestBody).toBe("# Fresh Live Body\n");
     } finally {
       vi.unstubAllGlobals();
     }

@@ -171,14 +171,14 @@ function buildFixture(): PortalData {
         tier_name: "Service Layer",
         source_path: "src/checkout/",
         responsibility: "Orchestrates checkout sessions and payment capture.",
-        description: "== Checkout Service\nHandles checkout sessions.",
+        description: "## Checkout Service\nHandles checkout sessions.",
         internal_components: [
           {
             id: "CMP-PAYMENT-ROUTER",
             title: "Payment Router",
             responsibility: "Routes payment intents across gateways.",
             spec_path: "eidos/architecture/components/payment-router.md",
-            description: "== Payment Router\nRoutes payment intents.",
+            description: "## Payment Router\nRoutes payment intents.",
             source_path: "src/checkout/router.py",
           },
           {
@@ -186,7 +186,7 @@ function buildFixture(): PortalData {
             title: "Ledger Synchronizer",
             responsibility: "Writes double-entry accounting rows.",
             spec_path: "eidos/architecture/components/ledger-sync.md",
-            description: "== Ledger Synchronizer\nAppends ledger entries.",
+            description: "## Ledger Synchronizer\nAppends ledger entries.",
             source_path: "src/checkout/ledger.py",
           },
         ],
@@ -204,7 +204,7 @@ function buildFixture(): PortalData {
         tier_name: "Persistence Layer",
         source_path: "src/ledger/",
         responsibility: "Maintains immutable financial ledgers.",
-        description: "== Ledger Service\nStores financial journal entries.",
+        description: "## Ledger Service\nStores financial journal entries.",
         internal_components: [],
         dependencies: { internal_containers: [], external_services: [] },
         contracts: { provides: [], consumes: [] },
@@ -219,7 +219,7 @@ function buildFixture(): PortalData {
         protocol: "rest_http",
         container: "CNT-CHECKOUT-API",
         specification_file: "contracts/checkout.yaml",
-        description: "== Checkout HTTP\nPOST /v1/checkouts",
+        description: "## Checkout HTTP\nPOST /v1/checkouts",
       },
     ],
     domains: [
