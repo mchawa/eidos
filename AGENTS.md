@@ -1,6 +1,6 @@
 project
 
-<!-- eidos:begin agents-md sha256:68b5ecb63f31 · managed by `eidos init`; edits inside this block are overwritten -->
+<!-- eidos:begin agents-md sha256:9574854035cc · managed by `eidos init`; edits inside this block are overwritten -->
 ## Eidos Living Specifications
 
 This repo is governed by Eidos living specs in `eidos/` (or `<subproject>/eidos/` in monorepos): C4 architecture, domains, capabilities, personas, policies, design systems, and test-bound invariants.
@@ -10,7 +10,7 @@ This repo is governed by Eidos living specs in `eidos/` (or `<subproject>/eidos/
 - Once per task or subsystem, batch `eidos context -f a,b --json` (or `-c <ID>`) for owning components, `DOM-*`, `CAP-*`, `PER-*`, `POL-*`, `DS-*`/`CLT-*`, `INV-*`, `DEC-*`, and `CTR-*`; co-evolve affected layers (trust summaries for unchanged specs; read `.md` files directly when editing specs or needing full `DEC-*`/`INV-*` text).
 - Use `eidos index` where grep is weak: cold-start orientation (`repo-map`), overloaded symbols/callers (`find-symbol`, `find-references` -> `read_file` line ranges), cross-layer impact (`blast-radius`), spec search (`index search`), and fast inner-loop tests in large suites (`affected-tests`). Use `rg` / `git grep` freely for literal strings, paths, flags, configs, docs, Markdown prose, and uncommitted edits.
 - Bind every invariant to a test (`test_binding: path::func`) mentioning its `INV-*` ID.
-- Before finishing, run `eidos drift --uncommitted --json`, do an adversarial `git diff` review (fix every finding), and save/update team memory via `eidos memory add` (`--file`/`--from-diff`) or `eidos memory update` for corrections or non-obvious gotchas/root causes (note `MEM-*`; never personal prefs).
+- Before finishing, run `eidos drift --uncommitted --json`, do an adversarial `git diff` review (fix material findings), and save/update team memory via `eidos memory add` (`--file`/`--from-diff`) or `eidos memory update` for corrections or non-obvious gotchas/root causes (note `MEM-*`; never personal prefs).
 
 Load the `eidos` skill for core workflows; load specialized `eidos-*` skills only when their task applies.
 <!-- eidos:end agents-md -->

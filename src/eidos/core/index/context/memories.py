@@ -35,6 +35,7 @@ from eidos.core.workspace.project import (
     match_path_pattern,
     normalize_rel_path,
     read_git_head_sha,
+    resolve_git_dirs,
 )
 from eidos.core.workspace.project_globs import (
     glob_with_literal_brackets as _glob_with_literal_brackets,
@@ -65,7 +66,7 @@ _FRESHNESS_ORDER: dict[str, int] = {
     "expired": 3,
 }
 
-_HEX40_RE = re.compile(r"^[0-9a-fA-F]{40}$")
+_HEX_OID_RE = re.compile(r"^(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})$")
 _FRONTMATTER_RE = re.compile(r"\A---[ \t]*\r?\n.*?\r?\n---[ \t]*(?:\r?\n|\Z)", re.DOTALL)
 
 _scan_memory_h2_sections = scan_markdown_h2_sections
@@ -98,6 +99,7 @@ def _compute_memory_digest(
 ) -> str:
     """Compute a stable SHA-256 digest over freshness-relevant memory frontmatter fields and threshold."""
     payload = {
+        "freshness_algo": 2,
         "targets": frontmatter.get("targets") or {},
         "verified_at": frontmatter.get("verified_at"),
         "verified_commit": frontmatter.get("verified_commit"),
@@ -289,6 +291,97 @@ def _resolve_memory_config(
     return cfg
 
 
+def _read_shallow_roots(git_cwd: Path) -> set[str]:
+    """Return lowercased shallow boundary commit OIDs from ``.git/shallow`` (standard or linked worktree)."""
+    dirs = resolve_git_dirs(git_cwd)
+    if dirs is None:
+        return set()
+    git_dir, common_dir = dirs
+    roots: set[str] = set()
+    for base_dir in dict.fromkeys((common_dir, git_dir)):
+        shallow_file = base_dir / "shallow"
+        if not shallow_file.is_file():
+            continue
+        with contextlib.suppress(OSError):
+            for line in shallow_file.read_text(encoding="utf-8", errors="ignore").splitlines():
+                oid = line.strip().lower()
+                if _HEX_OID_RE.match(oid):
+                    roots.add(oid)
+    return roots
+
+
+def _resolve_squash_merge_baseline(
+    git_cwd: Path,
+    repo_root: Path,
+    eidos_dir: Path | None,
+    v_commit: str,
+    head_ref: str,
+) -> str | None:
+    """Resolve an unreachable ``verified_commit`` to the earliest reachable commit introducing it under ``eidos/memory/``.
+
+    Handles squash-merged and rebased PRs whose ``verified_commit`` captured an ephemeral branch SHA.
+    Rejects root commits and ``.git/shallow`` graft boundaries so shallow clones stay honestly ``unverifiable``.
+    """
+    if not _HEX_OID_RE.match(v_commit) or not is_safe_git_ref(head_ref):
+        return None
+    git_cwd_res = _safe_resolve_or_none(git_cwd)
+    repo_res = _safe_resolve_or_none(repo_root)
+    if eidos_dir is None:
+        effective_eidos = repo_root / "eidos"
+    elif eidos_dir.is_absolute():
+        effective_eidos = eidos_dir
+    else:
+        repo_rel_cand = repo_root / eidos_dir
+        cwd_res = _safe_resolve_or_none(eidos_dir)
+        if (
+            not repo_rel_cand.exists()
+            and cwd_res is not None
+            and repo_res is not None
+            and _safe_rel_parts(cwd_res, repo_res)
+        ):
+            effective_eidos = cwd_res
+        else:
+            effective_eidos = repo_rel_cand
+    mem_dir_res = _safe_resolve_or_none(effective_eidos / "memory")
+    if mem_dir_res is None:
+        return None
+    rel_parts = (_safe_rel_parts(mem_dir_res, git_cwd_res) if git_cwd_res is not None else None) or (
+        _safe_rel_parts(mem_dir_res, repo_res) if repo_res is not None else None
+    )
+    if not rel_parts:
+        return None
+    mem_dir_rel = "/".join(rel_parts)
+    mem_pathspec = (
+        f":(literal){mem_dir_rel}" if (_has_glob_magic(mem_dir_rel) or mem_dir_rel.startswith(":")) else mem_dir_rel
+    )
+
+    res = _run_git(
+        git_cwd,
+        "log",
+        "--no-show-signature",
+        "--format=%H %P",
+        "--reverse",
+        "-i",
+        f"-S{v_commit}",
+        head_ref,
+        "--",
+        mem_pathspec,
+    )
+    if res.returncode != 0:
+        return None
+    lines = [ln.strip() for ln in res.stdout.splitlines() if ln.strip()]
+    if not lines:
+        return None
+    parts = lines[0].split()
+    intro_sha = parts[0].lower()
+    has_parent = len(parts) >= 2
+    if not has_parent or not _HEX_OID_RE.match(intro_sha):
+        return None
+    if intro_sha in _read_shallow_roots(git_cwd):
+        return None
+    return intro_sha
+
+
 def evaluate_memory_freshness(
     repo_root: Path,
     frontmatter: dict[str, Any],
@@ -334,24 +427,30 @@ def evaluate_memory_freshness(
     if not v_commit or not is_safe_git_ref(v_commit) or not is_safe_git_ref(head_ref):
         return "unverifiable", f"verified_commit not recorded (last verified {v_at})"
 
+    baseline_commit = v_commit
+    resolved_suffix = ""
     anc_res = _run_git(git_cwd, "merge-base", "--is-ancestor", "--end-of-options", v_commit, head_ref)
     if anc_res.returncode != 0:
-        return (
-            "unverifiable",
-            f"verified_commit {v_commit[:7]} unreachable from {head_ref} (shallow clone, squash-merge, or rebase); last verified {v_at}",
-        )
+        fallback_sha = _resolve_squash_merge_baseline(git_cwd, repo_root, eidos_dir, v_commit, head_ref)
+        if fallback_sha is None:
+            return (
+                "unverifiable",
+                f"verified_commit {v_commit[:7]} unreachable from {head_ref} (shallow clone, squash-merge, or rebase); last verified {v_at}",
+            )
+        baseline_commit = fallback_sha
+        resolved_suffix = f" (resolved from {v_commit[:7]})"
 
-    cnt_res = _run_git(git_cwd, "rev-list", "--count", f"{v_commit}..{head_ref}", "--", *git_pathspecs)
+    cnt_res = _run_git(git_cwd, "rev-list", "--count", f"{baseline_commit}..{head_ref}", "--", *git_pathspecs)
     if cnt_res.returncode == 0 and cnt_res.stdout.strip().isdigit():
         n_commits = int(cnt_res.stdout.strip())
         if n_commits >= effective_threshold:
             return (
                 "stale",
-                f"{n_commits} commits modified target path(s) since {v_commit[:7]} (threshold {effective_threshold})",
+                f"{n_commits} commits modified target path(s) since {baseline_commit[:7]}{resolved_suffix} (threshold {effective_threshold})",
             )
-        return "fresh", f"{n_commits} commit(s) on target path(s) since {v_commit[:7]}"
+        return "fresh", f"{n_commits} commit(s) on target path(s) since {baseline_commit[:7]}{resolved_suffix}"
 
-    return "unverifiable", f"could not compute commit distance from {v_commit[:7]}"
+    return "unverifiable", f"could not compute commit distance from {baseline_commit[:7]}"
 
 
 def resolve_memory_freshness_batch(
@@ -375,11 +474,20 @@ def resolve_memory_freshness_batch(
     effective_db_path = (
         db_path if db_path is not None else (_resolve_conn_db_path(conn, None) if conn is not None else None)
     )
+    effective_eidos = (
+        eidos_dir
+        if eidos_dir is not None
+        else (
+            effective_db_path.parent.parent
+            if effective_db_path is not None and effective_db_path.parent.name == ".cache"
+            else None
+        )
+    )
     effective_threshold = (
         commit_drift_threshold
         if commit_drift_threshold is not None
         else _resolve_memory_config(
-            repo_root, eidos_dir, conn=conn, db_path=effective_db_path
+            repo_root, effective_eidos, conn=conn, db_path=effective_db_path
         ).memory.commit_drift_threshold
     )
     effective_today = today or date.today()
@@ -442,7 +550,7 @@ def resolve_memory_freshness_batch(
             today=effective_today,
             head_sha=head_sha,
             commit_drift_threshold=effective_threshold,
-            eidos_dir=eidos_dir,
+            eidos_dir=effective_eidos,
             git_repo_root=git_repo_root,
             head_ref=head_ref,
             _precomputed_pathspecs=git_pathspecs,

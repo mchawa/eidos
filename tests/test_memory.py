@@ -951,7 +951,11 @@ def test_memory_cli_subcommands_and_nonblocking_audit(tmp_path: Path) -> None:
     mem_skill_text = (repo_root / "skills/eidos-memory/SKILL.md").read_text(encoding="utf-8")
     assert "--from-diff" in block_text and "gotcha" in block_text
     assert "affected_memories" in eidos_skill_text and "eidos memory update" in eidos_skill_text
+    assert "eidos memory search" in eidos_skill_text and "Suggested Memory" in eidos_skill_text
+    assert "`Memory:`" in eidos_skill_text
     assert "eidos memory update" in mem_skill_text and "--from-diff" in mem_skill_text
+    assert "eidos memory search" in mem_skill_text and "Suggested Memory" in mem_skill_text
+    assert "`Memory:`" in mem_skill_text and "squash-merges" in mem_skill_text
 
 
 def test_doctor_team_memories_advisory_nonblocking(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1643,3 +1647,259 @@ def test_untargeted_memory_advisory_in_audit_doctor_and_cli(tmp_path: Path, monk
     audit_after = audit_memories(eidos_dir, check_overlaps=False, use_semantic=False)
     assert audit_after["untargeted"] == 0
     assert audit_after["untargeted_memories"] == []
+
+
+def test_memory_freshness_resolves_squash_merge_and_guards_shallow_boundary(tmp_path: Path) -> None:
+    """Verify INV-MEMORY-SQUASH-MERGE-FRESHNESS: unreachable verified_commit resolves to the earliest reachable commit introducing it under eidos/memory/ across squash-merges and rebases while keeping shallow boundaries, root commits, uncommitted files, and symlink escapes unverifiable."""
+    from eidos.core.index.context.memories import (
+        _read_shallow_roots,
+        _resolve_squash_merge_baseline,
+        evaluate_memory_freshness,
+        resolve_memory_freshness_batch,
+    )
+
+    repo, eidos_dir, _c0 = _setup_memory_repo(tmp_path, "squash_mem_repo")
+    db_py = repo / "src" / "core" / "db.py"
+    catalog_ids = {"CNT-CORE", "CMP-CORE-DB"}
+
+    # 1. Real Git squash-merge: branch commits code + memory (stamping branch SHA), then squash-merges onto main
+    assert _git(repo, "checkout", "-b", "feat/pool-trap").returncode == 0
+    db_py.write_text("# v2 pool fix\n", encoding="utf-8")
+    assert _git(repo, "add", "src/core/db.py").returncode == 0
+    assert _git(repo, "commit", "-qm", "feat: update pool").returncode == 0
+    branch_sha = _git(repo, "rev-parse", "HEAD").stdout.strip()
+
+    squash_mem = add_memory(
+        eidos_dir,
+        title="Keep pool timeout bounded",
+        category="feedback",
+        guidance="Always pass bounded timeout to DB pool acquire.",
+        paths=["src/core/db.py"],
+        use_semantic=False,
+    )
+    assert squash_mem["verified_commit"] == branch_sha
+    assert _git(repo, "add", "eidos/memory").returncode == 0
+    assert _git(repo, "commit", "-qm", "docs: add pool memory").returncode == 0
+
+    assert _git(repo, "checkout", "main").returncode == 0
+    assert _git(repo, "merge", "--squash", "feat/pool-trap").returncode == 0
+    assert _git(repo, "commit", "-qm", "feat: pool timeout (#10)").returncode == 0
+    squash_sha = _git(repo, "rev-parse", "HEAD").stdout.strip()
+    assert _git(repo, "branch", "-D", "feat/pool-trap").returncode == 0
+    assert _git(repo, "merge-base", "--is-ancestor", branch_sha, "HEAD").returncode != 0
+
+    squash_doc = parse_spec_file(Path(squash_mem["path"]))
+    assert squash_doc.frontmatter is not None
+
+    # Directly resolves squash-merge baseline -> fresh (0 commits since squash_sha), including relative eidos_dir & uppercase SHA
+    st_fresh, reason_fresh = evaluate_memory_freshness(
+        repo,
+        squash_doc.frontmatter,
+        catalog_ids,
+        commit_drift_threshold=2,
+        eidos_dir=Path("eidos"),
+    )
+    assert st_fresh == "fresh", reason_fresh
+    assert squash_sha[:7] in reason_fresh and f"(resolved from {branch_sha[:7]})" in reason_fresh
+
+    fm_upper = dict(squash_doc.frontmatter, verified_commit=branch_sha.upper())
+    st_upper, _ = evaluate_memory_freshness(repo, fm_upper, catalog_ids, commit_drift_threshold=2, eidos_dir=eidos_dir)
+    assert st_upper == "fresh"
+
+    # Batch resolution + list_memories also report fresh (not unverifiable)
+    batch_res = resolve_memory_freshness_batch(
+        repo, [(squash_mem["id"], squash_doc.frontmatter)], catalog_ids, commit_drift_threshold=2, eidos_dir=eidos_dir
+    )
+    assert batch_res[squash_mem["id"]][0] == "fresh"
+    listed = {m["id"]: m for m in list_memories(eidos_dir)}
+    assert listed[squash_mem["id"]]["freshness"] == "fresh"
+
+    # 2. Target path drift after squash-merge transitions cleanly from fresh -> stale
+    for idx in range(2):
+        db_py.write_text(f"# drift commit {idx}\n", encoding="utf-8")
+        assert _git(repo, "add", "src/core/db.py").returncode == 0
+        assert _git(repo, "commit", "-qm", f"chore: drift {idx}").returncode == 0
+
+    st_stale, reason_stale = evaluate_memory_freshness(
+        repo, squash_doc.frontmatter, catalog_ids, commit_drift_threshold=2, eidos_dir=eidos_dir
+    )
+    assert st_stale == "stale", reason_stale
+    assert "2 commits modified" in reason_stale and f"(resolved from {branch_sha[:7]})" in reason_stale
+
+    # 3. Real Git rebase: pre-rebase verified_commit resolves to the rebased commit introducing the memory
+    assert _git(repo, "checkout", "-b", "feat/rebase-note").returncode == 0
+    rb_pre_sha = _git(repo, "rev-parse", "HEAD").stdout.strip()
+    (repo / "src" / "core" / "extra.py").write_text("# extra v1\n", encoding="utf-8")
+    assert _git(repo, "add", "src/core/extra.py").returncode == 0
+    assert _git(repo, "commit", "-qm", "feat: add extra").returncode == 0
+    rb_branch_sha = _git(repo, "rev-parse", "HEAD").stdout.strip()
+    assert rb_branch_sha != rb_pre_sha
+    rb_mem = add_memory(
+        eidos_dir,
+        title="Keep extra module lazy",
+        category="feedback",
+        guidance="Import extra lazily.",
+        paths=["src/core/extra.py"],
+        use_semantic=False,
+    )
+    assert _git(repo, "add", "eidos/memory").returncode == 0
+    assert _git(repo, "commit", "-qm", "docs: add rebase memory").returncode == 0
+
+    assert _git(repo, "checkout", "main").returncode == 0
+    (repo / "README.md").write_text("# advance main\n", encoding="utf-8")
+    assert _git(repo, "add", "README.md").returncode == 0
+    assert _git(repo, "commit", "-qm", "docs: advance main").returncode == 0
+    assert _git(repo, "checkout", "feat/rebase-note").returncode == 0
+    assert _git(repo, "rebase", "main").returncode == 0
+    rebased_mem_sha = _git(repo, "rev-parse", "HEAD").stdout.strip()
+    assert _git(repo, "merge-base", "--is-ancestor", rb_branch_sha, "HEAD").returncode != 0
+
+    rb_doc = parse_spec_file(Path(rb_mem["path"]))
+    assert rb_doc.frontmatter is not None
+    st_rb, reason_rb = evaluate_memory_freshness(
+        repo, rb_doc.frontmatter, catalog_ids, commit_drift_threshold=2, eidos_dir=eidos_dir
+    )
+    assert st_rb == "fresh", reason_rb
+    assert rebased_mem_sha[:7] in reason_rb and f"(resolved from {rb_branch_sha[:7]})" in reason_rb
+
+    # Merge rebased branch back into main so main has both old (squash_sha) and new (rebased_mem_sha) memories
+    assert _git(repo, "checkout", "main").returncode == 0
+    assert _git(repo, "merge", "--ff-only", "feat/rebase-note").returncode == 0
+
+    # 4. Shallow clone boundary guard:
+    #    (a) --depth 1 puts HEAD in .git/shallow -> BOTH memories stay unverifiable
+    shallow_d1 = tmp_path / "shallow_d1"
+    assert _git(tmp_path, "clone", "--depth", "1", repo.as_uri(), str(shallow_d1)).returncode == 0
+    assert _read_shallow_roots(shallow_d1)
+    st_d1, _ = evaluate_memory_freshness(
+        shallow_d1, rb_doc.frontmatter, catalog_ids, commit_drift_threshold=2, eidos_dir=shallow_d1 / "eidos"
+    )
+    assert st_d1 == "unverifiable"
+
+    #    (b) --depth 2 includes rebased_mem_sha strictly after shallow root, while cutting off squash_sha ->
+    #        rebased memory resolves cleanly (fresh), pre-shallow squash memory stays unverifiable!
+    shallow_d2 = tmp_path / "shallow_d2"
+    assert _git(tmp_path, "clone", "--depth", "2", repo.as_uri(), str(shallow_d2)).returncode == 0
+    st_after_boundary, _ = evaluate_memory_freshness(
+        shallow_d2, rb_doc.frontmatter, catalog_ids, commit_drift_threshold=2, eidos_dir=shallow_d2 / "eidos"
+    )
+    st_before_boundary, _ = evaluate_memory_freshness(
+        shallow_d2, squash_doc.frontmatter, catalog_ids, commit_drift_threshold=2, eidos_dir=shallow_d2 / "eidos"
+    )
+    assert st_after_boundary == "fresh"
+    assert st_before_boundary == "unverifiable"
+
+    # 5. --no-show-signature guard: log.showSignature=true still resolves squash-merge baseline cleanly
+    import eidos.core.index.context.memories as mem_ctx_mod
+
+    assert _git(repo, "config", "log.showSignature", "true").returncode == 0
+    seen_log_args: list[tuple[str, ...]] = []
+    orig_run_git = mem_ctx_mod._run_git
+
+    def _spy_run_git(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
+        if args and args[0] == "log":
+            seen_log_args.append(args)
+        return orig_run_git(cwd, *args)
+
+    mem_ctx_mod._run_git = _spy_run_git
+    try:
+        resolved_sig = _resolve_squash_merge_baseline(repo, repo, eidos_dir, branch_sha, "HEAD")
+    finally:
+        mem_ctx_mod._run_git = orig_run_git
+    assert resolved_sig == squash_sha
+    assert seen_log_args and "--no-show-signature" in seen_log_args[0]
+
+    # 6. Custom spec directory inferred from db_path when eidos_dir=None in resolve_memory_freshness_batch
+    custom_repo = tmp_path / "custom_specs_repo"
+    custom_repo.mkdir()
+    assert _git(custom_repo, "init", "-b", "main").returncode == 0
+    assert _git(custom_repo, "config", "user.email", "test@eidos.dev").returncode == 0
+    assert _git(custom_repo, "config", "user.name", "Test").returncode == 0
+    specs_dir = custom_repo / "specs"
+    init_repository(specs_dir, title="Custom Specs Repo")
+    (custom_repo / "src").mkdir()
+    (custom_repo / "src" / "svc.py").write_text("x = 1\n", encoding="utf-8")
+    assert _git(custom_repo, "add", ".").returncode == 0
+    assert _git(custom_repo, "commit", "-qm", "init custom specs").returncode == 0
+
+    assert _git(custom_repo, "checkout", "-b", "feat/custom").returncode == 0
+    (custom_repo / "src" / "svc.py").write_text("x = 2\n", encoding="utf-8")
+    assert _git(custom_repo, "add", "src/svc.py").returncode == 0
+    assert _git(custom_repo, "commit", "-qm", "feat: svc").returncode == 0
+    custom_branch_sha = _git(custom_repo, "rev-parse", "HEAD").stdout.strip()
+    custom_mem = add_memory(
+        specs_dir,
+        title="Custom spec dir note",
+        category="feedback",
+        guidance="Keep svc pure.",
+        paths=["src/svc.py"],
+        auto_entities=False,
+        use_semantic=False,
+    )
+    assert _git(custom_repo, "add", "specs/memory").returncode == 0
+    assert _git(custom_repo, "commit", "-qm", "docs: add custom memory").returncode == 0
+    assert _git(custom_repo, "checkout", "main").returncode == 0
+    assert _git(custom_repo, "merge", "--squash", "feat/custom").returncode == 0
+    assert _git(custom_repo, "commit", "-qm", "feat: custom squash").returncode == 0
+    assert _git(custom_repo, "branch", "-D", "feat/custom").returncode == 0
+    custom_doc = parse_spec_file(Path(custom_mem["path"]))
+    assert custom_doc.frontmatter is not None
+    custom_db = specs_dir / ".cache" / "index.db"
+    custom_idx = get_architectural_index(custom_repo, specs_dir)
+    try:
+        custom_idx.sync(force=True)
+    finally:
+        custom_idx.close()
+    custom_batch = resolve_memory_freshness_batch(
+        custom_repo,
+        [(custom_mem["id"], custom_doc.frontmatter)],
+        set(),
+        db_path=custom_db,
+        eidos_dir=None,
+    )
+    assert custom_batch[custom_mem["id"]][0] == "fresh", custom_batch[custom_mem["id"]]
+    assert f"(resolved from {custom_branch_sha[:7]})" in custom_batch[custom_mem["id"]][1]
+
+    # 7. Safety guards: uncommitted orphan SHA, 0-parent root commit with fake SHA, non-hex SHA, and outside/symlink escape stay unverifiable
+    uncommitted_fm = dict(squash_doc.frontmatter, verified_commit="1234567890abcdef1234567890abcdef12345678")
+    assert evaluate_memory_freshness(repo, uncommitted_fm, catalog_ids, eidos_dir=eidos_dir)[0] == "unverifiable"
+    assert _resolve_squash_merge_baseline(repo, repo, eidos_dir, "not-a-hex-sha", "HEAD") is None
+
+    # 0-parent initial commit containing an unreachable SHA must NOT falsely resolve as a squash-merge
+    root_only = tmp_path / "root_only_repo"
+    root_only.mkdir()
+    assert _git(root_only, "init", "-b", "main").returncode == 0
+    assert _git(root_only, "config", "user.email", "test@eidos.dev").returncode == 0
+    assert _git(root_only, "config", "user.name", "Test").returncode == 0
+    (root_only / "src").mkdir()
+    (root_only / "src" / "a.py").write_text("x = 1\n", encoding="utf-8")
+    (root_only / "eidos" / "memory").mkdir(parents=True)
+    fake_sha = "abcdef0123456789abcdef0123456789abcdef01"
+    (root_only / "eidos" / "memory" / "mem-root-fake-1111.md").write_text(
+        f"---\ntype: agent/memory\nid: MEM-ROOT-FAKE-1111\ntitle: Root\ncategory: feedback\nstatus: active\n"
+        f"summary: Root\ntargets:\n  paths: [src/a.py]\nverified_at: '2026-12-25'\nverified_commit: {fake_sha}\n---\n# Root\n",
+        encoding="utf-8",
+    )
+    assert _git(root_only, "add", ".").returncode == 0
+    assert _git(root_only, "commit", "-qm", "initial root commit").returncode == 0
+    assert (
+        evaluate_memory_freshness(
+            root_only,
+            {"targets": {"paths": ["src/a.py"]}, "verified_at": "2026-12-25", "verified_commit": fake_sha},
+            set(),
+            eidos_dir=root_only / "eidos",
+        )[0]
+        == "unverifiable"
+    )
+
+    # Outside directory and symlinked eidos_dir pointing outside repo both fail closed (return None)
+    outside = tmp_path / "outside_eidos"
+    (outside / "memory").mkdir(parents=True)
+    assert _resolve_squash_merge_baseline(repo, repo, outside, branch_sha, "HEAD") is None
+    sym_eidos = repo / "eidos_sym"
+    try:
+        sym_eidos.symlink_to(outside, target_is_directory=True)
+    except OSError:
+        sym_eidos = None
+    if sym_eidos is not None:
+        assert _resolve_squash_merge_baseline(repo, repo, sym_eidos, branch_sha, "HEAD") is None

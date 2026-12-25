@@ -4,7 +4,7 @@ description: "Core Eidos workflow for repositories with eidos/: context slicing,
 license: MIT
 metadata:
   author: mchawa
-  version: "6.0.0"
+  version: "6.0.1"
   min_cli_version: "1.0.0"
 ---
 # Eidos: Master Architecture & Engineering Orchestrator
@@ -18,9 +18,9 @@ This repo uses **Eidos** to keep `eidos/` specs, code, and tests synchronized.
 3. **Dual Workflow Mode**: Pick Direct or Planned Mode *before* writing code (§3).
 4. **Invariant-Test Traceability**: Every `INV-*` declares `test_binding: path/to/test_file::test_function`, and the bound test mentions its `INV-*` ID.
 5. **Right-Tool Discovery & Scaffolding**: Use `eidos context` / `eidos index` (`--json`) where grep is weak (§2); use `rg` / `git grep` freely for literal strings, paths, CLI flags, configs, docs, Markdown prose, and uncommitted edits. Scaffold specs via `eidos spec create <type> <ID> --title "..."` or `eidos delta create --title "..." --kind <kind>` (pass opt-in `--slug` for a longer title slug), and inspect keys via `eidos spec schema <type> [--json]`.
-6. **Subagent Context Propagation**: Pass relevant `eidos context --json` slices to architectural, SpecDelta, or spec co-evolution subagents and instruct them to trust summaries for unchanged specs (read `.md` files directly when editing specs or inspecting full `DEC-*`/`INV-*` text). Read-only code-bug auditors do not need spec slices.
+6. **Subagent Context Propagation**: Pass relevant `eidos context --json` slices to architectural, SpecDelta authoring, or spec co-evolution subagents and instruct them to trust summaries for unchanged specs (read `.md` files directly when editing specs or inspecting full `DEC-*`/`INV-*` text). Keep read-only code-bug auditors free of component design slices, but pass a brief **Operating Envelope & Non-Goals** card (deployment model, trust boundary, scale bounds, explicit non-goals from `eidos/system.md` / `DLT-*`); withhold prompt/conversational author rationale from SpecDelta and diff reviewers (not in-repo `DEC-*`/`intent.motivation`) so audits verify independently within project scope.
 7. **Zero Unreconciled Drift**: Never finish with failing schemas or drift (§5, Stage 1).
-8. **Mandatory Adversarial Diff Review**: Inspect `git diff` adversarially and fix every finding before responding (§5, Stage 2).
+8. **Mandatory Adversarial Diff Review**: Audit `git diff` adversarially (prefer a fresh-context read-only subagent on multi-file/contract/SpecDelta edits), judge findings against the project's operating envelope, and resolve material findings before applying a SpecDelta or responding (§5, Stage 2).
 
 ## 2. Step 1: Discovery & Code Graph (`eidos context` & `eidos index`)
 
@@ -53,7 +53,7 @@ Eidos's local SQLite + AST graph (`eidos/.cache/index.db`) resolves spec ownersh
 | Criteria | ⚡ Direct Mode (In-Place) | 📐 Planned Mode (SpecDelta) |
 | :--- | :--- | :--- |
 | **Scope** | Localized fixes, internal helpers/flags within 1 container, doc/test/UI polish. | New/removed `CNT-*`/`CMP-*`, breaking `CTR-*` changes, cross-domain features, new `POL-*`. |
-| **Mechanism** | Update `.md` specs on structural changes (skip body-only fixes). | `eidos delta create` -> implement -> `eidos delta verify` -> `eidos delta apply`. |
+| **Mechanism** | Update `.md` specs on structural changes (skip body-only fixes). | `eidos delta create` -> implement -> `eidos delta verify` -> review -> `eidos delta apply` -> `eidos drift`. |
 | **Gate** | `eidos drift --uncommitted --json` | `eidos delta verify <ID>`, `eidos delta apply <ID>`, `eidos drift --uncommitted --json` |
 
 ## 4. Step 3: Execute the Selected Workflow
@@ -77,8 +77,8 @@ Eidos's local SQLite + AST graph (`eidos/.cache/index.db`) resolves spec ownersh
    ```bash
    eidos delta create --title "..." --kind <feature|enabler|bug>
    ```
-3. **Declare Mutations & Reconcile Plan** (full rules in `eidos-plan` §2.2–§3): Populate `mutations:` (`eidos spec schema delta`), batch-slice planned files and quoted globs (`eidos context -f "apps/*/Dockerfile" --tier guardrails --json`) to map 1-hop owners (`SYS-*`/`ARCH-*` cover unmapped files only), annotate unchanged/non-structural files inline as `(covered via parent CNT-*)` or `(body-only; no spec mutation)` to avoid `UNMODIFIED`, pair tests with `INV-*` (`expect.frontmatter: { rule, test_binding }`), and run the 5-Dimension Review autonomously before presenting.
-4. **Implement, Verify & Apply**: Apply code, `eidos/`, and `tests/` changes, then run `eidos delta verify <DLT-ID> --json` and `eidos delta apply <DLT-ID>`.
+3. **Declare Mutations & Reconcile Plan** (full rules in `eidos-plan` §2.2–§3): Populate `mutations:` (`eidos spec schema delta`), batch-slice planned files and quoted globs (`eidos context -f "apps/*/Dockerfile" --tier guardrails --json`) to map 1-hop owners (`SYS-*`/`ARCH-*` cover unmapped files only), annotate unchanged/non-structural files inline as `(covered via parent CNT-*)` or `(body-only; no spec mutation)` to avoid `UNMODIFIED`, pair tests with `INV-*` (`expect.frontmatter: { rule, test_binding }`), and run the 5-Dimension Review autonomously before presenting (prefer a fresh-context read-only subagent, passing `dlt-*.md` without prompt rationale; loop findings back to the delta author).
+4. **Implement, Verify & Apply**: Implement code, `eidos/`, and `tests/` changes (prefer a fresh builder context from the approved `DLT-*` + `eidos context` slices; keep unit/`INV-*` tests with the builder). Run `eidos delta verify <DLT-ID> --json`, `eidos delta audit <DLT-ID> --strict --json` (on removals/deprecations), and §5 (Stage 1 + Stage 2 review & fixes) *before* `eidos delta apply <DLT-ID>`, then run a final post-apply `eidos drift --uncommitted --json`.
 
 ## 5. Step 4: Pre-Completion Gate & Adversarial Diff Review
 
@@ -92,19 +92,19 @@ eidos drift --uncommitted --json
 
 ### Stage 2: Mandatory Adversarial Diff Review
 
-Inspect `git diff -- <file>` untruncated before responding—never rely on memory. On multi-file (`>=3`) or contract/schema edits, prefer delegating this read-only audit (`git diff`, `eidos drift --uncommitted --json`, plus `eidos context --uncommitted --json` when auditing spec co-evolution) to a fresh-context subagent:
+Inspect `git diff -- <file>` untruncated before responding—never rely on memory. On multi-file (`>=3`), contract/schema, or SpecDelta edits, prefer delegating this read-only audit to a fresh-context subagent with the project's **Operating Envelope & Non-Goals** card and **without prompt rationale** (`git diff`, `eidos drift --uncommitted --json`, plus `eidos context --uncommitted --json` / `dlt-*.md` / `eidos delta verify` / `eidos delta audit --strict` when auditing spec or delta compliance; if subagents are unavailable, perform an explicit fresh self-review pass without rationalizing). On large Planned Mode diffs, run two parallel auditors: a code-bug auditor on `git diff` + callers + operating envelope (no component design slices), and a compliance auditor on `git diff` + `dlt-*.md` + `eidos drift --uncommitted --json` + `eidos context --uncommitted --json` + `eidos delta verify` / `eidos delta audit --strict`:
 
 1. **Completeness**: Zero `TODO`s, stubs, or partial paths.
-2. **Adversarial Falsification**: Probe at least 2 assumptions:
+2. **Adversarial Falsification (Materiality & Reachability Bar)**: Silently probe assumptions—emit a `[BLOCKER]` or `[WARNING]` only with a **concrete, reachable trigger path** within the project's operating envelope (deployment model, trust boundary, scale bounds, non-goals); **0 findings (`APPROVED`)** is a valid outcome on a clean diff. Check:
    * *Heuristics & preconditions*: Regex/substring misfires on comments, prose, case, or dot-paths (`.github/`, `.agents/`), or skipped preconditions.
    * *Sibling callers & shared state*: Check `untouched_consumers` from `eidos drift` plus callers (`eidos index find-references` or `rg`) of touched helpers, schemas, or tables.
    * *Boundaries & fallbacks*: Empty/`None`/unmatched inputs, `IN (...)` batching, inheritance, and multi-container edge cases.
 3. **Contracts & Surface (`CTR-*`, `CMP-*`)**: Sync flags, routes, schemas, `## Public Surface`, docs, and SemVer.
 4. **Invariants & Tests (`INV-*`)**: Cover new diff branches and edge cases, verify tests would fail without the fix (no vacuous `isinstance`/loose `exit_code != 0` assertions or dead monkeypatches bypassing the real call path), and bind every `INV-*` (`test_binding: file::func`).
 5. **Decisions & Layers (`DEC-*`, `DOM-*`, `PER-*`, `POL-*`, `design/*`)**: Record trade-offs in `decisions:` and co-evolve affected specs.
-6. **Team Memory (`eidos-memory`)**: Save/update non-obvious gotchas or bug root causes via `eidos memory add --from-diff` / `eidos memory update`, and reconcile `stale`/`expired` `affected_memories`.
+6. **Team Memory (`eidos-memory`)**: Capture user corrections or non-obvious build/test/CI/tooling traps **immediately** mid-task (before switching contexts)—run `eidos memory search` first, then `eidos memory add` (prefer narrow `--file`/`--entity` anchors on multi-file PRs; reserve `--from-diff` for focused 1–3 file fixes) or `eidos memory update`; read-only reviewers may emit an optional `Suggested Memory` note for the author/builder to persist; reconcile `stale`/`expired` `affected_memories` and promote/archive notes already enforced by `DEC-*`/`INV-*`.
 
-Fix every finding, re-run tests and `eidos drift --uncommitted --json`, then report gate status (`clean`).
+Triage findings by severity in the author/builder context (spawn a fresh fixer only after 2–3 failed loops or context bloat): fix every `[BLOCKER]`; fix reachable `[WARNING]`s or dismiss out-of-scope ones with explicit spec/non-goal evidence (capture recurring false positives as `DEC-*` `rejected_alternatives` or `feedback`/`project` `MEM-*`); treat `[NIT]`s as optional (zero-risk only). After fixes, re-run tests, `eidos drift --uncommitted --json`, and (Planned Mode) `eidos delta verify` / `eidos delta audit --strict` (on removals/deprecations), then re-review `BLOCKER` fixes fresh. In Planned Mode, run `eidos delta apply` followed by a final post-apply `eidos drift --uncommitted --json` (enforces post-apply spec coverage and applied-delta verification), then report gate status (`clean`) plus an explicit `Memory:` line (`added/updated MEM-*` or `none needed`).
 
 ## 6. Companion Skills & Setup Guide
 
