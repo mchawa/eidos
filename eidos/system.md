@@ -33,6 +33,12 @@ decisions:
 - **VCS Platforms**: Git (Local & Remote Repositories)
 - **Agent Support**: Antigravity (`agy`), Claude Code, Cursor / Cline / OpenCode / Aider, OpenAI Codex, GitHub Copilot
 
+## Operating Envelope & Non-Goals
+
+- **Deployment & Trust Boundary**: Local single-developer workstations, Dev Containers, and CI runners operating on developer-controlled Git repositories (not a multi-tenant network service; the Living Web Portal serves local/static read-only bundles).
+- **Scale & Runtime Bounds**: Offline CPU-only execution (`POL-ZERO-AI-CALL-DEPENDENCY`), Python 3.11+ across Linux/macOS/Windows, and local SQLite FTS5 indexing scaled for repository-local corpora (tens to low thousands of specs and source files).
+- **Explicit Non-Goals**: Inbound/runtime LLM API calls or autonomous agent daemons (`DEC-SYS-ZERO-AI-SUBSTRATE`), standalone ADRs, backward-compatibility shims for retired specs/CLIs, and distributed remote multi-writer database state.
+
 ## Executive Summary
 
 Eidos is an open, Git-native development AI ecosystem and orchestration framework. Unlike fragmented tools that only assist in terminal coding (e.g. Aider, Claude Code) or monolithic cloud black-boxes (e.g. Devin), Eidos manages the **full lifecycle of software creation**:

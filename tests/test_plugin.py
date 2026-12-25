@@ -1681,8 +1681,9 @@ def test_eidos_plan_skill_blast_radius_reconciliation_rules():
     """Verify INV-PLUGIN-SKILL-DELTA-RECONCILIATION: canonical skills/eidos/SKILL.md and skills/eidos-plan/SKILL.md (and canonical DLT-2026-015)
     enforce bottom-up Implementation Plan file/glob reconciliation, SYS-*/ARCH-* non-coverage, 1-hop parent CNT-* and
     design/* coverage, UNMODIFIED-avoidance annotations, INV-* test pairing, live CLI/workspace verification,
-    autonomous pre-presentation 5-Dimension review (fresh read-only subagent with self-review fallback), pre-apply
-    verify/audit/diff-review ordering, and a final post-apply eidos drift gate."""
+    autonomous pre-presentation 5-Dimension review (fresh read-only subagent grounded by operating envelope/non-goals
+    with self-review fallback, concrete reachability bar, zero-finding permission, and severity-based triage),
+    pre-apply verify/audit/diff-review ordering, and a final post-apply eidos drift gate."""
     import re
 
     from eidos.core.spec.models import SpecDocument
@@ -1727,7 +1728,7 @@ def test_eidos_plan_skill_blast_radius_reconciliation_rules():
         "skills/eidos-plan/SKILL.md §2.1 must run verify -> audit --strict -> git diff -> apply -> post-apply drift"
     )
 
-    # Verify skills/eidos/SKILL.md Workflow B and Stage 2 enforce fresh-review/fallback, pre-apply review/audit, and post-apply drift
+    # Verify skills/eidos/SKILL.md Workflow B and Stage 2 enforce fresh-review/fallback, scope-grounded materiality, severity triage, and post-apply drift
     workflow_b = core_body.split("### Workflow B:", 1)[1].split("## 5.", 1)[0]
     assert "fresh-context read-only subagent" in workflow_b and "without prompt rationale" in workflow_b
     wb_verify = workflow_b.index("eidos delta verify <DLT-ID> --json")
@@ -1738,9 +1739,13 @@ def test_eidos_plan_skill_blast_radius_reconciliation_rules():
     assert wb_verify < wb_audit < wb_stage5 < wb_apply < wb_post_drift
 
     stage2 = core_body.split("### Stage 2:", 1)[1].split("## 6.", 1)[0]
-    assert "fresh-context subagent" in stage2 and "without prompt rationale" in stage2
-    assert "self-review pass without rationalizing" in stage2
-    s2_fix = stage2.index("Fix every finding")
+    assert "fresh-context subagent" in stage2 and "Operating Envelope & Non-Goals" in stage2
+    assert "without prompt rationale" in stage2 and "self-review pass without rationalizing" in stage2
+    assert "concrete, reachable trigger path" in stage2 and "0 findings (`APPROVED`)" in stage2
+    s2_fix = stage2.index("Triage findings by severity")
+    assert "fix every `[BLOCKER]`" in stage2[s2_fix:]
+    assert "dismiss out-of-scope ones" in stage2[s2_fix:]
+    assert "treat `[NIT]`s as optional" in stage2[s2_fix:]
     s2_postfix_verify = stage2.index("eidos delta verify", s2_fix)
     s2_postfix_audit = stage2.index("eidos delta audit --strict", s2_postfix_verify)
     s2_rereview = stage2.index("re-review `BLOCKER` fixes fresh", s2_postfix_audit)
@@ -1748,11 +1753,13 @@ def test_eidos_plan_skill_blast_radius_reconciliation_rules():
     s2_post_drift = stage2.index("eidos drift --uncommitted --json", s2_apply)
     assert s2_fix < s2_postfix_verify < s2_postfix_audit < s2_rereview < s2_apply < s2_post_drift
 
-    # Verify skills/eidos-plan/SKILL.md §3 enforces fresh review, prompt-rationale withholding, fallback, and post-apply drift
+    # Verify skills/eidos-plan/SKILL.md §3 enforces fresh review, operating envelope/non-goals, reachability bar, severity triage, and post-apply drift
     sec3 = plan_body.split("## 3. Staff Systems Architect 5-Dimension Review", 1)[1].split("```bash", 1)[0]
-    assert "fresh read-only subagent" in sec3 and "no prompt rationale" in sec3
-    assert "self-review without rationalizing" in sec3
-    assert "fix every finding" in sec3 and "BLOCKER" in sec3
+    assert "fresh read-only subagent" in sec3 and "operating envelope/non-goals" in sec3
+    assert "no prompt rationale" in sec3 and "self-review without rationalizing" in sec3
+    assert "concrete in-scope trigger paths" in sec3 and "`0` findings is valid" in sec3
+    assert "fix `BLOCKER`s + reachable `WARNING`s or dismiss out-of-scope `WARNING`s" in sec3
+    assert "`NIT`s optional" in sec3
     s3_apply = sec3.index("`apply`")
     assert sec3.index("eidos drift", s3_apply) > s3_apply
 
