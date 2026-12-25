@@ -1680,8 +1680,9 @@ def test_agents_md_and_conditional_claude_import_projection(tmp_path):
 def test_eidos_plan_skill_blast_radius_reconciliation_rules():
     """Verify INV-PLUGIN-SKILL-DELTA-RECONCILIATION: canonical skills/eidos/SKILL.md and skills/eidos-plan/SKILL.md (and canonical DLT-2026-015)
     enforce bottom-up Implementation Plan file/glob reconciliation, SYS-*/ARCH-* non-coverage, 1-hop parent CNT-* and
-    design/* coverage, UNMODIFIED-avoidance annotations, INV-* test pairing, live CLI/workspace verification, and
-    autonomous pre-presentation 5-Dimension self-review."""
+    design/* coverage, UNMODIFIED-avoidance annotations, INV-* test pairing, live CLI/workspace verification,
+    autonomous pre-presentation 5-Dimension review (fresh read-only subagent with self-review fallback), pre-apply
+    verify/audit/diff-review ordering, and a final post-apply eidos drift gate."""
     import re
 
     from eidos.core.spec.models import SpecDocument
@@ -1706,6 +1707,54 @@ def test_eidos_plan_skill_blast_radius_reconciliation_rules():
     assert "POL-*" in plan_body
     assert "eidos drift --strict" in plan_body
     assert "symlinks" in plan_body and "templates" in plan_body
+
+    # Verify §2.1 end-to-end command ordering: verify & audit --strict before git diff/apply, and post-apply drift after apply
+    workflow_match = re.search(
+        r"### 2\.1 End-to-End SpecDelta Workflow\s+```bash\n(.*?)```",
+        plan_body,
+        flags=re.S,
+    )
+    assert workflow_match is not None, (
+        "Expected §2.1 End-to-End SpecDelta Workflow bash fence in skills/eidos-plan/SKILL.md"
+    )
+    workflow_cmds = workflow_match.group(1)
+    idx_verify = workflow_cmds.index("\neidos delta verify DLT-2026-015 --json\n")
+    idx_audit = workflow_cmds.index("\neidos delta audit DLT-2026-015 --strict --json\n")
+    idx_diff = workflow_cmds.index("\ngit diff\n")
+    idx_apply = workflow_cmds.index("\neidos delta apply DLT-2026-015\n")
+    idx_post_drift = workflow_cmds.index("\neidos drift --uncommitted --json\n", idx_apply)
+    assert idx_verify < idx_audit < idx_diff < idx_apply < idx_post_drift, (
+        "skills/eidos-plan/SKILL.md §2.1 must run verify -> audit --strict -> git diff -> apply -> post-apply drift"
+    )
+
+    # Verify skills/eidos/SKILL.md Workflow B and Stage 2 enforce fresh-review/fallback, pre-apply review/audit, and post-apply drift
+    workflow_b = core_body.split("### Workflow B:", 1)[1].split("## 5.", 1)[0]
+    assert "fresh-context read-only subagent" in workflow_b and "without prompt rationale" in workflow_b
+    wb_verify = workflow_b.index("eidos delta verify <DLT-ID> --json")
+    wb_audit = workflow_b.index("eidos delta audit <DLT-ID> --strict --json")
+    wb_stage5 = workflow_b.index("§5", wb_audit)
+    wb_apply = workflow_b.index("eidos delta apply <DLT-ID>")
+    wb_post_drift = workflow_b.index("eidos drift --uncommitted --json", wb_apply)
+    assert wb_verify < wb_audit < wb_stage5 < wb_apply < wb_post_drift
+
+    stage2 = core_body.split("### Stage 2:", 1)[1].split("## 6.", 1)[0]
+    assert "fresh-context subagent" in stage2 and "without prompt rationale" in stage2
+    assert "self-review pass without rationalizing" in stage2
+    s2_fix = stage2.index("Fix every finding")
+    s2_postfix_verify = stage2.index("eidos delta verify", s2_fix)
+    s2_postfix_audit = stage2.index("eidos delta audit --strict", s2_postfix_verify)
+    s2_rereview = stage2.index("re-review `BLOCKER` fixes fresh", s2_postfix_audit)
+    s2_apply = stage2.index("eidos delta apply", s2_rereview)
+    s2_post_drift = stage2.index("eidos drift --uncommitted --json", s2_apply)
+    assert s2_fix < s2_postfix_verify < s2_postfix_audit < s2_rereview < s2_apply < s2_post_drift
+
+    # Verify skills/eidos-plan/SKILL.md §3 enforces fresh review, prompt-rationale withholding, fallback, and post-apply drift
+    sec3 = plan_body.split("## 3. Staff Systems Architect 5-Dimension Review", 1)[1].split("```bash", 1)[0]
+    assert "fresh read-only subagent" in sec3 and "no prompt rationale" in sec3
+    assert "self-review without rationalizing" in sec3
+    assert "fix every finding" in sec3 and "BLOCKER" in sec3
+    s3_apply = sec3.index("`apply`")
+    assert sec3.index("eidos drift", s3_apply) > s3_apply
 
     dlt_blocks = re.findall(r"```yaml\n(---\ntype: delta/mutation\nid: DLT-2026-015\n.*?)```", plan_body, flags=re.S)
     assert len(dlt_blocks) == 1, (
@@ -1743,6 +1792,11 @@ def test_eidos_plan_skill_blast_radius_reconciliation_rules():
     plan_section = dlt_body.split("## Implementation Plan", 1)[1]
     assert "CNT-BILLING-API" in plan_section
     assert "covered via `CMP-WEBHOOK-VERIFIER`" in plan_section or "covered via CMP-WEBHOOK-VERIFIER" in plan_section
+    ps_verify = plan_section.index("eidos delta verify")
+    ps_review = plan_section.index("diff review", ps_verify)
+    ps_apply = plan_section.index("eidos delta apply", ps_review)
+    ps_drift = plan_section.index("eidos drift", ps_apply)
+    assert ps_verify < ps_review < ps_apply < ps_drift
 
 
 def test_doctor_detects_wiped_agents_md(tmp_path):

@@ -53,7 +53,7 @@ Eidos's local SQLite + AST graph (`eidos/.cache/index.db`) resolves spec ownersh
 | Criteria | ⚡ Direct Mode (In-Place) | 📐 Planned Mode (SpecDelta) |
 | :--- | :--- | :--- |
 | **Scope** | Localized fixes, internal helpers/flags within 1 container, doc/test/UI polish. | New/removed `CNT-*`/`CMP-*`, breaking `CTR-*` changes, cross-domain features, new `POL-*`. |
-| **Mechanism** | Update `.md` specs on structural changes (skip body-only fixes). | `eidos delta create` -> implement -> `eidos delta verify` -> `eidos delta apply`. |
+| **Mechanism** | Update `.md` specs on structural changes (skip body-only fixes). | `eidos delta create` -> implement -> `eidos delta verify` -> review -> `eidos delta apply` -> `eidos drift`. |
 | **Gate** | `eidos drift --uncommitted --json` | `eidos delta verify <ID>`, `eidos delta apply <ID>`, `eidos drift --uncommitted --json` |
 
 ## 4. Step 3: Execute the Selected Workflow
@@ -78,7 +78,7 @@ Eidos's local SQLite + AST graph (`eidos/.cache/index.db`) resolves spec ownersh
    eidos delta create --title "..." --kind <feature|enabler|bug>
    ```
 3. **Declare Mutations & Reconcile Plan** (full rules in `eidos-plan` §2.2–§3): Populate `mutations:` (`eidos spec schema delta`), batch-slice planned files and quoted globs (`eidos context -f "apps/*/Dockerfile" --tier guardrails --json`) to map 1-hop owners (`SYS-*`/`ARCH-*` cover unmapped files only), annotate unchanged/non-structural files inline as `(covered via parent CNT-*)` or `(body-only; no spec mutation)` to avoid `UNMODIFIED`, pair tests with `INV-*` (`expect.frontmatter: { rule, test_binding }`), and run the 5-Dimension Review autonomously before presenting (prefer a fresh-context read-only subagent, passing `dlt-*.md` without prompt rationale; loop findings back to the delta author).
-4. **Implement, Verify & Apply**: Implement code, `eidos/`, and `tests/` changes (prefer a fresh builder context from the approved `DLT-*` + `eidos context` slices; keep unit/`INV-*` tests with the builder). Run `eidos delta verify <DLT-ID> --json`, complete Stage 2 adversarial diff review (§5) and fixes *before* applying, then run `eidos delta apply <DLT-ID>`.
+4. **Implement, Verify & Apply**: Implement code, `eidos/`, and `tests/` changes (prefer a fresh builder context from the approved `DLT-*` + `eidos context` slices; keep unit/`INV-*` tests with the builder). Run `eidos delta verify <DLT-ID> --json`, `eidos delta audit <DLT-ID> --strict --json` (on removals/deprecations), and §5 (Stage 1 + Stage 2 review & fixes) *before* `eidos delta apply <DLT-ID>`, then run a final post-apply `eidos drift --uncommitted --json`.
 
 ## 5. Step 4: Pre-Completion Gate & Adversarial Diff Review
 
@@ -92,7 +92,7 @@ eidos drift --uncommitted --json
 
 ### Stage 2: Mandatory Adversarial Diff Review
 
-Inspect `git diff -- <file>` untruncated before responding—never rely on memory. On multi-file (`>=3`), contract/schema, or SpecDelta edits, prefer delegating this read-only audit to a fresh-context subagent **without prompt rationale** (`git diff`, `eidos drift --uncommitted --json`, plus `eidos context --uncommitted --json` / `dlt-*.md` when auditing spec or delta compliance; if subagents are unavailable, perform an explicit fresh self-review pass without rationalizing). On large Planned Mode diffs, run two parallel auditors: a code-bug auditor on `git diff` + callers without spec slices, and a compliance auditor on `git diff` + `dlt-*.md` + `eidos drift --uncommitted --json` + `eidos context --uncommitted --json` + `eidos delta verify` / `eidos delta audit --strict`:
+Inspect `git diff -- <file>` untruncated before responding—never rely on memory. On multi-file (`>=3`), contract/schema, or SpecDelta edits, prefer delegating this read-only audit to a fresh-context subagent **without prompt rationale** (`git diff`, `eidos drift --uncommitted --json`, plus `eidos context --uncommitted --json` / `dlt-*.md` / `eidos delta verify` / `eidos delta audit --strict` when auditing spec or delta compliance; if subagents are unavailable, perform an explicit fresh self-review pass without rationalizing). On large Planned Mode diffs, run two parallel auditors: a code-bug auditor on `git diff` + callers without spec slices, and a compliance auditor on `git diff` + `dlt-*.md` + `eidos drift --uncommitted --json` + `eidos context --uncommitted --json` + `eidos delta verify` / `eidos delta audit --strict`:
 
 1. **Completeness**: Zero `TODO`s, stubs, or partial paths.
 2. **Adversarial Falsification**: Probe at least 2 assumptions:
@@ -104,7 +104,7 @@ Inspect `git diff -- <file>` untruncated before responding—never rely on memor
 5. **Decisions & Layers (`DEC-*`, `DOM-*`, `PER-*`, `POL-*`, `design/*`)**: Record trade-offs in `decisions:` and co-evolve affected specs.
 6. **Team Memory (`eidos-memory`)**: Save/update non-obvious gotchas or bug root causes via `eidos memory add --from-diff` / `eidos memory update`, and reconcile `stale`/`expired` `affected_memories`.
 
-Fix findings in the author/builder context (spawn a fresh fixer only after 2–3 failed loops or context bloat), re-run tests and `eidos drift --uncommitted --json` (plus `eidos delta audit --strict` after fixes on removal/deprecation deltas, and re-review `BLOCKER` fixes fresh), then run `eidos delta apply` (Planned Mode) and report gate status (`clean`).
+Fix every finding in the author/builder context (spawn a fresh fixer only after 2–3 failed loops or context bloat), re-run tests, `eidos drift --uncommitted --json`, and (Planned Mode) `eidos delta verify` / `eidos delta audit --strict` (on removals/deprecations), then re-review `BLOCKER` fixes fresh. In Planned Mode, run `eidos delta apply` followed by a final post-apply `eidos drift --uncommitted --json` (enforces post-apply spec coverage and applied-delta verification), then report gate status (`clean`).
 
 ## 6. Companion Skills & Setup Guide
 

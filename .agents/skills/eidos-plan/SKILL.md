@@ -9,14 +9,14 @@ metadata:
 ---
 # Eidos Planning, SpecDeltas & Architectural Review (`eidos-plan`)
 
-This skill governs **Planned Mode** workflows in Eidos:
+Governs **Planned Mode** workflows in Eidos:
 1. **Technical Explorations (`EXP-*`)**: Hypothesis-driven spikes when feasibility is uncertain.
 2. **SpecDelta Lifecycle (`DLT-*`)**: Formal architectural mutations across product, architecture, and design specs.
 3. **Staff Architectural Review**: 5-dimension audit of SpecDeltas, PR diffs, and blast radius.
 
 ## 1. Technical Spikes & Feasibility Discovery (`EXP-*`)
 
-Search prior spikes first and start an **Exploration** (`eidos/explorations/exp-yyyy-nnn.md`) when feasibility is uncertain:
+Search prior spikes first; start an **Exploration** (`eidos/explorations/exp-yyyy-nnn.md`) when feasibility is uncertain:
 
 ```text
 proposed ──► in_progress ──► adopted   (Graduates to DLT-* via decision.resulting_deltas)
@@ -57,8 +57,8 @@ decision:
 - Batch size 250 sustained 6,400 events/sec at p99 18ms with zero duplicates.
 ```
 
-* **If `adopted`**: Scaffold a SpecDelta (`eidos delta create --title "..." --kind feature`; pass opt-in `--slug` for a longer title-derived slug), set `decision.outcome: adopted` + `decision.resulting_deltas: [<DLT-ID>]`, and record rationale + `rejected_alternatives` in the owning spec's `decisions:`.
-* **If `discarded`**: Set `status: discarded` + `decision.outcome: discarded`, and record empirical failure reasons in the body for future `eidos index search` queries.
+* **If `adopted`**: Scaffold a SpecDelta (`eidos delta create --title "..." --kind feature`; opt-in `--slug` for a longer slug), set `decision.outcome: adopted` + `decision.resulting_deltas: [<DLT-ID>]`, and record rationale + `rejected_alternatives` in the owning spec's `decisions:`.
+* **If `discarded`**: Set `status: discarded` + `decision.outcome: discarded`, recording empirical failure reasons for future `eidos index search` queries.
 
 ## 2. SpecDelta Mutation Lifecycle (`DLT-*`)
 
@@ -88,13 +88,14 @@ eidos delta status DLT-2026-015 in_review
 eidos context -f "apps/*/Dockerfile" --tier guardrails --json
 eidos context -f src/billing/verifier.py,src/billing/routes.py --tier guardrails --json
 
-# 5. Implement code, specs & unit/INV-* tests (fresh builder from approved DLT-*; refresh vcs.base_commit if stale),
-#    run affected tests, verify/audit, fresh diff review & fixes BEFORE apply, then apply
+# 5. Implement code, specs & unit/INV-* tests (prefer fresh builder from approved DLT-*; refresh vcs.base_commit if stale),
+#    run affected tests, verify/audit, diff review & fixes BEFORE apply, then apply + post-apply drift
 eidos index affected-tests --uncommitted --json
 eidos delta verify DLT-2026-015 --json
 eidos delta audit DLT-2026-015 --strict --json
 git diff
 eidos delta apply DLT-2026-015
+eidos drift --uncommitted --json
 eidos delta changelog
 eidos delta archive --keep-recent 15 --dry-run --json
 ```
@@ -172,19 +173,19 @@ Prevent spoofed billing webhooks via HMAC-SHA256 timestamped signature verificat
 ## Implementation Plan
 1. **Core Verifier Component**: Implement `WebhookSignatureVerifier` in `src/billing/verifier.py` with constant-time HMAC-SHA256 and 5-minute replay window checks.
 2. **Route & Contract Integration**: Wire `WebhookSignatureVerifier` into `POST /v1/usage/webhooks` and update `CTR-BILLING-API` (`CNT-BILLING-API` covered via `CMP-WEBHOOK-VERIFIER`).
-3. **Invariant & Test Verification**: Add `tests/billing/test_webhooks.py::test_webhook_hmac_signature` referencing `INV-BILL-WEBHOOK-SIG`, then run `eidos delta verify` and `eidos delta apply`.
+3. **Invariant & Test Verification**: Add `tests/billing/test_webhooks.py::test_webhook_hmac_signature` referencing `INV-BILL-WEBHOOK-SIG`, run `eidos delta verify`, diff review, `eidos delta apply`, and `eidos drift`.
 ```
 
 ### 2.3 Composable `operation` + `target` & `expect:` Post-Conditions
 
-Every entity supports `operation: add | modify | deprecate | remove`, except `SYS-*`/`ARCH-*` (`add`, `modify` only) and `INV-*` (`add`, `modify`, `remove`). `eidos delta verify` checks baseline digest modification (for `modify`; refresh `vcs.base_commit` before implementing a delta authored on an earlier commit) and `expect:` assertions:
+Every entity supports `operation: add | modify | deprecate | remove`, except `SYS-*`/`ARCH-*` (`add`, `modify` only) and `INV-*` (`add`, `modify`, `remove`). `eidos delta verify` checks baseline digest modification (for `modify`; refresh `vcs.base_commit` if authored on an earlier commit) and `expect:` assertions:
 * **`expect.frontmatter`**: Match `version` (SemVer), `status`, `severity`, `category`, `source_path` (path/list subset), `rule` (substring), `test_binding` (exact `file::func` on active specs, `TBD` pre-apply), `null` (deleted key), or any nested path (e.g., `technical.components`, `decisions.id`, `invariants.id`).
 * **`expect.body`** (comment-stripped Markdown): `contains` and `not_contains` (string or list). Avoid asserting internal helper filenames or fragile prose snippets in `expect.body.contains` or `expect.frontmatter.rule`; prefer stable entity IDs, SemVer versions, `source_path`, and contract operations so later refactors do not break historical deltas.
 * **`tombstone:` (Optional top-level block on `remove`/`deprecate`)**: `tombstone: { search_tokens: ["LegacySymbol", "legacy.config_key", "old cli cmd", "assets/legacy"], allowed_reasons: [{ path: "CHANGELOG.md", reason: "Historical note" }] }`. Include retired config keys, CLI phrases, and deleted asset paths in `search_tokens` (not just removed IDs) for `eidos delta audit <ID> --strict`, and keep negative test assertions single-line without repeating tombstoned tokens in wrapped assertion messages (avoids false `active_code_leak` matches).
 
 ## 3. Staff Systems Architect 5-Dimension Review (`eidos-review`)
 
-Run **autonomously** before presenting a SpecDelta and on `git diff` *before* `eidos delta apply` (prefer fresh read-only subagent, no prompt rationale; else self-review without rationalizing; fix in author/builder context, fresh fixer only if stuck/bloated; re-review `BLOCKER` fixes fresh):
+Run **autonomously** before presenting a SpecDelta and on `git diff` *before* `eidos delta apply` (prefer fresh read-only subagent, no prompt rationale; else self-review without rationalizing; fix every finding in author/builder context, fresh fixer only if stuck/bloated; re-review `BLOCKER` fixes fresh, then `apply` + post-apply `eidos drift`):
 
 ```bash
 eidos drift --uncommitted --json
