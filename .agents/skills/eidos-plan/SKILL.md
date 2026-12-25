@@ -4,7 +4,7 @@ description: "Planned-mode workflows: technical explorations (EXP-*), SpecDeltas
 license: MIT
 metadata:
   author: mchawa
-  version: "6.0.0"
+  version: "6.0.1"
   min_cli_version: "1.0.0"
 ---
 # Eidos Planning, SpecDeltas & Architectural Review (`eidos-plan`)
@@ -84,31 +84,31 @@ eidos delta show DLT-2026-015 --json
 eidos delta status DLT-2026-015 in_review
 
 # 4. Populate mutations + Implementation Plan, then slice EVERY planned file or QUOTED glob bottom-up
-#    (Run `eidos spec schema delta` for exact keys; run §3 5-Dimension Review BEFORE presenting)
+#    (Schema: `eidos spec schema delta`; §3 5-Dimension Review fresh BEFORE presenting)
 eidos context -f "apps/*/Dockerfile" --tier guardrails --json
 eidos context -f src/billing/verifier.py,src/billing/routes.py --tier guardrails --json
 
-# 5. Implement code & specs (refresh vcs.base_commit to current HEAD if authored on an earlier commit),
-#    run affected tests & adversarial diff review, then verify/apply/audit
-git diff
+# 5. Implement code, specs & unit/INV-* tests (fresh builder from approved DLT-*; refresh vcs.base_commit if stale),
+#    run affected tests, verify/audit, fresh diff review & fixes BEFORE apply, then apply
 eidos index affected-tests --uncommitted --json
 eidos delta verify DLT-2026-015 --json
-eidos delta apply DLT-2026-015
 eidos delta audit DLT-2026-015 --strict --json
+git diff
+eidos delta apply DLT-2026-015
 eidos delta changelog
 eidos delta archive --keep-recent 15 --dry-run --json
 ```
 
-> **`eidos delta apply` Semantics**: Edit code and living `.md` specs *before* `delta verify`/`delta apply`—`apply` only verifies post-conditions and stamps `status: applied` in-place (it never generates or edits other specs). When folding follow-up edits into an uncommitted applied delta, reset `status: proposed` before re-running `verify` -> `apply`.
+> **`eidos delta apply` Semantics**: Edit code/specs *before* `delta verify`/`apply`—`apply` only verifies post-conditions and stamps `status: applied` (never edits other specs). For follow-ups on an uncommitted applied delta, reset `status: proposed` before `verify` -> `apply`.
 
 ### 2.2 SpecDelta Frontmatter, Plan Reconciliation & Schema Rules
 
 > **Critical Authoring & Schema Rules (`delta.schema.yaml`)**:
 > 1. **Composable `operation` + `target` Only**: Declare `operation: add | modify | remove | deprecate` and `target: <ENTITY-ID>` (`CNT-*`, `CMP-*`, `CTR-*`, `CAP-*`, `INV-*`, `DOM-*`, `PER-*`, `POL-*`, `DS-*`/`UIC-*`/`CLT-*`/`SCR-*`/`FLOW-*`). Never add `parent:`, `affects:`, or `blast_radius:` (`additionalProperties: false`).
-> 2. **Closed `expect:` Schema**: Only `body:` and `frontmatter:` sub-blocks are allowed (§2.3); flat keys under `expect:` fail validation.
+> 2. **Closed `expect:` Schema**: Only `body:`/`frontmatter:` sub-blocks (§2.3); flat keys fail validation.
 > 3. **Bottom-Up `## Implementation Plan` Reconciliation**: Slice every file or **quoted** glob (`eidos context -f "apps/*/Dockerfile" --tier guardrails --json` or `-f a,b`; never unquoted shell globs). Declare 1-hop owners (`CMP-*`, parent `CNT-*`, or bound `CTR-*`/`CAP-*`) for structural/boundary changes, plus `DS-*`/`CLT-*`/`UIC-*`/`SCR-*`/`FLOW-*` on design-token or `ui_contract` edits. `SYS-*` and `ARCH-*` cover *unmapped* files only.
 > 4. **Avoid `UNMODIFIED` Catch-22s**: Never list a `CNT-*`/`CMP-*` in `mutations:` unless its `.md` changes on disk (`eidos delta verify` rejects unchanged specs as `UNMODIFIED`). Annotate unchanged parent-covered or non-structural files inline in `## Implementation Plan` as `(covered via parent CNT-*)` or `(body-only; no spec mutation)` (`eidos drift --strict` still requires test updates on body-only edits).
-> 5. **`INV-*` Pairing, Live Grounding & Self-Review**: Pair every planned/modified test or capability/policy rule with an `INV-*` mutation (`expect.frontmatter: { rule, test_binding }` + parent `invariants.id`/`technical.invariants.id`), cite concrete `INV-*`/`POL-*` limits (word ceilings, per-file coverage, CLI snapshots), verify CLI flags, workspace paths/symlinks, and skill templates against the live repo, and run §3's 5-Dimension Review autonomously before presenting.
+> 5. **`INV-*` Pairing, Live Grounding & Review**: Pair planned/modified tests or rules with `INV-*` (`expect.frontmatter: { rule, test_binding }` + parent `invariants.id`/`technical.invariants.id`), cite concrete `INV-*`/`POL-*` limits (word ceilings, coverage, snapshots), verify CLI flags, paths/symlinks, and templates against the live repo, and run §3's 5-Dimension Review autonomously (prefer fresh, no prompt rationale) before presenting.
 
 ```yaml
 ---
@@ -184,7 +184,7 @@ Every entity supports `operation: add | modify | deprecate | remove`, except `SY
 
 ## 3. Staff Systems Architect 5-Dimension Review (`eidos-review`)
 
-Run this 5-dimension audit **autonomously** before presenting a SpecDelta and after implementing it (inspect `git diff` directly or via a read-only subagent before `eidos delta apply`), fixing every finding first:
+Run **autonomously** before presenting a SpecDelta and on `git diff` *before* `eidos delta apply` (prefer fresh read-only subagent, no prompt rationale; else self-review without rationalizing; fix in author/builder context, fresh fixer only if stuck/bloated; re-review `BLOCKER` fixes fresh):
 
 ```bash
 eidos drift --uncommitted --json

@@ -4,7 +4,7 @@ description: "Author and edit Eidos living specs (DOM-*, CAP-*, PER-*, POL-*, CN
 license: MIT
 metadata:
   author: mchawa
-  version: "6.0.0"
+  version: "6.0.1"
   min_cli_version: "1.0.0"
 ---
 # Eidos Specification & Invariant Authoring (`eidos-spec`)

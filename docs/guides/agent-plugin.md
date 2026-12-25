@@ -336,17 +336,17 @@ Every task operates in either **Direct Mode** (fast, in-place co-evolution of co
 ### 4. Mandatory Invariant-Test Traceability
 Every capability invariant (`INV-*`) must declare a concrete `test_binding` (`path/to/test_file::test_function` or `path/to/test_file::TestClass::test_method`), and the bound test function must explicitly reference the `INV-*` ID.
 
-### 5. CLI-First Discovery & Determinism
-Eidos CLI commands are 100% deterministic local operations with zero external AI/LLM runtime calls. Agents always run Eidos knowledge graph and context CLI commands (`eidos context`, `eidos index repo-map`, `eidos index find-symbol`, `eidos index search`, `eidos index blast-radius` with `--json`) before falling back to raw file reads or `grep`/`find`, scaffold via `eidos spec create` / `eidos delta create`, and inspect v1 schemas via `eidos spec schema <type> [--json]`.
+### 5. Right-Tool Discovery & Scaffolding
+Eidos CLI commands are 100% deterministic local operations with zero external AI/LLM runtime calls. Agents use `eidos context` / `eidos index` (`--json`) for governance, AST symbol/caller resolution, spec search, and blast radius—using `rg` / `git grep` freely for literal strings, paths, CLI flags, configs, docs, Markdown prose, and uncommitted edits—scaffold via `eidos spec create` / `eidos delta create`, and inspect v1 schemas via `eidos spec schema <type> [--json]`.
 
 ### 6. Subagent Context Propagation
-Whenever an agent delegates coding, refactoring, or specification work to a worker subagent, it passes the relevant `eidos context --json` slice in the subagent's prompt or instructs the subagent to read `.agents/skills/eidos/SKILL.md` (or `.claude/skills/eidos/SKILL.md` / `.aider/skills/eidos/SKILL.md`) before editing files.
+Pass relevant `eidos context --json` slices to architectural, SpecDelta authoring, or spec co-evolution subagents and instruct them to trust summaries for unchanged specs (reading `.md` files directly when editing specs or inspecting full `DEC-*`/`INV-*` text). Keep read-only code-bug auditors free of spec slices, and withhold prompt/conversational author rationale from SpecDelta and diff reviewers (not in-repo `DEC-*`/`intent.motivation`) so audits verify independently against the live repo.
 
 ### 7. Zero Unreconciled Drift
 No task may conclude with failing specification schemas (`eidos validate eidos`) or unmanaged code-to-spec drift (`eidos drift --uncommitted`).
 
-### 8. Mandatory Autonomous Adversarial Gap Self-Review
-Before presenting work or concluding a task, the agent executes an autonomous adversarial review over its own `git diff`—auditing requirements completeness, edge cases, contract SemVer consistency (`CTR-*`), genuine test assertions (`INV-*`), and embedded decision capture (`DEC-*`)—and fixes any gaps immediately.
+### 8. Mandatory Adversarial Diff Review
+Before applying a SpecDelta (`eidos delta apply`) or concluding a task, inspect `git diff` untruncated and run an adversarial review. On multi-file (`>=3`), contract/schema, or SpecDelta edits, prefer delegating this read-only audit (without prompt/conversational author rationale; fall back to an explicit fresh self-review pass if subagents are unavailable) to a fresh-context subagent (`git diff`, `eidos drift --uncommitted --json`, plus `eidos context --uncommitted --json` / `dlt-*.md` for spec or delta compliance; on large Planned Mode diffs, run two parallel auditors: a code-bug auditor without spec slices, and a compliance auditor with `dlt-*.md`, `eidos drift --uncommitted --json`, `eidos context --uncommitted --json`, `eidos delta verify`, and `eidos delta audit --strict`). Loop fixes back to the author/builder context (fresh fixer only after 2–3 failed loops or context bloat), re-review `BLOCKER` fixes fresh, re-run tests, `eidos drift --uncommitted --json` (plus `eidos delta audit --strict` on removal/deprecation fixes), then run `eidos delta apply` (Planned Mode).
 
 ---
 
