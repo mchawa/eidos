@@ -566,7 +566,7 @@ eidos memory promote MEM-USE-PNPM-IN-PORTAL-FRONTEND-A1B2 --to decision --spec-i
 Sub-commands:
 * `add`: Create a collision-resistant, Markdown-sanitized, schema-validated `MEM-*` memory (`--title`, optional `--summary`, `--category [feedback|project|reference]`, `--guidance`, `--why`, `--entity`, `--file`, `--auto-entities/--no-auto-entities`, `--from-diff`, `--expires YYYY-MM-DD|none`, `--status [active|draft]`, `--semantic/--no-semantic`, `--path`, `--json`).
 * `update <ID_OR_PATH>`: Update an active or draft `MEM-*` entry in place and re-stamp verification (`--title`, `--category`, `--summary`, `--guidance`, `--why`, `--entity`, `--file`, `--replace-targets`, `--auto-entities/--no-auto-entities`, `--expires`, `--clear-expires`, `--status [active|draft]`, `--semantic/--no-semantic`, `--path`, `--json`).
-* `list`: List team memories with computed freshness (`--category`, `--status`, `--entity`, `--include-archived`, `--path`, `--json`).
+* `list`: List team memories with computed freshness (`--category`, `--status`, `--entity`, `--include-archived`, `--path`, `--json`; unreachable `verified_commit` SHAs resolve automatically across squash-merges/rebases while shallow-clone boundaries stay `unverifiable`).
 * `search <QUERY>`: Search active team memories via BM25 and optional Harrier Hybrid RRF (`--limit`, `--semantic/--no-semantic`, `--path`, `--json`).
 * `show <ID_OR_PATH>`: Display full frontmatter, freshness diagnostics, and body of an active or archived memory (`--path`, `--json`).
 * `verify <ID_OR_PATH>`: Refresh `verified_at` and `verified_commit` to current Git `HEAD` (`--expires`, `--clear-expires`, `--path`, `--json`).

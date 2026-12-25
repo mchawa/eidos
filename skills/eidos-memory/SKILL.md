@@ -9,45 +9,39 @@ metadata:
 ---
 # Eidos Team Auto-Memory (`eidos-memory`)
 
-`eidos/memory/` stores **shared, Git-tracked team operational memory** (`type: agent/memory`, one `mem-*.md` file per entry) across all coding agents (in monorepos, pass `-p <subproject>/eidos` or rely on `--file` / `--from-diff` auto-routing). Personal developer preferences never belong here.
+`eidos/memory/` stores **shared, Git-tracked team operational memory** (`type: agent/memory`, one `mem-*.md` per entry) across all coding agents (in monorepos, pass `-p <subproject>/eidos` or rely on `--file`/`--from-diff` auto-routing). Personal preferences never belong here.
 
-## 1. When to Save Automatically (and Disclose)
+## 1. When & How to Save (Capture Immediately, Disclose Explicitly)
 
-Run `eidos memory add` proactively—and report the created/updated `MEM-*` path in your reply for Git review—whenever:
-* The user corrects a repo-specific engineering assumption, test/build convention, toolchain quirk, or workflow mistake, **or** you self-discover a non-obvious build/test/runtime/concurrency/UI/tooling trap or bug root cause (`--category feedback`, no TTL).
-* You uncover a **time-bounded** operational constraint, release freeze, CI cap, or active migration caveat (`--category project --expires YYYY-MM-DD`).
-* The user points to a shared operational dashboard, staging URL, or benchmark resource (`--category reference`).
+Capture **immediately** when triggered—before switching contexts or waiting for diff review—and include an explicit `Memory:` line (`added/updated MEM-*` or `none needed`) in your final reply (read-only reviewers may emit a `Suggested Memory` note for the author/builder to persist):
+* User corrects a repo assumption/convention, **or** you recover from a non-obvious build/test/runtime/CI/UI/tooling trap or bug root cause (`--category feedback`, no TTL).
+* Time-bounded operational constraint, freeze, CI cap, or migration caveat (`--category project --expires YYYY-MM-DD`).
+* Shared operational dashboard, staging URL, or benchmark (`--category reference`).
 
-`--summary` is optional (auto-derived from `--guidance` or `--title`). Passing `--file` or `--from-diff` automatically infers owning `CMP-*`/`CNT-*` entities (`--no-auto-entities` opts out) so notes attach automatically in `eidos context`:
+**Search first** (`eidos memory search "<query>" --json`) and update in place if an entry exists. `--summary` is optional (auto-derived). Prefer narrow `--file "<path|glob>"` or `--entity` anchors on multi-file PRs (auto-infers owning `CMP-*`/`CNT-*`; `--no-auto-entities` opts out) and reserve `--from-diff` for focused 1–3 file fixes:
 
 ```bash
+eidos memory search "pnpm web" --json
 eidos memory add --title "Use pnpm in web frontend" --category feedback \
   --guidance "Use pnpm exec vitest and pnpm build inside apps/web; npm fails on devEngines." \
-  --why "package.json devEngines pins pnpm." \
-  --file "apps/web/**" --json
+  --why "package.json devEngines pins pnpm." --file "apps/web/**" --json
 
-# Anchor directly to uncommitted diff files (excluding eidos/memory/**)
+# Focused 1-3 file diff anchoring (excludes eidos/memory/**)
 eidos memory add --title "Keep integration DB fixtures real" --guidance "Pass tmp_path SQLite DBs." --from-diff --json
-```
-
-When a note already exists (or overlap warnings appear), edit it in place rather than duplicating:
-
-```bash
 eidos memory update MEM-USE-PNPM-A1B2 --guidance "Updated command..." --json
 ```
 
 ## 2. What NEVER to Save
 
-* Personal style, tone, verbosity, or local IDE preferences (`category: user` is rejected).
-* Facts directly derivable from source code, Git log, or existing `eidos/` specs.
-* Architectural boundaries, contracts, or permanent rules—record those as `DEC-*`, `INV-*`, or `POL-*`.
+* Personal style, tone, verbosity, or local IDE preferences (`category: user` rejected).
+* Facts derivable from source code, Git log, or existing `eidos/` specs.
+* Architectural boundaries, contracts, or permanent rules—record as `DEC-*`, `INV-*`, or `POL-*`.
 * One-off debugging notes for a localized typo.
 
-## 3. Freshness, Advisory Surfacing, Audit & Promotion
+## 3. Freshness, Audit & Promotion
 
-* `eidos context` attaches relevant active memories with `freshness` (`fresh`, `stale`, `expired`, `unverifiable`) and compact `guidance` on `guardrails`/`deep`.
-* `eidos drift` surfaces diff-scoped `affected_memories` and `eidos doctor` reports `checks.team_memories` (both strictly non-blocking).
-* Before trusting a `stale`, `expired`, or `unverifiable` memory, verify against live code, then run `eidos memory verify <ID>`, `eidos memory update <ID>`, or `eidos memory archive <ID>`.
-* After refactors that rename/remove anchored file paths or CLI commands, update or archive affected memories so `eidos doctor` stays `fresh`.
-* Inspect or audit notes via `eidos memory list --json`, `eidos memory search "<query>" --json`, `eidos memory show <ID> --json`, and `eidos memory audit --json` (always exit `0`).
-* Graduate proven lessons into formal `DEC-*`, `INV-*`, or `POL-*` specs first, then run `eidos memory promote <ID> --to <decision|invariant|policy> --spec-id <SPEC-ID>`.
+* `eidos context` attaches relevant active memories with `freshness` (`fresh`, `stale`, `expired`, `unverifiable`) and compact `guidance` on `guardrails`/`deep`; unreachable `verified_commit` SHAs resolve automatically across squash-merges/rebases (shallow-clone boundaries stay `unverifiable`).
+* `eidos drift` surfaces `affected_memories` and `eidos doctor` reports `checks.team_memories` (both non-blocking).
+* Before trusting a `stale`, `expired`, or `unverifiable` note, verify against live code, then run `eidos memory verify <ID>`, `eidos memory update <ID>`, or `eidos memory archive <ID>`.
+* After refactors renaming anchored paths/commands, update or archive affected notes; inspect via `eidos memory list --json`, `eidos memory show <ID> --json`, and `eidos memory audit --json` (always exit `0`).
+* Promote/archive notes once enforced by `DEC-*`/`INV-*`/`POL-*` so `eidos context` caps stay focused: `eidos memory promote <ID> --to <decision|invariant|policy> --spec-id <SPEC-ID>`.

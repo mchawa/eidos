@@ -218,4 +218,5 @@ eidos delta audit <DLT-ID> --strict --json
 - **[BLOCKER]**: Reachable in-scope failure—must fix (schema errors, broken invariants, missing `expect:`, unauthorized blast radius).
 - **[WARNING]**: Reachable smell, missing `DEC-*`, or SemVer gap—fix or dismiss with spec/non-goal evidence.
 - **[NIT]**: Optional low-risk polish.
+- **[Suggested Memory]** *(optional)*: Non-obvious repo trap for author/builder to persist via `eidos memory add`.
 ```
