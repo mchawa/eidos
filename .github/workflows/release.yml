@@ -178,7 +178,7 @@ jobs:
           test -f site/portal/data.json
 
       - name: Upload Pages artifact
-        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5
         with:
           path: site/
 
@@ -303,7 +303,7 @@ jobs:
           path: release-notes/
 
       - name: Upload artifacts to GitHub Release
-        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3
         with:
           files: dist/*
           body_path: release-notes/RELEASE_NOTES.md
