@@ -1114,7 +1114,7 @@ source_path: "src/svc_{i:02d}"
             == EMBEDDING_SCHEMA_VERSION
             == "1"
         )
-        assert SCHEMA_VERSION == "2.27.0"
+        assert SCHEMA_VERSION == "2.28.0"
         entity_cols = {r[1] for r in conn.execute("PRAGMA table_info(entities);").fetchall()}
         assert "embed_sha256" in entity_cols
         assert _is_schema_current(conn)
@@ -1156,7 +1156,7 @@ source_path: "src/svc_{i:02d}"
         )
         conn.commit()
 
-        # 4. SCHEMA_VERSION 2.26.0 -> 2.27.0 migration preserves spec_embeddings intact while recreating entities with embed_sha256
+        # 4. SCHEMA_VERSION 2.26.0 -> 2.28.0 migration preserves spec_embeddings intact while recreating entities with embed_sha256
         _seed_embeddings(conn, count=9)
         conn.execute("INSERT OR REPLACE INTO metadata (key, value) VALUES ('schema_version', '2.26.0');")
         conn.commit()

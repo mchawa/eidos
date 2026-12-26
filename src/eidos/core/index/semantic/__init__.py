@@ -140,6 +140,12 @@ from eidos.core.index.semantic.model import (
 from eidos.core.index.semantic.model import (
     format_spec_embedding_document as format_spec_embedding_document,
 )
+from eidos.core.index.semantic.remote import (
+    encode_texts_remote as encode_texts_remote,
+)
+from eidos.core.index.semantic.remote import (
+    resolve_remote_embed_settings as resolve_remote_embed_settings,
+)
 from eidos.core.index.semantic.sync import (
     _SEMANTIC_MAX_MISSING_GAP as _SEMANTIC_MAX_MISSING_GAP,
 )
@@ -174,19 +180,27 @@ from eidos.core.index.semantic.sync import (
 from eidos.core.index.semantic.sync import (
     _semantic_sync_lock as _semantic_sync_lock,
 )
+from eidos.core.index.semantic.worker import (
+    run_embed_worker_stdio as run_embed_worker_stdio,
+)
 
 
-def get_semantic_engine(eidos_dir: Path) -> SemanticEmbeddingEngine | None:
+def get_semantic_engine(
+    eidos_dir: Path,
+    *,
+    model_dir: Path | None = None,
+) -> SemanticEmbeddingEngine | None:
     """Return a cached ``SemanticEmbeddingEngine`` if runtime dependencies and model files are present."""
     return _semantic_model.get_semantic_engine(
         eidos_dir,
+        model_dir=model_dir,
         _runtime_available_fn=is_semantic_runtime_available,
         _resolve_model_dir_fn=resolve_semantic_model_dir,
     )
 
 
 def encode_semantic_query(text: str, eidos_dir: Path | None = None) -> bytes | None:
-    """Encode a search query into a normalized float32 BLOB using the configured semantic engine or custom encoder."""
+    """Encode a search query into a normalized float32 BLOB using the configured semantic engine or remote endpoint."""
     return _semantic_model.encode_semantic_query(
         text,
         eidos_dir=eidos_dir,
@@ -201,25 +215,33 @@ def setup_semantic_model(
     base_url: str | None = None,
     expected_manifest: dict[str, tuple[int | None, str]] | None = None,
     *,
+    model_dir: Path | None = None,
     progress_cb: Callable[[dict[str, Any]], None] | None = None,
 ) -> dict[str, Any]:
-    """Download Harrier-OSS-v1-0.6B ONNX artifacts into ``eidos/.cache/models/harrier-oss-v1-0.6b/``."""
+    """Download Harrier-OSS-v1-0.6B ONNX artifacts into ``model_dir`` or ``eidos/.cache/models/harrier-oss-v1-0.6b/``."""
     return _semantic_model.setup_semantic_model(
         eidos_dir,
         variant=variant,
         force=force,
         base_url=base_url,
         expected_manifest=expected_manifest,
+        model_dir=model_dir,
         progress_cb=progress_cb,
         _resolve_model_dir_fn=resolve_semantic_model_dir,
     )
 
 
-def get_semantic_index_status(conn: sqlite3.Connection | None, eidos_dir: Path) -> dict[str, Any]:
+def get_semantic_index_status(
+    conn: sqlite3.Connection | None,
+    eidos_dir: Path,
+    *,
+    model_dir: Path | None = None,
+) -> dict[str, Any]:
     """Return read-only telemetry for the optional semantic embedding index (`eidos index semantic status` / `eidos index status`)."""
     return _semantic_sync.get_semantic_index_status(
         conn,
         eidos_dir,
+        model_dir=model_dir,
         _runtime_available_fn=is_semantic_runtime_available,
         _resolve_model_dir_fn=resolve_semantic_model_dir,
         _is_locked_fn=_is_semantic_sync_locked_by_other,
@@ -235,6 +257,7 @@ def sync_spec_embeddings(
     encode_fn: Callable[[list[str]], list[bytes]] | None = None,
     model_id: str = HARRIER_MODEL_ID,
     *,
+    model_dir: Path | None = None,
     progress_cb: Callable[[dict[str, Any]], None] | None = None,
     _non_blocking_lock: bool = False,
     _max_pending: int | None = None,
@@ -247,6 +270,7 @@ def sync_spec_embeddings(
         batch_size=batch_size,
         encode_fn=encode_fn,
         model_id=model_id,
+        model_dir=model_dir,
         progress_cb=progress_cb,
         _get_engine_fn=get_semantic_engine,
         _non_blocking_lock=_non_blocking_lock,

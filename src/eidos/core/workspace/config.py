@@ -74,6 +74,9 @@ from eidos.core.workspace.config_models import (
     EidosConfig as EidosConfig,
 )
 from eidos.core.workspace.config_models import (
+    IndexRemoteConfig as IndexRemoteConfig,
+)
+from eidos.core.workspace.config_models import (
     LifecycleArchiveConfig as LifecycleArchiveConfig,
 )
 from eidos.core.workspace.config_models import (
@@ -309,6 +312,55 @@ def _apply_env_overrides(
             merged["context"]["semantic"]["max_inline_refresh"] = int(raw_max_inline)
             sources["context.semantic.max_inline_refresh"] = "env"
 
+    raw_remote_embed = _raw("EIDOS_SEMANTIC_REMOTE_EMBED_URL")
+    if raw_remote_embed is not None:
+        url_err = _validate_mirror_url(raw_remote_embed, field_label="EIDOS_SEMANTIC_REMOTE_EMBED_URL")
+        if url_err is not None:
+            errors.append(url_err)
+        else:
+            merged["context"]["semantic"]["remote_embed_url"] = raw_remote_embed
+            sources["context.semantic.remote_embed_url"] = "env"
+
+    raw_remote_docs = _raw("EIDOS_SEMANTIC_REMOTE_EMBED_DOCS")
+    if raw_remote_docs is not None:
+        parsed_b, b_err = _parse_env_bool("EIDOS_SEMANTIC_REMOTE_EMBED_DOCS", raw_remote_docs)
+        if b_err is not None:
+            errors.append(b_err)
+        else:
+            merged["context"]["semantic"]["remote_embed_docs"] = parsed_b
+            sources["context.semantic.remote_embed_docs"] = "env"
+
+    raw_idx_url_env = "EIDOS_INDEX_REMOTE_URL" if _raw("EIDOS_INDEX_REMOTE_URL") is not None else "EIDOS_FACTORY_URL"
+    raw_idx_url = _raw(raw_idx_url_env)
+    if raw_idx_url is not None:
+        url_err = _validate_mirror_url(raw_idx_url, field_label=raw_idx_url_env)
+        if url_err is not None:
+            errors.append(url_err)
+        else:
+            merged["context"]["index"]["remote_url"] = raw_idx_url
+            sources["context.index.remote_url"] = "env"
+
+    raw_repo_id_env = "EIDOS_INDEX_REPO_ID" if _raw("EIDOS_INDEX_REPO_ID") is not None else "EIDOS_FACTORY_REPO_ID"
+    raw_repo_id = _raw(raw_repo_id_env)
+    if raw_repo_id is not None:
+        if not (raw_repo_id.isascii() and raw_repo_id.isdigit()) or int(raw_repo_id) < 1:
+            errors.append(
+                f"Environment variable '{raw_repo_id_env}' has invalid value '{raw_repo_id}' "
+                "(expected a positive integer >= 1)."
+            )
+        else:
+            merged["context"]["index"]["repo_id"] = int(raw_repo_id)
+            sources["context.index.repo_id"] = "env"
+
+    raw_auto_seed = _raw("EIDOS_INDEX_AUTO_SEED")
+    if raw_auto_seed is not None:
+        parsed_b, b_err = _parse_env_bool("EIDOS_INDEX_AUTO_SEED", raw_auto_seed)
+        if b_err is not None:
+            errors.append(b_err)
+        else:
+            merged["context"]["index"]["auto_seed"] = parsed_b
+            sources["context.index.auto_seed"] = "env"
+
     raw_cc_en = _raw("EIDOS_COCHANGE_ENABLED")
     if raw_cc_en is not None:
         parsed_b, b_err = _parse_env_bool("EIDOS_COCHANGE_ENABLED", raw_cc_en)
@@ -355,6 +407,7 @@ def _build_config_from_dict(merged: dict[str, Any]) -> EidosConfig:
     ctx = merged["context"]
     ctx_budgets = ctx["budgets"]
     ctx_sem = ctx["semantic"]
+    ctx_idx = ctx["index"]
     ctx_cc = ctx["cochange"]
     mem = merged["memory"]
     mem_caps = mem["tier_caps"]
@@ -407,6 +460,15 @@ def _build_config_from_dict(merged: dict[str, Any]) -> EidosConfig:
                     str(ctx_sem["model_mirror_url"]).strip() if isinstance(ctx_sem["model_mirror_url"], str) else None
                 ),
                 max_inline_refresh=int(ctx_sem["max_inline_refresh"]),
+                remote_embed_url=(
+                    str(ctx_sem["remote_embed_url"]).strip() if isinstance(ctx_sem["remote_embed_url"], str) else None
+                ),
+                remote_embed_docs=bool(ctx_sem["remote_embed_docs"]),
+            ),
+            index=IndexRemoteConfig(
+                remote_url=(str(ctx_idx["remote_url"]).strip() if isinstance(ctx_idx["remote_url"], str) else None),
+                repo_id=int(ctx_idx["repo_id"]) if ctx_idx["repo_id"] is not None else None,
+                auto_seed=bool(ctx_idx["auto_seed"]),
             ),
             cochange=CochangeConfig(
                 enabled=bool(ctx_cc["enabled"]),

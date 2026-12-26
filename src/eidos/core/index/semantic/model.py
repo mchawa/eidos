@@ -209,15 +209,22 @@ def unpack_embedding_f32(blob: bytes) -> tuple[float, ...]:
     return struct.unpack(f"<{count}f", blob[: count * 4])
 
 
-def resolve_semantic_model_dir(eidos_dir: Path) -> Path:
-    """Return the canonical local cache directory for Harrier ONNX artifacts.
+def resolve_semantic_model_dir(eidos_dir: Path, *, model_dir: Path | None = None) -> Path:
+    """Return the canonical local directory for Harrier ONNX artifacts.
 
-    In a Git repository (including monorepos with multiple sub-project ``eidos/`` folders),
-    always resolves to ``<git_root>/eidos/.cache/models/harrier-oss-v1-0.6b`` so all
-    sub-projects share a single gitignored ONNX model cache (with a read fallback to a
-    pre-existing local sub-project cache, or ``<eidos_dir>/.cache/models/harrier-oss-v1-0.6b``
-    outside a Git worktree).
+    Precedence:
+    1. Explicit ``model_dir`` argument.
+    2. ``EIDOS_SEMANTIC_MODEL_DIR`` environment variable (when non-empty).
+    3. ``<git_root>/eidos/.cache/models/harrier-oss-v1-0.6b`` inside a Git repository
+       (with read fallback to a pre-existing sub-project cache), or
+       ``<eidos_dir>/.cache/models/harrier-oss-v1-0.6b`` outside a Git worktree.
     """
+    if model_dir is not None:
+        return Path(model_dir).expanduser().resolve()
+    raw_env_dir = str(os.environ.get("EIDOS_SEMANTIC_MODEL_DIR") or "").strip()
+    if raw_env_dir:
+        return Path(raw_env_dir).expanduser().resolve()
+
     from eidos.core.workspace.project import find_git_root
 
     resolved_eidos = Path(eidos_dir).resolve()
@@ -518,6 +525,7 @@ class SemanticEmbeddingEngine:
 def get_semantic_engine(
     eidos_dir: Path,
     *,
+    model_dir: Path | None = None,
     _preferred_variant: str | None = None,
     _runtime_available_fn: Callable[[], dict[str, bool]] | None = None,
     _resolve_model_dir_fn: Callable[[Path], Path] | None = None,
@@ -529,14 +537,18 @@ def get_semantic_engine(
     preferred_variant = (
         _preferred_variant if _preferred_variant is not None else _resolve_configured_semantic_variant(eidos_dir)
     )
-    model_dir = (_resolve_model_dir_fn or resolve_semantic_model_dir)(eidos_dir).resolve()
-    variant_rel = _detect_installed_variant(model_dir, preferred_variant=preferred_variant)
-    if variant_rel is None or not (model_dir / "tokenizer.json").is_file():
+    resolved_model_dir = (
+        Path(model_dir).expanduser().resolve()
+        if model_dir is not None
+        else (_resolve_model_dir_fn or resolve_semantic_model_dir)(eidos_dir).resolve()
+    )
+    variant_rel = _detect_installed_variant(resolved_model_dir, preferred_variant=preferred_variant)
+    if variant_rel is None or not (resolved_model_dir / "tokenizer.json").is_file():
         return None
-    cache_key = (str(model_dir), variant_rel)
+    cache_key = (str(resolved_model_dir), variant_rel)
     engine = _SESSION_CACHE.get(cache_key)
     if engine is None:
-        engine = SemanticEmbeddingEngine(model_dir=model_dir, onnx_rel_path=variant_rel)
+        engine = SemanticEmbeddingEngine(model_dir=resolved_model_dir, onnx_rel_path=variant_rel)
         _SESSION_CACHE[cache_key] = engine
     return engine
 
@@ -547,7 +559,7 @@ def encode_semantic_query(
     *,
     _get_engine_fn: Callable[[Path], SemanticEmbeddingEngine | None] | None = None,
 ) -> bytes | None:
-    """Encode a search query into a normalized float32 BLOB using the configured semantic engine or custom encoder."""
+    """Encode a search query into a normalized float32 BLOB using local ONNX, remote ``/v1/embed``, or custom encoder."""
     if not text or not text.strip() or eidos_dir is None:
         return None
     custom_fn = _CUSTOM_ENCODE_FNS.get(str(eidos_dir.resolve()))
@@ -558,15 +570,29 @@ def encode_semantic_query(
         except Exception as exc:
             _logger.warning("Custom semantic encoder failed; falling back to BM25: %s", exc)
             return None
+
+    from eidos.core.index.semantic.remote import encode_texts_remote, resolve_remote_embed_settings
+
+    embed_url, _remote_docs, token, explicit_remote = resolve_remote_embed_settings(eidos_dir)
+    if embed_url and explicit_remote:
+        remote_blobs = encode_texts_remote([text], embed_url=embed_url, is_query=True, token=token)
+        if remote_blobs:
+            return remote_blobs[0]
+
     engine = (_get_engine_fn or get_semantic_engine)(eidos_dir)
-    if engine is None:
-        return None
-    try:
-        blobs = engine.encode_texts([text], is_query=True)
-        return blobs[0] if blobs else None
-    except Exception as exc:
-        _logger.warning("Semantic query encoding failed; falling back to BM25: %s", exc)
-        return None
+    if engine is not None:
+        try:
+            blobs = engine.encode_texts([text], is_query=True)
+            return blobs[0] if blobs else None
+        except Exception as exc:
+            _logger.warning("Semantic query encoding failed; falling back to BM25: %s", exc)
+            return None
+
+    if embed_url and not explicit_remote:
+        remote_blobs = encode_texts_remote([text], embed_url=embed_url, is_query=True, token=token)
+        if remote_blobs:
+            return remote_blobs[0]
+    return None
 
 
 _WIN_MODEL_SETUP_LOCK_OFFSET = 8192
@@ -698,10 +724,11 @@ def setup_semantic_model(
     base_url: str | None = None,
     expected_manifest: dict[str, tuple[int | None, str]] | None = None,
     *,
+    model_dir: Path | None = None,
     progress_cb: Callable[[dict[str, Any]], None] | None = None,
     _resolve_model_dir_fn: Callable[[Path], Path] | None = None,
 ) -> dict[str, Any]:
-    """Download Harrier-OSS-v1-0.6B ONNX artifacts into ``eidos/.cache/models/harrier-oss-v1-0.6b/``."""
+    """Download Harrier-OSS-v1-0.6B ONNX artifacts into ``model_dir`` or ``eidos/.cache/models/harrier-oss-v1-0.6b/``."""
     from eidos.core.workspace.config import _validate_mirror_url, load_repo_config
 
     repo_cfg = load_repo_config(eidos_dir=eidos_dir)
@@ -719,19 +746,29 @@ def setup_semantic_model(
     else:
         effective_base_url = repo_cfg.context.semantic.model_mirror_url or HARRIER_HF_BASE_URL
 
-    model_dir = (_resolve_model_dir_fn or resolve_semantic_model_dir)(eidos_dir).resolve()
-    (model_dir / "onnx").mkdir(parents=True, exist_ok=True)
-    try:
-        from eidos.core.lifecycle.initializer import _ensure_eidos_gitignore
+    resolved_model_dir = (
+        Path(model_dir).expanduser().resolve()
+        if model_dir is not None
+        else (_resolve_model_dir_fn or resolve_semantic_model_dir)(eidos_dir).resolve()
+    )
+    (resolved_model_dir / "onnx").mkdir(parents=True, exist_ok=True)
+    if (
+        len(resolved_model_dir.parents) >= 3
+        and resolved_model_dir.parent.name == "models"
+        and resolved_model_dir.parents[1].name == ".cache"
+    ):
+        try:
+            from eidos.core.lifecycle.initializer import _ensure_eidos_gitignore
 
-        cache_eidos_dir = model_dir.parents[2]
-        cache_dir = model_dir.parents[1]
-        _ensure_eidos_gitignore(cache_eidos_dir)
-        cache_gitignore = cache_dir / ".gitignore"
-        if not cache_gitignore.exists():
-            cache_gitignore.write_text("# Ignore all cached Eidos index and model artifacts\n*\n", encoding="utf-8")
-    except OSError as exc:
-        _logger.debug("Unable to update semantic model cache .gitignore: %s", exc)
+            cache_eidos_dir = resolved_model_dir.parents[2]
+            cache_dir = resolved_model_dir.parents[1]
+            _ensure_eidos_gitignore(cache_eidos_dir)
+            cache_gitignore = cache_dir / ".gitignore"
+            if not cache_gitignore.exists():
+                cache_gitignore.write_text("# Ignore all cached Eidos index and model artifacts\n*\n", encoding="utf-8")
+        except OSError as exc:
+            _logger.debug("Unable to update semantic model cache .gitignore: %s", exc)
+    model_dir = resolved_model_dir
 
     manifest: dict[str, tuple[int | None, str]] = (
         dict(expected_manifest) if expected_manifest is not None else dict(HARRIER_ARTIFACT_MANIFEST)

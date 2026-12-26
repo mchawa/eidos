@@ -95,7 +95,16 @@ class PublicSurfaceValidator:
             ],
         ]
     ] = {}
-    _PENDING_PERSIST_ROWS: ClassVar[dict[str, tuple[str, int, int, str, str]]] = {}
+    _PUBLIC_SURFACE_SHA_CACHE: ClassVar[
+        dict[
+            tuple[str, int, str, str],
+            tuple[
+                tuple[set[str], set[str], set[str], dict[str, set[str]], dict[str, set[str]]],
+                tuple[set[str], set[str], set[str], dict[str, set[str]], dict[str, set[str]]],
+            ],
+        ]
+    ] = {}
+    _PENDING_PERSIST_ROWS: ClassVar[dict[str, tuple[str, int, int, str, str, str]]] = {}
 
     _serialize_public_surface_entry = staticmethod(_serialize_public_surface_entry)
     _deserialize_public_surface_entry = staticmethod(_deserialize_public_surface_entry)
@@ -107,18 +116,35 @@ class PublicSurfaceValidator:
 
         rows = load_public_surface_cache(db_path, extractor_version=cls._PUBLIC_SURFACE_EXTRACTOR_VERSION)
         loaded = 0
-        for file_path, (mtime_ns, st_size, _ver, payload_json) in rows.items():
+        for file_path, row_val in rows.items():
+            mtime_ns = row_val[0]
+            st_size = row_val[1]
+            payload_json = row_val[3]
+            content_sha = row_val[4] if len(row_val) >= 5 else ""
             cache_key = (file_path, mtime_ns, st_size)
-            if cache_key in cls._PUBLIC_SURFACE_SYMBOL_CACHE:
+            basename = file_path.replace("\\", "/").rsplit("/", 1)[-1]
+            norm_suffix = Path(basename).suffix.lower()
+            sha_key = (
+                (norm_suffix, st_size, content_sha, cls._PUBLIC_SURFACE_EXTRACTOR_VERSION) if content_sha else None
+            )
+            if cache_key in cls._PUBLIC_SURFACE_SYMBOL_CACHE and (
+                sha_key is None or sha_key in cls._PUBLIC_SURFACE_SHA_CACHE
+            ):
                 continue
             parsed = cls._deserialize_public_surface_entry(payload_json)
             if parsed is None:
                 continue
-            while len(cls._PUBLIC_SURFACE_SYMBOL_CACHE) >= cls._PUBLIC_SURFACE_CACHE_MAX_ENTRIES:
-                oldest_key = next(iter(cls._PUBLIC_SURFACE_SYMBOL_CACHE))
-                cls._PUBLIC_SURFACE_SYMBOL_CACHE.pop(oldest_key, None)
-            cls._PUBLIC_SURFACE_SYMBOL_CACHE[cache_key] = parsed
-            loaded += 1
+            if cache_key not in cls._PUBLIC_SURFACE_SYMBOL_CACHE:
+                while len(cls._PUBLIC_SURFACE_SYMBOL_CACHE) >= cls._PUBLIC_SURFACE_CACHE_MAX_ENTRIES:
+                    oldest_key = next(iter(cls._PUBLIC_SURFACE_SYMBOL_CACHE))
+                    cls._PUBLIC_SURFACE_SYMBOL_CACHE.pop(oldest_key, None)
+                cls._PUBLIC_SURFACE_SYMBOL_CACHE[cache_key] = parsed
+                loaded += 1
+            if sha_key is not None and sha_key not in cls._PUBLIC_SURFACE_SHA_CACHE:
+                while len(cls._PUBLIC_SURFACE_SHA_CACHE) >= cls._PUBLIC_SURFACE_CACHE_MAX_ENTRIES:
+                    oldest_sha = next(iter(cls._PUBLIC_SURFACE_SHA_CACHE))
+                    cls._PUBLIC_SURFACE_SHA_CACHE.pop(oldest_sha, None)
+                cls._PUBLIC_SURFACE_SHA_CACHE[sha_key] = parsed
         return loaded
 
     @classmethod
@@ -185,9 +211,40 @@ class PublicSurfaceValidator:
             return cached[1] if include_component_internal else cached[0]
 
         try:
-            source = resolved_file.read_text(encoding="utf-8", errors="replace")
+            raw_bytes = resolved_file.read_bytes()
         except OSError:
             return set(), set(), set(), {}, {}
+        import hashlib
+
+        content_sha = ""
+        sha_key: tuple[str, int, str, str] | None = None
+        if len(raw_bytes) == st.st_size:
+            content_sha = hashlib.sha256(raw_bytes).hexdigest()
+            sha_key = (
+                resolved_file.suffix.lower(),
+                len(raw_bytes),
+                content_sha,
+                cls._PUBLIC_SURFACE_EXTRACTOR_VERSION,
+            )
+            sha_cached = cls._PUBLIC_SURFACE_SHA_CACHE.get(sha_key)
+            if sha_cached is not None:
+                cls._PUBLIC_SURFACE_SHA_CACHE.pop(sha_key, None)
+                cls._PUBLIC_SURFACE_SHA_CACHE[sha_key] = sha_cached
+                while len(cls._PUBLIC_SURFACE_SYMBOL_CACHE) >= cls._PUBLIC_SURFACE_CACHE_MAX_ENTRIES:
+                    oldest_key = next(iter(cls._PUBLIC_SURFACE_SYMBOL_CACHE))
+                    cls._PUBLIC_SURFACE_SYMBOL_CACHE.pop(oldest_key, None)
+                cls._PUBLIC_SURFACE_SYMBOL_CACHE[cache_key] = sha_cached
+                cls._PENDING_PERSIST_ROWS[str(resolved_file)] = (
+                    str(resolved_file),
+                    st.st_mtime_ns,
+                    st.st_size,
+                    cls._PUBLIC_SURFACE_EXTRACTOR_VERSION,
+                    cls._serialize_public_surface_entry(sha_cached[0], sha_cached[1]),
+                    content_sha,
+                )
+                return sha_cached[1] if include_component_internal else sha_cached[0]
+
+        source = raw_bytes.decode("utf-8", errors="replace")
 
         indexer = get_ast_indexer()
         pub_syms: set[str] = set()
@@ -398,12 +455,18 @@ class PublicSurfaceValidator:
         pub_result = (pub_syms, pub_clss, pub_meths, pub_cls_meths, pub_bases)
         cmp_result = (cmp_syms, cmp_clss, cmp_meths, cmp_cls_meths, cmp_bases)
         cls._PUBLIC_SURFACE_SYMBOL_CACHE[cache_key] = (pub_result, cmp_result)
+        if sha_key is not None:
+            while len(cls._PUBLIC_SURFACE_SHA_CACHE) >= cls._PUBLIC_SURFACE_CACHE_MAX_ENTRIES:
+                oldest_sha = next(iter(cls._PUBLIC_SURFACE_SHA_CACHE))
+                cls._PUBLIC_SURFACE_SHA_CACHE.pop(oldest_sha, None)
+            cls._PUBLIC_SURFACE_SHA_CACHE[sha_key] = (pub_result, cmp_result)
         cls._PENDING_PERSIST_ROWS[str(resolved_file)] = (
             str(resolved_file),
             st.st_mtime_ns,
             st.st_size,
             cls._PUBLIC_SURFACE_EXTRACTOR_VERSION,
             cls._serialize_public_surface_entry(pub_result, cmp_result),
+            content_sha,
         )
         return cmp_result if include_component_internal else pub_result
 

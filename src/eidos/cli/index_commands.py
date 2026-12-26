@@ -872,6 +872,11 @@ def index_semantic_cmd(
         "-m",
         help="Harrier ONNX model variant to provision ('quantized', 'fp32', or 'fp16').",
     ),
+    model_dir: Path | None = typer.Option(
+        None,
+        "--model-dir",
+        help="Override directory for Harrier ONNX model artifacts (overrides EIDOS_SEMANTIC_MODEL_DIR and repo cache).",
+    ),
     force: bool = typer.Option(
         False,
         "--force",
@@ -913,7 +918,9 @@ def index_semantic_cmd(
 
     if act == "status":
         with cli_error_boundary(json_output=json_output):
-            status = idx.get_semantic_status()
+            status = (
+                idx.get_semantic_status(model_dir=model_dir) if model_dir is not None else idx.get_semantic_status()
+            )
         if json_output:
             echo_json(status)
             return
@@ -934,6 +941,12 @@ def index_semantic_cmd(
             if status["model_ready"]
             else "[bold yellow]NO (Run eidos index semantic setup)[/bold yellow]",
         )
+        if status.get("remote_embed_url"):
+            grid.add_row(
+                "Remote Embed URL:",
+                f"[cyan]{escape(str(status['remote_embed_url']))}[/cyan] "
+                f"[dim](docs={'enabled' if status.get('remote_embed_docs') else 'query-only'})[/dim]",
+            )
         grid.add_row(
             "Cached Embeddings:",
             f"[bold white]{status['embedded_entities']}[/bold white] / {status['total_sliceable_entities']} "
@@ -953,7 +966,11 @@ def index_semantic_cmd(
             res = _run_with_semantic_progress(
                 "setup",
                 json_output=json_output,
-                fn=lambda progress_cb: idx.setup_semantic(variant=eff_model, force=force, progress_cb=progress_cb),
+                fn=lambda progress_cb: (
+                    idx.setup_semantic(variant=eff_model, force=force, model_dir=model_dir, progress_cb=progress_cb)
+                    if model_dir is not None
+                    else idx.setup_semantic(variant=eff_model, force=force, progress_cb=progress_cb)
+                ),
             )
         except Exception as exc:
             fail_cli(str(exc), json_output=json_output)
@@ -971,7 +988,11 @@ def index_semantic_cmd(
             res = _run_with_semantic_progress(
                 "sync",
                 json_output=json_output,
-                fn=lambda progress_cb: idx.sync_semantic(force=force, progress_cb=progress_cb),
+                fn=lambda progress_cb: (
+                    idx.sync_semantic(force=force, model_dir=model_dir, progress_cb=progress_cb)
+                    if model_dir is not None
+                    else idx.sync_semantic(force=force, progress_cb=progress_cb)
+                ),
             )
         except Exception as exc:
             fail_cli(str(exc), json_output=json_output)
@@ -980,6 +1001,137 @@ def index_semantic_cmd(
         else:
             _print_semantic_sync_summary(res)
         return
+
+
+@index_app.command("pull")
+def index_pull_cmd(
+    sha: str = typer.Option(
+        "latest",
+        "--sha",
+        help="Commit SHA to fetch or 'latest' for the repository default branch snapshot.",
+    ),
+    remote_url: str | None = typer.Option(
+        None,
+        "--remote-url",
+        help="Override remote index snapshot server base URL (defaults to context.index.remote_url / EIDOS_FACTORY_URL).",
+    ),
+    repo_id: int | None = typer.Option(
+        None,
+        "--repo-id",
+        help="Override remote repository integer ID (defaults to context.index.repo_id or GET /v1/repos origin match).",
+    ),
+    force: bool = typer.Option(
+        False,
+        "--force",
+        "-f",
+        help="Overwrite local eidos/.cache/index.db even if its SHA-256 matches the remote snapshot.",
+    ),
+    path: Path | None = typer.Option(
+        None,
+        "--path",
+        "-p",
+        help="Path to eidos directory (defaults to ./eidos).",
+    ),
+    json_output: bool = typer.Option(
+        False,
+        "--json",
+        help="Output pull telemetry as machine-readable JSON.",
+    ),
+):
+    """Pull a pre-built, SHA-256-verified remote Eidos index snapshot into eidos/.cache/index.db."""
+    from eidos.core.index.remote import RemoteIndexError, pull_remote_index_snapshot
+
+    if repo_id is not None and repo_id < 1:
+        fail_cli(f"Invalid --repo-id '{repo_id}'. Expected an integer >= 1.", json_output=json_output)
+
+    ws = _resolve_index_workspace(path, json_output=json_output)
+    with cli_error_boundary(json_output=json_output):
+        try:
+            result = pull_remote_index_snapshot(
+                ws.eidos_dir,
+                repo_root=ws.repo_root,
+                remote_url=remote_url,
+                repo_id=repo_id,
+                sha=sha,
+                force=force,
+            )
+        except RemoteIndexError as exc:
+            fail_cli(str(exc), json_output=json_output)
+
+    if json_output:
+        echo_json(result)
+        return
+
+    if result.get("up_to_date"):
+        console.print(
+            f"[bold green]✓ Local index is already up to date[/bold green] "
+            f"[dim](commit {escape(str(result['commit_sha']))}, sha256 {escape(str(result['sha256'])[:12])}…)[/dim]"
+        )
+    else:
+        console.print(
+            f"[bold green]✓ Pulled remote index snapshot[/bold green] "
+            f"[dim](repo {result['repo_id']}, commit {escape(str(result['commit_sha']))}, "
+            f"{result['wire_bytes'] / 1024:.1f} KB {escape(str(result['encoding']))} -> "
+            f"{result['uncompressed_bytes'] / 1024:.1f} KB SQLite, schema {escape(str(result['schema_version']))})[/dim]"
+        )
+
+
+@index_app.command("embed-worker")
+def index_embed_worker_cmd(
+    model_dir: Path | None = typer.Option(
+        None,
+        "--model-dir",
+        help="Directory containing Harrier ONNX artifacts (overrides EIDOS_SEMANTIC_MODEL_DIR and repo cache).",
+    ),
+    model: str | None = typer.Option(
+        None,
+        "--model",
+        "-m",
+        help="Preferred Harrier ONNX variant ('quantized', 'fp32', or 'fp16').",
+    ),
+    path: Path | None = typer.Option(
+        None,
+        "--path",
+        "-p",
+        help="Optional eidos directory used only when --model-dir and EIDOS_SEMANTIC_MODEL_DIR are unset.",
+    ),
+):
+    """Run a persistent stdio JSON-lines Harrier ONNX embedding worker for centralized index servers."""
+    import io as _io
+    import sys as _sys
+
+    import orjson as _orjson
+
+    from eidos.core.index.semantic.worker import run_embed_worker_stdio
+
+    resolved_eidos: Path | None = None
+    if path is not None:
+        buf = _io.StringIO()
+        try:
+            with contextlib.redirect_stdout(buf):
+                ws = _resolve_index_workspace(path, json_output=True)
+            resolved_eidos = ws.eidos_dir
+        except typer.Exit as exc:
+            err_msg = "Failed to resolve eidos workspace."
+            raw = buf.getvalue().strip()
+            if raw:
+                try:
+                    parsed = _orjson.loads(raw)
+                    if isinstance(parsed, dict) and parsed.get("error"):
+                        err_msg = str(parsed["error"])
+                except _orjson.JSONDecodeError:
+                    err_msg = raw.splitlines()[0]
+            _sys.stdout.write(_orjson.dumps({"ready": False, "error": err_msg}).decode("utf-8") + "\n")
+            _sys.stdout.flush()
+            raise typer.Exit(code=exc.exit_code or 1) from None
+
+    exit_code = run_embed_worker_stdio(
+        model_dir=model_dir,
+        variant=model,
+        eidos_dir=resolved_eidos,
+    )
+    if exit_code != 0:
+        raise typer.Exit(code=exit_code)
 
 
 @index_app.command("health")

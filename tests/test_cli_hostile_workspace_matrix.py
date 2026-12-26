@@ -149,6 +149,8 @@ def _build_workspace_command_args(
             *(["--json"] if json_mode else []),
         ],
         ("index", "semantic"): lambda: ["index", "semantic", "status", "-p", tp, *(["--json"] if json_mode else [])],
+        ("index", "pull"): lambda: ["index", "pull", "-p", tp, *(["--json"] if json_mode else [])],
+        ("index", "embed-worker"): lambda: ["index", "embed-worker", "-p", tp],
         ("index", "health"): lambda: ["index", "health", "-p", tp, *(["--json"] if json_mode else [])],
         ("index", "eval"): lambda: ["index", "eval", "-p", tp, *(["--json"] if json_mode else [])],
         ("index", "affected-tests"): lambda: [

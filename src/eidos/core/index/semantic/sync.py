@@ -202,21 +202,29 @@ def get_semantic_index_status(
     conn: sqlite3.Connection | None,
     eidos_dir: Path,
     *,
+    model_dir: Path | None = None,
     _runtime_available_fn: Callable[[], dict[str, bool]] | None = None,
     _resolve_model_dir_fn: Callable[[Path], Path] | None = None,
     _is_locked_fn: Callable[[Path], bool] | None = None,
     _is_complete_fn: Callable[[sqlite3.Connection | None], bool] | None = None,
 ) -> dict[str, Any]:
     """Return read-only telemetry for the optional semantic embedding index (`eidos index semantic status` / `eidos index status`)."""
+    from eidos.core.index.semantic.remote import resolve_remote_embed_settings
+
     resolved_eidos = Path(eidos_dir).resolve()
     runtime = (_runtime_available_fn or is_semantic_runtime_available)()
     runtime_available = bool(runtime.get("available"))
 
     enabled, configured_variant, max_inline_refresh = _resolve_semantic_config_settings(resolved_eidos)
+    remote_embed_url, remote_embed_docs, _remote_token, _explicit_remote = resolve_remote_embed_settings(resolved_eidos)
 
-    model_dir = (_resolve_model_dir_fn or resolve_semantic_model_dir)(resolved_eidos)
-    active_variant = _detect_installed_variant(model_dir, preferred_variant=configured_variant)
-    tokenizer_ready = (model_dir / "tokenizer.json").is_file()
+    resolved_model_dir = (
+        Path(model_dir).expanduser().resolve()
+        if model_dir is not None
+        else (_resolve_model_dir_fn or resolve_semantic_model_dir)(resolved_eidos)
+    )
+    active_variant = _detect_installed_variant(resolved_model_dir, preferred_variant=configured_variant)
+    tokenizer_ready = (resolved_model_dir / "tokenizer.json").is_file()
     model_ready = bool(active_variant and tokenizer_ready)
 
     sync_in_progress = (_is_locked_fn or _is_semantic_sync_locked_by_other)(resolved_eidos)
@@ -240,9 +248,9 @@ def get_semantic_index_status(
 
     if not enabled:
         state = "disabled"
-    elif not runtime_available:
+    elif not runtime_available and not remote_embed_url:
         state = "not_installed"
-    elif not model_ready:
+    elif not model_ready and not remote_embed_url:
         state = "not_provisioned"
     elif sync_in_progress:
         state = "syncing"
@@ -262,11 +270,14 @@ def get_semantic_index_status(
         "max_inline_refresh": max_inline_refresh,
         "model_id": HARRIER_MODEL_ID,
         "embedding_dim": HARRIER_EMBEDDING_DIM,
-        "model_dir": str(model_dir),
+        "model_dir": str(resolved_model_dir),
         "model_ready": model_ready,
         "active_variant": active_variant,
         "runtime": runtime,
         "runtime_available": runtime_available,
+        "remote_embed_url": remote_embed_url,
+        "remote_embed_docs": remote_embed_docs,
+        "remote_configured": bool(remote_embed_url),
         "embedded_entities": embedded_count,
         "total_embeddable_entities": total_sliceable,
         "total_sliceable_entities": total_sliceable,
@@ -500,6 +511,18 @@ def _build_semantic_sync_batches(
     return batches
 
 
+def _make_remote_doc_encoder(embed_url: str, token: str) -> Callable[[list[str]], list[bytes]]:
+    from eidos.core.index.semantic.remote import encode_texts_remote
+
+    def _encode(texts: list[str]) -> list[bytes]:
+        blobs = encode_texts_remote(texts, embed_url=embed_url, is_query=False, token=token)
+        if blobs is None:
+            raise RuntimeError(f"Remote embedding endpoint '{embed_url}' failed or returned 503.")
+        return blobs
+
+    return _encode
+
+
 def sync_spec_embeddings(
     conn: sqlite3.Connection,
     eidos_dir: Path,
@@ -508,8 +531,9 @@ def sync_spec_embeddings(
     encode_fn: Callable[[list[str]], list[bytes]] | None = None,
     model_id: str = HARRIER_MODEL_ID,
     *,
+    model_dir: Path | None = None,
     progress_cb: Callable[[dict[str, Any]], None] | None = None,
-    _get_engine_fn: Callable[[Path], SemanticEmbeddingEngine | None] | None = None,
+    _get_engine_fn: Callable[..., SemanticEmbeddingEngine | None] | None = None,
     _non_blocking_lock: bool = False,
     _max_pending: int | None = None,
 ) -> dict[str, Any]:
@@ -517,14 +541,31 @@ def sync_spec_embeddings(
     t0 = time.perf_counter()
     if encode_fn is None:
         _CUSTOM_ENCODE_FNS.pop(str(eidos_dir.resolve()), None)
-        engine = (_get_engine_fn or get_semantic_engine)(eidos_dir)
-        if engine is None:
+        engine_loader = _get_engine_fn or get_semantic_engine
+        engine = engine_loader(eidos_dir, model_dir=model_dir) if model_dir is not None else engine_loader(eidos_dir)
+        if engine is not None:
+            encode_fn = lambda texts: engine.encode_texts(texts, is_query=False)  # noqa: E731
+            needs_sync_lock = True
+        elif model_dir is not None:
             raise RuntimeError(
-                "Harrier ONNX runtime or model artifacts are not available. "
-                "Install 'eidos-ai[semantic]' and run 'eidos index semantic setup'."
+                f"Harrier ONNX runtime or model artifacts are not available under '{Path(model_dir).expanduser().resolve()}'."
             )
-        encode_fn = lambda texts: engine.encode_texts(texts, is_query=False)  # noqa: E731
-        needs_sync_lock = True
+        else:
+            from eidos.core.index.semantic.remote import resolve_remote_embed_settings
+
+            embed_url, remote_docs, token, _explicit_remote = resolve_remote_embed_settings(eidos_dir)
+            if not embed_url:
+                raise RuntimeError(
+                    "Harrier ONNX runtime or model artifacts are not available. "
+                    "Install 'eidos-ai[semantic]' and run 'eidos index semantic setup'."
+                )
+            if not remote_docs:
+                raise RuntimeError(
+                    "Remote embedding endpoint is configured in query-only mode (context.semantic.remote_embed_docs=false). "
+                    "Set context.semantic.remote_embed_docs: true (or EIDOS_SEMANTIC_REMOTE_EMBED_DOCS=true) to enable remote document sync."
+                )
+            encode_fn = _make_remote_doc_encoder(embed_url, token)
+            needs_sync_lock = True
     else:
         _CUSTOM_ENCODE_FNS[str(eidos_dir.resolve())] = encode_fn
         needs_sync_lock = False
@@ -658,7 +699,11 @@ def _refresh_stale_embeddings_for_query(
             return 0
         custom_fn = _CUSTOM_ENCODE_FNS.get(str(resolved_eidos))
         if custom_fn is None and (_get_engine_fn or get_semantic_engine)(resolved_eidos) is None:
-            return 0
+            from eidos.core.index.semantic.remote import resolve_remote_embed_settings
+
+            embed_url, remote_embed_docs, _token, _explicit = resolve_remote_embed_settings(resolved_eidos)
+            if not (embed_url and remote_embed_docs):
+                return 0
         res = (_sync_fn or sync_spec_embeddings)(
             conn,
             resolved_eidos,

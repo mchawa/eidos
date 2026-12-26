@@ -200,6 +200,39 @@ properties:
             minimum: 0
             default: 10
             description: "Maximum number of stale or missing specifications refreshed inline synchronously during a semantic query (0 disables query-time inline refresh)."
+          remote_embed_url:
+            anyOf:
+              - type: string
+                pattern: "^[Hh][Tt][Tt][Pp][Ss]?://\\S+$"
+              - type: "null"
+            default: null
+            description: "Optional HTTP(S) URL for a self-hosted deterministic Harrier ONNX /v1/embed endpoint (defaults to <context.index.remote_url>/v1/embed when remote_url is set; auth token is read exclusively from EIDOS_INDEX_REMOTE_TOKEN or EIDOS_FACTORY_INDEX_TOKEN env vars)."
+          remote_embed_docs:
+            type: boolean
+            default: false
+            description: "Allow bounded inline remote document embedding for locally edited specifications when a remote /v1/embed endpoint is configured (defaults to false, query-only)."
+      index:
+        type: object
+        additionalProperties: false
+        description: "Settings for optional read-only remote index snapshot pulling and cold auto-seeding."
+        properties:
+          remote_url:
+            anyOf:
+              - type: string
+                pattern: "^[Hh][Tt][Tt][Pp][Ss]?://\\S+$"
+              - type: "null"
+            default: null
+            description: "Optional HTTP(S) base URL of a self-hosted read-only Eidos index snapshot server (auth token is read exclusively from EIDOS_INDEX_REMOTE_TOKEN or EIDOS_FACTORY_INDEX_TOKEN env vars)."
+          repo_id:
+            anyOf:
+              - $ref: "#/$defs/positive_int"
+              - type: "null"
+            default: null
+            description: "Optional positive integer repository identifier on the remote index server (when omitted, auto-resolved from GET /v1/repos matching git origin slug)."
+          auto_seed:
+            type: boolean
+            default: true
+            description: "Automatically pull a remote index snapshot on cold start when context.index.remote_url is configured (fail-open to local sync when offline)."
       cochange:
         type: object
         additionalProperties: false
