@@ -565,7 +565,10 @@ def test_remote_embed_client_model_dir_and_stdio_worker(tmp_path: Path, monkeypa
     )
     assert Path(setup_res["model_dir"]) == custom_dir.resolve()
     assert (custom_dir / "tokenizer.json").is_file()
-    eng = get_semantic_engine(eidos_dir, model_dir=custom_dir)
+    with monkeypatch.context() as mp:
+        mp.setattr("eidos.core.index.semantic.is_semantic_runtime_available", lambda: {"available": True})
+        mp.setattr("eidos.core.index.semantic.model.is_semantic_runtime_available", lambda: {"available": True})
+        eng = get_semantic_engine(eidos_dir, model_dir=custom_dir)
     assert eng is not None and eng.model_dir == custom_dir.resolve()
 
     # 2. Persistent stdio `embed-worker` protocol (health, embed, errors, shutdown)
