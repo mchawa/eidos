@@ -4,7 +4,7 @@ id: CAP-AGENT-ADAPTER
 title: "Universal Agent Adapter & Context Slicing Engine"
 domain: DOM-AGENT-INTELLIGENCE
 status: active
-version: "3.2.0"
+version: "3.3.0"
 
 business:
   personas:
@@ -28,6 +28,7 @@ technical:
     - "CMP-CLI-INDEX-COMMANDS"
     - "CMP-CLI-MEMORY-COMMANDS"
     - "CMP-GRAPH-TRAVERSAL-ENGINE"
+    - "CMP-REMOTE-INDEX-CLIENT"
     - "CMP-SEMANTIC-EMBEDDING-ENGINE"
     - "CMP-TIERED-CONTEXT-COMPRESSOR"
   contracts:
@@ -102,6 +103,12 @@ technical:
     - id: INV-SYMBOL-REF-CONTEXT-AND-BLAST-RADIUS
       rule: "Symbol-scoped execute_k_hop_traversal (CMP-GRAPH-TRAVERSAL-ENGINE) must project direct non-test symbol_references caller components as depth-1 provenance='ast_reference' (confidence='derived', via_rel_type='references_symbol') neighbors with caller evidence when min_confidence <= 'derived' (and omit them under min_confidence='observed'), while task-only context slicing (CMP-TIERED-CONTEXT-COMPRESSOR) must boost non-defining caller components strictly for unambiguous defined symbols whose distinct caller component fanout is within 1..4 (ICF cap), ranked below definitions and never displacing explicit entity IDs, FTS rank #1, or tier token/invariant guardrails."
       test_binding: "tests/test_symbol_ref_context_blast.py::test_symbol_references_blast_radius_and_icf_gated_task_context"
+    - id: INV-REMOTE-INDEX-SNAPSHOT-PULL-AND-SEED
+      rule: "CMP-REMOTE-INDEX-CLIENT (`eidos index pull` and fail-open cold auto-seeding via `context.index.{remote_url, repo_id, auto_seed}`) must resolve repo_id explicitly or via `GET /v1/repos` origin-slug match, strip Authorization on cross-origin redirects, negotiate zstd (Python >=3.14) or gzip with bounded decompression, verify wire and uncompressed SHA-256 digests plus read-only SQLite quick_check and schema compatibility before atomic swap under `index.db.lock`, fail open offline without blocking local indexing, and warm-start `public_surface_cache` via `(suffix, st_size, sha256)` across fresh clone timestamps."
+      test_binding: "tests/test_remote_index.py::test_remote_snapshot_pull_auto_seed_and_surface_sha256_warm_start"
+    - id: INV-REMOTE-EMBED-CLIENT-AND-WORKER
+      rule: "CMP-SEMANTIC-EMBEDDING-ENGINE must honor explicit `--model-dir` > `EIDOS_SEMANTIC_MODEL_DIR` > repo cache precedence, expose persistent stdio JSON-lines `eidos index embed-worker` (`health`, `embed`, `shutdown`), encode queries and opt-in bounded doc refreshes via user-configured `context.semantic.{remote_embed_url, remote_embed_docs}` (or derived `<remote_url>/v1/embed`) reading Bearer tokens strictly from env vars with deterministic BM25 fallback on HTTP 503/errors/timeouts, and route memory semantic overlap scans through `encode_semantic_query` with pure-Python cosine fallback when numpy is absent."
+      test_binding: "tests/test_remote_index.py::test_remote_embed_client_model_dir_and_stdio_worker"
 ---
 # Capability: Universal Agent Adapter & Context Slicing Layer
 

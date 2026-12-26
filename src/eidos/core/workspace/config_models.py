@@ -72,6 +72,48 @@ CONFIG_ENV_VARS: tuple[dict[str, str], ...] = (
         "description": "Override context.semantic.max_inline_refresh (0 disables query-time inline semantic refresh).",
     },
     {
+        "env_var": "EIDOS_SEMANTIC_REMOTE_EMBED_URL",
+        "config_key": "context.semantic.remote_embed_url",
+        "type": "http(s) url",
+        "description": "Override context.semantic.remote_embed_url for a self-hosted deterministic /v1/embed endpoint.",
+    },
+    {
+        "env_var": "EIDOS_SEMANTIC_REMOTE_EMBED_DOCS",
+        "config_key": "context.semantic.remote_embed_docs",
+        "type": "boolean",
+        "description": "Override context.semantic.remote_embed_docs (1/true/yes/on or 0/false/no/off).",
+    },
+    {
+        "env_var": "EIDOS_INDEX_REMOTE_URL",
+        "config_key": "context.index.remote_url",
+        "type": "http(s) url",
+        "description": "Override context.index.remote_url for read-only remote index snapshots (falls back to EIDOS_FACTORY_URL).",
+    },
+    {
+        "env_var": "EIDOS_FACTORY_URL",
+        "config_key": "context.index.remote_url",
+        "type": "http(s) url",
+        "description": "Fallback env var for context.index.remote_url when EIDOS_INDEX_REMOTE_URL is unset.",
+    },
+    {
+        "env_var": "EIDOS_INDEX_REPO_ID",
+        "config_key": "context.index.repo_id",
+        "type": "integer (>= 1)",
+        "description": "Override context.index.repo_id (falls back to EIDOS_FACTORY_REPO_ID).",
+    },
+    {
+        "env_var": "EIDOS_FACTORY_REPO_ID",
+        "config_key": "context.index.repo_id",
+        "type": "integer (>= 1)",
+        "description": "Fallback env var for context.index.repo_id when EIDOS_INDEX_REPO_ID is unset.",
+    },
+    {
+        "env_var": "EIDOS_INDEX_AUTO_SEED",
+        "config_key": "context.index.auto_seed",
+        "type": "boolean",
+        "description": "Override context.index.auto_seed (1/true/yes/on or 0/false/no/off).",
+    },
+    {
         "env_var": "EIDOS_COCHANGE_ENABLED",
         "config_key": "context.cochange.enabled",
         "type": "boolean",
@@ -135,6 +177,12 @@ version: 1
 #     variant: quantized           # quantized | fp32 | fp16
 #     model_mirror_url: null       # optional https:// or http:// mirror base URL
 #     max_inline_refresh: 10       # max stale/missing specs refreshed inline on semantic queries (0 disables)
+#     remote_embed_url: null       # optional self-hosted /v1/embed URL (defaults to <remote_url>/v1/embed)
+#     remote_embed_docs: false     # opt in to bounded remote doc embedding for local spec edits (default: query-only)
+#   index:
+#     remote_url: null             # optional self-hosted read-only index snapshot base URL
+#     repo_id: null                # optional positive int repo ID (auto-resolved via GET /v1/repos if omitted)
+#     auto_seed: true              # fail-open cold snapshot pull when remote_url is set
 #   cochange:
 #     enabled: true
 #     window_commits: 500
@@ -271,12 +319,14 @@ class ContextBudgetsConfig:
 
 @dataclass(frozen=True)
 class SemanticConfig:
-    """Optional local ONNX semantic indexing and retrieval configuration."""
+    """Optional local or self-hosted remote ONNX semantic indexing and retrieval configuration."""
 
     enabled: bool = True
     variant: str = "quantized"
     model_mirror_url: str | None = None
     max_inline_refresh: int = 10
+    remote_embed_url: str | None = None
+    remote_embed_docs: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -284,6 +334,24 @@ class SemanticConfig:
             "variant": self.variant,
             "model_mirror_url": self.model_mirror_url,
             "max_inline_refresh": self.max_inline_refresh,
+            "remote_embed_url": self.remote_embed_url,
+            "remote_embed_docs": self.remote_embed_docs,
+        }
+
+
+@dataclass(frozen=True)
+class IndexRemoteConfig:
+    """Optional read-only remote index snapshot pull and cold auto-seed configuration."""
+
+    remote_url: str | None = None
+    repo_id: int | None = None
+    auto_seed: bool = True
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "remote_url": self.remote_url,
+            "repo_id": self.repo_id,
+            "auto_seed": self.auto_seed,
         }
 
 
@@ -307,12 +375,13 @@ class CochangeConfig:
 
 @dataclass(frozen=True)
 class ContextConfig:
-    """Context slicing tier, token budgets, repo-map limits, semantic, and co-change settings."""
+    """Context slicing tier, token budgets, repo-map limits, semantic, remote index, and co-change settings."""
 
     default_tier: str = "guardrails"
     budgets: ContextBudgetsConfig = field(default_factory=ContextBudgetsConfig)
     repo_map_max_tokens: int = 1500
     semantic: SemanticConfig = field(default_factory=SemanticConfig)
+    index: IndexRemoteConfig = field(default_factory=IndexRemoteConfig)
     cochange: CochangeConfig = field(default_factory=CochangeConfig)
 
     def to_dict(self) -> dict[str, Any]:
@@ -321,6 +390,7 @@ class ContextConfig:
             "budgets": self.budgets.to_dict(),
             "repo_map_max_tokens": self.repo_map_max_tokens,
             "semantic": self.semantic.to_dict(),
+            "index": self.index.to_dict(),
             "cochange": self.cochange.to_dict(),
         }
 
@@ -495,6 +565,11 @@ _ALL_LEAF_KEYS: tuple[str, ...] = (
     "context.semantic.variant",
     "context.semantic.model_mirror_url",
     "context.semantic.max_inline_refresh",
+    "context.semantic.remote_embed_url",
+    "context.semantic.remote_embed_docs",
+    "context.index.remote_url",
+    "context.index.repo_id",
+    "context.index.auto_seed",
     "context.cochange.enabled",
     "context.cochange.window_commits",
     "context.cochange.max_files_per_commit",

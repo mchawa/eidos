@@ -137,7 +137,7 @@ def test_git_cochange_incremental_sync_edge_projection_and_fallbacks(tmp_path: P
     """Verify INV-INDEX-GIT-COCHANGE-SYNC: direct HEAD resolution, HEAD-advance dirty check, incremental sync,
     rebase/shallow/non-Git/monorepo/worktree handling, spec_edges preservation, terminal 1-hop blast-radius,
     RemovalAuditor/Portal/detect_delta_conflicts/boundary isolation, status CLI, and spec_embeddings migration."""
-    assert SCHEMA_VERSION == "2.27.0"
+    assert SCHEMA_VERSION == "2.28.0"
     assert len(_MANAGED_TABLES) == 19
 
     repo = tmp_path / "cochange_repo"
@@ -154,7 +154,7 @@ def test_git_cochange_incremental_sync_edge_projection_and_fallbacks(tmp_path: P
     conn = idx._get_connection()
 
     status = idx.get_index_status()
-    assert status["schema_version"] == "2.27.0"
+    assert status["schema_version"] == "2.28.0"
     assert status["cochange"]["status"] == "ok"
     assert status["cochange"]["last_head_sha"] == head_sha
     assert status["cochange"]["stored_pairs"] >= 3
@@ -372,7 +372,7 @@ def test_git_cochange_incremental_sync_edge_projection_and_fallbacks(tmp_path: P
     assert not any("svc-b" in p or "b1.py" in p for p in tracked_a)
     mono_conn.close()
 
-    # 14. Migration from 2.24.0 -> 2.27.0 preserves compatible spec_embeddings
+    # 14. Migration from 2.24.0 -> 2.28.0 preserves compatible spec_embeddings
     mig_db = tmp_path / "mig_224.db"
     mconn = sqlite3.connect(mig_db)
     ensure_cache_schema(mconn)
@@ -386,7 +386,7 @@ def test_git_cochange_incremental_sync_edge_projection_and_fallbacks(tmp_path: P
     )
     mconn.commit()
     ensure_cache_schema(mconn)
-    assert mconn.execute("SELECT value FROM metadata WHERE key = 'schema_version';").fetchone()[0] == "2.27.0"
+    assert mconn.execute("SELECT value FROM metadata WHERE key = 'schema_version';").fetchone()[0] == "2.28.0"
     assert mconn.execute("SELECT COUNT(*) FROM spec_embeddings WHERE entity_id = 'CMP-BACKEND-API';").fetchone()[0] == 1
     mconn.close()
 

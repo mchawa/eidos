@@ -251,6 +251,10 @@ class ArchitecturalIndex:
 
     def _init_db(self) -> None:
         """Create tables, indexes, and FTS5 virtual tables with corruption recovery."""
+        if not _is_memory_db_path(self.db_path) and not self.db_path.exists():
+            from eidos.core.index.remote import maybe_auto_seed_remote_snapshot
+
+            maybe_auto_seed_remote_snapshot(self.eidos_dir, self.db_path, repo_root=self.root)
         self._get_connection()
 
     def close(self) -> None:
@@ -301,6 +305,10 @@ class ArchitecturalIndex:
                 recorded_id = entry[2] if len(entry) >= 3 else None
                 if recorded_id is None or self._db_file_identity() == recorded_id:
                     return
+        if not _is_memory_db_path(self.db_path) and not self.db_path.exists():
+            from eidos.core.index.remote import maybe_auto_seed_remote_snapshot
+
+            maybe_auto_seed_remote_snapshot(self.eidos_dir, self.db_path, repo_root=self.root)
         pre_dv_row = self._get_connection().execute("PRAGMA data_version;").fetchone()
         pre_dv = int(pre_dv_row[0]) if pre_dv_row else 0
         dirty_state = self.is_dirty()
@@ -423,11 +431,13 @@ class ArchitecturalIndex:
             include_cochange=include_cochange,
         )
 
-    def get_semantic_status(self) -> dict[str, Any]:
+    def get_semantic_status(self, *, model_dir: Path | None = None) -> dict[str, Any]:
         """Return telemetry for the optional semantic embedding index (`eidos index semantic status`)."""
         from eidos.core.index.semantic import get_semantic_index_status
 
         self._ensure_synced()
+        if model_dir is not None:
+            return get_semantic_index_status(self._get_connection(), self.eidos_dir, model_dir=model_dir)
         return get_semantic_index_status(self._get_connection(), self.eidos_dir)
 
     def setup_semantic(
@@ -435,11 +445,20 @@ class ArchitecturalIndex:
         variant: str | None = None,
         force: bool = False,
         *,
+        model_dir: Path | None = None,
         progress_cb: Any | None = None,
     ) -> dict[str, Any]:
-        """Provision Harrier-OSS-v1-0.6B ONNX artifacts into ``eidos/.cache/models/harrier-oss-v1-0.6b/``."""
+        """Provision Harrier-OSS-v1-0.6B ONNX artifacts into ``model_dir`` or ``eidos/.cache/models/harrier-oss-v1-0.6b/``."""
         from eidos.core.index.semantic import setup_semantic_model
 
+        if model_dir is not None:
+            return setup_semantic_model(
+                self.eidos_dir,
+                variant=variant,
+                force=force,
+                model_dir=model_dir,
+                progress_cb=progress_cb,
+            )
         return setup_semantic_model(self.eidos_dir, variant=variant, force=force, progress_cb=progress_cb)
 
     def sync_semantic(
@@ -448,12 +467,23 @@ class ArchitecturalIndex:
         batch_size: int = 8,
         encode_fn: Any | None = None,
         *,
+        model_dir: Path | None = None,
         progress_cb: Any | None = None,
     ) -> dict[str, Any]:
         """Synchronize ``spec_embeddings`` using spec-only ``content_sha256`` caching."""
         from eidos.core.index.semantic import sync_spec_embeddings
 
         self._ensure_synced()
+        if model_dir is not None:
+            return sync_spec_embeddings(
+                self._get_connection(),
+                self.eidos_dir,
+                force=force,
+                batch_size=batch_size,
+                encode_fn=encode_fn,
+                model_dir=model_dir,
+                progress_cb=progress_cb,
+            )
         return sync_spec_embeddings(
             self._get_connection(),
             self.eidos_dir,

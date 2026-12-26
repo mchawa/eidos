@@ -199,12 +199,12 @@ def test_polyglot_ast_reference_extraction_filters_and_vue_offsets() -> None:
 
 def test_symbol_reference_extraction_cli_consumer_precision_and_repo_map(tmp_path: Path) -> None:
     """Verify INV-INDEX-SYMBOL-REFERENCE-GRAPH end-to-end across storage, sync, CLI, consumers, and repo-map."""
-    assert SCHEMA_VERSION == "2.27.0"
+    assert SCHEMA_VERSION == "2.28.0"
     assert len(_MANAGED_TABLES) == 19
     assert "symbol_references" in _MANAGED_TABLES
     assert provenance_to_confidence("ast_reference") == "derived"
 
-    # 1. Verify SCHEMA_VERSION 2.25.0 -> 2.27.0 migration preserves compatible spec_embeddings
+    # 1. Verify SCHEMA_VERSION 2.25.0 -> 2.28.0 migration preserves compatible spec_embeddings
     mig_db = tmp_path / "mig.db"
     mconn = sqlite3.connect(str(mig_db))
     ensure_cache_schema(mconn)
@@ -215,7 +215,7 @@ def test_symbol_reference_extraction_cli_consumer_precision_and_repo_map(tmp_pat
     )
     mconn.commit()
     ensure_cache_schema(mconn)
-    assert mconn.execute("SELECT value FROM metadata WHERE key = 'schema_version';").fetchone()[0] == "2.27.0"
+    assert mconn.execute("SELECT value FROM metadata WHERE key = 'schema_version';").fetchone()[0] == "2.28.0"
     assert mconn.execute("SELECT COUNT(*) FROM spec_embeddings WHERE entity_id = 'CMP-DEMO';").fetchone()[0] == 1
     mconn.close()
 
@@ -304,7 +304,7 @@ def test_symbol_reference_extraction_cli_consumer_precision_and_repo_map(tmp_pat
 
     # Status exposes total_references
     status = idx.get_index_status()
-    assert status["schema_version"] == "2.27.0"
+    assert status["schema_version"] == "2.28.0"
     assert status["ast"]["total_references"] >= 3
 
     # CLI `eidos index find-references` JSON & Rich & --no-include-tests

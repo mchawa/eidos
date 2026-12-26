@@ -452,6 +452,8 @@ def _validate_mirror_url(raw_url: str, *, field_label: str = "context.semantic.m
     cleaned = raw_url.strip()
     if not cleaned:
         return f"Property '{field_label}': must be a non-empty http:// or https:// URL."
+    if "@" in cleaned:
+        return f"Property '{field_label}': must not embed credentials in URLs."
     if any(ch.isspace() for ch in cleaned):
         return f"Property '{field_label}': URL '{raw_url}' must not contain whitespace."
     if any(ch in cleaned for ch in ("?", "#", ";", "\\")):
@@ -467,7 +469,7 @@ def _validate_mirror_url(raw_url: str, *, field_label: str = "context.semantic.m
         return f"Property '{field_label}': malformed URL '{raw_url}' ({exc})."
     scheme = (parsed.scheme or "").lower()
     if "@" in (parsed.netloc or "") or parsed.username is not None or parsed.password is not None:
-        return f"Property '{field_label}': must not embed credentials in URLs committed to eidos/eidos.yaml."
+        return f"Property '{field_label}': must not embed credentials in URLs."
     if (parsed.netloc or "").endswith(":"):
         return f"Property '{field_label}': empty port specifier in URL '{raw_url}'."
     if scheme not in ("http", "https") or not hostname:
@@ -552,13 +554,26 @@ def validate_config_data(data: Any, *, repo_root: Path | None = None) -> list[st
             "Upgrade Eidos ('uv tool upgrade eidos-ai' or 'pip install -U eidos-ai') to use newer configuration versions."
         )
 
-    raw_mirror_url: str | None = None
+    url_field_errors: dict[str, str] = {}
     ctx_sec = data.get("context")
     if isinstance(ctx_sec, dict):
         sem_sec = ctx_sec.get("semantic")
-        if isinstance(sem_sec, dict) and isinstance(sem_sec.get("model_mirror_url"), str):
-            raw_mirror_url = sem_sec["model_mirror_url"]
-    mirror_url_err = _validate_mirror_url(raw_mirror_url) if raw_mirror_url is not None else None
+        if isinstance(sem_sec, dict):
+            if isinstance(sem_sec.get("model_mirror_url"), str):
+                err_msg = _validate_mirror_url(sem_sec["model_mirror_url"])
+                if err_msg is not None:
+                    url_field_errors["context.semantic.model_mirror_url"] = err_msg
+            if isinstance(sem_sec.get("remote_embed_url"), str):
+                err_msg = _validate_mirror_url(
+                    sem_sec["remote_embed_url"], field_label="context.semantic.remote_embed_url"
+                )
+                if err_msg is not None:
+                    url_field_errors["context.semantic.remote_embed_url"] = err_msg
+        idx_sec = ctx_sec.get("index")
+        if isinstance(idx_sec, dict) and isinstance(idx_sec.get("remote_url"), str):
+            err_msg = _validate_mirror_url(idx_sec["remote_url"], field_label="context.index.remote_url")
+            if err_msg is not None:
+                url_field_errors["context.index.remote_url"] = err_msg
 
     validator = _get_config_validator()
     for err in sorted(validator.iter_errors(data), key=lambda e: (list(e.absolute_path), e.message)):
@@ -566,7 +581,7 @@ def validate_config_data(data: Any, *, repo_root: Path | None = None) -> list[st
         loc = ".".join(path_parts)
         if unsupported_future_version and loc == "version" and err.validator == "const":
             continue
-        if mirror_url_err is not None and loc == "context.semantic.model_mirror_url":
+        if loc in url_field_errors:
             continue
         prefix = f"Property '{loc}'" if loc else "Root configuration"
         msg = err.message
@@ -579,8 +594,9 @@ def validate_config_data(data: Any, *, repo_root: Path | None = None) -> list[st
         if full_msg not in errors:
             errors.append(full_msg)
 
-    if mirror_url_err is not None and mirror_url_err not in errors:
-        errors.append(mirror_url_err)
+    for url_err in url_field_errors.values():
+        if url_err not in errors:
+            errors.append(url_err)
 
     portal_sec = data.get("portal")
     if isinstance(portal_sec, dict):

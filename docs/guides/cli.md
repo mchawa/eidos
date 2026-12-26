@@ -454,14 +454,15 @@ Options:
 * `-p, --path PATH`: Path to specifications directory (default: `eidos`).
 
 #### `eidos index semantic`
-Manage and inspect the optional local Harrier-OSS-v1-0.6B ONNX semantic embedding index (`eidos-ai[semantic]`, stored in `spec_embeddings`).
+Manage and inspect the optional Harrier-OSS-v1-0.6B ONNX semantic embedding index (`eidos-ai[semantic]`, stored in `spec_embeddings`).
 
 ```bash
 # Inspect semantic runtime, provisioned ONNX model variant, and cached spec_embeddings status:
 eidos index semantic status --json
 
-# Provision Harrier-OSS-v1-0.6B ONNX artifacts into eidos/.cache/models/harrier-oss-v1-0.6b/:
+# Provision Harrier-OSS-v1-0.6B ONNX artifacts into eidos/.cache/models/harrier-oss-v1-0.6b/ (or --model-dir):
 eidos index semantic setup --model quantized
+eidos index semantic setup --model quantized --model-dir /models/harrier
 
 # Synchronize content-addressed spec_embeddings for all sliceable specifications and invariants:
 eidos index semantic sync
@@ -470,9 +471,41 @@ eidos index semantic sync
 Options:
 * `ACTION`: Action to execute (`status`, `setup`, or `sync`; default: `status`).
 * `-m, --model TEXT`: Harrier ONNX model variant to provision (`quantized`, `fp32`, or `fp16`; default: `quantized`).
+* `--model-dir PATH`: Override directory for Harrier ONNX model artifacts (overrides `EIDOS_SEMANTIC_MODEL_DIR` and repo cache).
 * `-f, --force`: Force re-download or full re-embedding of all specifications.
 * `--json`: Output semantic index telemetry as machine-readable JSON.
 * `-p, --path PATH`: Path to specifications directory (default: `eidos`).
+
+#### `eidos index pull`
+Pull a pre-built, SHA-256-verified remote Eidos index snapshot (`zstd` on Python >=3.14 or `gzip`) from a self-hosted index server (such as `eidos-factory` `index-service`) and atomically install it into `eidos/.cache/index.db` under `index.db.lock`.
+
+```bash
+# Pull the latest snapshot configured via context.index.remote_url or EIDOS_FACTORY_URL:
+eidos index pull
+
+# Pull a specific commit SHA from an explicit server and repository ID:
+eidos index pull --remote-url https://index.internal --repo-id 1 --sha latest --json
+```
+
+Options:
+* `--sha TEXT`: Commit SHA to fetch or `latest` for the repository default branch snapshot (default: `latest`).
+* `--remote-url TEXT`: Override remote index snapshot server base URL (defaults to `context.index.remote_url` / `EIDOS_FACTORY_URL`).
+* `--repo-id INTEGER`: Override remote repository integer ID (defaults to `context.index.repo_id` or `GET /v1/repos` origin-slug match).
+* `-f, --force`: Overwrite local `eidos/.cache/index.db` even if its SHA-256 matches the remote snapshot.
+* `--json`: Output pull telemetry as machine-readable JSON.
+* `-p, --path PATH`: Path to specifications directory (default: `eidos`).
+
+#### `eidos index embed-worker`
+Run a persistent stdio newline-delimited JSON-lines Harrier ONNX embedding worker keeping one warm ONNX session alive for centralized index servers without requiring ML packages in server dependencies.
+
+```bash
+eidos index embed-worker --model-dir /models/harrier --model quantized
+```
+
+Options:
+* `--model-dir PATH`: Directory containing Harrier ONNX artifacts (overrides `EIDOS_SEMANTIC_MODEL_DIR` and repo cache).
+* `-m, --model TEXT`: Preferred Harrier ONNX variant (`quantized`, `fp32`, or `fp16`).
+* `-p, --path PATH`: Optional eidos directory used only when `--model-dir` and `EIDOS_SEMANTIC_MODEL_DIR` are unset.
 
 #### `eidos index health`
 Display a deterministic architecture governance health scorecard across source file ownership coverage (excluding gitignored and `linguist-generated`/`linguist-vendored` files), component-scoped `## Public Surface` adoption (`CMP-*` primary coverage with `CNT-*` container counts reported separately), verified contract `specification_file` bindings, capability bound-invariant coverage, advisory validation warnings, import-boundary `ratchet_baseline` debt, and strictly advisory cross-signal `hotspots` (top-N components ranked 0–100 by churn, incoming fan-in + import-scoped symbol references, effective invariant gap, and ratchet debt) and bidirectional code-only `shadow_boundary_violations` (mutually isolated code containers co-changing strongly without static imports; always exit code `0`).
