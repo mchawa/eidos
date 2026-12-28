@@ -139,6 +139,7 @@ drift:
     public_surface: error
     contract_parity: error
     deprecated_references: warn
+    spec_coverage: error             # error | warn | off (controls Stage 3 spec-to-code coverage gating)
 
 context:
   default_tier: guardrails           # anchor | guardrails | deep
@@ -249,6 +250,9 @@ eidos drift --uncommitted
 # Output structured JSON (includes touched_components, trivially_covered_files, remediation_suggestions):
 eidos drift --uncommitted --json
 
+# Enforce architectural import boundaries and ratchet baselines only (skip spec-coverage/surface/contract/invariant gates):
+eidos drift --boundaries-only --uncommitted
+
 # Run as non-blocking warning check, or override eidos/eidos.yaml defaults on a single run:
 eidos drift --warn-only
 eidos drift --no-strict --no-warn-only --no-fail-on-warnings
@@ -259,13 +263,14 @@ Options:
 * `--head REF`: Head git reference (defaults to `HEAD`; commit-range checks load specs and `eidos/eidos.yaml` strictly from `--head`).
 * `--uncommitted, -u`: Analyze uncommitted working tree and staged changes instead of branch diff.
 * `--path, -p PATH`: Path to eidos specifications directory (defaults to `./eidos`).
-* `--json`: Output raw JSON verification result (including `structural_code_files`, `body_only_code_files`, `trivially_covered_files`, `boundary_violations`, `ratchet_shrink_candidates`, non-blocking `validation_warnings`, diff-scoped `ready_to_apply_deltas`, advisory `untouched_consumers`, strictly non-blocking diff-scoped `affected_memories`, and strictly non-blocking diff-scoped `affected_tests`).
+* `--boundaries-only`: Enforce architectural import boundaries and `ratchet_baseline` ceilings only (overriding `drift.checks.import_boundaries: warn/off` unless `--warn-only` is passed), skipping spec-coverage, public-surface, contract-parity, dialect/mermaid/deprecated, delta/onboarding, and invariant-binding failures while keeping `ratchet_shrink_candidates`, `untouched_consumers`, `unanalyzed_owned_files`, and unresolved JS/TS import warnings.
+* `--json`: Output raw JSON verification result (including `boundaries_only`, `structural_code_files`, `body_only_code_files`, `trivially_covered_files`, `boundary_violations` with full `evidence` and `total_evidence`, `ratchet_shrink_candidates`, non-blocking `validation_warnings`, diff-scoped `ready_to_apply_deltas`, advisory `untouched_consumers`, strictly advisory `unanalyzed_owned_files`, strictly non-blocking diff-scoped `affected_memories`, and strictly non-blocking diff-scoped `affected_tests`).
 * `--strict / --no-strict`: Treat body-only code changes as drift unless accompanied by a 1-hop spec, active SpecDelta, or test update (resolves default from `drift.strict` / `EIDOS_DRIFT_STRICT`).
-* `--fail-on-warnings / --no-fail-on-warnings`: Exit with code `1` when advisory `validation_warnings` or `ready_to_apply_deltas` are non-empty unless effective `warn_only` is active (resolves default from `drift.fail_on_warnings` / `EIDOS_DRIFT_FAIL_ON_WARNINGS`); `ratchet_shrink_candidates`, `untouched_consumers`, `affected_memories`, and `affected_tests` remain strictly non-blocking review advisories.
+* `--fail-on-warnings / --no-fail-on-warnings`: Exit with code `1` when advisory `validation_warnings` or `ready_to_apply_deltas` are non-empty unless effective `warn_only` is active (resolves default from `drift.fail_on_warnings` / `EIDOS_DRIFT_FAIL_ON_WARNINGS`); `ratchet_shrink_candidates`, `untouched_consumers`, `unanalyzed_owned_files`, `affected_memories`, and `affected_tests` remain strictly non-blocking review advisories.
 * `--warn-only / --no-warn-only`: Do not exit with code 1 when drift is detected (resolves default from `drift.warn_only` / `EIDOS_DRIFT_WARN_ONLY`).
 
 Exit Codes:
-* `0`: Specifications and code are synchronized, all schemas, import boundaries, and bindings valid, invariant tests green (advisory `ratchet_shrink_candidates`, `untouched_consumers`, `affected_memories`, `affected_tests`, `validation_warnings`, and `ready_to_apply_deltas` do not fail exit code `0`, though `validation_warnings` and `ready_to_apply_deltas` escalate when effective `fail_on_warnings` is active).
+* `0`: Specifications and code are synchronized, all schemas, import boundaries, and bindings valid, invariant tests green (advisory `ratchet_shrink_candidates`, `untouched_consumers`, `unanalyzed_owned_files`, `affected_memories`, `affected_tests`, `validation_warnings`, and `ready_to_apply_deltas` do not fail exit code `0`, though `validation_warnings` and `ready_to_apply_deltas` escalate when effective `fail_on_warnings` is active).
 * `1`: Spec-to-code drift detected, architectural import `boundary_violations` detected, unowned structural code found, specification or `eidos/eidos.yaml` validation errors found, uncovered/orphan invariants detected, or non-empty `validation_warnings` / `ready_to_apply_deltas` under `--fail-on-warnings` (without `--warn-only`).
 
 > [!IMPORTANT]

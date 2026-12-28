@@ -1,5 +1,6 @@
 """Tests for the Eidos Living Web Portal, generator, HTTP server, and static site builder."""
 
+import os
 import re
 import socket
 import subprocess
@@ -3548,11 +3549,13 @@ def test_portal_data_resilient_to_concurrent_index_eviction_and_catalog_bypass(
 
     # Even if eidos/.cache/index.db is deleted externally on POSIX, _get_connection() detects
     # the changed/missing inode and reopens a fresh cache instead of querying an unlinked inode.
-    live_idx = gi.get_architectural_index(eidos_dir=eidos_dir, repo_root=tmp_path)
-    live_idx.db_path.unlink()
-    reopened_specs, _ = _build_spec_catalog_with_invariants(eidos_dir)
-    assert "DOM-EXTRA" in reopened_specs
-    assert live_idx.db_path.is_file()
+    # Windows NTFS forbids unlinking an open SQLite handle (WinError 32).
+    if os.name != "nt":
+        live_idx = gi.get_architectural_index(eidos_dir=eidos_dir, repo_root=tmp_path)
+        live_idx.db_path.unlink()
+        reopened_specs, _ = _build_spec_catalog_with_invariants(eidos_dir)
+        assert "DOM-EXTRA" in reopened_specs
+        assert live_idx.db_path.is_file()
 
 
 def test_portal_hotspot_payload_and_c4_heatmap_bundle(tmp_path: Path) -> None:

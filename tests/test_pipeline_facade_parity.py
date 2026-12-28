@@ -154,6 +154,7 @@ DECOMPOSED_FACADE_GROUPS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
         "CMP-INCREMENTAL-SYNC-ENGINE",
         "eidos.core.index.sync.code_graph",
         (
+            "eidos.core.index.sync.ts_config",
             "eidos.core.index.sync.polyglot_manifests",
             "eidos.core.index.sync.polyglot_imports",
         ),
@@ -516,6 +517,15 @@ FACADE_EXPORT_CONTRACTS: dict[str, dict[str, tuple[str, ...]]] = {
         ),
     },
     "eidos.core.index.sync.code_graph": {
+        "eidos.core.index.sync.ts_config": (
+            "parse_jsonc",
+            "TsPathRule",
+            "TsConfig",
+            "TsConfigContext",
+            "UnresolvedJsTsImportsSummary",
+            "discover_ts_config_context",
+            "discover_package_json_dependencies",
+        ),
         "eidos.core.index.sync.polyglot_manifests": (
             "discover_go_module_roots",
             "discover_rust_crate_map",
@@ -534,6 +544,7 @@ FACADE_EXPORT_CONTRACTS: dict[str, dict[str, tuple[str, ...]]] = {
             "resolve_unindexed_file_owners",
             "resolve_import_target_file",
             "resolve_import_target_files",
+            "collect_unresolved_js_ts_imports",
         ),
     },
     "eidos.core.spec.surface_validator": {

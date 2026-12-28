@@ -122,6 +122,7 @@ version: 1
 #     public_surface: error        # error | warn | off
 #     contract_parity: error       # error | warn | off
 #     deprecated_references: warn  # error | warn | off
+#     spec_coverage: error         # error | warn | off
 
 # context:
 #   default_tier: guardrails       # anchor | guardrails | deep
@@ -218,6 +219,7 @@ class DriftChecksConfig:
     public_surface: str = "error"
     contract_parity: str = "error"
     deprecated_references: str = "warn"
+    spec_coverage: str = "error"
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -227,6 +229,7 @@ class DriftChecksConfig:
             "public_surface": self.public_surface,
             "contract_parity": self.contract_parity,
             "deprecated_references": self.deprecated_references,
+            "spec_coverage": self.spec_coverage,
         }
 
 
@@ -486,6 +489,7 @@ _ALL_LEAF_KEYS: tuple[str, ...] = (
     "drift.checks.public_surface",
     "drift.checks.contract_parity",
     "drift.checks.deprecated_references",
+    "drift.checks.spec_coverage",
     "context.default_tier",
     "context.budgets.anchor",
     "context.budgets.guardrails",

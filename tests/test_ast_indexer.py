@@ -2292,6 +2292,15 @@ def test_php_namespace_symbols_fingerprints_imports_and_tests(tmp_path: Path) ->
     assert 'sub/"quoted".php' in edge_imps
     assert "Edge\\LocalType" in edge_imps
     assert "App\\Util\\Helper" in edge_imps
+
+    from pathlib import PureWindowsPath
+
+    from eidos.core.index.ast.php import extract_php_imports
+
+    win_dir_php = "<?php\ninclude __FILE__;\nrequire_once __DIR__ . '/helper.php';\n"
+    win_imps = extract_php_imports(PureWindowsPath("src\\nested\\Edge.php"), win_dir_php)
+    assert "src/nested/Edge.php" in win_imps
+    assert "src/nested/helper.php" in win_imps
     assert indexer.extract_declared_namespaces("Broken.php", "<?php namespace Broken {") == []
 
     edge_tests = (

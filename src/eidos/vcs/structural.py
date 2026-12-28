@@ -255,28 +255,96 @@ def _pair_moved_files(
     return pairs
 
 
+def _covered_by_reexports(clean_name: str, reexports: set[str]) -> bool:
+    """True when ``clean_name`` or its enclosing top-level symbol is present as a boundary re-export."""
+    return clean_name in reexports or ("." in clean_name and clean_name.split(".", 1)[0] in reexports)
+
+
+def _expand_wildcard_reexports(
+    cf: str,
+    reexports: set[str],
+    smap: Any,
+    side: int,
+    *,
+    repo_root: Path | None = None,
+    known_files: set[str] | None = None,
+    ts_context: Any = None,
+) -> set[str]:
+    """Expand JS/TS ``*:<spec>`` wildcard re-exports into named symbols from target modules."""
+    specs = [r[2:] for r in reexports if r.startswith("*:")]
+    if not specs or smap is None or not hasattr(smap, "get_boundary"):
+        return reexports
+    from eidos.core.index.ast_diff import boundary_symbol_map
+    from eidos.core.index.sync.polyglot_imports import resolve_import_target_file
+
+    expanded = set(reexports)
+    smap_versions: dict[str, Any] = getattr(smap, "_versions", {}) or {}
+    known = set(smap_versions) | (known_files or set())
+    root_res = repo_root.resolve() if repo_root is not None else None
+    for spec in specs:
+        target = resolve_import_target_file(cf, spec, known, {}, repo_root=repo_root, ts_context=ts_context)
+        if not target and root_res is not None and repo_root is not None and spec.startswith("."):
+            base = posixpath.normpath(posixpath.join(posixpath.dirname(cf.replace("\\", "/")), spec))
+            probes = [base] if Path(base).suffix else []
+            stem = base.rsplit(".", 1)[0] if base.endswith((".js", ".jsx", ".mjs", ".cjs")) else base
+            exts = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs")
+            probes.extend(stem + s for s in (*exts, "/index.ts", "/index.tsx", "/index.js"))
+            target = next(
+                (p for p in probes if (repo_root / p).is_file() and (repo_root / p).resolve().is_relative_to(root_res)),
+                None,
+            )
+        if not target or target == cf:
+            continue
+        t_bmap: dict[tuple[Any, ...], str] | None = None
+        if target in smap_versions:
+            t_bmap = smap.get_boundary(target, side)
+        elif root_res is not None and repo_root is not None:
+            cand = repo_root / target
+            if cand.is_file() and cand.resolve().is_relative_to(root_res):
+                try:
+                    t_bmap = boundary_symbol_map(cand.read_text(encoding="utf-8", errors="replace"), target)
+                except OSError:
+                    t_bmap = None
+        if t_bmap:
+            expanded.update(
+                c for k in t_bmap if (c := _clean_symbol_name(None, k)) and c != "default" and not c.startswith("*")
+            )
+    return expanded
+
+
+def _boundary_and_reexports(cf: str, smap: Any, diff: Any, side: int) -> tuple[set[str], set[str]]:
+    """Return ``(boundary_names, expanded_reexport_names)`` for ``cf`` on ``side``."""
+    bmap = smap.get_boundary(cf, side) if hasattr(smap, "get_boundary") and smap.supports(cf) else {}
+    names = {_clean_symbol_name(diff, k) for k in bmap}
+    reexps = _expand_wildcard_reexports(
+        cf, {_clean_symbol_name(diff, k) for k in bmap if k and k[0] == "export"}, smap, side
+    )
+    return names, reexps
+
+
 def _has_effective_structural_diff(cf: str, smap: _SymbolMapCache, symbol_diff: Any) -> bool:
-    """Return True when ``symbol_diff`` contains net public/boundary changes beyond same-name barrel def<->re-export refactors."""
+    """Return True when ``symbol_diff`` contains net public/boundary changes beyond same-name def<->re-export refactors."""
     if getattr(symbol_diff, "changed", ()):
         return True
-    old_boundary_map = smap.get_boundary(cf, 0) if hasattr(smap, "get_boundary") and smap.supports(cf) else {}
-    new_boundary_map = smap.get_boundary(cf, 1) if hasattr(smap, "get_boundary") and smap.supports(cf) else {}
-    old_boundary = {_clean_symbol_name(symbol_diff, k) for k in old_boundary_map}
-    new_boundary = {_clean_symbol_name(symbol_diff, k) for k in new_boundary_map}
-    old_reexports = {_clean_symbol_name(symbol_diff, k) for k in old_boundary_map if k and k[0] == "export"}
-    new_reexports = {_clean_symbol_name(symbol_diff, k) for k in new_boundary_map if k and k[0] == "export"}
-
-    if any(_clean_symbol_name(symbol_diff, k) not in old_reexports for k in getattr(symbol_diff, "added", ()) or ()):
+    old_boundary, old_reexports = _boundary_and_reexports(cf, smap, symbol_diff, 0)
+    new_boundary, new_reexports = _boundary_and_reexports(cf, smap, symbol_diff, 1)
+    if any(
+        not _covered_by_reexports(_clean_symbol_name(symbol_diff, k), old_reexports)
+        for k in getattr(symbol_diff, "added", ()) or ()
+    ):
         return True
-    if any(_clean_symbol_name(symbol_diff, k) not in new_reexports for k in getattr(symbol_diff, "removed", ()) or ()):
+    if any(
+        not _covered_by_reexports(_clean_symbol_name(symbol_diff, k), new_reexports)
+        for k in getattr(symbol_diff, "removed", ()) or ()
+    ):
         return True
     for k in getattr(symbol_diff, "boundary_added", ()) or ():
         clean = _clean_symbol_name(symbol_diff, k)
-        if not ((k and k[0] == "export" and clean in old_boundary) or clean in old_reexports):
+        if not ((k and k[0] == "export" and clean in old_boundary) or _covered_by_reexports(clean, old_reexports)):
             return True
     for k in _boundary_removed_keys(symbol_diff, smap, cf):
         clean = _clean_symbol_name(symbol_diff, k)
-        if not ((k and k[0] == "export" and clean in new_boundary) or clean in new_reexports):
+        if not ((k and k[0] == "export" and clean in new_boundary) or _covered_by_reexports(clean, new_reexports)):
             return True
     return False
 
@@ -294,26 +362,12 @@ def _structural_addition_for(
         if old_content is None:
             return None
         diff = symbol_diff if symbol_diff is not None else smap.diff(cf)
-        removed_keys = list(
-            dict.fromkeys(
-                [
-                    *getattr(diff, "removed", ()),
-                    *_boundary_removed_keys(diff, smap, cf),
-                ]
-            )
-        )
+        removed_keys = list(dict.fromkeys([*getattr(diff, "removed", ()), *_boundary_removed_keys(diff, smap, cf)]))
         removed_names = list(dict.fromkeys(_clean_symbol_name(diff, k) for k in removed_keys))
         if not removed_names:
             return None
         reasons = list(dict.fromkeys(f"removed {k[0]} '{_clean_symbol_name(diff, k)}'" for k in removed_keys))
-        return _StructuralAddition(
-            file=cf,
-            reasons=reasons,
-            symbol_names=[],
-            is_new_file=False,
-            boundary_symbol_names=[],
-            removed_symbol_names=removed_names,
-        )
+        return _StructuralAddition(cf, reasons, [], False, [], removed_names)
     if moved_from is None and old_content is None:
         diff = smap.diff(cf)
         boundary_added_keys = list(getattr(diff, "boundary_added", ()) or ())
@@ -322,46 +376,42 @@ def _structural_addition_for(
             boundary_added_keys if hasattr(diff, "boundary_added") else list(getattr(diff, "added", ()))
         )
         return _StructuralAddition(
-            file=cf,
-            reasons=[f"added file '{cf}'"],
-            symbol_names=list(dict.fromkeys(_clean_symbol_name(diff, k) for k in added_keys)),
-            is_new_file=True,
-            boundary_symbol_names=list(dict.fromkeys(_clean_symbol_name(diff, k) for k in raw_boundary_added)),
-            removed_symbol_names=[],
+            cf,
+            [f"added file '{cf}'"],
+            list(dict.fromkeys(_clean_symbol_name(diff, k) for k in added_keys)),
+            True,
+            list(dict.fromkeys(_clean_symbol_name(diff, k) for k in raw_boundary_added)),
+            [],
         )
     diff = smap.diff(cf, old_from=moved_from) if moved_from else (symbol_diff or smap.diff(cf))
     src_old = moved_from or cf
-    still_present: set[str] = set()
-    still_present_boundary: set[str] = set()
-    prev_boundary: set[str] = set()
-    prev_reexports: set[str] = set()
-    if smap.supports(cf):
-        for k in smap.get(cf, 1):
-            still_present.add(_clean_symbol_name(diff, k))
-        if hasattr(smap, "get_boundary"):
-            for k in smap.get_boundary(cf, 1):
-                still_present_boundary.add(_clean_symbol_name(diff, k))
-            for k in smap.get_boundary(src_old, 0):
-                clean_prev = _clean_symbol_name(diff, k)
-                prev_boundary.add(clean_prev)
-                if k and k[0] == "export":
-                    prev_reexports.add(clean_prev)
+    still_present = {_clean_symbol_name(diff, k) for k in smap.get(cf, 1)} if smap.supports(cf) else set()
+    still_present_boundary, still_present_reexports = _boundary_and_reexports(cf, smap, diff, 1)
+    prev_boundary, prev_reexports = _boundary_and_reexports(src_old, smap, diff, 0)
     still_present_any = still_present | still_present_boundary
-    pub_removed_keys = [k for k in getattr(diff, "removed", ()) if _clean_symbol_name(diff, k) not in still_present_any]
+    pub_removed_keys = [
+        k
+        for k in getattr(diff, "removed", ())
+        if _clean_symbol_name(diff, k) not in still_present_any
+        and not _covered_by_reexports(_clean_symbol_name(diff, k), still_present_reexports)
+    ]
     bnd_removed_keys = [
         k
         for k in _boundary_removed_keys(diff, smap, cf, old_from=moved_from)
         if _clean_symbol_name(diff, k) not in still_present_boundary
+        and not _covered_by_reexports(_clean_symbol_name(diff, k), still_present_reexports)
     ]
     removed_keys = list(dict.fromkeys([*pub_removed_keys, *bnd_removed_keys]))
     removed_names = list(dict.fromkeys(_clean_symbol_name(diff, k) for k in removed_keys))
-    pub_added_keys = [k for k in getattr(diff, "added", ()) if _clean_symbol_name(diff, k) not in prev_reexports]
+    pub_added_keys = [
+        k for k in getattr(diff, "added", ()) if not _covered_by_reexports(_clean_symbol_name(diff, k), prev_reexports)
+    ]
     boundary_added_keys = [
         k
         for k in (getattr(diff, "boundary_added", ()) or ())
         if not (
             (k and k[0] == "export" and _clean_symbol_name(diff, k) in prev_boundary)
-            or _clean_symbol_name(diff, k) in prev_reexports
+            or _covered_by_reexports(_clean_symbol_name(diff, k), prev_reexports)
         )
     ]
     added_keys = list(dict.fromkeys([*pub_added_keys, *boundary_added_keys]))

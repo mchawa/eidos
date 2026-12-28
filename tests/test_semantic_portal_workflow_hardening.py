@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 import os
+import shutil
 import subprocess
 import tarfile
 import textwrap
@@ -331,6 +332,10 @@ def _make_gh_stub(bin_dir: Path, scenario_path: Path, merge_log: Path) -> None:
 
 def test_dependabot_workflows_all_commit_provenance_and_review_guards(tmp_path: Path) -> None:
     """Verify INV-SEMANTIC-PORTAL-AND-WORKFLOW-HARDENING for C9 and C12 via behavioral shell execution."""
+    if shutil.which("bash") is None:
+        pytest.skip("bash binary not installed")
+    if shutil.which("jq") is None:
+        pytest.skip("jq binary not installed")
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     scenario_path = tmp_path / "scenario.json"

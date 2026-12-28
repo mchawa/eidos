@@ -3261,7 +3261,6 @@ def test_concurrent_wal_lock_thread_isolation_and_large_edge_rebuild(tmp_path: P
     preserving live WAL sidecars on transient/contended errors, per-thread SQLite connections + multi-repo
     singleton isolation, 50ms monotonic _last_synced_check debounce, >1,100 evict_ids chunked edge rebuild,
     and FTS 'method' + is_test=1 symbol search."""
-    import fcntl
     import hashlib
     import os
     import sqlite3
@@ -3350,25 +3349,28 @@ def test_concurrent_wal_lock_thread_isolation_and_large_edge_rebuild(tmp_path: P
         monkeypatch.setattr(storage_mod, "ensure_cache_schema", orig_ensure_schema)
 
         # Contended exclusive lock on index.db.lock prevents unlinking cache files even on corruption error
-        lock_file = _db_lock_path(wal_db)
-        held_fd = os.open(str(lock_file), os.O_CREAT | os.O_RDWR, 0o600)
-        try:
-            fcntl.flock(held_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            monkeypatch.setattr(
-                storage_mod,
-                "ensure_cache_schema",
-                lambda _c, db_path=None: (_ for _ in ()).throw(
-                    sqlite3.DatabaseError("database disk image is malformed")
-                ),
-            )
-            with pytest.raises(sqlite3.DatabaseError, match="malformed"):
-                open_cache_connection(wal_db)
-            assert unlinked_calls == []
-            assert wal_sidecar.exists()
-        finally:
-            fcntl.flock(held_fd, fcntl.LOCK_UN)
-            os.close(held_fd)
-            monkeypatch.setattr(storage_mod, "ensure_cache_schema", orig_ensure_schema)
+        if os.name != "nt":
+            import fcntl
+
+            lock_file = _db_lock_path(wal_db)
+            held_fd = os.open(str(lock_file), os.O_CREAT | os.O_RDWR, 0o600)
+            try:
+                fcntl.flock(held_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                monkeypatch.setattr(
+                    storage_mod,
+                    "ensure_cache_schema",
+                    lambda _c, db_path=None: (_ for _ in ()).throw(
+                        sqlite3.DatabaseError("database disk image is malformed")
+                    ),
+                )
+                with pytest.raises(sqlite3.DatabaseError, match="malformed"):
+                    open_cache_connection(wal_db)
+                assert unlinked_calls == []
+                assert wal_sidecar.exists()
+            finally:
+                fcntl.flock(held_fd, fcntl.LOCK_UN)
+                os.close(held_fd)
+                monkeypatch.setattr(storage_mod, "ensure_cache_schema", orig_ensure_schema)
     finally:
         peer_conn.rollback()
         peer_conn.close()
@@ -4226,7 +4228,6 @@ def test_index_governance_health_excludes_generated_files_and_splits_surface(tmp
 
 def test_agent_memory_indexing_edges_and_freshness_cache(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Verify INV-INDEX-MEMORY-GRAPH-AND-FRESHNESS-CACHE: agent/memory SQLite indexing, active-only specs_fts, anchors_entity/promoted_to edges, non-blocking memory_freshness_cache, and all 8 Git freshness edge cases."""
-    import fcntl
     import subprocess
     from datetime import date, timedelta
 
@@ -4428,18 +4429,21 @@ def test_agent_memory_indexing_edges_and_freshness_cache(tmp_path: Path, monkeyp
         assert loaded["MEM-ACTIVE-ANCHOR-11AA"] == (c0, "abc123", "fresh", "0 commit(s)", "2026-11-24")
 
         # Contended lock causes save_memory_freshness_cache to skip without blocking
-        lock_fp = _db_lock_path(db_path)
-        lock_fp.parent.mkdir(parents=True, exist_ok=True)
-        with lock_fp.open("a+b") as lf:
-            fcntl.flock(lf.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-            try:
-                save_memory_freshness_cache(
-                    db_path,
-                    [("MEM-CONTENDED", c0, "zzz", "fresh", "skipped", "2026-11-24")],
-                )
-            finally:
-                fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
-        assert "MEM-CONTENDED" not in load_memory_freshness_cache(db_path)
+        if os.name != "nt":
+            import fcntl
+
+            lock_fp = _db_lock_path(db_path)
+            lock_fp.parent.mkdir(parents=True, exist_ok=True)
+            with lock_fp.open("a+b") as lf:
+                fcntl.flock(lf.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                try:
+                    save_memory_freshness_cache(
+                        db_path,
+                        [("MEM-CONTENDED", c0, "zzz", "fresh", "skipped", "2026-11-24")],
+                    )
+                finally:
+                    fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
+            assert "MEM-CONTENDED" not in load_memory_freshness_cache(db_path)
 
         save_memory_freshness_cache(db_path, [], deleted_keys=["MEM-ACTIVE-ANCHOR-11AA"])
         assert "MEM-ACTIVE-ANCHOR-11AA" not in load_memory_freshness_cache(db_path)
@@ -4500,7 +4504,7 @@ def test_agent_memory_indexing_edges_and_freshness_cache(tmp_path: Path, monkeyp
         # Shallow clone (--depth 1) cutting off c0
         shallow_repo = tmp_path / "shallow_repo"
         subprocess.run(
-            ["git", "clone", "--depth", "1", f"file://{repo}", str(shallow_repo)],
+            ["git", "clone", "--depth", "1", repo.resolve().as_uri(), str(shallow_repo)],
             capture_output=True,
             text=True,
             check=True,

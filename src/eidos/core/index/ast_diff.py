@@ -360,16 +360,7 @@ def boundary_symbol_map(
                 _walk_py_init_exports(py_root)
         except (RuntimeError, ValueError):
             py_dunder_all = None
-    elif fname_lower in (
-        "index.ts",
-        "index.tsx",
-        "index.mts",
-        "index.cts",
-        "index.js",
-        "index.jsx",
-        "index.mjs",
-        "index.cjs",
-    ):
+    elif suffix in (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"):
         ts_lang = (
             "tsx"
             if suffix in (".tsx", ".jsx")

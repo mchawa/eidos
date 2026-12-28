@@ -1620,9 +1620,14 @@ def test_component_invariant_git_baseline_and_pre_create_precedence(tmp_path):
     assert [m.status for m in rep_warm.mutations] == ["MODIFIED", "MODIFIED", "MODIFIED"]
 
     # 2. Cold cache in CI (delete .cache/index.db -> component invariant resolves from Git vcs.base_commit)
+    from eidos.core.index.graph.graph_index import _close_singleton_index
+
+    _close_singleton_index()
     db_file = eidos_dir / ".cache" / "index.db"
-    if db_file.exists():
-        db_file.unlink()
+    for suffix in ("", "-wal", "-shm"):
+        sidecar = Path(f"{db_file}{suffix}")
+        if sidecar.exists():
+            sidecar.unlink()
     ok_cold, msg_cold, rep_cold = verify_delta_mutations(eidos_dir, "DLT-2026-091")
     assert ok_cold is True, msg_cold
     assert [m.status for m in rep_cold.mutations] == ["MODIFIED", "MODIFIED", "MODIFIED"]

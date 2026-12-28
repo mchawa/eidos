@@ -44,6 +44,9 @@ from eidos.core.index.sync.polyglot_imports import (
     PolyglotImportContext as PolyglotImportContext,
 )
 from eidos.core.index.sync.polyglot_imports import (
+    UnresolvedJsTsImportsSummary as UnresolvedJsTsImportsSummary,
+)
+from eidos.core.index.sync.polyglot_imports import (
     _discover_rust_crate_map as _discover_rust_crate_map,
 )
 from eidos.core.index.sync.polyglot_imports import (
@@ -74,6 +77,9 @@ from eidos.core.index.sync.polyglot_imports import (
     build_reverse_test_import_map as build_reverse_test_import_map,
 )
 from eidos.core.index.sync.polyglot_imports import (
+    collect_unresolved_js_ts_imports as collect_unresolved_js_ts_imports,
+)
+from eidos.core.index.sync.polyglot_imports import (
     load_component_to_container_map as load_component_to_container_map,
 )
 from eidos.core.index.sync.polyglot_imports import (
@@ -90,6 +96,15 @@ from eidos.core.index.sync.polyglot_manifests import (
 )
 from eidos.core.index.sync.polyglot_manifests import (
     _RUST_STDLIB_CRATES as _RUST_STDLIB_CRATES,
+)
+from eidos.core.index.sync.polyglot_manifests import (
+    TsConfig as TsConfig,
+)
+from eidos.core.index.sync.polyglot_manifests import (
+    TsConfigContext as TsConfigContext,
+)
+from eidos.core.index.sync.polyglot_manifests import (
+    TsPathRule as TsPathRule,
 )
 from eidos.core.index.sync.polyglot_manifests import (
     _check_php_composer_dirty as _check_php_composer_dirty,
@@ -110,10 +125,19 @@ from eidos.core.index.sync.polyglot_manifests import (
     discover_go_module_roots as discover_go_module_roots,
 )
 from eidos.core.index.sync.polyglot_manifests import (
+    discover_package_json_dependencies as discover_package_json_dependencies,
+)
+from eidos.core.index.sync.polyglot_manifests import (
     discover_php_composer_context as discover_php_composer_context,
 )
 from eidos.core.index.sync.polyglot_manifests import (
     discover_rust_crate_map as discover_rust_crate_map,
+)
+from eidos.core.index.sync.polyglot_manifests import (
+    discover_ts_config_context as discover_ts_config_context,
+)
+from eidos.core.index.sync.polyglot_manifests import (
+    parse_jsonc as parse_jsonc,
 )
 from eidos.core.workspace.config import _is_symlink_or_junction
 from eidos.core.workspace.project import (
@@ -819,6 +843,7 @@ def _derive_ast_import_edges(
     go_files_by_dir = poly_ctx.go_files_by_dir
     rust_crates = poly_ctx.rust_crates
     php_context = poly_ctx.php_context
+    ts_context = poly_ctx.ts_context
 
     ns_to_owners: dict[str, set[tuple[str, str]]] = {}
     file_declared_ns: dict[str, set[str]] = {}
@@ -994,6 +1019,7 @@ def _derive_ast_import_edges(
             go_files_by_dir=go_files_by_dir,
             rust_crates=rust_crates,
             php_context=php_context,
+            ts_context=ts_context,
             _known_normalized=True,
         )
 

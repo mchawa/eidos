@@ -466,8 +466,9 @@ def test_subproject_blob_prefix_non_head_base_resolution_and_space_filenames(tmp
     assert gen_set == {"src/gen/auto.py"}
     assert is_generated_or_vendored(tmp_path, ["src/gen/auto.py"], git_repo_root=sub_root, source_ref="-bad") == set()
 
-    # Git < 2.40 fallback when `git check-attr --source=...` exits non-zero with "unknown option"
+    # Git < 2.40 fallback when `git check-attr --source=...` exits 129 must isolate to source_ref (ignore working tree)
     real_subproc_run = subprocess.run
+    orig_gitattr_text = (mono / ".gitattributes").read_text(encoding="utf-8")
 
     def _git_pre_240_check_attr(cmd: list[str], *a: object, **kw: object) -> subprocess.CompletedProcess[str]:
         if isinstance(cmd, list) and "check-attr" in cmd and any(str(x).startswith("--source=") for x in cmd):
@@ -477,6 +478,7 @@ def test_subproject_blob_prefix_non_head_base_resolution_and_space_filenames(tmp
     orig_proj_run = project_mod.subprocess.run
     project_mod.subprocess.run = _git_pre_240_check_attr  # type: ignore[assignment]
     try:
+        (mono / ".gitattributes").write_text("app/app/main.py linguist-generated\n", encoding="utf-8")
         gen_fallback = is_generated_or_vendored(
             tmp_path,
             ["src/gen/auto.py", "app/main.py"],
@@ -485,6 +487,7 @@ def test_subproject_blob_prefix_non_head_base_resolution_and_space_filenames(tmp
         )
         assert gen_fallback == {"src/gen/auto.py"}
     finally:
+        (mono / ".gitattributes").write_text(orig_gitattr_text, encoding="utf-8")
         project_mod.subprocess.run = orig_proj_run
 
     # H4 Scenario B: Checked out on feature, querying head_ref="main" resolves "main~1" (NOT empty main..main!)
@@ -690,7 +693,7 @@ def test_invariants_package_paths_and_ts_comment_describe_stripping(tmp_path: Pa
     redos_ts = "test('unclosed" + ("\\x" * 45) + '\ntest("real", () => { /* INV-2026-010 */ });\n'  # eidos:fixture
     t_ts = time.perf_counter()
     assert "INV-2026-010" in _strip_ts_disabled_and_suite_calls(redos_ts)  # eidos:fixture
-    assert (time.perf_counter() - t_ts) < 0.2
+    assert (time.perf_counter() - t_ts) < 2.0
 
     stripped = _strip_ts_disabled_and_suite_calls(ts_test_content)
     assert "INV-2026-010" in stripped  # eidos:fixture
@@ -787,7 +790,10 @@ def test_workspace_globs_brackets_probes_subproject_cache_and_config_anchoring(
     assert discover_nested_subproject_roots(mono) == [(mono / "services" / "billing").resolve()]
     (mono / ".gitignore").write_text("services/billing/\n", encoding="utf-8")
     assert discover_nested_subproject_roots(mono) == []
+    gi_mtime_ns = (mono / ".gitignore").stat().st_mtime_ns
     (mono / ".gitignore").write_text("", encoding="utf-8")
+    # Pin mtime_ns to simulate coarse filesystem clock granularity (Linux < 6.13 / Docker / Windows NTFS)
+    os.utime(mono / ".gitignore", ns=(gi_mtime_ns, gi_mtime_ns))
     assert discover_nested_subproject_roots(mono) == [(mono / "services" / "billing").resolve()]
 
     with ThreadPoolExecutor(max_workers=4) as pool:

@@ -8,7 +8,7 @@ import os
 import sqlite3
 import subprocess
 import time
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 from eidos.core.index.ast.indexer import get_ast_indexer
 from eidos.core.index.ast.preprocess import (
@@ -254,6 +254,7 @@ def test_inv_index_unified_polyglot_imports_and_storage(tmp_path: Path, monkeypa
     assert parse_json_dict("[1, 2]") == {}
     assert parse_json_dict({"k": 1}) == {"k": 1}
     assert json.loads(json_dumps({7: Path("a/b")}, sort_keys=True)) == {"7": "a/b"}
+    assert json.loads(json_dumps({7: PureWindowsPath("a\\b")}, sort_keys=True)) == {"7": "a/b"}
     assert is_active_entity_status("active") is True
     assert is_active_entity_status(None) is True
     for inactive in ("deprecated", "retired", "archived", "superseded", "rejected"):

@@ -595,7 +595,7 @@ def extract_php_imports(path: Path, content: str) -> list[str]:
         if ekind in {"string", "encapsed_string"}:
             return _php_literal(expr)
         if ekind == "name" and expr.text() in {"__DIR__", "__FILE__"}:
-            return str(path.parent if expr.text() == "__DIR__" else path)
+            return (path.parent if expr.text() == "__DIR__" else path).as_posix()
         if ekind == "parenthesized_expression":
             inner = [c for c in expr.children() if c.kind() not in {"(", ")"}]
             return _eval_path_expr(inner[0]) if len(inner) == 1 else None

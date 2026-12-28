@@ -8,6 +8,43 @@ from eidos.core.spec.models import SpecDocument, ValidationReport
 from eidos.core.workspace.project import _safe_resolve_or_none, normalize_rel_path, resolve_spec_and_repo_roots
 
 
+def format_evidence_preview(
+    ev_items: list[Any],
+    *,
+    max_items: int,
+    total_evidence: int | None = None,
+    sep: str = "; ",
+) -> str:
+    """Format a bounded evidence preview with an explicit truncation notice when items are omitted."""
+    items = [str(e) for e in ev_items if e is not None and str(e) != ""]
+    if not items:
+        return ""
+    cap = max(1, int(max_items))
+    total = max(len(items), int(total_evidence)) if total_evidence is not None else len(items)
+    shown = items[:cap]
+    joined = sep.join(shown)
+    remaining = total - len(shown)
+    if remaining > 0:
+        return f"{joined}{sep}... and {remaining} more ({total} total)"
+    return joined
+
+
+def format_boundary_violation_message(violation: dict[str, Any], *, max_evidence: int = 3) -> str:
+    """Format a single-line import boundary violation message with explicit evidence truncation."""
+    ev_preview = format_evidence_preview(
+        violation.get("evidence") or [],
+        max_items=max_evidence,
+        total_evidence=violation.get("total_evidence"),
+    )
+    ev_sample = f" (e.g. {ev_preview})" if ev_preview else ""
+    max_imp = int(violation.get("max_imports") or 0)
+    obs_imp = int(violation.get("observed_imports") or 0)
+    limit_str = (
+        f"observed {obs_imp} > ratchet max_imports {max_imp}" if max_imp > 0 else f"{obs_imp} forbidden coupling(s)"
+    )
+    return f"Import boundary violation [{violation['rule']}]: {violation['source']} -> {violation['target']} ({limit_str}){ev_sample}"
+
+
 def validate_import_boundary_declarations(
     report: ValidationReport,
     root_dir: Path,
@@ -338,7 +375,8 @@ def evaluate_import_boundaries(
                         "max_imports": 0,
                         "reason": "",
                         "spec_path": spec_rel,
-                        "evidence": ev_items[:10],
+                        "evidence": list(ev_items),
+                        "total_evidence": len(ev_items),
                     }
                 )
             return
@@ -353,7 +391,8 @@ def evaluate_import_boundaries(
                     "max_imports": max_imp,
                     "reason": r_reason,
                     "spec_path": r_spec,
-                    "evidence": ev_items[:10],
+                    "evidence": list(ev_items),
+                    "total_evidence": len(ev_items),
                 }
             )
         elif obs < max_imp:

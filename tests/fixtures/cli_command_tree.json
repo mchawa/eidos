@@ -358,6 +358,20 @@
         "type": "BOOL"
       },
       {
+        "name": "boundaries_only",
+        "opts": [
+          "--boundaries-only"
+        ],
+        "secondary": [],
+        "kind": "TyperOption",
+        "required": false,
+        "default": "False",
+        "help": "Enforce architectural import boundaries and ratchet baselines only (skip spec-coverage, public-surface, contract-parity, and invariant checks).",
+        "panel": null,
+        "envvar": "None",
+        "type": "BOOL"
+      },
+      {
         "name": "json_output",
         "opts": [
           "--json"
