@@ -1413,3 +1413,289 @@ export const App = [db, prioDb, v2, dirV2];
         assert targets_after == {"CNT-V2"}
     finally:
         vite_idx.close()
+
+
+def test_root_dirs_and_framework_virtual_relative_types(tmp_path: Path) -> None:
+    """React Router ./+types/*, SvelteKit ./$types, astro:*, and tsconfig compilerOptions.rootDirs resolve cleanly without false warnings."""
+    import subprocess
+
+    from eidos.core.index.sync.ts_config import (
+        _is_framework_virtual_relative_import,
+        _iter_ts_root_dirs_candidates,
+    )
+    from eidos.core.workspace.config import load_repo_config
+    from eidos.vcs.drift import detect_drift
+
+    # 1. Direct helper checks for framework virtual relative route-type exemptions & bypass rejection
+    for virtual_spec in (
+        "./+types/home",
+        "./+types/_index",
+        "./+types/users.$id.edit",
+        "../+types/root",
+        "./routes/+types/home",
+        "./+types/home.js",
+        "./$types",
+        "./$types.js",
+        "./$types.ts",
+        "./$types.d.ts",
+        "../$types.mts",
+    ):
+        assert _is_framework_virtual_relative_import(virtual_spec) is True, virtual_spec
+
+    for non_virtual_spec in (
+        ".",
+        "..",
+        "./+types",
+        "./+types/",
+        "./+types/.",
+        "./+types/sub/..",
+        "./+types/../secret",
+        "./$types/nested",
+        "./missing_local",
+        "../missing_parent",
+    ):
+        assert _is_framework_virtual_relative_import(non_virtual_spec) is False, non_virtual_spec
+
+    # 2. End-to-end MeshBank-style React Router + SvelteKit + Astro repo with drift.fail_on_warnings=true
+    rr_repo = tmp_path / "meshbank_rr_repo"
+    rr_repo.mkdir()
+    rr_eidos = rr_repo / "eidos"
+    init_repository(rr_repo, title="MeshBankRR")
+    _write(
+        rr_eidos / "eidos.yaml",
+        """version: 1
+workspace:
+  exclude:
+    - "**/.react-router/**"
+drift:
+  fail_on_warnings: true
+""",
+    )
+    _write(
+        rr_eidos / "domains" / "core" / "domain.md",
+        """---
+type: product/domain
+id: DOM-CORE
+title: Core Domain
+status: active
+classification: core
+---
+# Core Domain
+""",
+    )
+    _write_container_spec(
+        rr_eidos,
+        filename="web.md",
+        cnt_id="CNT-WEB",
+        title="Web Frontend",
+        source_path=["apps/client_web_rr/app/**", "apps/svelte_app/src/**"],
+    )
+    _write(
+        rr_repo / "apps" / "client_web_rr" / "tsconfig.json",
+        json.dumps(
+            {
+                "compilerOptions": {
+                    "rootDirs": [".", "./.react-router/types"],
+                    "paths": {"~/*": ["./app/*"]},
+                }
+            }
+        ),
+    )
+    _write(rr_repo / "apps" / "client_web_rr" / "app" / "lib" / "helper.ts", "export const helper = 1;\n")
+    _write(
+        rr_repo / "apps" / "client_web_rr" / "app" / "routes" / "home.tsx",
+        """import type { Route } from "./+types/home";
+import type { RootRoute } from "../+types/root";
+import { helper } from "~/lib/helper";
+export const meta = (_args: Route.MetaArgs, _root: RootRoute.LoaderArgs) => helper;
+""",
+    )
+    _write(
+        rr_repo / "apps" / "svelte_app" / "src" / "routes" / "+page.ts",
+        """import type { PageLoad } from "./$types";
+import type { LayoutData } from "../$types.js";
+import { API_URL } from "astro:env/client";
+export const load: PageLoad = (_d: LayoutData) => ({ api: API_URL });
+""",
+    )
+
+    git_env = {
+        **os.environ,
+        "GIT_AUTHOR_NAME": "Eidos Test",
+        "GIT_AUTHOR_EMAIL": "test@eidos.dev",
+        "GIT_COMMITTER_NAME": "Eidos Test",
+        "GIT_COMMITTER_EMAIL": "test@eidos.dev",
+    }
+    subprocess.run(["git", "init", "-b", "main"], cwd=rr_repo, check=True, env=git_env, capture_output=True)
+    subprocess.run(["git", "add", "."], cwd=rr_repo, check=True, env=git_env, capture_output=True)
+    subprocess.run(["git", "commit", "-m", "init"], cwd=rr_repo, check=True, env=git_env, capture_output=True)
+
+    rr_cfg = load_repo_config(rr_eidos)
+    rr_idx = ArchitecturalIndex(db_path=rr_eidos / ".cache" / "index.db", repo_root=rr_repo, eidos_dir=rr_eidos)
+    try:
+        rr_idx.sync(force=True)
+        rr_summary = collect_unresolved_js_ts_imports(
+            rr_repo, conn=rr_idx._get_connection(), eidos_dir=rr_eidos, repo_config=rr_cfg
+        )
+        assert rr_summary.unresolved_count == 0
+        assert rr_summary.format_warning() is None
+    finally:
+        rr_idx.close()
+
+    # Clean working-tree drift under fail_on_warnings=true must report 0 warnings and is_clean=True
+    drift_res = detect_drift(repo_root=rr_repo, eidos_dir=rr_eidos, uncommitted=True)
+    assert drift_res.is_clean is True
+    assert drift_res.validation_warnings == []
+
+    # Bypass attempts and real broken relative imports must still be flagged
+    broken_summary = collect_unresolved_js_ts_imports(
+        rr_repo,
+        imports=[
+            ("apps/client_web_rr/app/routes/home.tsx", "./+types/home", 1),
+            ("apps/client_web_rr/app/routes/home.tsx", "./+types/../secret", 2),
+            ("apps/client_web_rr/app/routes/home.tsx", "./+types", 3),
+            ("apps/client_web_rr/app/routes/home.tsx", "./truly_missing", 4),
+            ("apps/client_web_rr/app/routes/home.tsx", "../missing_parent", 5),
+        ],
+        known_files={"apps/client_web_rr/app/routes/home.tsx"},
+    )
+    assert broken_summary.unresolved_count == 4
+    assert "./+types/home" not in broken_summary.sample_specifiers
+    assert set(broken_summary.sample_specifiers) == {
+        "./+types/../secret",
+        "./+types",
+        "./truly_missing",
+        "../missing_parent",
+    }
+
+    # 3. Committed cross-rootDirs import resolution (extends + ${configDir} + escape rejection + boundaries)
+    roots_repo = tmp_path / "rootdirs_graph_repo"
+    roots_repo.mkdir()
+    roots_eidos = roots_repo / "eidos"
+    init_repository(roots_repo, title="RootDirsGraph")
+    _write_container_spec(
+        roots_eidos,
+        filename="ui.md",
+        cnt_id="CNT-UI",
+        title="UI",
+        source_path="src/views/**",
+        deny=["CNT-GEN"],
+    )
+    _write_container_spec(
+        roots_eidos,
+        filename="gen.md",
+        cnt_id="CNT-GEN",
+        title="Generated",
+        source_path="generated/**",
+    )
+    _write(
+        roots_repo / "tsconfig.base.json",
+        json.dumps(
+            {
+                "compilerOptions": {
+                    "rootDirs": ["${configDir}/src", "${configDir}/generated", "../../outside_escape"],
+                }
+            }
+        ),
+    )
+    _write(roots_repo / "tsconfig.json", json.dumps({"extends": "./tsconfig.base.json"}))
+    _write(roots_repo / "generated" / "views" / "profile.gen.ts", "export const genProfile = 1;\n")
+    _write(
+        roots_repo / "src" / "views" / "profile.ts",
+        'import { genProfile } from "./profile.gen";\nexport const p = genProfile;\n',
+    )
+
+    roots_ctx = discover_ts_config_context(roots_repo, {"src/views/profile.ts", "generated/views/profile.gen.ts"})
+    roots_cfg = roots_ctx.for_file("src/views/profile.ts")
+    assert roots_cfg is not None
+    assert roots_cfg.root_dirs == ("src", "generated")
+    # Edge-case guards on _iter_ts_root_dirs_candidates & module_to_file fallback
+    assert _iter_ts_root_dirs_candidates("other/file.ts", "./x", roots_cfg) == []
+    assert _iter_ts_root_dirs_candidates("src/views/profile.ts", "../../../outside", roots_cfg) == []
+    assert _iter_ts_root_dirs_candidates("src/views/profile.ts", "./profile.gen", None) == []
+    assert (
+        resolve_import_target_file(
+            "src/views/profile.ts",
+            "./mapped.js",
+            {"src/views/profile.ts"},
+            {"src/views/mapped": "src/views/mapped.custom"},
+            repo_root=roots_repo,
+            ts_context=roots_ctx,
+        )
+        == "src/views/mapped.custom"
+    )
+    assert (
+        resolve_import_target_file(
+            "src/views/profile.ts",
+            "./profile.gen",
+            {"src/views/profile.ts", "generated/views/profile.gen.ts"},
+            {},
+            repo_root=roots_repo,
+            ts_context=roots_ctx,
+        )
+        == "generated/views/profile.gen.ts"
+    )
+
+    roots_idx = ArchitecturalIndex(
+        db_path=roots_eidos / ".cache" / "index.db", repo_root=roots_repo, eidos_dir=roots_eidos
+    )
+    try:
+        roots_idx.sync(force=True)
+        couplings = {
+            (r["source_cnt_id"], r["target_cnt_id"], r["target_ref"])
+            for r in roots_idx._get_connection()
+            .execute("SELECT source_cnt_id, target_cnt_id, target_ref FROM code_couplings;")
+            .fetchall()
+        }
+        assert ("CNT-UI", "CNT-GEN", "generated/views/profile.gen.ts") in couplings
+        violations, _ = evaluate_import_boundaries(roots_eidos, repo_root=roots_repo)
+        assert any(v["source"] == "CNT-UI" and v["target"] == "CNT-GEN" for v in violations)
+    finally:
+        roots_idx.close()
+
+    # 4. Excluded/unowned rootDirs disk-probe fallback (e.g. build/generated on disk) + symlink containment
+    disk_repo = tmp_path / "rootdirs_disk_repo"
+    disk_repo.mkdir()
+    outside_secret = tmp_path / "outside_rootdir_secret.d.ts"
+    _write(outside_secret, "export type Secret = string;\n")
+    _write(
+        disk_repo / "tsconfig.json",
+        json.dumps({"compilerOptions": {"rootDirs": [".", "./build/generated"]}}),
+    )
+    _write(disk_repo / "views" / "page.ts", "export const page = 1;\n")
+    _write(disk_repo / "build" / "generated" / "views" / "custom_codegen.d.ts", "export type Custom = 1;\n")
+    symlink_escape_created = False
+    try:
+        (disk_repo / "build" / "generated" / "views" / "escape_target.d.ts").symlink_to(outside_secret)
+        symlink_escape_created = True
+    except OSError:
+        pass
+
+    # Longest-matching rootDir wins when resolving back from build/generated/views/custom.ts -> views/page.ts
+    disk_ctx = discover_ts_config_context(disk_repo, {"views/page.ts"})
+    assert (
+        resolve_import_target_file(
+            "build/generated/views/custom.ts",
+            "./page",
+            {"views/page.ts"},
+            {},
+            repo_root=disk_repo,
+            ts_context=disk_ctx,
+        )
+        == "views/page.ts"
+    )
+
+    disk_imports = [
+        ("views/page.ts", "./custom_codegen", 1),
+        ("views/page.ts", "./truly_missing", 2),
+    ]
+    if symlink_escape_created:
+        disk_imports.append(("views/page.ts", "./escape_target", 3))
+    disk_summary = collect_unresolved_js_ts_imports(
+        disk_repo,
+        imports=disk_imports,
+        known_files={"views/page.ts"},
+    )
+    expected_unresolved = {"./truly_missing"} | ({"./escape_target"} if symlink_escape_created else set())
+    assert set(disk_summary.sample_specifiers) == expected_unresolved
+    assert disk_summary.unresolved_count == len(expected_unresolved)

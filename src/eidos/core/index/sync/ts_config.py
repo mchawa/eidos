@@ -158,6 +158,7 @@ _EXTERNAL_PROTOCOL_PREFIXES: tuple[str, ...] = (
     "data:",
     "file:",
     "virtual:",
+    "astro:",
     "cloudflare:",
     "bun:",
     "deno:",
@@ -168,6 +169,10 @@ _EXTERNAL_PROTOCOL_PREFIXES: tuple[str, ...] = (
 _EXPLICIT_ALIAS_PREFIXES: tuple[str, ...] = ("@/", "~/", "@@/", "~~/", "#/", "$/", "!/")
 _CONVENTIONAL_LOCAL_ROOT_DIRS: frozenset[str] = frozenset({"src", "app", "lib", "components"})
 _SVELTEKIT_VIRTUAL_PREFIXES: tuple[str, ...] = ("$app/", "$env/", "$service-worker")
+_SVELTEKIT_RELATIVE_TYPE_FILES: frozenset[str] = frozenset(
+    {"$types", "$types.js", "$types.ts", "$types.d.ts", "$types.mjs", "$types.mts"}
+)
+_HARD_EXCLUDED_DISK_DIRS: frozenset[str] = frozenset({"node_modules", ".git"})
 _TOP_LEVEL_DIR_SKIP: frozenset[str] = frozenset(
     STANDARD_EXCLUDED_DIRS | {"eidos", "docs", "tests", "test", "__tests__", "scripts"}
 )
@@ -267,7 +272,7 @@ class TsPathRule:
 
 @dataclass(frozen=True)
 class TsConfig:
-    """Resolved ``tsconfig.json`` / ``jsconfig.json`` path alias and ``baseUrl`` settings."""
+    """Resolved ``tsconfig.json`` / ``jsconfig.json`` path alias, ``baseUrl``, and ``rootDirs`` settings."""
 
     config_path: str
     config_dir: str
@@ -277,6 +282,7 @@ class TsConfig:
     wildcard_paths: tuple[TsPathRule, ...]
     extends_files: tuple[str, ...] = ()
     missing_extends: tuple[str, ...] = ()
+    root_dirs: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -647,6 +653,7 @@ def _load_ts_config_file(
     kind = "jsconfig" if leaf_res.name.lower() == "jsconfig.json" else "tsconfig"
 
     eff_base_url: str | None = None
+    eff_root_dirs: tuple[str, ...] = ()
     merged_raw_paths: dict[str, tuple[list[str], str, str | None, str | None]] = {}
     for cur_res, cur_data in ordered:
         try:
@@ -662,6 +669,15 @@ def _load_ts_config_file(
             if norm_base is not None:
                 own_base_url = norm_base
                 eff_base_url = norm_base
+        if isinstance(raw_root_dirs := opts.get("rootDirs"), list):
+            norm_roots: list[str] = []
+            for raw_root in raw_root_dirs:
+                if isinstance(raw_root, str) and raw_root.strip():
+                    norm_root = _normalize_ts_template(raw_root, anchor_dir=cur_dir_rel, leaf_dir=leaf_dir_rel)
+                    if norm_root is not None and norm_root not in norm_roots:
+                        norm_roots.append(norm_root)
+            if norm_roots:
+                eff_root_dirs = tuple(norm_roots)
         if isinstance(raw_paths := opts.get("paths"), dict):
             for pat, targets_val in raw_paths.items():
                 if isinstance(pat, str) and pat and pat.count("*") <= 1 and isinstance(targets_val, list):
@@ -710,6 +726,7 @@ def _load_ts_config_file(
         wildcard_paths=tuple(wildcard_rules),
         extends_files=tuple(ext_rels),
         missing_extends=tuple(missing_exts),
+        root_dirs=eff_root_dirs,
     )
 
 
@@ -983,10 +1000,15 @@ def _probe_js_ts_target(cand: str, norm_known: set[str]) -> str | None:
     return None
 
 
-def _probe_js_ts_target_on_disk(cand: str, eff_root: Path) -> bool:
+def _probe_js_ts_target_on_disk(
+    cand: str,
+    eff_root: Path,
+    *,
+    excluded_dirs: frozenset[str] = frozenset(STANDARD_EXCLUDED_DIRS),
+) -> bool:
     """Return True when ``cand`` resolves to an existing repo-contained non-excluded file on disk."""
     for probe in _iter_js_ts_probe_candidates(cand):
-        if any(part in STANDARD_EXCLUDED_DIRS for part in probe.split("/")[:-1]):
+        if any(part in excluded_dirs for part in probe.split("/")[:-1]):
             continue
         fp = eff_root / probe
         if not fp.is_file():
@@ -995,9 +1017,41 @@ def _probe_js_ts_target_on_disk(cand: str, eff_root: Path) -> bool:
             resolved = fp.resolve()
             if resolved.is_relative_to(eff_root) and resolved.is_file():
                 rel_parts = resolved.relative_to(eff_root).parts
-                if not any(part in STANDARD_EXCLUDED_DIRS for part in rel_parts[:-1]):
+                if not any(part in excluded_dirs for part in rel_parts[:-1]):
                     return True
     return False
+
+
+def _iter_ts_root_dirs_candidates(norm_src: str, spec: str, ts_cfg: TsConfig | None) -> list[str]:
+    """Expand a relative JS/TS import across sibling ``compilerOptions.rootDirs`` virtual roots."""
+    if ts_cfg is None or len(ts_cfg.root_dirs) < 2:
+        return []
+    matching_roots = [root for root in ts_cfg.root_dirs if not root or norm_src.startswith(f"{root}/")]
+    if not matching_roots:
+        return []
+    src_root = max(matching_roots, key=len)
+    rel_in_root = norm_src[len(src_root) + 1 :] if src_root else norm_src
+    joined = posixpath.normpath(posixpath.join(posixpath.dirname(rel_in_root), spec))
+    if joined == ".." or joined.startswith("../"):
+        return []
+    rel_target = "" if joined == "." else _norm_rel(joined)
+    cands: list[str] = []
+    for alt_root in ts_cfg.root_dirs:
+        if alt_root == src_root:
+            continue
+        cand = posixpath.join(alt_root, rel_target) if (alt_root and rel_target) else (alt_root or rel_target)
+        if cand not in cands:
+            cands.append(cand)
+    return cands
+
+
+def _is_framework_virtual_relative_import(clean_spec: str) -> bool:
+    """Return True for build-time generated relative route types (React Router ``+types/*``, SvelteKit ``$types``)."""
+    norm = posixpath.normpath(clean_spec)
+    if norm in (".", ".."):
+        return False
+    parts = norm.split("/")
+    return parts[-1] in _SVELTEKIT_RELATIVE_TYPE_FILES or "+types" in parts[:-1]
 
 
 def _match_ts_paths_rule(
@@ -1033,10 +1087,14 @@ def _resolves_js_ts_import_on_disk(
         return False
     if spec in (".", "..") or spec.startswith(("./", "../")):
         joined = posixpath.normpath(posixpath.join(posixpath.dirname(norm_src), spec))
-        if joined == ".." or joined.startswith("../"):
-            return False
-        cand = "" if joined == "." else _norm_rel(joined)
-        return _probe_js_ts_target_on_disk(cand, eff_root)
+        if joined != ".." and not joined.startswith("../"):
+            cand = "" if joined == "." else _norm_rel(joined)
+            if _probe_js_ts_target_on_disk(cand, eff_root):
+                return True
+        return any(
+            _probe_js_ts_target_on_disk(root_cand, eff_root, excluded_dirs=_HARD_EXCLUDED_DISK_DIRS)
+            for root_cand in _iter_ts_root_dirs_candidates(norm_src, spec, ts_cfg)
+        )
     if ts_cfg is not None:
         if (matched_rule := _match_ts_paths_rule(ts_cfg, spec)) is not None:
             targets, wildcard_val = matched_rule
@@ -1070,9 +1128,9 @@ def _classify_unresolved_js_ts_import(
     if root_seg in _NODE_BUILTIN_MODULES:
         return None
     if clean_spec == "." or clean_spec.startswith("./"):
-        return "./"
+        return None if _is_framework_virtual_relative_import(clean_spec) else "./"
     if clean_spec == ".." or clean_spec.startswith("../"):
-        return "../"
+        return None if _is_framework_virtual_relative_import(clean_spec) else "../"
 
     if clean_spec.startswith("@"):
         parts = clean_spec.split("/")
