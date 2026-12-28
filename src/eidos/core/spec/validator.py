@@ -22,6 +22,7 @@ from eidos.core.spec.boundary_validator import (
     evaluate_import_boundaries as _evaluate_import_boundaries,
 )
 from eidos.core.spec.boundary_validator import (
+    format_boundary_violation_message,
     validate_import_boundary_declarations,
 )
 from eidos.core.spec.contracts.cli import _parse_python_ast as _parse_python_ast
@@ -617,16 +618,7 @@ class SpecValidator:
         }
         for v in violations:
             spec_key = str(v.get("spec_path") or "eidos/architecture/system-architecture.md")
-            ev_list = v.get("evidence") or []
-            ev_sample = f" (e.g. {ev_list[0]})" if ev_list else ""
-            max_imp = int(v.get("max_imports") or 0)
-            obs_imp = int(v.get("observed_imports") or 0)
-            limit_str = (
-                f"observed {obs_imp} > ratchet max_imports {max_imp}"
-                if max_imp > 0
-                else f"{obs_imp} forbidden coupling(s)"
-            )
-            msg = f"Import boundary violation [{v['rule']}]: {v['source']} -> {v['target']} ({limit_str}){ev_sample}"
+            msg = format_boundary_violation_message(v, max_evidence=3)
             if checks.import_boundaries == "warn":
                 if msg not in report.warnings:
                     report.warnings.append(msg)
@@ -645,6 +637,7 @@ class SpecValidator:
         check_import_boundaries: bool = True,
         repo_config: EidosConfig | None = None,
         workspace: WorkspaceContext | None = None,
+        boundaries_only: bool = False,
     ) -> ValidationReport:
         """Scan a directory for .md files, parse, and validate each against its schema."""
         report = ValidationReport()
@@ -664,6 +657,16 @@ class SpecValidator:
         )
         if dir_blocked:
             return report
+        if boundaries_only:
+            checks = DriftChecksConfig(
+                mermaid="off",
+                markdown_dialect="off",
+                import_boundaries="error",
+                public_surface="off",
+                contract_parity="off",
+                deprecated_references="off",
+                spec_coverage="off",
+            )
         spec_files = sorted(root_dir.rglob("*.md"))
         fast_pathed_applied_deltas = self._load_and_validate_directory_docs(
             root_dir,
@@ -693,6 +696,7 @@ class SpecValidator:
             fast_pathed_applied_deltas=fast_pathed_applied_deltas,
             checks=checks,
             resolved_repo_root=resolved_repo_root,
+            boundaries_only=boundaries_only,
         )
         if check_import_boundaries and resolved_root == spec_root and checks.import_boundaries != "off":
             self._validate_directory_import_boundaries(
@@ -712,6 +716,7 @@ class SpecValidator:
         *,
         checks: DriftChecksConfig | None = None,
         resolved_repo_root: Path | None = None,
+        boundaries_only: bool = False,
     ):
         """Ensure all relative file links in YAML frontmatters and entity ID cross-references resolve."""
         eff_checks = checks or DriftChecksConfig()
@@ -734,7 +739,7 @@ class SpecValidator:
         finally:
             self._sibling_entity_docs = prev_sibling_docs or {}
 
-        self._validate_source_and_contract_paths(report, root_dir, checks=eff_checks)
+        self._validate_source_and_contract_paths(report, root_dir, checks=eff_checks, boundaries_only=boundaries_only)
         self._validate_design_systems(report, root_dir)
         self._validate_import_boundary_declarations(report, root_dir)
 
@@ -911,6 +916,7 @@ class SpecValidator:
         root_dir: Path,
         *,
         checks: DriftChecksConfig | None = None,
+        boundaries_only: bool = False,
     ) -> None:
         """Verify container/component source_path, contract specification_file, and invariant test_binding references."""
         validate_source_and_contract_paths(
@@ -920,7 +926,9 @@ class SpecValidator:
             resolve_source_path_fn=self._resolve_source_path,
             resolve_all_source_paths_fn=self._resolve_all_source_paths,
             verify_contract_protocol_fn=self._verify_contract_protocol,
-            validate_test_bindings_fn=self._validate_test_bindings,
+            validate_test_bindings_fn=(
+                (lambda *_args, **_kwargs: None) if boundaries_only else self._validate_test_bindings
+            ),
         )
 
     def _validate_test_bindings(

@@ -17,7 +17,7 @@ import threading
 import time
 import uuid
 from collections.abc import Generator, Iterable
-from pathlib import Path
+from pathlib import Path, PurePath
 from typing import TYPE_CHECKING, Any, TypeVar
 
 import orjson
@@ -95,10 +95,16 @@ def parse_json_dict(raw: Any) -> dict[str, Any]:
         return {}
 
 
+def _json_default(obj: Any) -> str:
+    if isinstance(obj, PurePath):
+        return obj.as_posix()
+    return str(obj)
+
+
 def json_dumps(obj: Any, *, sort_keys: bool = False) -> str:
-    """Serialize ``obj`` to UTF-8 JSON via ``orjson`` with ``OPT_NON_STR_KEYS`` and ``default=str``."""
+    """Serialize ``obj`` to UTF-8 JSON via ``orjson`` with ``OPT_NON_STR_KEYS`` and POSIX-normalized path serialization."""
     opts = orjson.OPT_NON_STR_KEYS | (orjson.OPT_SORT_KEYS if sort_keys else 0)
-    return orjson.dumps(obj, default=str, option=opts).decode("utf-8")
+    return orjson.dumps(obj, default=_json_default, option=opts).decode("utf-8")
 
 
 def is_active_entity_status(status: Any) -> bool:

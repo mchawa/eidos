@@ -1,4 +1,4 @@
-"""Polyglot manifest discovery (Go, Rust, PHP Composer) and manifest dirty checks (CMP-INCREMENTAL-SYNC-ENGINE)."""
+"""Polyglot manifest discovery (Go, Rust, PHP Composer, TypeScript/JavaScript) and manifest dirty checks (CMP-INCREMENTAL-SYNC-ENGINE)."""
 
 from __future__ import annotations
 
@@ -16,6 +16,39 @@ from typing import Any
 import orjson
 
 from eidos.core.index.graph.storage import _resolve_conn_db_path
+from eidos.core.index.sync.ts_config import (
+    _JS_TS_SOURCE_EXTS as _JS_TS_SOURCE_EXTS,
+)
+from eidos.core.index.sync.ts_config import (
+    _MANIFEST_TRACKED_EXTS as _MANIFEST_TRACKED_EXTS,
+)
+from eidos.core.index.sync.ts_config import (
+    _TS_CONFIG_FILENAMES as _TS_CONFIG_FILENAMES,
+)
+from eidos.core.index.sync.ts_config import (
+    TsConfig as TsConfig,
+)
+from eidos.core.index.sync.ts_config import (
+    TsConfigContext as TsConfigContext,
+)
+from eidos.core.index.sync.ts_config import (
+    TsPathRule as TsPathRule,
+)
+from eidos.core.index.sync.ts_config import (
+    _collect_ts_extends_paths as _collect_ts_extends_paths,
+)
+from eidos.core.index.sync.ts_config import (
+    _resolve_nearest_ts_config_lazy as _resolve_nearest_ts_config_lazy,
+)
+from eidos.core.index.sync.ts_config import (
+    discover_package_json_dependencies as discover_package_json_dependencies,
+)
+from eidos.core.index.sync.ts_config import (
+    discover_ts_config_context as discover_ts_config_context,
+)
+from eidos.core.index.sync.ts_config import (
+    parse_jsonc as parse_jsonc,
+)
 from eidos.core.workspace.config import load_repo_config_with_errors
 from eidos.core.workspace.project import (
     STANDARD_EXCLUDED_DIRS,
@@ -338,7 +371,8 @@ def _check_polyglot_manifests_dirty(
     nested_dir_strs: set[str] | None = None,
     repo_config: Any = None,
 ) -> tuple[bool, str]:
-    """Compute a combined SHA-256 digest over ``go.mod``, ``Cargo.toml``, and ``.*proj`` manifests."""
+    """Compute a combined SHA-256 digest over ``go.mod``, ``Cargo.toml``, ``.*proj``, and ``tsconfig.json``/``jsconfig.json`` (+ ``extends``) manifests."""
+    eff_root = root_res.resolve()
     root_str = str(root_res)
     root_pref = root_str if root_str.endswith(("/", "\\")) else root_str + os.sep
     root_pref_cmp = os.path.normcase(root_pref)
@@ -359,11 +393,12 @@ def _check_polyglot_manifests_dirty(
         ]
     )
     cand_paths: set[str] = set()
+    ts_config_cands: set[str] = set()
     visited_dirs: set[Path] = set()
     visited_dotnet_dirs: set[Path] = set()
     for rel_f in rel_sources:
         low = str(rel_f).lower()
-        if not low.endswith((".go", ".rs", ".cs", ".fs", ".vb")):
+        if not low.endswith(_MANIFEST_TRACKED_EXTS):
             continue
         is_dotnet = low.endswith((".cs", ".fs", ".vb"))
         cur = (root_res / str(rel_f)).parent
@@ -377,6 +412,10 @@ def _check_polyglot_manifests_dirty(
                     mp = cur / m_name
                     if mp.is_file() and not mp.is_symlink():
                         cand_paths.add(str(mp))
+                for ts_name in _TS_CONFIG_FILENAMES:
+                    mp = cur / ts_name
+                    if mp.is_file() and not mp.is_symlink():
+                        ts_config_cands.add(str(mp))
             if is_dotnet and cur not in visited_dotnet_dirs:
                 visited_dotnet_dirs.add(cur)
                 with contextlib.suppress(OSError), os.scandir(cur) as it:
@@ -389,7 +428,7 @@ def _check_polyglot_manifests_dirty(
                 break
             cur = cur.parent
 
-    # Always inspect repo root (and immediate non-excluded subdirs) for root go.mod / Cargo.toml / .*proj
+    # Always inspect repo root (and immediate non-excluded subdirs) for root go.mod / Cargo.toml / .*proj / tsconfig / jsconfig
     with contextlib.suppress(OSError), os.scandir(root_res) as it:
         for entry in it:
             low = entry.name.lower()
@@ -398,6 +437,8 @@ def _check_polyglot_manifests_dirty(
                     low in ("go.mod", "cargo.toml") or low.endswith((".csproj", ".fsproj", ".vbproj"))
                 ) and entry.is_file(follow_symlinks=False):
                     cand_paths.add(entry.path)
+                elif low in _TS_CONFIG_FILENAMES and entry.is_file(follow_symlinks=False):
+                    ts_config_cands.add(entry.path)
                 elif (
                     entry.is_dir(follow_symlinks=False)
                     and not entry.name.startswith(".")
@@ -412,6 +453,24 @@ def _check_polyglot_manifests_dirty(
                                 or sub_low.endswith((".csproj", ".fsproj", ".vbproj"))
                             ) and sub.is_file(follow_symlinks=False):
                                 cand_paths.add(sub.path)
+                            elif sub_low in _TS_CONFIG_FILENAMES and sub.is_file(follow_symlinks=False):
+                                ts_config_cands.add(sub.path)
+
+    # Expand non-excluded tsconfig.json / jsconfig.json manifests with their repo-local extends targets.
+    if ts_config_cands:
+        raw_ts_cache: dict[Path, dict[str, Any] | None] = {}
+        for ts_full in sorted(ts_config_cands):
+            norm_ts = os.path.normpath(ts_full)
+            if not os.path.normcase(norm_ts).startswith(root_pref_cmp):
+                continue
+            rel_ts = norm_ts[len(root_pref) :].replace("\\", "/")
+            if ws_exclude and is_excluded_by_config(rel_ts, ws_exclude):
+                continue
+            cand_paths.add(norm_ts)
+            for ext_res in _collect_ts_extends_paths(Path(norm_ts), eff_root, raw_cache=raw_ts_cache):
+                with contextlib.suppress(ValueError):
+                    rel_ext = ext_res.relative_to(eff_root).as_posix()
+                    cand_paths.add(str(root_res / rel_ext))
 
     digest_items: list[tuple[str, str]] = []
     for full_p in sorted(cand_paths):
@@ -550,7 +609,7 @@ def _refresh_test_manifest_digests(
     nested_dir_strs: set[str],
     repo_config: Any = None,
 ) -> tuple[str, str, bool]:
-    """Refresh PHP Composer and Go/Rust/.NET manifest digests after Phase 6 test indexing."""
+    """Refresh PHP Composer and Go/Rust/.NET/TS/JS manifest digests after Phase 6 test indexing."""
     test_rels = [rel_t.lower() for rel_t in candidate_test_files]
     new_composer = current_composer_sha
     composer_updated = False
@@ -565,7 +624,7 @@ def _refresh_test_manifest_digests(
             new_composer = refreshed_composer
             composer_updated = True
     new_manifests = current_manifests_sha
-    if any(rel_t.endswith((".go", ".rs", ".cs", ".fs", ".vb")) for rel_t in test_rels):
+    if any(rel_t.endswith(_MANIFEST_TRACKED_EXTS) for rel_t in test_rels):
         _, refreshed_manifests = _check_polyglot_manifests_dirty(
             conn,
             root_res,

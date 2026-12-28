@@ -12,6 +12,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
+from eidos.core.index.ast.iac import _EXCLUDED_CONFIG_FILENAMES
 from eidos.core.index.context.memories import (
     _extract_target_lists,
     _normalize_target_path,
@@ -19,6 +20,7 @@ from eidos.core.index.context.memories import (
 )
 from eidos.core.index.graph.graph_index import get_architectural_index
 from eidos.core.index.graph.storage import iter_sqlite_chunks
+from eidos.core.index.sync.code_graph import resolve_unindexed_file_owners
 from eidos.core.spec.parser import parse_spec_file
 from eidos.core.spec.validator import ValidationReport
 from eidos.core.workspace.config import (
@@ -27,6 +29,7 @@ from eidos.core.workspace.config import (
     load_repo_config_with_errors,
 )
 from eidos.core.workspace.project import (
+    STANDARD_EXCLUDED_DIRS,
     WorkspaceContext,
     _has_symlink_loop,
     _safe_resolve_or_none,
@@ -34,6 +37,7 @@ from eidos.core.workspace.project import (
     expand_brace_globs,
     find_git_root,
     find_symlink_ancestor,
+    is_excluded_by_config,
     is_generated_or_vendored,
     match_path_pattern,
     normalize_rel_path,
@@ -61,11 +65,14 @@ from eidos.vcs.diff import (
     _resolve_merge_base as _resolve_merge_base,
 )
 from eidos.vcs.drift_stages import (
+    _ActiveDeltaTargetsStageResult,
     _classify_structural_and_design_code_files,
     _collect_active_delta_targets,
     _evaluate_spec_code_coverage,
+    _InvariantTraceabilityStageResult,
     _run_invariant_traceability,
     _run_validation_applied_deltas_and_onboarding,
+    _SpecCoverageStageResult,
 )
 from eidos.vcs.invariants import (
     InvariantTrace,
@@ -73,7 +80,7 @@ from eidos.vcs.invariants import (
     extract_invariants_and_verify,
     get_living_specs_catalog,
 )
-from eidos.vcs.report import build_drift_remediation, generate_remediation_prompt
+from eidos.vcs.report import build_drift_remediation, build_spec_coverage_warnings, generate_remediation_prompt
 from eidos.vcs.snapshot import (
     DriftEvalContext,
     _load_head_commit_config,
@@ -144,6 +151,8 @@ class DriftCheckResult:
     cross_layer_review: list[dict[str, Any]] = field(default_factory=list)
     affected_memories: list[dict[str, Any]] = field(default_factory=list)
     affected_tests: list[dict[str, Any]] = field(default_factory=list)
+    unanalyzed_owned_files: list[dict[str, Any]] = field(default_factory=list)
+    boundaries_only: bool = False
     remediation_suggestions: list[str] = field(default_factory=list)
     eval_config: EidosConfig | None = None
     eval_config_errors: list[str] = field(default_factory=list)
@@ -331,6 +340,165 @@ def find_affected_memories(
 
     items.sort(key=lambda item: (_AFFECTED_MEMORY_FRESHNESS_ORDER.get(str(item["freshness"]), 9), str(item["id"])))
     return items
+
+
+def _collect_unresolved_js_ts_import_warnings(ctx: DriftEvalContext) -> list[str]:
+    """Collect advisory warnings when JS/TS alias or local imports failed to resolve."""
+    try:
+        from eidos.core.index.sync.polyglot_imports import collect_unresolved_js_ts_imports
+    except ImportError:
+        return []
+    conn = ctx.idx._get_connection() if ctx.idx is not None else None
+    summary = collect_unresolved_js_ts_imports(
+        ctx.eval_root,
+        conn=conn,
+        eidos_dir=ctx.eval_eidos,
+        repo_config=ctx.eval_config,
+    )
+    warn = summary.format_warning()
+    return [ctx.remap_path(warn)] if warn else []
+
+
+_UNANALYZED_IGNORED_EXTENSIONS: frozenset[str] = frozenset(
+    {
+        ".png",
+        ".jpg",
+        ".jpeg",
+        ".gif",
+        ".webp",
+        ".avif",
+        ".ico",
+        ".bmp",
+        ".svg",
+        ".woff",
+        ".woff2",
+        ".ttf",
+        ".eot",
+        ".otf",
+        ".mp4",
+        ".webm",
+        ".mp3",
+        ".wav",
+        ".ogg",
+        ".pdf",
+    }
+)
+_UNANALYZED_IGNORED_FILENAMES: frozenset[str] = frozenset(
+    {
+        ".gitkeep",
+        ".ds_store",
+        ".gitignore",
+        ".gitattributes",
+        ".editorconfig",
+        ".env.example",
+        "bun.lock",
+        "bun.lockb",
+    }
+)
+
+
+def _find_unanalyzed_owned_files(
+    ctx: DriftEvalContext,
+    classification: ChangedFilesClassification,
+) -> list[dict[str, Any]]:
+    """Find changed non-AST files in ``other_files`` that fall inside an active container/component ``source_path``."""
+    if ctx.eidos_symlink_or_escape or ctx.idx is None or not classification.other_files:
+        return []
+
+    eidos_parts = [seg.lower() for seg in Path(ctx.eidos_rel_prefix).parts if seg not in ("", ".")]
+    ws_exclude = ctx.eval_config.workspace.exclude if ctx.eval_config is not None else ()
+    ignore_paths = ctx.eval_config.drift.ignore_paths if ctx.eval_config is not None else ()
+    eval_root_res = ctx.eval_root.resolve()
+    repo_root_res = ctx.repo_root.resolve()
+
+    candidates: list[str] = []
+    seen_norm: set[str] = set()
+    for raw_path in classification.other_files:
+        raw_str = str(raw_path or "").replace("\\", "/").strip()
+        if not raw_str:
+            continue
+        p_raw = Path(raw_str)
+        if p_raw.is_absolute():
+            rel_str = ""
+            with contextlib.suppress(OSError, ValueError):
+                res_p = p_raw.resolve()
+                if res_p.is_relative_to(eval_root_res):
+                    rel_str = res_p.relative_to(eval_root_res).as_posix()
+                elif res_p.is_relative_to(repo_root_res):
+                    rel_str = res_p.relative_to(repo_root_res).as_posix()
+            norm_path = normalize_rel_path(rel_str or raw_str)
+        else:
+            norm_path = normalize_rel_path(raw_str)
+        if not norm_path or norm_path in seen_norm:
+            continue
+        p = Path(norm_path)
+        parts_low = [seg.lower() for seg in p.parts]
+        if not parts_low:
+            continue
+        if eidos_parts and len(parts_low) >= len(eidos_parts) and parts_low[: len(eidos_parts)] == eidos_parts:
+            continue
+        name_low = p.name.lower()
+        if (
+            name_low in _UNANALYZED_IGNORED_FILENAMES
+            or name_low in _EXCLUDED_CONFIG_FILENAMES
+            or p.suffix.lower() in _UNANALYZED_IGNORED_EXTENSIONS
+        ):
+            continue
+        if any(seg in STANDARD_EXCLUDED_DIRS for seg in parts_low[:-1]):
+            continue
+        if ws_exclude and is_excluded_by_config(norm_path, ws_exclude):
+            continue
+        if ignore_paths and is_excluded_by_config(norm_path, ignore_paths):
+            continue
+        seen_norm.add(norm_path)
+        candidates.append(norm_path)
+
+    if not candidates:
+        return []
+
+    if ctx.snap_git_root is not None or ctx.snap_source_ref is not None:
+        vendored = is_generated_or_vendored(
+            ctx.eval_root,
+            candidates,
+            git_repo_root=ctx.snap_git_root,
+            source_ref=ctx.snap_source_ref,
+        )
+    else:
+        vendored = is_generated_or_vendored(ctx.eval_root, candidates)
+
+    components = ctx.idx.get_components()
+    if not components:
+        return []
+    comp_by_id = {str(c.get("id") or ""): c for c in components if c.get("id")}
+
+    results: list[dict[str, Any]] = []
+    for norm_path in candidates:
+        if norm_path in vendored:
+            continue
+        owner_ids = resolve_unindexed_file_owners(norm_path, components)
+        if not owner_ids:
+            continue
+        owner_id = owner_ids[0]
+        owner_doc = comp_by_id.get(owner_id, {})
+        owner_name = str(owner_doc.get("title") or owner_id)
+        p = Path(norm_path)
+        ext = p.suffix.lower()
+        ext_label = ext if ext else p.name
+        results.append(
+            {
+                "path": norm_path,
+                "extension": ext,
+                "owner_id": owner_id,
+                "owner_name": owner_name,
+                "reason": (
+                    f"File type '{ext_label}' is not AST-analyzed by Eidos; "
+                    f"verify owning spec {owner_id} manually if behavior or schema changed."
+                ),
+            }
+        )
+
+    results.sort(key=lambda item: (str(item["path"]), str(item["owner_id"])))
+    return results
 
 
 def _build_drift_eval_context(
@@ -589,6 +757,135 @@ def _classify_drift_changes(base_ctx: DriftEvalContext, changed_files: list[str]
     return classify_changed_files(changed_files, **cls_kwargs)
 
 
+def _resolve_spec_coverage_verdict(
+    *,
+    ctx: DriftEvalContext,
+    classification: ChangedFilesClassification,
+    code_stage: Any,
+    coverage_stage: _SpecCoverageStageResult,
+    validation_report: ValidationReport,
+    has_pre_apply_deltas: bool,
+    spec_coverage_sev: str,
+) -> tuple[bool, bool, bool, bool, list[dict[str, Any]]]:
+    """Resolve blocking spec-coverage booleans and route advisory warnings when ``spec_coverage == 'warn'``."""
+    code_changed = len(code_stage.structural_code_files) > 0
+    specs_changed = len(classification.spec_files) > 0
+    strict_body_changed = (
+        ctx.effective_strict and bool(code_stage.body_only_code_files) and not classification.test_files
+    )
+    raw_base_direct = ((code_changed or strict_body_changed) and not specs_changed and not has_pre_apply_deltas) or (
+        not has_pre_apply_deltas and bool(coverage_stage.uncovered_direct_components)
+    )
+    raw_uncovered_delta = bool(coverage_stage.uncovered_components)
+    raw_unmapped = coverage_stage.unmapped_drift
+    raw_design = coverage_stage.design_drift
+
+    if spec_coverage_sev == "error":
+        return raw_base_direct, raw_uncovered_delta, raw_unmapped, raw_design, coverage_stage.trivial_records
+
+    if spec_coverage_sev == "warn" and (
+        raw_base_direct or raw_unmapped or raw_design or raw_uncovered_delta or coverage_stage.trivial_records
+    ):
+        for sc_warn in build_spec_coverage_warnings(
+            base_direct_drift=raw_base_direct,
+            unmapped_drift=raw_unmapped,
+            design_drift=raw_design,
+            uncovered_delta_drift=raw_uncovered_delta,
+            classification=classification,
+            structural_code_files=code_stage.structural_code_files,
+            body_only_code_files=code_stage.body_only_code_files,
+            strict=ctx.effective_strict,
+            comp_mappings=code_stage.comp_mappings or code_stage.body_comp_mappings,
+            uncovered_direct_components=coverage_stage.uncovered_direct_components,
+            uncovered_components=coverage_stage.uncovered_components,
+            uncovered_unmapped_code=coverage_stage.uncovered_unmapped_code,
+            uncovered_design=coverage_stage.uncovered_design,
+            trivial_records=coverage_stage.trivial_records,
+            eidos_rel_prefix=ctx.eidos_rel_prefix,
+        ):
+            if sc_warn not in validation_report.warnings:
+                validation_report.warnings.append(sc_warn)
+    return False, False, False, False, []
+
+
+def _collect_drift_advisories(
+    ctx: DriftEvalContext,
+    classification: ChangedFilesClassification,
+    code_stage: Any,
+    validation_report: ValidationReport,
+    changed_files: list[str],
+) -> tuple[
+    list[dict[str, Any]],
+    list[dict[str, Any]],
+    list[dict[str, Any]],
+    list[dict[str, Any]],
+    list[dict[str, Any]],
+]:
+    """Collect strictly non-blocking advisory drift signals."""
+    untouched_consumers = find_untouched_consumers(
+        idx=ctx.idx,
+        code_files=classification.code_files,
+        versions=code_stage.versions,
+        smap=code_stage.smap,
+        symbol_diffs=code_stage.symbol_diffs,
+        all_changed_files=changed_files,
+    )
+    cross_layer_review = (
+        []
+        if ctx.eidos_symlink_or_escape
+        else find_cross_layer_review(
+            idx=ctx.idx,
+            spec_files=classification.spec_files,
+            fetch_versions=ctx.fetch_versions,
+            all_changed_files=changed_files,
+            remap_path=ctx.remap_path,
+        )
+    )
+    mem_dir_prefix_low = f"{ctx.eidos_rel_prefix.lower().strip('/')}/memory/"
+    non_memory_changed_paths = [
+        p
+        for p in (
+            *classification.code_files,
+            *classification.test_files,
+            *classification.spec_files,
+            *classification.doc_files,
+            *classification.other_files,
+        )
+        if not (
+            normalize_rel_path(str(p)).lower().startswith(mem_dir_prefix_low)
+            or normalize_rel_path(str(p)).lower() == mem_dir_prefix_low.rstrip("/")
+        )
+    ]
+    doc_catalog_ids = {str(d.doc_id) for d in validation_report.documents if d.doc_id}
+    affected_memories = (
+        []
+        if ctx.eidos_symlink_or_escape
+        else find_affected_memories(
+            eval_root=ctx.eval_root,
+            eval_eidos=ctx.eval_eidos,
+            changed_non_memory_paths=non_memory_changed_paths,
+            touched_components=code_stage.touched_components,
+            idx=ctx.idx,
+            catalog_ids=doc_catalog_ids or None,
+            git_repo_root=ctx.repo_root,
+            head_ref=ctx.head_ref,
+            eval_config=ctx.eval_config,
+            snap_root=ctx.snap_root,
+        )
+    )
+    affected_tests = (
+        ctx.idx.get_affected_tests(
+            changed_files,
+            include_cochange=bool(ctx.eval_config.context.cochange.enabled) if ctx.eval_config is not None else True,
+            repo_config=ctx.eval_config,
+        )
+        if ctx.idx is not None and changed_files
+        else []
+    )
+    unanalyzed_owned_files = _find_unanalyzed_owned_files(ctx, classification)
+    return untouched_consumers, cross_layer_review, affected_memories, affected_tests, unanalyzed_owned_files
+
+
 def detect_drift(
     repo_root: Path,
     base_ref: str | None = None,
@@ -597,6 +894,7 @@ def detect_drift(
     uncommitted: bool = False,
     strict: bool | None = None,
     *,
+    boundaries_only: bool = False,
     repo_config: EidosConfig | None = None,
     workspace: WorkspaceContext | None = None,
 ) -> DriftCheckResult:
@@ -702,31 +1000,51 @@ def detect_drift(
         code_stage = _classify_structural_and_design_code_files(ctx, classification)
 
         # Stage 2: Active / pre-apply / newly applied SpecDelta target resolution
-        delta_stage = _collect_active_delta_targets(ctx, classification)
-        has_deltas = len(delta_stage.active_delta_files) > 0
+        delta_stage = (
+            _ActiveDeltaTargetsStageResult(set(), set(), [], [], [], [])
+            if boundaries_only
+            else _collect_active_delta_targets(ctx, classification)
+        )
         has_pre_apply_deltas = len(delta_stage.pre_apply_delta_files) > 0
-        workflow_mode = "planned" if has_deltas else "direct"
+        workflow_mode = "planned" if delta_stage.active_delta_files else "direct"
 
         # Stage 3: Scoped 1-hop spec coverage, unmapped code drift, and design subgraph drift
-        coverage_stage = _evaluate_spec_code_coverage(ctx, classification, code_stage, delta_stage)
+        spec_coverage_sev = "off" if boundaries_only else ctx.eval_config.drift.checks.spec_coverage
+        coverage_stage = (
+            _SpecCoverageStageResult([], [], [], False, [], False, [], [])
+            if spec_coverage_sev == "off"
+            else _evaluate_spec_code_coverage(ctx, classification, code_stage, delta_stage)
+        )
 
         # Stage 4: Schema validation, import boundaries, applied/ready deltas, and onboarding governance
-        validation_stage = _run_validation_applied_deltas_and_onboarding(ctx, classification, delta_stage)
-
-        code_changed = len(code_stage.structural_code_files) > 0
-        specs_changed = len(classification.spec_files) > 0
-        strict_body_changed = (
-            ctx.effective_strict and bool(code_stage.body_only_code_files) and not classification.test_files
+        validation_stage = _run_validation_applied_deltas_and_onboarding(
+            ctx,
+            classification,
+            delta_stage,
+            boundaries_only=boundaries_only,
         )
-        base_direct_drift = (
-            (code_changed or strict_body_changed) and not specs_changed and not has_pre_apply_deltas
-        ) or (not has_pre_apply_deltas and bool(coverage_stage.uncovered_direct_components))
-        uncovered_delta_drift = bool(coverage_stage.uncovered_components)
+        boundary_check_sev = "error" if boundaries_only else ctx.eval_config.drift.checks.import_boundaries
+        if boundary_check_sev != "off" and ctx.eval_eidos.exists() and not ctx.eidos_symlink_or_escape:
+            for unresolved_warn in _collect_unresolved_js_ts_import_warnings(ctx):
+                if unresolved_warn not in validation_stage.validation_report.warnings:
+                    validation_stage.validation_report.warnings.append(unresolved_warn)
+
+        base_direct_drift, uncovered_delta_drift, unmapped_drift, design_drift, blocking_trivial_records = (
+            _resolve_spec_coverage_verdict(
+                ctx=ctx,
+                classification=classification,
+                code_stage=code_stage,
+                coverage_stage=coverage_stage,
+                validation_report=validation_stage.validation_report,
+                has_pre_apply_deltas=has_pre_apply_deltas,
+                spec_coverage_sev=spec_coverage_sev,
+            )
+        )
         drift_detected = (
             base_direct_drift
-            or coverage_stage.design_drift
+            or design_drift
             or uncovered_delta_drift
-            or coverage_stage.unmapped_drift
+            or unmapped_drift
             or validation_stage.applied_delta_drift
             or validation_stage.onboarding_drift
             or validation_stage.boundary_drift
@@ -734,8 +1052,9 @@ def detect_drift(
         )
 
         # Stage 5: Invariant traceability & orphan invariant detection
-        inv_stage = _run_invariant_traceability(ctx)
-
+        inv_stage = (
+            _InvariantTraceabilityStageResult([], [], []) if boundaries_only else _run_invariant_traceability(ctx)
+        )
         is_clean = (
             (not drift_detected)
             and validation_stage.validation_report.is_clean
@@ -744,75 +1063,16 @@ def detect_drift(
         )
 
         # Advisory signals (strictly non-blocking)
-        untouched_consumers = find_untouched_consumers(
-            idx=ctx.idx,
-            code_files=classification.code_files,
-            versions=code_stage.versions,
-            smap=code_stage.smap,
-            symbol_diffs=code_stage.symbol_diffs,
-            all_changed_files=changed_files,
-        )
-        cross_layer_review = (
-            []
-            if ctx.eidos_symlink_or_escape
-            else find_cross_layer_review(
-                idx=ctx.idx,
-                spec_files=classification.spec_files,
-                fetch_versions=ctx.fetch_versions,
-                all_changed_files=changed_files,
-                remap_path=ctx.remap_path,
+        untouched_consumers, cross_layer_review, affected_memories, affected_tests, unanalyzed_owned_files = (
+            _collect_drift_advisories(
+                ctx, classification, code_stage, validation_stage.validation_report, changed_files
             )
-        )
-
-        mem_dir_prefix_low = f"{ctx.eidos_rel_prefix.lower().strip('/')}/memory/"
-        non_memory_changed_paths = [
-            p
-            for p in (
-                *classification.code_files,
-                *classification.test_files,
-                *classification.spec_files,
-                *classification.doc_files,
-                *classification.other_files,
-            )
-            if not (
-                normalize_rel_path(str(p)).lower().startswith(mem_dir_prefix_low)
-                or normalize_rel_path(str(p)).lower() == mem_dir_prefix_low.rstrip("/")
-            )
-        ]
-        doc_catalog_ids = {str(d.doc_id) for d in validation_stage.validation_report.documents if d.doc_id}
-        affected_memories = (
-            []
-            if ctx.eidos_symlink_or_escape
-            else find_affected_memories(
-                eval_root=ctx.eval_root,
-                eval_eidos=ctx.eval_eidos,
-                changed_non_memory_paths=non_memory_changed_paths,
-                touched_components=code_stage.touched_components,
-                idx=ctx.idx,
-                catalog_ids=doc_catalog_ids or None,
-                git_repo_root=ctx.repo_root,
-                head_ref=ctx.head_ref,
-                eval_config=ctx.eval_config,
-                snap_root=ctx.snap_root,
-            )
-        )
-
-        affected_tests = (
-            ctx.idx.get_affected_tests(
-                changed_files,
-                include_cochange=bool(ctx.eval_config.context.cochange.enabled)
-                if ctx.eval_config is not None
-                else True,
-                repo_config=ctx.eval_config,
-            )
-            if ctx.idx is not None and changed_files
-            else []
         )
 
         remediation = build_drift_remediation(
             base_direct_drift=base_direct_drift,
-            unmapped_drift=coverage_stage.unmapped_drift,
-            design_drift=coverage_stage.design_drift,
+            unmapped_drift=unmapped_drift,
+            design_drift=design_drift,
             uncovered_delta_drift=uncovered_delta_drift,
             classification=classification,
             structural_code_files=code_stage.structural_code_files,
@@ -823,7 +1083,7 @@ def detect_drift(
             uncovered_components=coverage_stage.uncovered_components,
             uncovered_unmapped_code=coverage_stage.uncovered_unmapped_code,
             uncovered_design=coverage_stage.uncovered_design,
-            trivial_records=coverage_stage.trivial_records,
+            trivial_records=blocking_trivial_records,
             validation_report=validation_stage.validation_report,
             uncovered_invariants=inv_stage.uncovered_invariants,
             orphan_invariants=inv_stage.orphan_invariants,
@@ -859,6 +1119,8 @@ def detect_drift(
             cross_layer_review=cross_layer_review,
             affected_memories=affected_memories,
             affected_tests=affected_tests,
+            unanalyzed_owned_files=unanalyzed_owned_files,
+            boundaries_only=boundaries_only,
             remediation_suggestions=remediation,
             eval_config=ctx.eval_config,
             eval_config_errors=all_eval_cfg_errors,

@@ -3,7 +3,7 @@ type: tech/contract
 id: CTR-EIDOS-CLI
 title: "Eidos Command-Line Interface Contract"
 status: active
-version: "4.1.0"
+version: "4.2.0"
 protocol: "cli_args"
 container: "CNT-EIDOS-CLI"
 specification_file: "src/eidos/cli/main.py"
@@ -132,19 +132,20 @@ Orchestrates SpecDeltas (`DLT-*`) throughout their semantic mutation lifecycle u
   - `delete <id_or_path> [--path <path>] [--force]`: Deletes a SpecDelta (`DLT-*`) file (rejecting non-delta living specifications and directing to `eidos spec delete`).
   - `changelog [--output <path>] [--unreleased/--no-unreleased] [--docs/--no-docs] [--stdout] [--path <path>]`: Compiles an auditable, Keep a Changelog compliant release history partitioned by Git release tags and frontmatter-verified applied SpecDeltas (`DLT-*`).
 
-### `eidos drift [--base REF] [--head REF] [--path PATH] [--uncommitted] [--strict/--no-strict] [--fail-on-warnings/--no-fail-on-warnings] [--warn-only/--no-warn-only] [--json]`
-Detects spec-to-code drift, schema validity (including `<eidos_dir>/eidos.yaml` and `drift.checks` severities), executable `import_boundaries` and `ratchet_baseline` compliance, onboarding governance integrity, planned-mode SpecDelta mutation validity, and static invariant test coverage (including `design/` `UIC-*` invariants) across both Planned Mode and Direct Mode.
+### `eidos drift [--base REF] [--head REF] [--path PATH] [--uncommitted] [--strict/--no-strict] [--boundaries-only] [--fail-on-warnings/--no-fail-on-warnings] [--warn-only/--no-warn-only] [--json]`
+Detects spec-to-code drift, schema validity (including `<eidos_dir>/eidos.yaml` and `drift.checks` severities including `spec_coverage`), executable `import_boundaries` and `ratchet_baseline` compliance, onboarding governance integrity, planned-mode SpecDelta mutation validity, and static invariant test coverage (including `design/` `UIC-*` invariants) across both Planned Mode and Direct Mode.
 - **Options**:
   - `--base, -b`: Base git reference to compare against (defaults to `drift.base_ref` / `EIDOS_DRIFT_BASE_REF` when configured, ahead of `origin/main` or `main`).
   - `--head`: Head git reference (defaults to `HEAD`; commit-range checks without `--uncommitted` evaluate specs, `eidos/eidos.yaml`, `code_couplings`, and invariants isolated to the `--head` Git tree).
   - `--path, -p`: Path to the specifications directory (default: `eidos`).
   - `--uncommitted, -u`: Analyze uncommitted working tree and staged changes instead of branch diff.
   - `--strict/--no-strict`: Enforce strict drift detection on behavioral (`body_only_code_files`) modifications, requiring a substantive 1-hop specification update, an active SpecDelta target, or a modified bound test file (resolves default from `drift.strict` / `EIDOS_DRIFT_STRICT`).
-  - `--json`: Output raw JSON verification result, including `structural_code_files`, `body_only_code_files`, `trivially_covered_files`, `boundary_violations`, `ratchet_shrink_candidates`, non-blocking `validation_warnings`, diff-scoped `ready_to_apply_deltas`, advisory `untouched_consumers`, strictly non-blocking diff-scoped `affected_memories`, and strictly non-blocking diff-scoped `affected_tests`.
-  - `--fail-on-warnings/--no-fail-on-warnings`: Exit with code `1` when advisory `validation_warnings` or `ready_to_apply_deltas` are non-empty unless effective `warn_only` is set (resolves default from `drift.fail_on_warnings` / `EIDOS_DRIFT_FAIL_ON_WARNINGS`); `ratchet_shrink_candidates`, `untouched_consumers`, `affected_memories`, and `affected_tests` remain strictly non-blocking review advisories.
+  - `--boundaries-only`: Enforce architectural import boundaries and `ratchet_baseline` ceilings only (overriding `drift.checks.import_boundaries: warn/off` unless `--warn-only` is passed), skipping spec-coverage, public-surface, contract-parity, dialect/mermaid/deprecated, delta/onboarding, and invariant-binding failures while preserving `ratchet_shrink_candidates`, `untouched_consumers`, `unanalyzed_owned_files`, and unresolved JS/TS import warnings.
+  - `--json`: Output raw JSON verification result, including `boundaries_only`, `structural_code_files`, `body_only_code_files`, `trivially_covered_files`, `boundary_violations` (with full deterministic `evidence` and `total_evidence`), `ratchet_shrink_candidates`, non-blocking `validation_warnings` (including `spec_coverage: warn` and unresolved JS/TS import advisories), diff-scoped `ready_to_apply_deltas`, advisory `untouched_consumers`, strictly advisory `unanalyzed_owned_files`, strictly non-blocking diff-scoped `affected_memories`, and strictly non-blocking diff-scoped `affected_tests`.
+  - `--fail-on-warnings/--no-fail-on-warnings`: Exit with code `1` when advisory `validation_warnings` or `ready_to_apply_deltas` are non-empty unless effective `warn_only` is set (resolves default from `drift.fail_on_warnings` / `EIDOS_DRIFT_FAIL_ON_WARNINGS`); `ratchet_shrink_candidates`, `untouched_consumers`, `unanalyzed_owned_files`, `affected_memories`, and `affected_tests` remain strictly non-blocking review advisories.
   - `--warn-only/--no-warn-only`: Do not exit with code 1 on drift (resolves default from `drift.warn_only` / `EIDOS_DRIFT_WARN_ONLY`).
 - **Exit Codes**:
-  - `0`: Specifications and code are synchronized, all schemas valid, invariant tests green (advisory `ratchet_shrink_candidates`, `untouched_consumers`, `affected_memories`, `affected_tests`, `validation_warnings`, and `ready_to_apply_deltas` do not fail exit code `0`, though `validation_warnings` and `ready_to_apply_deltas` escalate when effective `fail_on_warnings` is enabled).
+  - `0`: Specifications and code are synchronized, all schemas valid, invariant tests green (advisory `ratchet_shrink_candidates`, `untouched_consumers`, `unanalyzed_owned_files`, `affected_memories`, `affected_tests`, `validation_warnings`, and `ready_to_apply_deltas` do not fail exit code `0`, though `validation_warnings` and `ready_to_apply_deltas` escalate when effective `fail_on_warnings` is enabled).
   - `1`: Spec-to-code drift detected, shallow-clone history insufficient, specification or `eidos/eidos.yaml` validation errors, or non-empty `validation_warnings` / `ready_to_apply_deltas` under `--fail-on-warnings` (without `--warn-only`).
 
 ### `eidos init [PATH]`

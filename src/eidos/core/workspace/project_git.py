@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import os
+import stat
 import subprocess
+import tempfile
 import threading
 from collections.abc import Iterable
 from pathlib import Path
@@ -55,7 +58,10 @@ _GIT_TRACKED_EXCLUDED_DIRS = frozenset(
         ".nox",
     }
 )
-_SUBPROJECT_ROOTS_CACHE: dict[Path, tuple[tuple[tuple[tuple[str, int], ...], tuple[str, ...]], list[Path]]] = {}
+_SUBPROJECT_ROOTS_CACHE: dict[
+    Path,
+    tuple[tuple[tuple[tuple[str, int, int, bytes], ...], tuple[str, ...]], list[Path]],
+] = {}
 _SUBPROJECT_ROOTS_LOCK = threading.Lock()
 
 
@@ -274,9 +280,9 @@ def is_shallow_git_repository(repo_root: Path) -> bool:
     return (git_dir / "shallow").is_file() or (common_dir / "shallow").is_file()
 
 
-def _subproject_cache_signature(root: Path, skip_dirs: set[str]) -> tuple[tuple[str, int], ...]:
-    """Build a lightweight directory and .gitignore mtime signature across candidate nested subproject levels."""
-    sig: list[tuple[str, int]] = []
+def _subproject_cache_signature(root: Path, skip_dirs: set[str]) -> tuple[tuple[str, int, int, bytes], ...]:
+    """Build a lightweight directory and .gitignore signature resilient to coarse filesystem mtime granularity."""
+    sig: list[tuple[str, int, int, bytes]] = []
 
     def _scan_dir(dir_path: Path, rel_prefix: str, depth: int) -> None:
         try:
@@ -288,7 +294,12 @@ def _subproject_cache_signature(root: Path, skip_dirs: set[str]) -> tuple[tuple[
             if entry.name == ".gitignore":
                 with contextlib.suppress(OSError):
                     key = f"{rel_prefix}/.gitignore" if rel_prefix else ".gitignore"
-                    sig.append((key, entry.stat(follow_symlinks=False).st_mtime_ns))
+                    st = entry.stat(follow_symlinks=False)
+                    digest = b""
+                    if not _is_symlink_or_junction_entry(entry) and stat.S_ISREG(st.st_mode) and st.st_size <= 65536:
+                        with contextlib.suppress(OSError):
+                            digest = hashlib.blake2b(Path(entry.path).read_bytes(), digest_size=8).digest()
+                    sig.append((key, st.st_mtime_ns, st.st_size, digest))
                 continue
             try:
                 is_dir = not _is_symlink_or_junction_entry(entry) and entry.is_dir(follow_symlinks=False)
@@ -298,26 +309,28 @@ def _subproject_cache_signature(root: Path, skip_dirs: set[str]) -> tuple[tuple[
                 continue
             if entry.name == "eidos" and rel_prefix:
                 with contextlib.suppress(OSError):
-                    sig.append((f"{rel_prefix}/eidos", entry.stat(follow_symlinks=False).st_mtime_ns))
+                    est = entry.stat(follow_symlinks=False)
+                    sig.append((f"{rel_prefix}/eidos", est.st_mtime_ns, est.st_size, b""))
                     with os.scandir(entry.path) as eidos_it:
                         for child in sorted(eidos_it, key=lambda e: e.name):
                             if child.name.startswith("."):
                                 continue
                             with contextlib.suppress(OSError):
-                                sig.append(
-                                    (f"{rel_prefix}/eidos/{child.name}", child.stat(follow_symlinks=False).st_mtime_ns)
-                                )
+                                cst = child.stat(follow_symlinks=False)
+                                sig.append((f"{rel_prefix}/eidos/{child.name}", cst.st_mtime_ns, cst.st_size, b""))
                 continue
             if entry.name in skip_dirs or entry.name.startswith("."):
                 continue
             child_rel = f"{rel_prefix}/{entry.name}" if rel_prefix else entry.name
             with contextlib.suppress(OSError):
-                sig.append((child_rel, entry.stat(follow_symlinks=False).st_mtime_ns))
+                dst = entry.stat(follow_symlinks=False)
+                sig.append((child_rel, dst.st_mtime_ns, dst.st_size, b""))
             if depth < 16:
                 _scan_dir(Path(entry.path), child_rel, depth + 1)
 
     with contextlib.suppress(OSError):
-        sig.append((".", root.stat().st_mtime_ns))
+        rst = root.stat()
+        sig.append((".", rst.st_mtime_ns, rst.st_size, b""))
         _scan_dir(root, "", 1)
     return tuple(sig)
 
@@ -430,6 +443,66 @@ def discover_nested_subproject_prefixes(
     return tuple(f"{nr.relative_to(root).as_posix().strip('/')}/" for nr in nested_roots if nr.is_relative_to(root))
 
 
+def _check_attr_from_source_ref_index(
+    run_cwd: Path,
+    source_ref: str,
+    base_tail: list[str],
+    input_data: str,
+) -> subprocess.CompletedProcess[str] | None:
+    """Evaluate ``.gitattributes`` strictly from ``source_ref`` via a temporary index (Git < 2.40 fallback)."""
+    if not is_safe_git_ref(source_ref):
+        return None
+    tree_arg = source_ref if source_ref.endswith("^{tree}") else f"{source_ref}^{{tree}}"
+    rev_res = subprocess.run(
+        ["git", "rev-parse", "--verify", "--quiet", "--end-of-options", tree_arg],
+        cwd=run_cwd,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
+    if rev_res.returncode == 129:
+        rev_res = subprocess.run(
+            ["git", "rev-parse", "--verify", "--quiet", tree_arg],
+            cwd=run_cwd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+    tree_sha = rev_res.stdout.strip() if rev_res.returncode == 0 else ""
+    if not _is_hex_git_oid(tree_sha):
+        return None
+    with tempfile.TemporaryDirectory(prefix="eidos_gitattr_") as idx_tmp:
+        # Target index file must not pre-exist before `git read-tree` initializes it.
+        idx_env = {**os.environ, "GIT_INDEX_FILE": str(Path(idx_tmp) / "index")}
+        read_res = subprocess.run(
+            ["git", "-c", "core.sparseCheckout=false", "read-tree", "--", tree_sha],
+            cwd=run_cwd,
+            env=idx_env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+        if read_res.returncode != 0:
+            return None
+        return subprocess.run(
+            ["git", "-c", "core.quotePath=false", "check-attr", "--cached", *base_tail],
+            cwd=run_cwd,
+            env=idx_env,
+            input=input_data,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+
+
 def is_generated_or_vendored(
     repo_root: Path,
     rel_paths: Iterable[str] | str | Path,
@@ -493,17 +566,11 @@ def is_generated_or_vendored(
         )
         if source_ref is not None and res.returncode != 0:
             err_lower = (res.stderr or "").lower()
-            if "unknown option" in err_lower or "usage:" in err_lower:
-                res = subprocess.run(
-                    ["git", "-c", "core.quotePath=false", "check-attr", *base_tail],
-                    cwd=run_cwd,
-                    input=input_data,
-                    capture_output=True,
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
-                    check=False,
-                )
+            if res.returncode == 129 or "unknown option" in err_lower or "usage:" in err_lower:
+                fallback_res = _check_attr_from_source_ref_index(run_cwd, source_ref, base_tail, input_data)
+                if fallback_res is None:
+                    return skipped
+                res = fallback_res
         if res.returncode == 0 and res.stdout:
             tokens = res.stdout.split("\0")
             idx = 0

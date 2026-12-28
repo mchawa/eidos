@@ -390,6 +390,7 @@ def _build_config_from_dict(merged: dict[str, Any]) -> EidosConfig:
                 public_surface=str(dr_checks["public_surface"]),
                 contract_parity=str(dr_checks["contract_parity"]),
                 deprecated_references=str(dr_checks["deprecated_references"]),
+                spec_coverage=str(dr_checks["spec_coverage"]),
             ),
         ),
         context=ContextConfig(

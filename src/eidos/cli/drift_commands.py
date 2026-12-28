@@ -23,6 +23,7 @@ from eidos.cli._workspace import (
     resolve_eidos_rel_prefix,
     route_git_diff_workspaces,
 )
+from eidos.core.spec.boundary_validator import format_evidence_preview
 from eidos.core.workspace.project import (
     _has_symlink_loop,
     _safe_is_dir,
@@ -123,6 +124,7 @@ def _build_drift_json_payload(result: Any) -> dict[str, Any]:
         "is_clean": result.is_clean,
         "drift_detected": result.drift_detected,
         "workflow_mode": result.workflow_mode,
+        "boundaries_only": bool(getattr(result, "boundaries_only", False)),
         "code_files": result.classification.code_files,
         "structural_code_files": result.structural_code_files,
         "body_only_code_files": result.body_only_code_files,
@@ -146,6 +148,7 @@ def _build_drift_json_payload(result: Any) -> dict[str, Any]:
         "cross_layer_review": getattr(result, "cross_layer_review", []),
         "affected_memories": result.affected_memories,
         "affected_tests": result.affected_tests,
+        "unanalyzed_owned_files": list(getattr(result, "unanalyzed_owned_files", []) or []),
     }
 
 
@@ -158,6 +161,7 @@ def _evaluate_project_drift(
     warn_only: bool,
     fail_on_warnings: bool,
     strict: bool,
+    boundaries_only: bool = False,
 ) -> tuple[Any, bool, bool, Path, Path]:
     """Evaluate drift for one eidos_dir and return (result, eff_warn_only, eff_fail_on_warnings, repo_root, resolved_eidos)."""
     cli_ws = resolve_cli_workspace(
@@ -206,17 +210,21 @@ def _evaluate_project_drift(
             eidos_dir=raw_eidos if has_eidos_symlink_issue else display_eidos,
             uncommitted=uncommitted,
             strict=cli_strict,
+            boundaries_only=boundaries_only,
             workspace=ws,
         )
     else:
-        result = detect_drift(
-            repo_root=repo_root,
-            base_ref=base,
-            head_ref=head,
-            eidos_dir=raw_eidos if has_eidos_symlink_issue else display_eidos,
-            uncommitted=uncommitted,
-            strict=cli_strict,
-        )
+        call_kwargs: dict[str, Any] = {
+            "repo_root": repo_root,
+            "base_ref": base,
+            "head_ref": head,
+            "eidos_dir": raw_eidos if has_eidos_symlink_issue else display_eidos,
+            "uncommitted": uncommitted,
+            "strict": cli_strict,
+        }
+        if boundaries_only:
+            call_kwargs["boundaries_only"] = True
+        result = detect_drift(**call_kwargs)
 
     if has_eidos_symlink_issue:
         sym_msg = cli_ws.symlink_error or f"Specifications directory '{raw_eidos}' traverses a symbolic link."
@@ -246,11 +254,13 @@ def _evaluate_project_drift(
 
 def _render_rich_drift_report(result: Any, eff_fail_on_warnings: bool) -> None:
     """Render Rich terminal summary for a single project's drift report."""
-    mode_badge = (
-        "[bold cyan]Planned Mode (SpecDelta)[/bold cyan]"
-        if result.workflow_mode == "planned"
-        else "[bold green]Direct Mode (Co-Evolution)[/bold green]"
-    )
+    is_boundaries_only = bool(getattr(result, "boundaries_only", False))
+    if is_boundaries_only:
+        mode_badge = "[bold magenta]Boundaries-Only Mode[/bold magenta]"
+    elif result.workflow_mode == "planned":
+        mode_badge = "[bold cyan]Planned Mode (SpecDelta)[/bold cyan]"
+    else:
+        mode_badge = "[bold green]Direct Mode (Co-Evolution)[/bold green]"
     console.print(f"[bold cyan]Eidos Spec-to-Code Drift Detection[/bold cyan] ({mode_badge})\n")
 
     table = Table(title="Spec-Code Synchronization Summary", show_header=True)
@@ -264,11 +274,14 @@ def _render_rich_drift_report(result: Any, eff_fail_on_warnings: bool) -> None:
     spec_count = len(result.classification.spec_files)
     delta_count = len(result.classification.delta_files)
 
-    code_status = (
-        "[bold yellow]Needs Spec[/bold yellow]"
-        if (result.drift_detected and code_count > 0)
-        else "[bold green]Synced[/bold green]"
-    )
+    if is_boundaries_only:
+        code_status = "[dim]Boundaries-Only[/dim]"
+    else:
+        code_status = (
+            "[bold yellow]Needs Spec[/bold yellow]"
+            if (result.drift_detected and code_count > 0)
+            else "[bold green]Synced[/bold green]"
+        )
     spec_status = "[bold green]Updated[/bold green]" if spec_count else "[dim]Unchanged[/dim]"
     delta_status = "[bold cyan]Active[/bold cyan]" if delta_count else "[dim]None (Direct)[/dim]"
 
@@ -300,17 +313,24 @@ def _render_rich_drift_report(result: Any, eff_fail_on_warnings: bool) -> None:
 
     has_non_code_drift = bool(result.uncovered_invariants or result.orphan_invariants)
     if result.drift_detected or has_non_code_drift:
-        if result.drift_detected and code_count > 0:
+        if is_boundaries_only and result.drift_detected:
+            console.print("\n[bold red]✗ ARCHITECTURAL BOUNDARY DRIFT DETECTED:[/bold red]")
+        elif result.drift_detected and code_count > 0:
             console.print("\n[bold yellow]⚠️  SPEC-TO-CODE DRIFT DETECTED:[/bold yellow]")
         elif result.drift_detected:
             console.print("\n[bold yellow]⚠️  NON-CODE SPECIFICATION DRIFT DETECTED:[/bold yellow]")
         else:
             console.print("\n[bold red]✗ INVARIANT TRACEABILITY DRIFT DETECTED:[/bold red]")
         for rem in result.remediation_suggestions:
-            console.print(f"  [yellow]•[/yellow] {escape(str(rem))}")
-        console.print(
-            "\n[dim]Tip: Update the impacted living specifications in eidos/ or create a SpecDelta via [bold green]eidos delta create[/bold green].[/dim]"
-        )
+            console.print(f"  [yellow]•[/yellow] {escape(str(rem))}", soft_wrap=True)
+        if is_boundaries_only:
+            console.print(
+                "\n[dim]Tip: Remove the forbidden import(s) or adjust ratchet_baseline in the owning architecture spec.[/dim]"
+            )
+        else:
+            console.print(
+                "\n[dim]Tip: Update the impacted living specifications in eidos/ or create a SpecDelta via [bold green]eidos delta create[/bold green].[/dim]"
+            )
 
     if not result.validation_report.is_clean:
         if result.validation_report.schema_errors:
@@ -326,11 +346,16 @@ def _render_rich_drift_report(result: Any, eff_fail_on_warnings: bool) -> None:
         console.print("\n[bold red]✗ Architectural Import Boundary Violations:[/bold red]")
         for bv in result.boundary_violations:
             ev_items = bv.get("evidence") or []
-            ev_joined = "; ".join(str(e) for e in ev_items[:3])
-            ev_str = f" {escape('[' + ev_joined + ']')}" if ev_items else ""
+            ev_preview = format_evidence_preview(
+                ev_items,
+                max_items=5,
+                total_evidence=bv.get("total_evidence"),
+            )
+            ev_str = f" {escape('[' + ev_preview + ']')}" if ev_preview else ""
             console.print(
                 f"  [red]• {escape(str(bv['source']))} -> {escape(str(bv['target']))}[/red] ({escape(str(bv['rule']))}): "
-                f"observed {bv['observed_imports']} coupling(s), max allowed {bv['max_imports']}{ev_str}"
+                f"observed {bv['observed_imports']} coupling(s), max allowed {bv['max_imports']}{ev_str}",
+                soft_wrap=True,
             )
 
     if result.ratchet_shrink_candidates:
@@ -354,6 +379,27 @@ def _render_rich_drift_report(result: Any, eff_fail_on_warnings: bool) -> None:
                 f"  [yellow]• {rtd_id}[/yellow] ({escape(str(rtd['path']))}, status={escape(str(rtd['status']))}): "
                 f"{rtd['verified_mutations']}/{rtd['total_mutations']} mutations verified — "
                 f"run [bold green]eidos delta apply {rtd_id}[/bold green]"
+            )
+
+    unanalyzed_owned = getattr(result, "unanalyzed_owned_files", []) or []
+    if unanalyzed_owned:
+        console.print(
+            f"\n[bold cyan]→ Unanalyzed Changed Files Inside Owned source_paths ({len(unanalyzed_owned)}, Advisory):[/bold cyan]"
+        )
+        console.print(
+            "  [dim]Eidos does not AST-analyze these file types; review owning specs if behavior or schema changed.[/dim]"
+        )
+        for uof in unanalyzed_owned[:15]:
+            upath = escape(str(uof.get("path") or ""))
+            owner_id = escape(str(uof.get("owner_id") or ""))
+            owner_name = str(uof.get("owner_name") or "").strip()
+            ext = str(uof.get("extension") or "").strip()
+            owner_label = f"{owner_id} ({escape(owner_name)})" if owner_name and owner_name != owner_id else owner_id
+            ext_badge = f" [dim]{escape('[' + ext + ']')}[/dim]" if ext else ""
+            console.print(f"  [cyan]• {upath}[/cyan]{ext_badge} — owned by {owner_label}")
+        if len(unanalyzed_owned) > 15:
+            console.print(
+                f"  [dim]... and {len(unanalyzed_owned) - 15} more ({len(unanalyzed_owned)} total; use --json for full list)[/dim]"
             )
 
     if result.untouched_consumers:
@@ -447,9 +493,14 @@ def _render_rich_drift_report(result: Any, eff_fail_on_warnings: bool) -> None:
             f"\n[bold red]✗ Verification Failed (--fail-on-warnings):[/bold red] {' and '.join(parts)} detected."
         )
     elif result.is_clean:
-        console.print(
-            "\n[bold green]✓ Verification Passed![/bold green] Living specifications and code are synchronized."
-        )
+        if is_boundaries_only:
+            console.print(
+                "\n[bold green]✓ Verification Passed![/bold green] Architectural import boundaries are clean."
+            )
+        else:
+            console.print(
+                "\n[bold green]✓ Verification Passed![/bold green] Living specifications and code are synchronized."
+            )
 
 
 def drift_cmd(
@@ -490,6 +541,11 @@ def drift_cmd(
         False,
         "--strict/--no-strict",
         help="Treat body-only code changes as drift unless accompanied by a 1-hop spec, active SpecDelta, or test update.",
+    ),
+    boundaries_only: bool = typer.Option(
+        False,
+        "--boundaries-only",
+        help="Enforce architectural import boundaries and ratchet baselines only (skip spec-coverage, public-surface, contract-parity, and invariant checks).",
     ),
     json_output: bool = typer.Option(
         False,
@@ -557,6 +613,7 @@ def drift_cmd(
                     warn_only=warn_only,
                     fail_on_warnings=fail_on_warnings,
                     strict=strict,
+                    boundaries_only=boundaries_only,
                 )
             except GitResolutionError as err:
                 eff_warn = bool(resolve_param_from_config("warn_only", warn_only, False))
@@ -602,6 +659,7 @@ def drift_cmd(
             agg_data = {
                 "is_clean": all(bool(p.get("is_clean")) for p in project_entries),
                 "drift_detected": any(bool(p.get("drift_detected")) for p in project_entries),
+                "boundaries_only": bool(boundaries_only),
                 "monorepo_projects": project_entries,
                 "code_files": [
                     prefix_project_path(p["project_root"], f) for p in project_entries for f in p.get("code_files", [])
@@ -649,6 +707,18 @@ def drift_cmd(
                     for p in project_entries
                     for bv in p.get("boundary_violations", [])
                 ],
+                "unanalyzed_owned_files": sorted(
+                    [
+                        {
+                            **uof,
+                            "project_root": p["project_root"],
+                            "path": prefix_project_path(p["project_root"], str(uof.get("path") or "")),
+                        }
+                        for p in project_entries
+                        for uof in p.get("unanalyzed_owned_files", [])
+                    ],
+                    key=lambda item: (str(item.get("path") or ""), str(item.get("owner_id") or "")),
+                ),
                 "remediation_suggestions": [
                     prefix_project_item(p["project_root"], r)
                     for p in project_entries
@@ -728,6 +798,7 @@ def drift_cmd(
             warn_only=warn_only,
             fail_on_warnings=fail_on_warnings,
             strict=strict,
+            boundaries_only=boundaries_only,
         )
     except GitResolutionError as err:
         eff_warn_only = bool(resolve_param_from_config("warn_only", warn_only, False))

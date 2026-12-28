@@ -136,6 +136,10 @@ properties:
             $ref: "#/$defs/check_severity"
             default: warn
             description: "Severity for active specifications referencing deprecated or retired entities."
+          spec_coverage:
+            $ref: "#/$defs/check_severity"
+            default: error
+            description: "Severity for spec-to-code coverage drift checks (missing spec updates for changed structural files, unmapped code, design drift, and uncovered delta components)."
 
   context:
     type: object

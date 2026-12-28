@@ -7,6 +7,8 @@ import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from eidos.core.index.graph.graph_index import ArchitecturalIndex
 from eidos.vcs.consumers import _extract_file_change_summary
 from eidos.vcs.diff import classify_changed_files, collect_polyglot_test_files
@@ -1573,3 +1575,82 @@ def test_swift_backtick_escaped_overload_removal() -> None:
     add_none = _structural_addition_for("src/Factory.swift", smap_none)
     assert add_none is not None
     assert add_none.removed_symbol_names == ["Factory.`default`"]
+
+
+def test_git_pre_240_check_attr_source_fallback_isolates_working_tree_gitattributes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify INV-VCS-GIT-PRE240-ATTR-ISOLATION: Git < 2.40 (check-attr --source exit 129) must evaluate .gitattributes strictly from source_ref, never working tree."""
+    import eidos.core.workspace.project_git as project_git_mod
+    from eidos.core.workspace.project_git import is_generated_or_vendored
+
+    repo = tmp_path / "pre240_repo"
+    repo.mkdir()
+    _init_git_repo(repo)
+    eidos_dir = _write_minimal_eidos(repo)
+
+    (repo / ".gitattributes").write_text("tests/gen_* linguist-generated=true\n", encoding="utf-8")
+    (repo / "sub").mkdir()
+    (repo / "sub" / ".gitattributes").write_text("*.pb.py linguist-vendored\n", encoding="utf-8")
+    (repo / "sub" / "schema.pb.py").write_text("X = 1\n", encoding="utf-8")
+    (repo / "src").mkdir()
+    (repo / "src" / "app.py").write_text("def run() -> int:\n    return 1\n", encoding="utf-8")
+    (eidos_dir / "architecture" / "containers" / "cnt-app.md").write_text(
+        "---\n"
+        "type: tech/container\n"
+        "id: CNT-APP\n"
+        "title: App\n"
+        "status: active\n"
+        "container_type: service\n"
+        "runtime: Python\n"
+        "domain: DOM-CORE\n"
+        "source_path: src\n"
+        "---\n"
+        "# App\n",
+        encoding="utf-8",
+    )
+    inv_pre240_orphan = "INV-" + "PRE240-ORPHAN"
+    (repo / "tests").mkdir()
+    (repo / "tests" / "gen_orphan_test.py").write_text(
+        f'def test_gen():\n    """{inv_pre240_orphan}"""\n    assert True\n',
+        encoding="utf-8",
+    )
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "c1")
+
+    (repo / "src" / "app.py").write_text("def run() -> int:\n    return 2\n", encoding="utf-8")
+    _git(repo, "add", "src/app.py")
+    _git(repo, "commit", "-qm", "c2")
+
+    # Poison working tree: wipe committed root rule, mark src/app.py generated, and delete sub/.gitattributes
+    (repo / ".gitattributes").write_text("src/app.py linguist-generated=true\n", encoding="utf-8")
+    (repo / "sub" / ".gitattributes").unlink()
+
+    real_run = subprocess.run
+    intercepted = {"count": 0}
+
+    def _simulate_git_239(cmd: list[str], *args: object, **kwargs: object) -> subprocess.CompletedProcess[str]:
+        if isinstance(cmd, list) and "check-attr" in cmd and any(str(tok).startswith("--source=") for tok in cmd):
+            intercepted["count"] += 1
+            # Simulate localized / Debian 12 Git 2.39.5 exit 129 without relying on English stderr text
+            return subprocess.CompletedProcess(cmd, 129, stdout="", stderr="fehler: unbekannte Option `source'\n")
+        return real_run(cmd, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(project_git_mod.subprocess, "run", _simulate_git_239)
+
+    # 1. Direct is_generated_or_vendored honors committed root + nested .gitattributes and ignores poisoned working tree
+    gen = is_generated_or_vendored(
+        repo,
+        ["tests/gen_orphan_test.py", "sub/schema.pb.py", "src/app.py"],
+        source_ref="HEAD",
+    )
+    assert intercepted["count"] >= 1
+    assert gen == {"tests/gen_orphan_test.py", "sub/schema.pb.py"}
+
+    # 2. Invalid source_ref fails closed (empty set), never falling back to poisoned working-tree .gitattributes
+    assert is_generated_or_vendored(repo, ["src/app.py"], source_ref="nonexistent-ref-xyz") == set()
+
+    # 3. End-to-end commit-range detect_drift ignores working-tree .gitattributes poison and preserves committed filtering
+    dr = detect_drift(repo, base_ref="HEAD~1", head_ref="HEAD", uncommitted=False, eidos_dir=eidos_dir)
+    assert "src/app.py" in dr.classification.code_files
+    assert dr.orphan_invariants == []

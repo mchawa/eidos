@@ -12,7 +12,7 @@ from eidos.core.index.ast_diff import DESIGN_EXTS, STYLE_EXTS, classify_design_c
 from eidos.core.index.graph.storage import get_cached_spec_document
 from eidos.core.lifecycle.delta_engine import is_delta_ready_to_apply, verify_delta_mutations
 from eidos.core.lifecycle.delta_verifier import _evaluate_declarative_postcondition
-from eidos.core.spec.boundary_validator import evaluate_import_boundaries
+from eidos.core.spec.boundary_validator import evaluate_import_boundaries, format_boundary_violation_message
 from eidos.core.spec.models import FrontmatterModel, ValidationReport
 from eidos.core.spec.parser import extract_frontmatter
 from eidos.core.spec.validator import SpecValidator
@@ -1063,6 +1063,8 @@ def _run_validation_applied_deltas_and_onboarding(
     ctx: DriftEvalContext,
     classification: ChangedFilesClassification,
     delta_stage: _ActiveDeltaTargetsStageResult,
+    *,
+    boundaries_only: bool = False,
 ) -> _ValidationAndDeltasStageResult:
     """Stage 4: Run spec validation, import boundaries, applied/ready delta checks, and onboarding governance."""
     if ctx.eidos_symlink_or_escape:
@@ -1079,6 +1081,7 @@ def _run_validation_applied_deltas_and_onboarding(
                 else ctx.repo_config_override
             ),
             workspace=eval_ws,
+            boundaries_only=boundaries_only,
         )
         ctx.remap_validation_report(validation_report)
 
@@ -1094,7 +1097,7 @@ def _run_validation_applied_deltas_and_onboarding(
             if remapped_em not in cfg_bucket:
                 cfg_bucket.append(remapped_em)
 
-    boundary_check_sev = ctx.eval_config.drift.checks.import_boundaries
+    boundary_check_sev = "error" if boundaries_only else ctx.eval_config.drift.checks.import_boundaries
     if boundary_check_sev == "off" or not ctx.eval_eidos.exists() or ctx.eidos_symlink_or_escape:
         boundary_violations: list[dict[str, Any]] = []
         ratchet_shrink_candidates: list[dict[str, Any]] = []
@@ -1109,18 +1112,7 @@ def _run_validation_applied_deltas_and_onboarding(
         ratchet_shrink_candidates = ctx.remap_boundary_records(raw_shrink_candidates)
         if boundary_check_sev == "warn":
             for v in remapped_boundary_violations:
-                ev_list = v.get("evidence") or []
-                ev_sample = f" (e.g. {ev_list[0]})" if ev_list else ""
-                max_imp = int(v.get("max_imports") or 0)
-                obs_imp = int(v.get("observed_imports") or 0)
-                limit_str = (
-                    f"observed {obs_imp} > ratchet max_imports {max_imp}"
-                    if max_imp > 0
-                    else f"{obs_imp} forbidden coupling(s)"
-                )
-                msg = (
-                    f"Import boundary violation [{v['rule']}]: {v['source']} -> {v['target']} ({limit_str}){ev_sample}"
-                )
+                msg = format_boundary_violation_message(v, max_evidence=3)
                 if msg not in validation_report.warnings:
                     validation_report.warnings.append(msg)
             boundary_violations = []
@@ -1129,22 +1121,23 @@ def _run_validation_applied_deltas_and_onboarding(
             boundary_violations = remapped_boundary_violations
             boundary_drift = bool(boundary_violations)
 
-    if ctx.eidos_symlink_or_escape:
+    if ctx.eidos_symlink_or_escape or boundaries_only:
         applied_delta_drift = False
         ready_to_apply_deltas = []
+        onboarding_drift = False
     else:
         applied_delta_drift = _verify_newly_applied_deltas(ctx, validation_report, delta_stage.newly_applied_deltas)
         ready_to_apply_deltas = _find_ready_to_apply_deltas(
             ctx, classification, validation_report, delta_stage.open_deltas_in_diff
         )
-    onboarding_drift = _validate_onboarding_governance(
-        onboarding_files=classification.onboarding_files,
-        repo_root=ctx.repo_root,
-        eval_root=ctx.eval_root,
-        effective_uncommitted=ctx.effective_uncommitted,
-        fetch_versions_fn=ctx.fetch_versions,
-        validation_report=validation_report,
-    )
+        onboarding_drift = _validate_onboarding_governance(
+            onboarding_files=classification.onboarding_files,
+            repo_root=ctx.repo_root,
+            eval_root=ctx.eval_root,
+            effective_uncommitted=ctx.effective_uncommitted,
+            fetch_versions_fn=ctx.fetch_versions,
+            validation_report=validation_report,
+        )
 
     return _ValidationAndDeltasStageResult(
         validation_report=validation_report,

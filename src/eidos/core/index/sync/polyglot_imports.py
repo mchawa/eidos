@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import posixpath
 import sqlite3
+from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
@@ -28,7 +29,23 @@ from eidos.core.index.sync.polyglot_manifests import (
 from eidos.core.index.sync.polyglot_manifests import (
     _resolve_local_php_rel as _resolve_local_php_rel,
 )
+from eidos.core.index.sync.ts_config import (
+    TsConfigContext,
+    _classify_unresolved_js_ts_import,
+    _collect_repo_top_level_dirs,
+    _is_js_ts_file,
+    _match_ts_paths_rule,
+    _probe_js_ts_target,
+    _resolve_nearest_ts_config_lazy,
+    _resolves_js_ts_import_on_disk,
+    discover_package_json_dependencies,
+    discover_ts_config_context,
+)
+from eidos.core.index.sync.ts_config import (
+    UnresolvedJsTsImportsSummary as UnresolvedJsTsImportsSummary,
+)
 from eidos.core.workspace.project import (
+    discover_nested_subproject_roots,
     expand_brace_globs,
     extract_entity_paths,
     matches_owned_paths,
@@ -327,6 +344,66 @@ def _resolve_php_import_files(
     return sorted(targets)
 
 
+def _resolve_js_ts_import_file(
+    norm_src: str,
+    imp: str,
+    norm_known: set[str],
+    module_to_file: dict[str, str],
+    *,
+    fallback_parent: bool = False,
+    repo_root: Path | None = None,
+    ts_context: TsConfigContext | None = None,
+) -> str | None:
+    """Resolve one JS/TS/SFC import specifier using relative paths, tsconfig/jsconfig ``paths``/``baseUrl``, and ESM remapping."""
+    spec = imp.strip()
+    if not spec:
+        return None
+
+    # 1. Relative imports (./..., ../..., ., ..)
+    if spec in (".", "..") or spec.startswith(("./", "../")):
+        joined = posixpath.normpath(posixpath.join(posixpath.dirname(norm_src), spec))
+        if joined == ".." or joined.startswith("../"):
+            return None
+        cand = "" if joined == "." else _normalize_rel_path(joined)
+        hit = _probe_js_ts_target(cand, norm_known)
+        if hit is not None:
+            return hit
+        if cand:
+            base_imp = cand[:-3] if cand.endswith(".js") else (cand[:-4] if cand.endswith(".jsx") else cand)
+            return module_to_file.get(base_imp)
+        return None
+
+    # 2. Nearest ancestor tsconfig.json / jsconfig.json paths & baseUrl resolution
+    ts_cfg = (
+        ts_context.for_file(norm_src)
+        if ts_context is not None
+        else _resolve_nearest_ts_config_lazy(repo_root, norm_src)
+    )
+    if ts_cfg is not None:
+        matched_rule = _match_ts_paths_rule(ts_cfg, spec)
+        if matched_rule is not None:
+            targets, wildcard_val = matched_rule
+            for target_tpl in targets:
+                raw_cand = target_tpl.replace("*", wildcard_val, 1) if "*" in target_tpl else target_tpl
+                hit = _probe_js_ts_target(raw_cand, norm_known)
+                if hit is not None:
+                    return hit
+        if ts_cfg.base_url is not None and not spec.startswith("/"):
+            base_cand = posixpath.join(ts_cfg.base_url, spec) if ts_cfg.base_url else spec
+            hit = _probe_js_ts_target(base_cand, norm_known)
+            if hit is not None:
+                return hit
+
+    # 3. Backwards-compatible generic repo-relative / module_to_file fallback
+    norm_imp = _normalize_rel_path(spec)
+    if norm_imp in norm_known:
+        return norm_imp
+    hit = module_to_file.get(spec) or module_to_file.get(norm_imp)
+    if hit is not None or not fallback_parent or "/" not in spec:
+        return hit
+    return module_to_file.get(spec.rsplit("/", 1)[0])
+
+
 def resolve_import_target_files(
     src_file: str,
     imp: str,
@@ -339,9 +416,10 @@ def resolve_import_target_files(
     go_files_by_dir: dict[str, list[str]] | None = None,
     rust_crates: dict[str, str] | None = None,
     php_context: dict[str, Any] | None = None,
+    ts_context: TsConfigContext | None = None,
     _known_normalized: bool = False,
 ) -> list[str]:
-    """Resolve one extracted AST import string to one or more known repo-relative source files (Go/Rust/PHP aware)."""
+    """Resolve one extracted AST import string to one or more known repo-relative source files (Go/Rust/PHP/TS/JS aware)."""
     if not src_file or not imp:
         return []
     norm_src = _normalize_rel_path(src_file)
@@ -366,6 +444,8 @@ def resolve_import_target_files(
         norm_known,
         module_to_file,
         fallback_parent=fallback_parent,
+        repo_root=repo_root,
+        ts_context=ts_context,
         _known_normalized=True,
     )
     return [single] if single else []
@@ -379,6 +459,7 @@ def resolve_import_target_file(
     *,
     fallback_parent: bool = False,
     repo_root: Path | None = None,
+    ts_context: TsConfigContext | None = None,
     _known_normalized: bool = False,
 ) -> str | None:
     """Resolve one extracted AST import string from ``src_file`` to a known repo-relative source file."""
@@ -430,6 +511,16 @@ def resolve_import_target_file(
         if hit is not None or not fallback_parent or "." not in imp:
             return hit
         return module_to_file.get(imp.rsplit(".", 1)[0])
+    if _is_js_ts_file(norm_src):
+        return _resolve_js_ts_import_file(
+            norm_src,
+            imp,
+            norm_known,
+            module_to_file,
+            fallback_parent=fallback_parent,
+            repo_root=repo_root,
+            ts_context=ts_context,
+        )
     if imp.startswith("."):
         norm_imp = _normalize_rel_path(posixpath.normpath(posixpath.join(posixpath.dirname(norm_src), imp)))
         if norm_imp in norm_known:
@@ -453,7 +544,7 @@ def resolve_import_target_file(
 
 @dataclass
 class PolyglotImportContext:
-    """Precomputed polyglot module/package/crate/Composer/namespace resolution context."""
+    """Precomputed polyglot module/package/crate/Composer/namespace/TS-config resolution context."""
 
     repo_root: Path | None
     known_files: set[str]
@@ -464,6 +555,7 @@ class PolyglotImportContext:
     php_context: dict[str, Any] | None
     ns_to_files: dict[str, set[str]]
     file_declared_ns: dict[str, set[str]]
+    ts_context: TsConfigContext | None = None
 
 
 def load_component_to_container_map(
@@ -555,7 +647,7 @@ def build_polyglot_import_context(
     repo_config: Any = None,
     known_files: Iterable[str] | None = None,
 ) -> PolyglotImportContext:
-    """Build a unified polyglot module, Go package, Rust crate, PHP Composer, and C#/Java/Kotlin namespace context."""
+    """Build a unified polyglot module, Go package, Rust crate, PHP Composer, TS/JS config, and C#/Java/Kotlin namespace context."""
     eff_root = resolve_repo_root_from_conn(conn, fallback=repo_root)
     if known_files is None:
         norm_known: set[str] = set()
@@ -579,6 +671,16 @@ def build_polyglot_import_context(
             go_files_by_dir.setdefault(posixpath.dirname(kf), []).append(kf)
     rust_crates = discover_rust_crate_map(eff_root, norm_known)
     php_context = build_php_composer_context_from_db(conn, eff_root, norm_known, repo_config=repo_config)
+    ts_context: TsConfigContext | None = None
+    if eff_root is not None and any(_is_js_ts_file(kf) for kf in norm_known):
+        ws_exclude = repo_config.workspace.exclude if repo_config is not None else ()
+        nested_roots = set(discover_nested_subproject_roots(eff_root, repo_config=repo_config))
+        ts_context = discover_ts_config_context(
+            eff_root,
+            norm_known,
+            nested_roots=nested_roots,
+            ws_exclude=ws_exclude,
+        )
 
     ns_to_files: dict[str, set[str]] = {}
     file_declared_ns: dict[str, set[str]] = {}
@@ -602,6 +704,7 @@ def build_polyglot_import_context(
         php_context=php_context,
         ns_to_files=ns_to_files,
         file_declared_ns=file_declared_ns,
+        ts_context=ts_context,
     )
 
 
@@ -647,6 +750,23 @@ def build_reverse_test_import_map(
                 "SELECT file_path, symbol FROM code_symbols WHERE is_test = 1 AND kind = 'import';"
             ).fetchall()
 
+    eff_ts_context = poly_ctx.ts_context
+    if poly_ctx.repo_root is not None:
+        js_ts_test_files = {
+            _normalize_rel_path(str(r["file_path"] or ""))
+            for r in test_import_rows
+            if r["file_path"] and _is_js_ts_file(_normalize_rel_path(str(r["file_path"] or "")))
+        }
+        if js_ts_test_files:
+            ws_exclude = repo_config.workspace.exclude if repo_config is not None else ()
+            nested_roots = set(discover_nested_subproject_roots(poly_ctx.repo_root, repo_config=repo_config))
+            eff_ts_context = discover_ts_config_context(
+                poly_ctx.repo_root,
+                poly_ctx.known_files | js_ts_test_files,
+                nested_roots=nested_roots,
+                ws_exclude=ws_exclude,
+            )
+
     for r in test_import_rows:
         tf = _normalize_rel_path(str(r["file_path"] or ""))
         imp_sym = str(r["symbol"] or "").strip()
@@ -663,6 +783,7 @@ def build_reverse_test_import_map(
             go_files_by_dir=poly_ctx.go_files_by_dir,
             rust_crates=poly_ctx.rust_crates,
             php_context=poly_ctx.php_context,
+            ts_context=eff_ts_context,
             _known_normalized=True,
         )
         if not targets and tf.endswith(_NAMESPACE_EXTS) and poly_ctx.ns_to_files:
@@ -705,3 +826,162 @@ def build_reverse_test_import_map(
                     importers_by_target.setdefault(src_go, set()).update(tf for tf in dir_tests if tf != src_go)
 
     return importers_by_target
+
+
+def collect_unresolved_js_ts_imports(
+    repo_root: Path | None,
+    *,
+    conn: sqlite3.Connection | None = None,
+    eidos_dir: Path | None = None,
+    repo_config: Any = None,
+    poly_ctx: PolyglotImportContext | None = None,
+    imports: Iterable[tuple[str, str] | tuple[str, str, int]] | None = None,
+    known_files: Iterable[str] | None = None,
+    max_samples: int = 10,
+) -> UnresolvedJsTsImportsSummary:
+    """Inspect JS/TS imports and summarize unresolved specifiers that look like local or path-aliased imports."""
+    eff_root: Path | None = None
+    if repo_root is not None:
+        with contextlib.suppress(OSError, RuntimeError, ValueError):
+            eff_root = Path(repo_root).resolve()
+
+    eff_conn = conn
+    if eff_conn is None and imports is None:
+        if eff_root is None:
+            return UnresolvedJsTsImportsSummary(0, 0, (), (), (), False, ())
+        target_eidos = Path(eidos_dir) if eidos_dir is not None else (eff_root / "eidos")
+        if not (target_eidos / ".cache" / "index.db").is_file():
+            return UnresolvedJsTsImportsSummary(0, 0, (), (), (), False, ())
+        from eidos.core.index.graph.graph_index import get_architectural_index
+
+        idx = get_architectural_index(repo_root=eff_root, eidos_dir=target_eidos)
+        eff_conn = idx._get_connection()
+
+    if eff_root is None and eff_conn is not None:
+        eff_root = resolve_repo_root_from_conn(eff_conn, fallback=None)
+
+    js_ts_imports: list[tuple[str, str, int]] = []
+    if imports is not None:
+        for entry in imports:
+            if len(entry) == 3:
+                raw_src, raw_imp, raw_line = entry
+                line_no = max(1, int(raw_line or 1))
+            else:
+                raw_src, raw_imp = entry
+                line_no = 1
+            norm_src = _normalize_rel_path(str(raw_src or ""))
+            clean_imp = str(raw_imp or "").strip()
+            if norm_src and clean_imp and _is_js_ts_file(norm_src):
+                js_ts_imports.append((norm_src, clean_imp, line_no))
+    elif eff_conn is not None:
+        with contextlib.suppress(sqlite3.OperationalError):
+            for row in eff_conn.execute(
+                """
+                SELECT file_path, symbol, line_start
+                FROM code_symbols
+                WHERE kind = 'import' AND is_primary = 1 AND is_test = 0
+                ORDER BY file_path, line_start, symbol;
+                """
+            ).fetchall():
+                norm_src = _normalize_rel_path(str(row["file_path"] or ""))
+                clean_imp = str(row["symbol"] or "").strip()
+                line_no = max(1, int(row["line_start"] or 1))
+                if norm_src and clean_imp and _is_js_ts_file(norm_src):
+                    js_ts_imports.append((norm_src, clean_imp, line_no))
+
+    if not js_ts_imports:
+        return UnresolvedJsTsImportsSummary(0, 0, (), (), (), False, ())
+
+    ws_exclude = repo_config.workspace.exclude if repo_config is not None else ()
+    nested_roots = (
+        set(discover_nested_subproject_roots(eff_root, repo_config=repo_config)) if eff_root is not None else set()
+    )
+
+    if poly_ctx is not None:
+        if known_files is not None:
+            norm_known = {_normalize_rel_path(str(f)) for f in known_files if f and _normalize_rel_path(str(f))}
+            module_to_file = build_module_to_file_map(norm_known)
+        else:
+            norm_known = poly_ctx.known_files
+            module_to_file = poly_ctx.module_to_file
+        ts_ctx = poly_ctx.ts_context
+    elif eff_conn is not None and known_files is None:
+        built_ctx = build_polyglot_import_context(eff_conn, repo_root=eff_root, repo_config=repo_config)
+        norm_known = built_ctx.known_files
+        module_to_file = built_ctx.module_to_file
+        ts_ctx = built_ctx.ts_context
+    else:
+        norm_known = {_normalize_rel_path(str(f)) for f in (known_files or ()) if f and _normalize_rel_path(str(f))}
+        module_to_file = build_module_to_file_map(norm_known)
+        ts_ctx = None
+
+    scan_files = norm_known | {src for src, _, _ in js_ts_imports}
+    if ts_ctx is None and eff_root is not None:
+        ts_ctx = discover_ts_config_context(
+            eff_root,
+            scan_files,
+            nested_roots=nested_roots,
+            ws_exclude=ws_exclude,
+        )
+    has_ts_config = bool(ts_ctx is not None and ts_ctx.all_config_files)
+    ts_config_files = ts_ctx.all_config_files if ts_ctx is not None else ()
+
+    declared_deps = discover_package_json_dependencies(
+        eff_root,
+        scan_files,
+        nested_roots=nested_roots,
+        ws_exclude=ws_exclude,
+    )
+    top_level_dirs = _collect_repo_top_level_dirs(eff_root, norm_known)
+
+    unresolved_count = 0
+    prefix_counts: Counter[str] = Counter()
+    sample_specs: list[str] = []
+    seen_specs: set[str] = set()
+    sample_locs: list[str] = []
+    seen_locs: set[str] = set()
+    cap = max(1, int(max_samples))
+
+    for src_file, imp, line_no in js_ts_imports:
+        resolved = resolve_import_target_file(
+            src_file,
+            imp,
+            norm_known,
+            module_to_file,
+            repo_root=eff_root,
+            ts_context=ts_ctx,
+            _known_normalized=True,
+        )
+        if resolved is not None:
+            continue
+        ts_cfg = ts_ctx.for_file(src_file) if ts_ctx is not None else None
+        prefix = _classify_unresolved_js_ts_import(
+            imp,
+            declared_deps=declared_deps,
+            top_level_dirs=top_level_dirs,
+            ts_cfg=ts_cfg,
+        )
+        if prefix is None:
+            continue
+        if _resolves_js_ts_import_on_disk(src_file, imp, eff_root, ts_cfg):
+            continue
+        unresolved_count += 1
+        prefix_counts[prefix] += 1
+        if imp not in seen_specs and len(sample_specs) < cap:
+            seen_specs.add(imp)
+            sample_specs.append(imp)
+        loc = f"{src_file}:{line_no} -> {imp}"
+        if loc not in seen_locs and len(sample_locs) < cap:
+            seen_locs.add(loc)
+            sample_locs.append(loc)
+
+    ordered_prefixes = tuple(p for p, _ in sorted(prefix_counts.items(), key=lambda kv: (-kv[1], kv[0]))[:cap])
+    return UnresolvedJsTsImportsSummary(
+        total_js_ts_imports=len(js_ts_imports),
+        unresolved_count=unresolved_count,
+        sample_specifiers=tuple(sample_specs),
+        sample_prefixes=ordered_prefixes,
+        sample_locations=tuple(sample_locs),
+        has_ts_config=has_ts_config,
+        ts_config_files=ts_config_files,
+    )
