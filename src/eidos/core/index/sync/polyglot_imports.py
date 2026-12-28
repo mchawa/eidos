@@ -34,6 +34,7 @@ from eidos.core.index.sync.ts_config import (
     _classify_unresolved_js_ts_import,
     _collect_repo_top_level_dirs,
     _is_js_ts_file,
+    _iter_ts_root_dirs_candidates,
     _match_ts_paths_rule,
     _probe_js_ts_target,
     _resolve_nearest_ts_config_lazy,
@@ -362,15 +363,23 @@ def _resolve_js_ts_import_file(
     # 1. Relative imports (./..., ../..., ., ..)
     if spec in (".", "..") or spec.startswith(("./", "../")):
         joined = posixpath.normpath(posixpath.join(posixpath.dirname(norm_src), spec))
-        if joined == ".." or joined.startswith("../"):
-            return None
-        cand = "" if joined == "." else _normalize_rel_path(joined)
-        hit = _probe_js_ts_target(cand, norm_known)
-        if hit is not None:
-            return hit
-        if cand:
-            base_imp = cand[:-3] if cand.endswith(".js") else (cand[:-4] if cand.endswith(".jsx") else cand)
-            return module_to_file.get(base_imp)
+        if joined != ".." and not joined.startswith("../"):
+            cand = "" if joined == "." else _normalize_rel_path(joined)
+            hit = _probe_js_ts_target(cand, norm_known)
+            if hit is not None:
+                return hit
+            if cand:
+                base_imp = cand[:-3] if cand.endswith(".js") else (cand[:-4] if cand.endswith(".jsx") else cand)
+                if (mod_hit := module_to_file.get(base_imp)) is not None:
+                    return mod_hit
+        ts_cfg = (
+            ts_context.for_file(norm_src)
+            if ts_context is not None
+            else _resolve_nearest_ts_config_lazy(repo_root, norm_src)
+        )
+        for root_cand in _iter_ts_root_dirs_candidates(norm_src, spec, ts_cfg):
+            if (root_hit := _probe_js_ts_target(root_cand, norm_known)) is not None:
+                return root_hit
         return None
 
     # 2. Nearest ancestor tsconfig.json / jsconfig.json paths & baseUrl resolution
