@@ -610,26 +610,43 @@ def extract_php_imports(path: Path, content: str) -> list[str]:
         cat = "function" if parent is not None and parent.kind() == "function_call_expression" else "class"
         _add_ref(node.text(), node, cat)
 
-    def _eval_path_expr(expr: Any) -> tuple[str | None, bool]:
-        ekind = expr.kind()
-        if ekind in {"string", "encapsed_string"}:
-            return _php_literal(expr), False
-        if ekind == "name" and expr.text() == "__DIR__":
-            return ".", True
-        if ekind == "name" and expr.text() == "__FILE__":
-            fname = path.name
-            return (f"./{fname}" if fname else "."), True
-        if ekind == "parenthesized_expression":
-            inner = [c for c in expr.children() if c.kind() not in {"(", ")"}]
-            return _eval_path_expr(inner[0]) if len(inner) == 1 else (None, False)
-        if ekind == "binary_expression":
-            children = expr.children()
-            if len(children) == 3 and children[1].text() == ".":
-                left, l_magic = _eval_path_expr(children[0])
-                right, r_magic = _eval_path_expr(children[2])
-                if left is not None and right is not None:
-                    return left + right, (l_magic or r_magic)
-        return None, False
+    def _eval_path_expr(expr: Any, *, max_nodes: int = 8192) -> tuple[str | None, bool]:
+        stack: list[Any] = [expr]
+        parts: list[str] = []
+        used_magic = False
+        visited = 0
+        while stack:
+            cur = stack.pop()
+            visited += 1
+            if visited > max_nodes:
+                return None, False
+            ekind = cur.kind()
+            if ekind in {"string", "encapsed_string"}:
+                lit = _php_literal(cur)
+                if lit is None:
+                    return None, False
+                parts.append(lit)
+            elif ekind == "name" and cur.text() == "__DIR__":
+                parts.append(".")
+                used_magic = True
+            elif ekind == "name" and cur.text() == "__FILE__":
+                fname = path.name
+                parts.append(f"./{fname}" if fname else ".")
+                used_magic = True
+            elif ekind == "parenthesized_expression":
+                inner = [c for c in cur.children() if c.kind() not in {"(", ")"}]
+                if len(inner) != 1:
+                    return None, False
+                stack.append(inner[0])
+            elif ekind == "binary_expression":
+                children = cur.children()
+                if len(children) != 3 or children[1].text() != ".":
+                    return None, False
+                stack.append(children[2])
+                stack.append(children[0])
+            else:
+                return None, False
+        return "".join(parts), used_magic
 
     for node in root.find_all(any=[{"kind": k} for k in _PHP_INCLUDE_KINDS]):
         children = node.children()

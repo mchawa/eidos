@@ -120,8 +120,13 @@ _FOOTNOTE_DEF_LINE_RE = re.compile(r"^[ \t]{0,3}\[\^[^\[\s\]]+\]:")
 def _find_footnote_def_lines(raw_lines: list[str], fenced_ranges: list[tuple[int, int]]) -> list[int]:
     """Return 1-based line numbers of non-fenced lines defining CommonMark footnote references (``[^id]:``)."""
     lines_out: list[int] = []
+    sorted_ranges = sorted(fenced_ranges)
+    r_idx = 0
+    r_len = len(sorted_ranges)
     for idx, raw_line in enumerate(raw_lines):
-        if any(start <= idx < end for start, end in fenced_ranges):
+        while r_idx < r_len and sorted_ranges[r_idx][1] <= idx:
+            r_idx += 1
+        if r_idx < r_len and sorted_ranges[r_idx][0] <= idx < sorted_ranges[r_idx][1]:
             continue
         if _FOOTNOTE_DEF_LINE_RE.match(raw_line):
             lines_out.append(idx + 1)

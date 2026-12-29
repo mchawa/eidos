@@ -81,7 +81,7 @@ def _nested_subproject_hints(path: Path | None) -> list[str]:
     """Return formatted nested sub-project eidos/ paths when invoked from a monorepo root without --path."""
     if is_explicit_cli_path(path):
         return []
-    nested = [sub / "eidos" for sub in discover_nested_subproject_roots(Path.cwd())]
+    nested = [sub / "eidos" for sub in discover_nested_subproject_roots(Path.cwd(), recursive=True)]
     return format_rel_eidos_paths(nested) if nested else []
 
 
@@ -162,7 +162,7 @@ def _expand_affected_test_file_targets(
         norm_f = normalize_rel_path(item)
         if not norm_f or norm_f == ".":
             continue
-        if not _has_cli_glob_magic(norm_f) or (resolved_root / norm_f).is_file():
+        if not _has_cli_glob_magic(norm_f) or _safe_is_file(resolved_root / norm_f):
             if not (ws_exclude and is_excluded_by_config(norm_f, ws_exclude)) and norm_f not in changed:
                 changed.append(norm_f)
             continue

@@ -432,6 +432,8 @@ def _read_varint(buf: bytes, pos: int) -> tuple[int, int]:
     val = 0
     shift = 0
     while True:
+        if shift >= 64:
+            raise ValueError("Protobuf varint exceeds 64 bits")
         b = buf[pos]
         pos += 1
         val |= (b & 0x7F) << shift

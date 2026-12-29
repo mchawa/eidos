@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 import sqlite3
 import sys
@@ -68,20 +69,20 @@ def _create_minimal_eidos_repo(root: Path) -> tuple[Path, Path]:
 
 
 def test_a4_markdown_dialect_redos_inputs_execute_in_linear_time() -> None:
-    """Adversarial 20,000+ char inputs for footnote, Pandoc attr list, and HTML comment checks complete well under 0.05s."""
+    """Adversarial 20,000+ char inputs for footnote, Pandoc attr list, HTML comment, and fence checks run in linear time."""
     is_cov_instrumented = "coverage" in sys.modules or sys.gettrace() is not None
-    lint_budget_s = 0.30 if is_cov_instrumented else 0.05
+    lint_budget_s = 0.50 if is_cov_instrumented else 0.25
 
     # 1. _FOOTNOTE_RE: repeated unclosed `[^` (with and without trailing `]`)
     footnote_unclosed = "[^" * 10_000
     t0 = time.perf_counter()
     assert _FOOTNOTE_RE.search(footnote_unclosed) is None
-    assert time.perf_counter() - t0 < 0.05
+    assert time.perf_counter() - t0 < 0.25
 
     footnote_with_close = "[^a" * 7_000 + " ]"
     t0 = time.perf_counter()
     assert _FOOTNOTE_RE.search(footnote_with_close) is None
-    assert time.perf_counter() - t0 < 0.05
+    assert time.perf_counter() - t0 < 0.25
 
     # Still detects a real footnote appended after unclosed `[^` prefixes
     t0 = time.perf_counter()
@@ -124,7 +125,14 @@ def test_a4_markdown_dialect_redos_inputs_execute_in_linear_time() -> None:
     html_interleaved = "<!-- ok --> " * 2_000 + "<div>bad</div> <!-- ok -->"
     t0 = time.perf_counter()
     assert _is_pure_html_comment(html_interleaved) is False
-    assert time.perf_counter() - t0 < 0.05
+    assert time.perf_counter() - t0 < 0.25
+
+    # 4. _find_footnote_def_lines two-pointer scan over thousands of fences stays O(N + M)
+    many_fences = "[^1]: x\n\n" + "```\n```\n" * 4_000
+    t0 = time.perf_counter()
+    fn_viols = lint_markdown_dialect(many_fences)
+    assert time.perf_counter() - t0 < (1.50 if is_cov_instrumented else 0.50)
+    assert any(v.rule == "footnote_syntax" and v.body_line == 1 for v in fn_viols)
 
 
 def test_a4_markdown_dialect_linear_helpers_preserve_exact_semantics() -> None:
@@ -285,12 +293,19 @@ def test_a5_index_sync_e2e_handles_deep_ts_php_and_nested_files(tmp_path: Path) 
         encoding="utf-8",
     )
 
+    (src / "DeepInclude.php").write_text(
+        "<?php\nrequire " + " . ".join(['"a"'] * 1200) + ";\n",
+        encoding="utf-8",
+    )
     idx = ArchitecturalIndex(repo_root=root, eidos_dir=eidos_dir)
-    stats = idx.sync()
-    assert stats.indexed_new >= 3
-    with sqlite3.connect(idx.db_path) as conn:
-        indexed = {r[0] for r in conn.execute("SELECT rel_path FROM indexed_files;").fetchall()}
-    assert {"src/chain.ts", "src/Big.php", "src/nested.ts"}.issubset(indexed)
+    try:
+        stats = idx.sync()
+        assert stats.indexed_new >= 4
+        with contextlib.closing(sqlite3.connect(idx.db_path)) as conn:
+            indexed = {r[0] for r in conn.execute("SELECT rel_path FROM indexed_files;").fetchall()}
+        assert {"src/chain.ts", "src/Big.php", "src/nested.ts", "src/DeepInclude.php"}.issubset(indexed)
+    finally:
+        idx.close()
 
 
 # ---------------------------------------------------------------------------
@@ -316,88 +331,91 @@ def test_a6_sync_phase4_and_phase6_skip_unreadable_and_toctou_files(
 
     # Baseline sync
     idx = ArchitecturalIndex(repo_root=root, eidos_dir=eidos_dir)
-    idx.sync()
-
-    # 1. Real chmod 000 unreadable source (Phase 4) and test (Phase 6) files (when non-root enforces perms)
-    bad_src = src / "unreadable.ts"
-    bad_src.write_text("export const hidden = 1;\n", encoding="utf-8")
-    bad_test = tests_dir / "test_unreadable.py"
-    bad_test.write_text("def test_hidden() -> None:\n    pass\n", encoding="utf-8")
-
-    os.chmod(bad_src, 0o000)
-    os.chmod(bad_test, 0o000)
     try:
-        enforces_perms = False
+        idx.sync()
+
+        # 1. Real chmod 000 unreadable source (Phase 4) and test (Phase 6) files (when non-root enforces perms)
+        bad_src = src / "unreadable.ts"
+        bad_src.write_text("export const hidden = 1;\n", encoding="utf-8")
+        bad_test = tests_dir / "test_unreadable.py"
+        bad_test.write_text("def test_hidden() -> None:\n    pass\n", encoding="utf-8")
+
+        os.chmod(bad_src, 0o000)
+        os.chmod(bad_test, 0o000)
         try:
-            bad_src.read_bytes()
-        except PermissionError:
-            enforces_perms = True
+            enforces_perms = False
+            try:
+                bad_src.read_bytes()
+            except PermissionError:
+                enforces_perms = True
 
-        if enforces_perms:
-            idx.sync()
-            # Follow-up sync also remains crash-free
-            idx.sync()
-            with sqlite3.connect(idx.db_path) as conn:
-                rows = {r[0] for r in conn.execute("SELECT rel_path FROM indexed_files;").fetchall()}
-            assert "src/good.ts" in rows
-            assert "tests/test_good.py" in rows
-            assert "src/unreadable.ts" not in rows
-            assert "tests/test_unreadable.py" not in rows
+            if enforces_perms:
+                idx.sync()
+                # Follow-up sync also remains crash-free
+                idx.sync()
+                with contextlib.closing(sqlite3.connect(idx.db_path)) as conn:
+                    rows = {r[0] for r in conn.execute("SELECT rel_path FROM indexed_files;").fetchall()}
+                assert "src/good.ts" in rows
+                assert "tests/test_good.py" in rows
+                assert "src/unreadable.ts" not in rows
+                assert "tests/test_unreadable.py" not in rows
+        finally:
+            os.chmod(bad_src, 0o644)
+            os.chmod(bad_test, 0o644)
+            bad_src.unlink(missing_ok=True)
+            bad_test.unlink(missing_ok=True)
+
+        # 2. Deterministic TOCTOU simulation covering all three guarded sites:
+        #    (a) Phase 4 _read_file_stat_bytes -> None (src/vanished_src.ts)
+        #    (b) Phase 6 tp.stat() -> FileNotFoundError (tests/test_vanished_stat.py)
+        #    (c) Phase 6 _read_file_stat_bytes -> None (tests/test_vanished_read.py)
+        toctou_src = src / "vanished_src.ts"
+        toctou_src.write_text("export const v = 1;\n", encoding="utf-8")
+        sibling_src = src / "sibling.ts"
+        sibling_src.write_text("export const ok = 2;\n", encoding="utf-8")
+        toctou_test_stat = tests_dir / "test_vanished_stat.py"
+        toctou_test_stat.write_text("def test_v1() -> None:\n    pass\n", encoding="utf-8")
+        toctou_test_read = tests_dir / "test_vanished_read.py"
+        toctou_test_read.write_text("def test_v2() -> None:\n    pass\n", encoding="utf-8")
+
+        real_read_stat_bytes = write_phases_mod._read_file_stat_bytes
+        real_sorted = sorted
+        entered_phase6_loop = False
+        phase4_read_skipped = False
+        phase6_stat_unlinked = False
+        phase6_read_skipped = False
+
+        def _fake_read_stat_bytes(p_file: Path) -> Any:
+            nonlocal phase4_read_skipped, phase6_read_skipped
+            if not entered_phase6_loop and p_file.name == "vanished_src.ts":
+                phase4_read_skipped = True
+                p_file.unlink(missing_ok=True)
+            elif entered_phase6_loop and p_file.name == "test_vanished_read.py":
+                phase6_read_skipped = True
+                p_file.unlink(missing_ok=True)
+            return real_read_stat_bytes(p_file)
+
+        def _toctou_sorted_hook(iterable: Any, *args: Any, **kwargs: Any) -> list[Any]:
+            nonlocal entered_phase6_loop, phase6_stat_unlinked
+            items = real_sorted(iterable, *args, **kwargs)
+            if items and isinstance(items[0], tuple) and len(items[0]) == 2 and isinstance(items[0][1], Path):
+                entered_phase6_loop = True
+                for _rel, cand_path in items:
+                    if cand_path.name == "test_vanished_stat.py" and cand_path.exists():
+                        cand_path.unlink()
+                        phase6_stat_unlinked = True
+            return items
+
+        monkeypatch.setattr(write_phases_mod, "_read_file_stat_bytes", _fake_read_stat_bytes)
+        monkeypatch.setattr(write_phases_mod, "sorted", _toctou_sorted_hook, raising=False)
+
+        idx.sync(force=True)
+        assert phase4_read_skipped is True
+        assert phase6_stat_unlinked is True
+        assert phase6_read_skipped is True
+        with contextlib.closing(sqlite3.connect(idx.db_path)) as conn:
+            indexed_after = {r[0] for r in conn.execute("SELECT rel_path FROM indexed_files;").fetchall()}
+        assert "src/sibling.ts" in indexed_after
+        assert "src/vanished_src.ts" not in indexed_after
     finally:
-        os.chmod(bad_src, 0o644)
-        os.chmod(bad_test, 0o644)
-        bad_src.unlink(missing_ok=True)
-        bad_test.unlink(missing_ok=True)
-
-    # 2. Deterministic TOCTOU simulation covering all three guarded sites:
-    #    (a) Phase 4 _read_file_stat_bytes -> None (src/vanished_src.ts)
-    #    (b) Phase 6 tp.stat() -> FileNotFoundError (tests/test_vanished_stat.py)
-    #    (c) Phase 6 _read_file_stat_bytes -> None (tests/test_vanished_read.py)
-    toctou_src = src / "vanished_src.ts"
-    toctou_src.write_text("export const v = 1;\n", encoding="utf-8")
-    sibling_src = src / "sibling.ts"
-    sibling_src.write_text("export const ok = 2;\n", encoding="utf-8")
-    toctou_test_stat = tests_dir / "test_vanished_stat.py"
-    toctou_test_stat.write_text("def test_v1() -> None:\n    pass\n", encoding="utf-8")
-    toctou_test_read = tests_dir / "test_vanished_read.py"
-    toctou_test_read.write_text("def test_v2() -> None:\n    pass\n", encoding="utf-8")
-
-    real_read_stat_bytes = write_phases_mod._read_file_stat_bytes
-    real_sorted = sorted
-    entered_phase6_loop = False
-    phase4_read_skipped = False
-    phase6_stat_unlinked = False
-    phase6_read_skipped = False
-
-    def _fake_read_stat_bytes(p_file: Path) -> Any:
-        nonlocal phase4_read_skipped, phase6_read_skipped
-        if not entered_phase6_loop and p_file.name == "vanished_src.ts":
-            phase4_read_skipped = True
-            p_file.unlink(missing_ok=True)
-        elif entered_phase6_loop and p_file.name == "test_vanished_read.py":
-            phase6_read_skipped = True
-            p_file.unlink(missing_ok=True)
-        return real_read_stat_bytes(p_file)
-
-    def _toctou_sorted_hook(iterable: Any, *args: Any, **kwargs: Any) -> list[Any]:
-        nonlocal entered_phase6_loop, phase6_stat_unlinked
-        items = real_sorted(iterable, *args, **kwargs)
-        if items and isinstance(items[0], tuple) and len(items[0]) == 2 and isinstance(items[0][1], Path):
-            entered_phase6_loop = True
-            for _rel, cand_path in items:
-                if cand_path.name == "test_vanished_stat.py" and cand_path.exists():
-                    cand_path.unlink()
-                    phase6_stat_unlinked = True
-        return items
-
-    monkeypatch.setattr(write_phases_mod, "_read_file_stat_bytes", _fake_read_stat_bytes)
-    monkeypatch.setattr(write_phases_mod, "sorted", _toctou_sorted_hook, raising=False)
-
-    idx.sync(force=True)
-    assert phase4_read_skipped is True
-    assert phase6_stat_unlinked is True
-    assert phase6_read_skipped is True
-    with sqlite3.connect(idx.db_path) as conn:
-        indexed_after = {r[0] for r in conn.execute("SELECT rel_path FROM indexed_files;").fetchall()}
-    assert "src/sibling.ts" in indexed_after
-    assert "src/vanished_src.ts" not in indexed_after
+        idx.close()

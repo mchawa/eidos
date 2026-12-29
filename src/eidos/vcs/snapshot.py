@@ -387,11 +387,14 @@ def _materialize_head_snapshot(
             and snap_eidos.is_dir()
             and not snap_eidos.is_symlink()
         ):
-            with contextlib.suppress(OSError, sqlite3.Error):
+            from eidos.core.index.graph.storage import _validate_cache_db_path
+
+            with contextlib.suppress(OSError, ValueError, sqlite3.Error):
+                validated_src_db = _validate_cache_db_path(src_cache_db, containment_root=target_eidos)
                 dst_cache_dir = snap_eidos / ".cache"
                 dst_cache_dir.mkdir(parents=True, exist_ok=True)
                 dst_db = dst_cache_dir / "index.db"
-                src_uri = f"{src_cache_db.resolve().as_uri()}?mode=ro"
+                src_uri = f"{validated_src_db.as_uri()}?mode=ro"
                 with (
                     contextlib.closing(sqlite3.connect(src_uri, uri=True)) as src_conn,
                     contextlib.closing(sqlite3.connect(dst_db)) as dst_conn,

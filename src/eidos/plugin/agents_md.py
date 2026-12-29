@@ -49,7 +49,7 @@ def _load_agents_md_template(source_dir: Path | None = None) -> str | None:
 def discover_monorepo_subproject_eidos_paths(root: Path) -> list[str]:
     """Return sorted root-relative POSIX ``eidos/`` paths when ``root`` is a monorepo with nested sub-projects."""
     root_res = root.resolve()
-    nested = discover_nested_subproject_roots(root_res)
+    nested = discover_nested_subproject_roots(root_res, recursive=True)
     if not nested:
         return []
     paths: list[str] = []
@@ -192,7 +192,7 @@ def refresh_agents_md_subprojects(project_dir: Path) -> BlockResult | None:
         return None
     try:
         existing = read_managed_block(agents_md, AGENTS_MD_BLOCK)
-    except ValueError:
+    except (ValueError, OSError):
         return None
     if existing is None:
         return None

@@ -224,6 +224,8 @@ def evaluate_import_boundaries(
     *,
     repo_root: Path | None = None,
     documents: list[SpecDocument] | None = None,
+    git_repo_root: Path | None = None,
+    source_ref: str | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Evaluate ARCH-*.import_boundaries and CNT-*/CMP-*.import_boundary against synced AST/HTTP code_couplings."""
     spec_root, inferred_repo_root = resolve_spec_and_repo_roots(eidos_dir)
@@ -346,6 +348,28 @@ def evaluate_import_boundaries(
         ORDER BY src_file, line_start, target_ref;
         """
     ).fetchall()
+
+    if coupling_rows:
+        from eidos.core.workspace.project_git import is_generated_or_vendored
+        from eidos.core.workspace.project_globs import normalize_rel_path
+
+        unique_src = sorted(
+            {norm_sf for r in coupling_rows if (norm_sf := normalize_rel_path(str(r["src_file"] or "")))}
+        )
+        if unique_src:
+            gen_set = {
+                normalize_rel_path(p)
+                for p in is_generated_or_vendored(
+                    eff_repo,
+                    unique_src,
+                    git_repo_root=git_repo_root,
+                    source_ref=source_ref,
+                )
+            }
+            if gen_set:
+                coupling_rows = [
+                    r for r in coupling_rows if normalize_rel_path(str(r["src_file"] or "")) not in gen_set
+                ]
 
     ratchet_map: dict[tuple[str, str], tuple[int, str, str]] = {}
     for _arch_id, arch_rel, arch_fp, ibs in arch_specs:
@@ -564,105 +588,21 @@ def evaluate_import_boundaries(
             ev_list = [ev for _, ev in sorted(ev_by_site.items())]
             _evaluate_pair(b_src, b_dst, ", ".join(sorted(rule_names)), spec_rel, ev_list)
 
-    # Emit ratchet_shrink_candidates for any remaining ratchet_baseline entries with fewer observed couplings
-    active_boundary_entities = set(cnt_rel_paths) | set(cmp_rel_paths)
+    # Any ratchet_baseline entry absent from handled_ratchet_pairs has 0 active violating couplings
+    # (entity retired/deleted, pair explicitly allowed, or forbidding rule removed) -> suggest removal.
     for (r_src, r_dst), (max_imp, _r_reason, r_spec) in sorted(ratchet_map.items()):
         if (r_src, r_dst) in handled_ratchet_pairs:
             continue
-        if r_src not in active_boundary_entities or r_dst not in active_boundary_entities:
-            shrink_candidates.append(
-                {
-                    "source": r_src,
-                    "target": r_dst,
-                    "observed_imports": 0,
-                    "max_imports": max_imp,
-                    "suggested_max_imports": 0,
-                    "action": "remove_entry",
-                    "spec_path": r_spec,
-                }
-            )
-            continue
-        src_c = r_src if r_src.startswith("CNT-") else cmp_to_cnt.get(r_src, "")
-        dst_c = r_dst if r_dst.startswith("CNT-") else cmp_to_cnt.get(r_dst, "")
-        is_explicitly_allowed = False
-        if src_c and dst_c and src_c != dst_c:
-            if src_c in cnt_bounds:
-                _c_rel, c_fp, c_ib = cnt_bounds[src_c]
-                if dst_c in {_res_id(x, c_fp) for x in c_ib.allow if x}:
-                    is_explicitly_allowed = True
-            if not is_explicitly_allowed:
-                s_tier = cnt_tiers.get(src_c, "")
-                d_tier = cnt_tiers.get(dst_c, "")
-                for _aid, _arel, _afp, ibs in arch_specs:
-                    if s_tier and d_tier and s_tier in ibs.tier_rules and d_tier in ibs.tier_rules[s_tier].allow:
-                        is_explicitly_allowed = True
-                        break
-        if is_explicitly_allowed:
-            shrink_candidates.append(
-                {
-                    "source": r_src,
-                    "target": r_dst,
-                    "observed_imports": 0,
-                    "max_imports": max_imp,
-                    "suggested_max_imports": 0,
-                    "action": "remove_entry",
-                    "spec_path": r_spec,
-                }
-            )
-            continue
-        if r_src.startswith("CMP-"):
-            if r_src in cmp_bounds:
-                _c_rel, c_fp, c_ib = cmp_bounds[r_src]
-                c_parent = cmp_to_cnt.get(r_src, "")
-                c_allow = {_res_id(x, c_fp) for x in c_ib.allow if x}
-                c_deny = {_res_id(x, c_fp) for x in c_ib.deny if x}
-                c_allow_has_cmp = any(a.startswith("CMP-") for a in c_allow)
-                obs_sites: set[tuple[str, int, str, str]] = set()
-                for r in coupling_rows:
-                    if r["source_entity_id"] != r_src:
-                        continue
-                    de = str(r["target_entity_id"] or "")
-                    dc = str(r["target_cnt_id"] or "")
-                    if de != r_dst and dc != r_dst:
-                        continue
-                    is_denied = de in c_deny or (bool(dc) and dc != c_parent and dc in c_deny)
-                    is_not_allowed = False
-                    if not is_denied and c_allow:
-                        same_c = bool(c_parent and dc == c_parent)
-                        if not (same_c and not c_allow_has_cmp):
-                            is_not_allowed = de not in c_allow and (not dc or dc not in c_allow)
-                    if is_denied or is_not_allowed:
-                        obs_sites.add(_coupling_site_key(r))
-                obs_rem = len(obs_sites)
-            else:
-                obs_rem = len(
-                    {
-                        _coupling_site_key(r)
-                        for r in coupling_rows
-                        if r["source_entity_id"] == r_src
-                        and (r["target_entity_id"] == r_dst or r["target_cnt_id"] == r_dst)
-                    }
-                )
-        else:
-            obs_rem = len(
-                {
-                    _coupling_site_key(r)
-                    for r in coupling_rows
-                    if str(r["source_cnt_id"] or "") == r_src
-                    and (str(r["target_cnt_id"] or "") == r_dst or str(r["target_entity_id"] or "") == r_dst)
-                }
-            )
-        if obs_rem < max_imp:
-            shrink_candidates.append(
-                {
-                    "source": r_src,
-                    "target": r_dst,
-                    "observed_imports": obs_rem,
-                    "max_imports": max_imp,
-                    "suggested_max_imports": obs_rem,
-                    "action": "remove_entry" if obs_rem == 0 else f"lower max_imports to {obs_rem}",
-                    "spec_path": r_spec,
-                }
-            )
+        shrink_candidates.append(
+            {
+                "source": r_src,
+                "target": r_dst,
+                "observed_imports": 0,
+                "max_imports": max_imp,
+                "suggested_max_imports": 0,
+                "action": "remove_entry",
+                "spec_path": r_spec,
+            }
+        )
 
     return violations, shrink_candidates

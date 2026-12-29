@@ -305,7 +305,7 @@ def _find_sfc_script_close(content: str, start: int) -> tuple[int, int] | None:
             while i < n:
                 sc = content[i]
                 if sc == "\\" and i + 1 < n:
-                    i += 2
+                    i += 3 if content[i + 1 : i + 3] == "\r\n" else 2
                     continue
                 if sc == q:
                     i += 1

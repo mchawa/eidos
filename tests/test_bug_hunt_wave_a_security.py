@@ -354,16 +354,18 @@ def test_a2_index_db_and_sidecar_symlinks_rejected(tmp_path: Path, monkeypatch: 
 
     # 7. Mid-process swap of index.db to symlink invalidates cached handle and fails closed
     idx = ArchitecturalIndex(repo_root=repo, eidos_dir=eidos_dir)
-    idx.sync(force=True)
-    assert idx._db_file_identity() is not None
-    # Replace index.db on disk with symlink while idx holds old handle
-    db_link.unlink()
-    db_link.symlink_to(outside_db)
-    assert idx._db_file_identity() is None
-    with pytest.raises(ValueError, match="symbolic link"):
-        idx._get_connection()
-    assert not outside_db.exists()
-    idx.close()
+    try:
+        idx.sync(force=True)
+        assert idx._db_file_identity() is not None
+        # Replace index.db on disk with symlink while idx holds old handle
+        db_link.unlink()
+        db_link.symlink_to(outside_db)
+        assert idx._db_file_identity() is None
+        with pytest.raises(ValueError, match="symbolic link"):
+            idx._get_connection()
+        assert not outside_db.exists()
+    finally:
+        idx.close()
 
     # 8. _unlink_cache_files never removes symlinked targets
     ext_target = tmp_path / "keep_me.db"
@@ -600,3 +602,95 @@ def test_a13_context_glob_suppresses_escaping_symlink_synthesis(tmp_path: Path) 
         assert _has_escaping_leading_prefix(repo.resolve(), ("", ".", "src", "planned_new_dir")) is False
     finally:
         idx.close()
+
+
+@_POSIX_ONLY
+def test_a1_tainted_pwd_with_explicit_root_init_and_index(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Wave F A1: Tainted $PWD inside .git fails closed even with explicit root=Path('.'), init_repository, or ArchitecturalIndex()."""
+    from eidos.core.lifecycle.initializer import init_repository
+
+    repo = tmp_path / "repo_a1_wf"
+    outside = tmp_path / "outside_a1_wf"
+    _init_git_repo(repo)
+    outside.mkdir(parents=True)
+    outside_eidos = outside / "eidos"
+    outside_eidos.mkdir()
+    outside_gitignore = outside_eidos / ".gitignore"
+    outside_gitignore.write_text("# pre-existing\n", encoding="utf-8")
+
+    sub_link = repo / "sub_link"
+    sub_link.symlink_to(outside, target_is_directory=True)
+
+    monkeypatch.chdir(outside)
+    monkeypatch.setenv("PWD", str(sub_link))
+
+    # 1. safe_write_text with explicit root=Path(".") must fail closed and never write outside
+    with pytest.raises(ValueError, match="symlink"):
+        safe_write_text(Path("pwned.txt"), "OWNED\n", root=Path("."))
+    assert not (outside / "pwned.txt").exists()
+
+    # 2. init_repository(Path(".")) must fail closed (raising ValueError) without mutating outside/eidos/.gitignore
+    with pytest.raises(ValueError, match="symlink"):
+        init_repository(Path("."), title=None)
+    assert outside_gitignore.read_text(encoding="utf-8") == "# pre-existing\n"
+
+    # 3. ArchitecturalIndex() with no args must fail closed BEFORE creating outside/eidos/.cache
+    with pytest.raises(ValueError, match="symlink"):
+        ArchitecturalIndex()
+    assert not (outside_eidos / ".cache").exists()
+
+
+@_POSIX_ONLY
+def test_a2_symlinked_repo_eidos_and_snapshot_cache_seeding_blocked(tmp_path: Path) -> None:
+    """Wave F A2: Symlinked repo/eidos, repo/eidos_link, and eidos/.cache -> outside fail closed before mkdir or sqlite3.connect."""
+    from eidos.vcs.snapshot import _materialize_head_snapshot
+
+    repo = tmp_path / "repo_a2_wf"
+    outside_eidos = tmp_path / "outside_eidos"
+    outside_eidos2 = tmp_path / "outside_eidos2"
+    _init_git_repo(repo)
+    outside_eidos.mkdir()
+    outside_eidos2.mkdir()
+    _write_minimal_system_spec(outside_eidos, sys_id="SYS-EXT", title="Ext")
+    _write_minimal_system_spec(outside_eidos2, sys_id="SYS-EXT2", title="Ext2")
+
+    (repo / "eidos").symlink_to(outside_eidos, target_is_directory=True)
+    (repo / "eidos_link").symlink_to(outside_eidos2, target_is_directory=True)
+
+    with pytest.raises(ValueError, match="symlink"):
+        ArchitecturalIndex(repo_root=repo)
+    assert not (outside_eidos / ".cache").exists()
+
+    with pytest.raises(ValueError, match="symlink"):
+        ArchitecturalIndex(eidos_dir=repo / "eidos_link")
+    assert not (outside_eidos2 / ".cache").exists()
+
+    with pytest.raises(ValueError, match="symlink"):
+        ArchitecturalIndex(eidos_dir=repo)
+    assert not (outside_eidos / ".cache").exists()
+
+    # Snapshot seeding skips symlinked .cache directory instead of opening external SQLite DB
+    snap_repo = tmp_path / "snap_repo_a2"
+    _init_git_repo(snap_repo)
+    _write_minimal_system_spec(snap_repo / "eidos", sys_id="SYS-SNAP", title="Snap")
+    subprocess.run(["git", "-C", str(snap_repo), "add", "."], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(snap_repo), "commit", "-m", "init"], check=True, capture_output=True)
+
+    ext_cache = tmp_path / "ext_cache"
+    ext_cache.mkdir()
+    ext_db = ext_cache / "index.db"
+    ext_conn = sqlite3.connect(ext_db)
+    try:
+        ext_conn.execute("CREATE TABLE indexed_files (rel_path TEXT, mtime REAL);")
+        ext_conn.execute("INSERT INTO indexed_files VALUES ('poisoned.py', 1.0);")
+        ext_conn.commit()
+    finally:
+        ext_conn.close()
+
+    (snap_repo / "eidos" / ".cache").symlink_to(ext_cache, target_is_directory=True)
+    td = _materialize_head_snapshot(snap_repo, snap_repo, snap_repo / "eidos", "eidos", "HEAD", fail_loudly=True)
+    assert td is not None
+    try:
+        assert not (Path(td.name) / "eidos" / ".cache" / "index.db").exists()
+    finally:
+        td.cleanup()

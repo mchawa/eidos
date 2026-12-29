@@ -44,7 +44,7 @@ from eidos.core.workspace.project import (
     normalize_rel_path,
 )
 from eidos.vcs.consumers import find_untouched_consumers
-from eidos.vcs.cross_layer import _filter_generated_boundary_records, find_cross_layer_review
+from eidos.vcs.cross_layer import find_cross_layer_review
 from eidos.vcs.diff import (
     POLYGLOT_TEST_PATTERNS,
     ChangedFilesClassification,
@@ -1026,7 +1026,6 @@ def detect_drift(
             classification,
             delta_stage,
             boundaries_only=boundaries_only,
-            filter_boundary_records_fn=_filter_generated_boundary_records,
         )
         boundary_check_sev = "error" if boundaries_only else ctx.eval_config.drift.checks.import_boundaries
         if boundary_check_sev != "off" and ctx.eval_eidos.exists() and not ctx.eidos_symlink_or_escape:

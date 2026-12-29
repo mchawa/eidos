@@ -14,6 +14,7 @@ from rich.table import Table
 import eidos
 from eidos.cli._shared import (
     PANEL_SETUP,
+    _safe_exists,
     console,
     echo_json,
     fail_cli,
@@ -25,7 +26,7 @@ from eidos.core.lifecycle.delta_engine import is_delta_ready_to_apply, list_delt
 from eidos.core.lifecycle.memory import _has_memory_targets, list_memories
 from eidos.core.spec.validator import SpecValidator
 from eidos.core.workspace.config import CONFIG_FILENAME
-from eidos.core.workspace.project import _has_symlink_loop, find_git_root
+from eidos.core.workspace.project import _has_symlink_loop, _safe_is_dir, find_git_root
 from eidos.plugin.managed_block import is_managed_block_opted_out, read_managed_block
 from eidos.plugin.version import (
     check_cli_update_status,
@@ -310,6 +311,7 @@ def doctor_cmd(
     """Run health checks on the Eidos CLI installation, Git repository, living specs, index, and agent plugin."""
     ws = resolve_cli_workspace(
         path,
+        json_output=json_output,
         strict_config=False,
         require_eidos=False,
         reject_symlinks=False,
@@ -317,9 +319,9 @@ def doctor_cmd(
     )
     explicit_raw = path if path is not None else get_global_cli_path()
     if ws.symlink_error is None and explicit_raw is not None:
-        if not explicit_raw.exists():
+        if not _safe_exists(explicit_raw):
             fail_cli(f"Directory '{explicit_raw}' not found.", json_output=json_output)
-        if not explicit_raw.is_dir():
+        if not _safe_is_dir(explicit_raw):
             fail_cli(f"Path '{explicit_raw}' is not a directory.", json_output=json_output)
     raw_eidos = ws.raw_eidos_dir
     config_repo_root = ws.config_repo_root

@@ -164,9 +164,9 @@ def config_show_cmd(
     ws = resolve_cli_workspace(path, require_eidos=False, strict_config=True, json_output=json_output)
     explicit_raw = path if path is not None else get_global_cli_path()
     if explicit_raw is not None:
-        if not explicit_raw.exists():
+        if not _safe_exists(explicit_raw):
             fail_cli(f"Directory '{explicit_raw}' not found.", json_output=json_output)
-        if not explicit_raw.is_dir():
+        if not _safe_is_dir(explicit_raw):
             fail_cli(f"Path '{explicit_raw}' is not a directory.", json_output=json_output)
     cfg, cfg_path, sources = ws.config, ws.config_path, ws.config_sources
 

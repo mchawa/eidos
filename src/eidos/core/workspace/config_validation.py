@@ -668,6 +668,31 @@ def _validate_portal_out_dir(raw_out_dir: str, *, repo_root: Path | None = None)
     return None
 
 
+def _validate_drift_base_ref(raw_ref: str, *, field_label: str) -> str | None:
+    """Reject empty, option-like (leading '-'), whitespace, or control-character Git refs."""
+    cleaned = raw_ref.strip()
+    if (
+        not cleaned
+        or cleaned.startswith("-")
+        or any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in cleaned)
+    ):
+        return (
+            f"{field_label} has invalid Git ref '{raw_ref}' "
+            "(must not start with '-' or contain whitespace or control characters)."
+        )
+    return None
+
+
+def _validate_yaml_drift_base_ref(parsed: Any) -> str | None:
+    """Validate optional ``drift.base_ref`` string from parsed ``eidos.yaml`` content."""
+    if not isinstance(parsed, dict):
+        return None
+    drift_sec = parsed.get("drift")
+    if isinstance(drift_sec, dict) and isinstance(drift_sec.get("base_ref"), str):
+        return _validate_drift_base_ref(drift_sec["base_ref"], field_label="Property 'drift.base_ref'")
+    return None
+
+
 def validate_config_data(data: Any, *, repo_root: Path | None = None) -> list[str]:
     """Validate parsed eidos/eidos.yaml data against Draft 2020-12 schema and security containment rules."""
     if data is None:
@@ -719,6 +744,10 @@ def validate_config_data(data: Any, *, repo_root: Path | None = None) -> list[st
 
     if mirror_url_err is not None and mirror_url_err not in errors:
         errors.append(mirror_url_err)
+
+    ref_err = _validate_yaml_drift_base_ref(data)
+    if ref_err is not None and ref_err not in errors:
+        errors.append(ref_err)
 
     portal_sec = data.get("portal")
     if isinstance(portal_sec, dict):

@@ -315,6 +315,7 @@ export function sanitizeMermaidCode(rawCode: string): string {
 }
 
 const MERMAID_FORBIDDEN_DOMPURIFY_TAGS = [
+  "dialog",
   "form",
   "input",
   "button",
@@ -349,6 +350,9 @@ const MERMAID_FORBIDDEN_DOMPURIFY_TAGS = [
 const MERMAID_FORBIDDEN_LABEL_ATTRS = [
   "id",
   "name",
+  "popover",
+  "popovertarget",
+  "popovertargetaction",
   "src",
   "srcset",
   "poster",
@@ -368,6 +372,7 @@ const MERMAID_FORBIDDEN_LABEL_ATTRS = [
 ] as const;
 
 const MERMAID_SVG_FORBIDDEN_TAGS = new Set<string>([
+  "dialog",
   "form",
   "input",
   "button",
@@ -406,6 +411,9 @@ const MERMAID_SVG_FORBIDDEN_TAGS = new Set<string>([
 const FOREIGN_OBJECT_FORBIDDEN_TAGS = new Set<string>(["style", "svg", "math", "foreignobject"]);
 
 const ALWAYS_FORBIDDEN_ATTRS = new Set<string>([
+  "popover",
+  "popovertarget",
+  "popovertargetaction",
   "src",
   "srcset",
   "poster",
@@ -446,7 +454,7 @@ const RESERVED_PORTAL_IDS = new Set<string>([
   "c4ActiveDiagram",
 ]);
 
-const FOREIGN_OBJECT_FORBIDDEN_CSS_PROPS = new Set<string>([
+const FORBIDDEN_CSS_PROPS = new Set<string>([
   "z-index",
   "behavior",
   "-moz-binding",
@@ -477,7 +485,7 @@ const SAFE_CSS_PROP_RE = /^(?:--|-?[a-z])[a-z0-9-]*$/;
 function decodeCssEscapes(raw: string): string {
   return raw
     .replace(/\/\*[\s\S]*?(?:\*\/|$)/g, "")
-    .replace(/\\([0-9a-fA-F]{1,6})[ \t\r\n\f]?/g, (_, hex: string) => {
+    .replace(/\\([0-9a-fA-F]{1,6})(?:\r\n|[ \t\r\n\f])?/g, (_, hex: string) => {
       const cp = Number.parseInt(hex, 16);
       return Number.isFinite(cp) && cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : "";
     })
@@ -571,16 +579,21 @@ function sanitizeInlineCss(rawStyle: string, options: { allowLocalUrl: boolean }
 
     const prop = decodeCssEscapes(rawProp).replace(/[\u0000-\u001F\u007F]+/g, "").trim().toLowerCase();
     if (!SAFE_CSS_PROP_RE.test(prop)) continue;
-    if (prop === "z-index" || prop === "behavior" || prop === "-moz-binding") continue;
-    if (!options.allowLocalUrl && FOREIGN_OBJECT_FORBIDDEN_CSS_PROPS.has(prop)) continue;
+    if (FORBIDDEN_CSS_PROPS.has(prop)) continue;
+    if (!options.allowLocalUrl && prop.startsWith("--")) continue;
 
     const decodedVal = decodeCssEscapes(rawVal).replace(/[\u0000-\u001F\u007F]+/g, " ").trim();
     const compactVal = decodedVal.replace(/\s+/g, "").toLowerCase();
     if (
       /@import\b/i.test(decodedVal) ||
       /expression\s*\(/i.test(decodedVal) ||
+      compactVal.includes("expression(") ||
       /(?:-webkit-)?image-set\s*\(/i.test(decodedVal) ||
+      compactVal.includes("image-set(") ||
+      /(?:^|[^a-z0-9_-])image\s*\(/i.test(decodedVal) ||
+      /(?:^|[^a-z0-9_-])image\(/.test(compactVal) ||
       /\bsrc\s*\(/i.test(decodedVal) ||
+      /(?:^|[^a-z0-9_-])src\(/.test(compactVal) ||
       /(?:javascript|vbscript|data)\s*:/i.test(decodedVal) ||
       /(?:javascript|vbscript|data):/i.test(compactVal)
     ) {
@@ -588,7 +601,13 @@ function sanitizeInlineCss(rawStyle: string, options: { allowLocalUrl: boolean }
     }
     if (prop === "position") {
       const normPos = decodedVal.replace(/!important/gi, "").trim().toLowerCase();
-      if (/\b(?:fixed|sticky)\b/i.test(normPos)) continue;
+      if (
+        /\b(?:fixed|sticky|absolute)\b/i.test(normPos) ||
+        /\bvar\s*\(/i.test(normPos) ||
+        compactVal.includes("var(")
+      ) {
+        continue;
+      }
     }
     if (/url\s*\(/i.test(decodedVal) || compactVal.includes("url(")) {
       if (!options.allowLocalUrl || !hasOnlySafeLocalUrlRefs(decodedVal)) continue;

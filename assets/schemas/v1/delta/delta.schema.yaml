@@ -170,6 +170,10 @@ properties:
               additionalProperties: true
               description: "Typed declarative post-condition assertions evaluated against specification YAML frontmatter fields."
               properties:
+                custom:
+                  type: object
+                  minProperties: 1
+                  description: "Non-empty mapping of custom frontmatter dot-path assertions."
                 source_path:
                   oneOf:
                     - type: "null"

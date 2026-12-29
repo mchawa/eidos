@@ -302,10 +302,13 @@ def _build_entity_to_components_map(conn: sqlite3.Connection) -> dict[str, list[
 
 def _open_readonly_connection(db_path: Path) -> sqlite3.Connection:
     """Open an isolated read-only SQLite connection via URI ``?mode=ro`` + ``PRAGMA query_only = ON``."""
+    from eidos.core.index.graph.storage import _validate_cache_db_path
+
+    validated_db = _validate_cache_db_path(db_path)
     try:
-        conn = sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True, timeout=10.0)
+        conn = sqlite3.connect(f"{validated_db.as_uri()}?mode=ro", uri=True, timeout=10.0)
     except sqlite3.OperationalError:
-        conn = sqlite3.connect(str(db_path), timeout=10.0)
+        conn = sqlite3.connect(str(validated_db), timeout=10.0)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA query_only = ON;")
     return conn

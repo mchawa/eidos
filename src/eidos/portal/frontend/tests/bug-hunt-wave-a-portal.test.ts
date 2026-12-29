@@ -334,6 +334,25 @@ describe("Wave A Portal Security — A3 (Mermaid SVG HTML/CSS/Media/DOM-clobberi
     expect(svgEl?.querySelector("[data-spec-ref]")).toBeNull();
     expect(svgEl?.innerHTML || "").not.toMatch(/position\s*:\s*fixed|z-index\s*:\s*99999/i);
   });
+
+  test("blocks foreignObject position:var(--p), <dialog open>, popover, <style> inset/absolute, and CSS image()", async () => {
+    const rendered = await renderMermaidSvg(
+      "a3-wave-f",
+      [
+        "flowchart LR",
+        "  A[\"<div popover='auto' style='--p: fixed; position: var(--p); top: 0; left: 0; width: 100vw; height: 100vh; background-image: image(https://evil.example/b.png)'>Hi</div><dialog open style='top:0;left:0;width:100vw;height:100vh'>Trap</dialog>\"] --> B[Safe]",
+        "  classDef evil position:absolute,inset:0,width:100vw,height:100vh",
+        "  class A evil",
+      ].join("\n"),
+      false
+    );
+    expect(rendered.svg).not.toMatch(/<dialog\b/i);
+    expect(rendered.svg).not.toMatch(/\bpopover\s*=/i);
+    expect(rendered.svg).not.toMatch(/--p\s*:/i);
+    expect(rendered.svg).not.toMatch(/position\s*:\s*(?:var\(|absolute|fixed|sticky)/i);
+    expect(rendered.svg).not.toMatch(/\binset\s*:/i);
+    expect(rendered.svg).not.toMatch(/evil\.example/i);
+  });
 });
 
 describe("Wave A Portal Security — A11 (Mermaid 12.4.1 internal entity sentinels)", () => {

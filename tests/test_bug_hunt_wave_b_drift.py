@@ -1056,3 +1056,117 @@ def test_b23_monorepo_drift_json_aggregates_all_six_top_level_fields(
     assert tcf["file"] == "packages/b/src/svc/handler.py"
     assert tcf["owner"].startswith("packages/b/")
     assert all(sf.startswith("packages/b/") for sf in tcf["spec_files"])
+
+
+def test_wave_f_b12_b16_b17_b22_regressions(tmp_path: Path) -> None:
+    """Wave F: B12 validate/drift generated-file boundary parity, B16 stale ratchet on removed deny rule, B17 ID-targeted add delta, and B22 validate_config_data base_ref."""
+    from eidos.core.spec.boundary_validator import evaluate_import_boundaries
+    from eidos.core.spec.validator import SpecValidator
+    from eidos.core.workspace.config_validation import validate_config_data, validate_config_file
+
+    # 1. B22: validate_config_data & validate_config_file reject invalid drift.base_ref even with another error
+    bad_cfg_errs = validate_config_data({"version": 1, "drift": {"base_ref": "--upload-pack=evil", "strict": "bad"}})
+    assert any("drift.base_ref" in e for e in bad_cfg_errs), bad_cfg_errs
+    cfg_file = tmp_path / "eidos_bad.yaml"
+    cfg_file.write_text('version: 1\ndrift:\n  base_ref: "--upload-pack=evil"\n', encoding="utf-8")
+    file_errs = validate_config_file(cfg_file)
+    assert any("drift.base_ref" in e for e in file_errs), file_errs
+
+    # 2. B12 + B16: generated file ignored by both SpecValidator and detect_drift; removing deny rule emits remove_entry
+    repo = tmp_path / "repo_b12_b16"
+    _init_git_repo(repo)
+    _write(repo / "eidos" / "system.md", _base_system_md())
+    _write(repo / "eidos" / "domains" / "dom-core.md", _domain_md("DOM-CORE", "Core"))
+    _write(
+        repo / "eidos" / "architecture" / "containers" / "cnt-core.md",
+        _container_md("CNT-CORE", "Core", ["src/core/**"], tier="core"),
+    )
+    _write(
+        repo / "eidos" / "architecture" / "containers" / "cnt-ui.md",
+        _container_md("CNT-UI", "UI", ["src/ui/**"], tier="presentation"),
+    )
+    arch_file = repo / "eidos" / "architecture" / "system-architecture.md"
+    _write(
+        arch_file,
+        "---\n"
+        "type: tech/architecture\n"
+        "id: ARCH-MAIN\n"
+        "title: Main Architecture\n"
+        "status: active\n"
+        "version: 1.0.0\n"
+        "c4_context:\n"
+        "  actors: []\n"
+        "  external_systems: []\n"
+        "import_boundaries:\n"
+        "  tier_rules:\n"
+        "    core:\n"
+        "      deny: [presentation]\n"
+        "---\n\n"
+        "# Main Architecture\n",
+    )
+    _write(repo / ".gitattributes", "src/core/gen_bad.py linguist-generated=true\n")
+    _write(repo / "src" / "ui" / "__init__.py", "")
+    _write(repo / "src" / "ui" / "view.py", "def render() -> str:\n    return 'ok'\n")
+    _write(repo / "src" / "core" / "__init__.py", "")
+    _write(repo / "src" / "core" / "gen_bad.py", "from src.ui.view import render\n\nX = render()\n")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "initial")
+
+    # B12: SpecValidator.validate_directory agrees with detect_drift on linguist-generated=true
+    val_rep = SpecValidator().validate_directory(repo / "eidos", check_import_boundaries=True)
+    assert val_rep.is_clean, val_rep.schema_errors
+
+    # B16: Add real non-generated import + ratchet baseline, then remove deny rule (no explicit allow) -> remove_entry!
+    _write(repo / "src" / "core" / "real_call.py", "from src.ui.view import render\n\nY = render()\n")
+    for max_imp in (1, 5):
+        _write(
+            arch_file,
+            "---\n"
+            "type: tech/architecture\n"
+            "id: ARCH-MAIN\n"
+            "title: Main Architecture\n"
+            "status: active\n"
+            "version: 1.0.0\n"
+            "c4_context:\n"
+            "  actors: []\n"
+            "  external_systems: []\n"
+            "import_boundaries:\n"
+            "  ratchet_baseline:\n"
+            "    - source: CNT-CORE\n"
+            "      target: CNT-UI\n"
+            f"      max_imports: {max_imp}\n"
+            "      reason: Legacy coupling\n"
+            "---\n\n"
+            "# Main Architecture\n",
+        )
+        viols, shrinks = evaluate_import_boundaries(repo / "eidos", repo_root=repo)
+        assert viols == []
+        assert len(shrinks) == 1
+        assert shrinks[0]["observed_imports"] == 0
+        assert shrinks[0]["suggested_max_imports"] == 0
+        assert shrinks[0]["action"] == "remove_entry"
+
+    # 3. B17: Pre-apply SpecDelta with entity-ID target `operation: add, target: CNT-BILLING` clears unmapped code drift
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "commit b16 edits")
+    _write(repo / "billing" / "pay.py", "def charge(cents: int) -> int:\n    return cents\n")
+    _write(
+        repo / "eidos" / "deltas" / "dlt-2026-088-add-billing.md",
+        "---\n"
+        "type: delta/mutation\n"
+        "id: DLT-2026-088-ADD-BILLING\n"
+        "title: Add Billing Container\n"
+        "status: proposed\n"
+        "intent:\n"
+        "  kind: feature\n"
+        "  motivation: Plan new billing container before code lands.\n"
+        "mutations:\n"
+        "  - operation: add\n"
+        "    target: CNT-BILLING\n"
+        "    details: Add billing container spec.\n"
+        "---\n\n"
+        "# Add Billing\n",
+    )
+    drift_res = detect_drift(repo, uncommitted=True, eidos_dir=repo / "eidos")
+    assert drift_res.is_clean is True, (drift_res.unmapped_code_files, drift_res.remediation_suggestions)
+    assert drift_res.unmapped_code_files == []

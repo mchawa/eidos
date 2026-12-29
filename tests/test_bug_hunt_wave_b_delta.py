@@ -712,12 +712,28 @@ def test_b4_bool_vs_int_strict_equality_and_empty_expect_schema(tmp_path: Path) 
         is True
     )
 
-    # Schema validation rejects empty expect / expect.body / expect.frontmatter
+    # Runtime evaluator fails closed on empty expect, body, frontmatter, and frontmatter.custom
+    for bad_expect_mut in (
+        {"expect": {}},
+        {"expect": {"body": {}}},
+        {"expect": {"frontmatter": {}}},
+        {"expect": {"frontmatter": {"custom": {}}}},
+        {"expect": {"body": {"contains": []}}},
+    ):
+        diag_empty: list[str] = []
+        assert (
+            _evaluate_declarative_postcondition(bad_expect_mut, "CNT-BOOL", specs_lookup, {}, diagnostics=diag_empty)
+            is False
+        ), f"Expected empty expect to fail closed for {bad_expect_mut!r}"
+        assert diag_empty
+
+    # Schema validation rejects empty expect / expect.body / expect.frontmatter / expect.frontmatter.custom
     validator = SpecValidator()
     for label, expect_yaml in (
         ("empty_expect", "    expect: {}\n"),
         ("empty_body", "    expect:\n      body: {}\n"),
         ("empty_frontmatter", "    expect:\n      frontmatter: {}\n"),
+        ("empty_custom", "    expect:\n      frontmatter:\n        custom: {}\n"),
     ):
         df = tmp_path / f"dlt-2026-099-{label}.md"
         df.write_text(

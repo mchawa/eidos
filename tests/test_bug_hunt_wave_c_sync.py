@@ -449,7 +449,7 @@ def test_c8_cochange_unshallow_deepen_and_git_error_recovery(tmp_path: Path, mon
 
     # 1. Shallow clone (--depth=2) -> shallow_or_young, then git fetch --unshallow with UNCHANGED HEAD -> recovers automatically
     shallow = tmp_path / "shallow_clone"
-    subprocess.run(["git", "clone", "--depth", "2", f"file://{origin}", str(shallow)], check=True, capture_output=True)
+    subprocess.run(["git", "clone", "--depth", "2", origin.as_uri(), str(shallow)], check=True, capture_output=True)
     head_before = _git(shallow, "rev-parse", "HEAD").stdout.strip()
     assert _read_git_shallow_signature(shallow) != ""
     assert _read_git_shallow_signature(tmp_path) == ""
@@ -500,9 +500,7 @@ def test_c8_cochange_unshallow_deepen_and_git_error_recovery(tmp_path: Path, mon
 
     # 3. Deepening a shallow clone (still shallow, boundary SHA changes with same file size & unchanged HEAD)
     deep_clone = tmp_path / "deepen_clone"
-    subprocess.run(
-        ["git", "clone", "--depth", "2", f"file://{origin}", str(deep_clone)], check=True, capture_output=True
-    )
+    subprocess.run(["git", "clone", "--depth", "2", origin.as_uri(), str(deep_clone)], check=True, capture_output=True)
     sig_d2 = _read_git_shallow_signature(deep_clone)
     idx_d = ArchitecturalIndex(
         db_path=deep_clone / "eidos" / ".cache" / "index.db", repo_root=deep_clone, eidos_dir=deep_clone / "eidos"

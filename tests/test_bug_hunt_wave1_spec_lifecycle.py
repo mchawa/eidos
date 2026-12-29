@@ -930,6 +930,7 @@ def test_inv_lifecycle_and_delta_hardening(tmp_path: Path, monkeypatch: pytest.M
         "<!-- single-line banner comment -->\nVisible line\n<!--\nhidden\n-->\n"
     )
     assert "hidden" not in _strip_spec_comments("<!--\nhidden\n-->\n")
+    # Wave F B4: empty expect blocks fail closed (False) rather than returning None; omitted expect returns None.
     assert (
         _evaluate_declarative_postcondition(
             {"expect": {"frontmatter": {}, "body": {"contains": []}}},
@@ -937,6 +938,10 @@ def test_inv_lifecycle_and_delta_hardening(tmp_path: Path, monkeypatch: pytest.M
             {},
             {},
         )
+        is False
+    )
+    assert (
+        _evaluate_declarative_postcondition({"operation": "modify", "target": "CMP-BILLING"}, "CMP-BILLING", {}, {})
         is None
     )
 
@@ -965,7 +970,7 @@ def test_inv_lifecycle_and_delta_hardening(tmp_path: Path, monkeypatch: pytest.M
     )
     base_sha = _git_init_and_commit(zero_repo, "zero blob and folded invariant")
 
-    # Create delta modifying SYS-ACME (currently 0-byte!) and INV-PAY-GUARD with an empty expect sub-dict  # eidos:fixture
+    # Create delta modifying SYS-ACME (currently 0-byte!) and folded INV-PAY-GUARD  # eidos:fixture
     dlt_zero = zero_repo / "eidos" / "deltas" / "dlt-2026-001-verify-1111.md"
     dlt_zero.write_text(
         "---\n"
@@ -981,8 +986,6 @@ def test_inv_lifecycle_and_delta_hardening(tmp_path: Path, monkeypatch: pytest.M
         "    target: eidos/system.md\n"
         "  - operation: modify\n"
         "    target: INV-PAY-GUARD\n"  # eidos:fixture
-        "    expect:\n"
-        "      frontmatter: {}\n"
         "vcs:\n"
         "  branch: main\n"
         f"  base_commit: {base_sha}\n"

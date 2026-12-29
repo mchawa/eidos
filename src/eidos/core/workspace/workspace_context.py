@@ -72,6 +72,12 @@ def validate_contained_path(
     if _has_symlink_loop(uncollapsed):
         raise error_cls(f"Destination path '{path}' contains a symlink loop; refusing to operate through symlink.")
 
+    tainted_pwd = _find_tainted_pwd_symlink_for_path(raw_p, norm_path)
+    if tainted_pwd is not None:
+        raise error_cls(
+            f"Parent directory '{tainted_pwd}' of '{path}' is a symlink; refusing to operate through symlink."
+        )
+
     stop_raw: set[Path] = set()
     stop_resolved: set[Path] = set()
     for bound, label in ((root, "root"), (stop_at, "boundary")):
@@ -82,7 +88,9 @@ def validate_contained_path(
             for b_cand in (raw_b, anchored_b, norm_b):
                 if _is_symlink_or_junction(b_cand):
                     raise error_cls(f"Destination {label} '{bound}' is a symlink; refusing to operate through symlink.")
-            tainted_bound = _find_symlink_below_git_root(anchored_b)
+            tainted_bound = _find_symlink_below_git_root(anchored_b) or _find_tainted_pwd_symlink_for_path(
+                raw_b, norm_b
+            )
             if tainted_bound is not None:
                 raise error_cls(
                     f"Destination {label} '{bound}' traverses a symlink ('{tainted_bound}'); "
@@ -125,12 +133,6 @@ def validate_contained_path(
 
     if not at_boundary:
         has_explicit_stop = bool(stop_raw or stop_resolved)
-        if not has_explicit_stop:
-            tainted_pwd = _find_tainted_pwd_symlink_for_path(raw_p, norm_path)
-            if tainted_pwd is not None:
-                raise error_cls(
-                    f"Parent directory '{tainted_pwd}' of '{path}' is a symlink; refusing to operate through symlink."
-                )
         ambient_stops = set() if has_explicit_stop else _ambient_stop_ancestors()
         enclosing_git = (
             None if has_explicit_stop else _find_enclosing_git_root_for_path(uncollapsed, include_self=False)

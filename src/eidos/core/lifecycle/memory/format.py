@@ -48,10 +48,8 @@ _ORDERED_LIST_RE = re.compile(r"^(\s*)\d{1,9}[.)]\s+(.+)$")
 _VALID_LANG_RE = re.compile(r"^[A-Za-z0-9_+-]+$")
 _HR_OR_SETEXT_RE = re.compile(r"^(?:={3,}|-{3,}|'{3,})$")
 _NON_COMMENT_HTML_RE = re.compile(
-    r"(\\*)"
     r"<(?!!--)(?!(?:https?|mailto):)(?![A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+>)"
-    r"(?=[/?!][A-Za-z0-9_?!-]"
-    r"|[A-Za-z0-9][A-Za-z0-9_.:-]*(?:\b[^<>]*(?:>|(?=<))|(?=\s|$)))"
+    r"(?:(?P<special>[/?!][A-Za-z0-9_?!-])|(?P<tag>[A-Za-z0-9][A-Za-z0-9_.:-]*))"
 )
 _INLINE_CODE_SPAN_RE = re.compile(r"(`+)(?:(?!\1).)*?\1")
 
@@ -197,28 +195,58 @@ def _emit_fenced_block(out: list[str], buf: list[str], lang: str) -> None:
     out.append("")
 
 
+def _escape_html_segment(seg: str) -> str:
+    """Escape raw non-comment HTML-like tags in ``seg`` in strictly O(N) time."""
+    if "<" not in seg:
+        return seg
+    seg_len = len(seg)
+    next_gt = -1
+    next_lt = -1
+
+    def _sub_tag(match: re.Match[str]) -> str:
+        nonlocal next_gt, next_lt
+        start = match.start()
+        bs = 0
+        idx = start - 1
+        while idx >= 0 and seg[idx] == "\\":
+            bs += 1
+            idx -= 1
+        if bs % 2 == 1:
+            return match.group(0)
+        if match.group("special") is not None:
+            return f"\\{match.group(0)}"
+        after = match.end()
+        if after >= seg_len or seg[after].isspace():
+            return f"\\{match.group(0)}"
+        if next_gt < after and next_gt != seg_len:
+            found_gt = seg.find(">", after)
+            next_gt = found_gt if found_gt != -1 else seg_len
+        if next_lt < after and next_lt != seg_len:
+            found_lt = seg.find("<", after)
+            next_lt = found_lt if found_lt != -1 else seg_len
+        if next_gt < seg_len or next_lt < seg_len:
+            return f"\\{match.group(0)}"
+        return match.group(0)
+
+    return _NON_COMMENT_HTML_RE.sub(_sub_tag, seg)
+
+
 def _escape_raw_html_outside_code(line: str) -> str:
     """Backslash-escape raw non-comment HTML-like tags outside inline backtick spans."""
     if "<" not in line:
         return line
-
-    def _sub_tag(match: re.Match[str]) -> str:
-        slashes = match.group(1)
-        if len(slashes) % 2 == 1:
-            return match.group(0)
-        return f"{slashes}\\<"
 
     parts: list[str] = []
     pos = 0
     for m in _INLINE_CODE_SPAN_RE.finditer(line):
         seg = line[pos : m.start()]
         if seg:
-            parts.append(_NON_COMMENT_HTML_RE.sub(_sub_tag, seg))
+            parts.append(_escape_html_segment(seg))
         parts.append(m.group(0))
         pos = m.end()
     tail = line[pos:]
     if tail:
-        parts.append(_NON_COMMENT_HTML_RE.sub(_sub_tag, tail))
+        parts.append(_escape_html_segment(tail))
     return "".join(parts)
 
 

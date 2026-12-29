@@ -593,6 +593,22 @@ def test_c5_memory_markdown_sanitization_generics_multiline_html_tildes_and_titl
         errs = _validate_mem_body(rendered)
         assert errs == [], f"Validation failed for {sample!r}: {errs}"
 
+    # 3. Linear-time O(N) guarantee on adversarial backslash / dotted-tag / repeated-tag inputs (Wave F C5)
+    import time
+
+    from eidos.core.lifecycle.memory.format import _escape_raw_html_outside_code
+
+    for payload in ("\\" * 20_000 + "<a!", "<" + "a." * 5_000 + "!"):
+        t0 = time.perf_counter()
+        out = _escape_raw_html_outside_code(payload)
+        assert time.perf_counter() - t0 < 0.25
+        assert out == payload
+    t0 = time.perf_counter()
+    rep_out = _escape_raw_html_outside_code("<a!" * 5_000)
+    assert time.perf_counter() - t0 < 0.25
+    assert rep_out.endswith("<a!")
+    assert rep_out.startswith(r"\<a!")
+
 
 # ---------------------------------------------------------------------------
 # C23 (#45 #7): Stale embedding rejection in overlaps & model integrity checks

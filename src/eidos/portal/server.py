@@ -96,7 +96,13 @@ def _parse_host_port(raw_host_header: str | None) -> tuple[str, int | None] | No
     return (req_host, req_port)
 
 
-def _origin_matches_host(raw_origin: str | None, req_host: str, req_port: int | None) -> bool:
+def _origin_matches_host(
+    raw_origin: str | None,
+    req_host: str,
+    req_port: int | None,
+    *,
+    bound_port: int | None = None,
+) -> bool:
     """Return True iff ``raw_origin`` is a valid http(s) origin whose host[:port] matches ``(req_host, req_port)``."""
     if not raw_origin:
         return False
@@ -116,7 +122,7 @@ def _origin_matches_host(raw_origin: str | None, req_host: str, req_port: int | 
         return False
     orig_host, orig_port = parsed_authority
     eff_orig_port = orig_port if orig_port is not None else default_port
-    eff_req_port = req_port if req_port is not None else default_port
+    eff_req_port = req_port if req_port is not None else (bound_port if bound_port else default_port)
     return orig_host.strip("[]") == req_host.strip("[]") and eff_orig_port == eff_req_port
 
 
@@ -471,8 +477,15 @@ class EidosPortalHandler(BaseHTTPRequestHandler):
                     self._safe_send_error(HTTPStatus.FORBIDDEN, "Cross-origin API requests are forbidden.")
                     return False
             origin_headers = self._get_header_values("Origin")
+            srv_addr = getattr(getattr(self, "server", None), "server_address", None)
+            bound_port = (
+                int(srv_addr[1])
+                if isinstance(srv_addr, tuple) and len(srv_addr) >= 2 and isinstance(srv_addr[1], int)
+                else None
+            )
             if origin_headers and (
-                len(origin_headers) != 1 or not _origin_matches_host(origin_headers[0], req_host, req_port)
+                len(origin_headers) != 1
+                or not _origin_matches_host(origin_headers[0], req_host, req_port, bound_port=bound_port)
             ):
                 self._safe_send_error(HTTPStatus.FORBIDDEN, "Cross-origin API requests are forbidden.")
                 return False

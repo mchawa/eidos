@@ -6,7 +6,7 @@ import typer
 from rich.markup import escape
 from rich.table import Table
 
-from eidos.cli._shared import PANEL_SETUP, console, fail_cli, get_global_cli_path
+from eidos.cli._shared import PANEL_SETUP, _safe_is_symlink, console, fail_cli, get_global_cli_path
 from eidos.cli._workspace import resolve_cli_workspace
 from eidos.core.lifecycle.initializer import _is_explicit_eidos_spec_dir, init_repository
 from eidos.core.workspace.project import _has_symlink_loop, _safe_resolve_or_none
@@ -45,7 +45,7 @@ def init_cmd(
     is_explicit_eidos = _is_explicit_eidos_spec_dir(raw_target)
     ws_check_target = (
         raw_target
-        if (is_explicit_eidos or raw_target.is_symlink() or _has_symlink_loop(raw_target))
+        if (is_explicit_eidos or _safe_is_symlink(raw_target) or _has_symlink_loop(raw_target))
         else (raw_target / "eidos")
     )
     resolve_cli_workspace(

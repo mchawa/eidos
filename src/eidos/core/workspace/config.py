@@ -176,10 +176,16 @@ from eidos.core.workspace.config_validation import (
     _summarize_schema_type as _summarize_schema_type,
 )
 from eidos.core.workspace.config_validation import (
+    _validate_drift_base_ref as _validate_drift_base_ref,
+)
+from eidos.core.workspace.config_validation import (
     _validate_mirror_url as _validate_mirror_url,
 )
 from eidos.core.workspace.config_validation import (
     _validate_portal_out_dir as _validate_portal_out_dir,
+)
+from eidos.core.workspace.config_validation import (
+    _validate_yaml_drift_base_ref as _validate_yaml_drift_base_ref,
 )
 from eidos.core.workspace.config_validation import (
     expand_brace_globs as expand_brace_globs,
@@ -233,31 +239,6 @@ def _deep_merge_into(
             base[key] = val
             if dotted in sources:
                 sources[dotted] = "file"
-
-
-def _validate_drift_base_ref(raw_ref: str, *, field_label: str) -> str | None:
-    """Reject empty, option-like (leading '-'), whitespace, or control-character Git refs."""
-    cleaned = raw_ref.strip()
-    if (
-        not cleaned
-        or cleaned.startswith("-")
-        or any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in cleaned)
-    ):
-        return (
-            f"{field_label} has invalid Git ref '{raw_ref}' "
-            "(must not start with '-' or contain whitespace or control characters)."
-        )
-    return None
-
-
-def _validate_yaml_drift_base_ref(parsed: Any) -> str | None:
-    """Validate optional ``drift.base_ref`` string from parsed ``eidos.yaml`` content."""
-    if not isinstance(parsed, dict):
-        return None
-    drift_sec = parsed.get("drift")
-    if isinstance(drift_sec, dict) and isinstance(drift_sec.get("base_ref"), str):
-        return _validate_drift_base_ref(drift_sec["base_ref"], field_label="Property 'drift.base_ref'")
-    return None
 
 
 def _apply_env_overrides(
@@ -508,10 +489,7 @@ def parse_config_yaml_text(
         parsed = None
 
     if not errors:
-        file_errs = list(validate_config_data(parsed, repo_root=repo_root))
-        ref_err = _validate_yaml_drift_base_ref(parsed)
-        if ref_err is not None and ref_err not in file_errs:
-            file_errs.append(ref_err)
+        file_errs = validate_config_data(parsed, repo_root=repo_root)
         if file_errs:
             errors.extend(file_errs)
         elif isinstance(parsed, dict):
@@ -584,10 +562,6 @@ def _resolve_repo_config_internal(
             repo_root=check_root,
             non_regular_entry=non_regular_entry,
         )
-        file_errs = list(file_errs)
-        ref_err = _validate_yaml_drift_base_ref(parsed)
-        if ref_err is not None and ref_err not in file_errs:
-            file_errs.append(ref_err)
         if file_errs:
             errors.extend(file_errs)
         elif isinstance(parsed, dict):

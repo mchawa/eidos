@@ -537,14 +537,18 @@ def spec_create_cmd(
     ws = resolve_cli_workspace(path, strict_config=False)
     eidos_dir = ws.eidos_dir
     try:
-        dest_file = create_spec(
-            eidos_dir=eidos_dir,
-            doc_type_key=doc_type,
-            raw_id=doc_id,
-            title=title,
-            client=client,
-            design_system=design_system,
-        )
+        import warnings
+
+        with warnings.catch_warnings(record=True) as caught_warnings:
+            warnings.simplefilter("always", UserWarning)
+            dest_file = create_spec(
+                eidos_dir=eidos_dir,
+                doc_type_key=doc_type,
+                raw_id=doc_id,
+                title=title,
+                client=client,
+                design_system=design_system,
+            )
         rel = dest_file.relative_to(eidos_dir) if dest_file.is_relative_to(eidos_dir) else dest_file
         parsed_doc = parse_spec_file(dest_file)
         display_id = parsed_doc.doc_id or doc_id
@@ -552,6 +556,8 @@ def spec_create_cmd(
             f"[bold green]✓ Created and validated specification ({escape(str(display_id))}):[/bold green] [bold]{escape(dest_file.name)}[/bold]"
         )
         console.print(f"  [dim]Location: {escape(str(rel))}[/dim]")
+        for warn_rec in caught_warnings:
+            console.print(f"  [yellow]⚠ Warning: {escape(str(warn_rec.message))}[/yellow]", soft_wrap=True)
     except Exception as e:
         fail_cli(str(e), label="Failed to create specification")
 

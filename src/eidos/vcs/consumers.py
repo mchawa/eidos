@@ -1535,7 +1535,10 @@ def find_untouched_consumers(
             with contextlib.suppress(OSError):
                 src_txt = (idx_root / rel_file).read_text(encoding="utf-8", errors="replace")
         if src_txt:
-            m_pkg = re.search(r"^\s*package\s+([A-Za-z_][A-Za-z0-9_]*)\b", src_txt, re.MULTILINE)
+            from eidos.core.index.ast.lexers import blank_comments_outside_strings
+
+            cleaned_go = blank_comments_outside_strings(src_txt, ".go")
+            m_pkg = re.search(r"^\s*package\s+([A-Za-z_][A-Za-z0-9_]*)\b", cleaned_go, re.MULTILINE)
             if m_pkg:
                 pkg_name = m_pkg.group(1)
         _go_pkg_cache[rel_file] = pkg_name

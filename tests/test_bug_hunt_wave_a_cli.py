@@ -408,23 +408,24 @@ def test_a9_symlink_loop_glob_and_enametoolong_args(
     """Symlink loops and >255-char args never raise unhandled RuntimeError or OSError: ENAMETOOLONG."""
     repo = tmp_path / "loop_repo"
     _scaffold_governed_repo(repo, title="Loop Repo")
-    (repo / "loop_a").symlink_to(repo / "loop_b")
-    (repo / "loop_b").symlink_to(repo / "loop_a")
     sub = repo / "sub"
     sub.mkdir()
 
-    # (a) Symlink loop from subdirectory in context -f and affected-tests -f
-    monkeypatch.chdir(sub)
-    norm_loop = normalize_cli_repo_paths(["../loop_a/*.py"], repo, allow_cwd_glob_fallback=True)
-    assert norm_loop == ["../loop_a/*.py"]
+    # (a) Symlink loop from subdirectory in context -f and affected-tests -f (POSIX)
+    if os.name != "nt":
+        (repo / "loop_a").symlink_to(repo / "loop_b")
+        (repo / "loop_b").symlink_to(repo / "loop_a")
+        monkeypatch.chdir(sub)
+        norm_loop = normalize_cli_repo_paths(["../loop_a/*.py"], repo, allow_cwd_glob_fallback=True)
+        assert norm_loop == ["../loop_a/*.py"]
 
-    res_ctx = runner.invoke(app, ["context", "-f", "../loop_a/*.py", "--json"])
-    assert res_ctx.exit_code == 0, res_ctx.output
-    assert "components" in _parse_json_stdout(res_ctx)
+        res_ctx = runner.invoke(app, ["context", "-f", "../loop_a/*.py", "--json"])
+        assert res_ctx.exit_code == 0, res_ctx.output
+        assert "components" in _parse_json_stdout(res_ctx)
 
-    res_aff = runner.invoke(app, ["index", "affected-tests", "-f", "../loop_a/*.py", "--json"])
-    assert res_aff.exit_code == 0, res_aff.output
-    assert "tests" in _parse_json_stdout(res_aff)
+        res_aff = runner.invoke(app, ["index", "affected-tests", "-f", "../loop_a/*.py", "--json"])
+        assert res_aff.exit_code == 0, res_aff.output
+        assert "tests" in _parse_json_stdout(res_aff)
 
     # (b) ENAMETOOLONG (>255-char filename component) across helpers and CLI commands
     monkeypatch.chdir(repo)
@@ -461,15 +462,22 @@ def test_a9_symlink_loop_glob_and_enametoolong_args(
         ["spec", "list", "-p", long_a, "--json"],
         ["spec", "discover", "-p", long_a, "--json"],
         ["index", "status", "-p", long_a, "--json"],
+        ["doctor", "-p", long_a, "--json"],
+        ["config", "show", "-p", long_a, "--json"],
     ):
         res = runner.invoke(app, json_args)
         assert res.exit_code == 1, f"Expected exit 1 for {json_args[:2]}, got {res.exit_code}: {res.output}"
         assert "error" in _parse_json_stdout(res)
 
+    res_aff_long = runner.invoke(app, ["index", "affected-tests", "-f", f"{long_a}*", "--json"])
+    assert res_aff_long.exit_code == 0, res_aff_long.output
+    assert "tests" in _parse_json_stdout(res_aff_long)
+
     for rich_args in (
         ["spec", "show", long_x],
         ["spec", "show", f"DLT-{long_x}"],
         ["portal", "build", "-p", long_a, "-o", str(tmp_path / "long_portal")],
+        ["init", long_a],
     ):
         res = runner.invoke(app, rich_args)
         _assert_no_unhandled_traceback(res)

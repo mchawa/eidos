@@ -1,6 +1,7 @@
 import {
   applyC4BlastRadiusEdges,
   resolveSvgNodeId,
+  sanitizeNodeSlug,
   type ParsedMermaidEdge,
 } from "@/lib/c4Highlight";
 import {
@@ -8,6 +9,8 @@ import {
   humanizeToken,
 } from "@/lib/presentation";
 import type { PortalData, SpecComponent, SpecContract } from "@/types";
+
+export { sanitizeNodeSlug };
 
 export const getTierStyle = (tierId?: string) => {
   switch (tierId) {
@@ -25,39 +28,6 @@ export const getTierStyle = (tierId?: string) => {
       return { bg: "bg-slate-500/15", text: "text-slate-400", border: "border-slate-500/30", dot: "bg-slate-400" };
   }
 };
-
-const FLOWCHART_MERMAID_RESERVED_IDS = new Set<string>([
-  "callback",
-  "call",
-  "class",
-  "classdef",
-  "click",
-  "default",
-  "direction",
-  "end",
-  "flowchart",
-  "graph",
-  "href",
-  "link",
-  "links",
-  "linkstyle",
-  "style",
-  "subgraph",
-]);
-
-export function sanitizeNodeSlug(id: string): string {
-  const cleaned = String(id ?? "")
-    .trim()
-    .replace(/[^A-Za-z0-9_]+/g, "_")
-    .replace(/^_+|_+$/g, "");
-  if (!cleaned) {
-    return "node";
-  }
-  if (/^[0-9]/.test(cleaned) || FLOWCHART_MERMAID_RESERVED_IDS.has(cleaned.toLowerCase())) {
-    return `n_${cleaned}`;
-  }
-  return cleaned;
-}
 
 export function extractContainerDepIds(
   list?: Array<string | { container?: string; id?: string; relationship?: string }>

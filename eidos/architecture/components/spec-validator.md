@@ -46,7 +46,7 @@ Validates all 17 living specification types (including team-scoped `agent/memory
 - `SpecValidator.validate_directory(root_dir: Path, *, check_import_boundaries: bool = True, boundaries_only: bool = False, repo_config: EidosConfig | None = None, workspace: WorkspaceContext | None = None) -> ValidationReport`
 - `SpecValidator.validate_document(doc: SpecDocument, root_dir: Path | None = None, *, check_mermaid: bool = True, check_markdown_dialect: bool = True) -> list[str]`
 - `lint_markdown_dialect(body: str) -> list[DialectViolation]`, `DialectViolation`
-- `evaluate_import_boundaries(eidos_dir: Path, *, repo_root: Path | None = None, documents: list[SpecDocument] | None = None) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]`
+- `evaluate_import_boundaries(eidos_dir: Path, *, repo_root: Path | None = None, documents: list[SpecDocument] | None = None, git_repo_root: Path | None = None, source_ref: str | None = None) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]`
 
 ## Design Constraints & Operational Notes
 - **Cache Isolation**: Cross-reference errors depend on catalog-wide state and are never persisted into per-file `spec_validation_cache` entries.

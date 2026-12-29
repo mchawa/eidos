@@ -262,59 +262,65 @@ def test_b2_root_level_globs_index_and_dirty_detection(tmp_path: Path) -> None:
     # Escaping symlink at repo root must be rejected cleanly
     outside_tf = tmp_path / "outside.tf"
     _write(outside_tf, 'variable "outside" {}\n')
-    (repo / "escape.tf").symlink_to(outside_tf)
+    if os.name != "nt":
+        (repo / "escape.tf").symlink_to(outside_tf)
 
     idx = get_architectural_index(repo_root=repo, eidos_dir=repo / "eidos")
-    idx.sync(force=True)
+    try:
+        idx.sync(force=True)
 
-    conn = idx._get_connection()
-    indexed_code = {
-        row["rel_path"]: row["doc_id"]
-        for row in conn.execute("SELECT rel_path, doc_id FROM indexed_files WHERE doc_type = 'code/source';").fetchall()
-    }
-    assert "main.tf" in indexed_code
-    assert "deploy.yaml" in indexed_code
-    assert "modules/net.tf" in indexed_code
-    assert ".custom.yaml" in indexed_code
-    assert "eidos/eidos.yaml" not in indexed_code
-    assert "node_modules/ignored.tf" not in indexed_code
-    assert "excluded/skip.tf" not in indexed_code
-    assert "subpkg/nested.tf" not in indexed_code
-    assert "escape.tf" not in indexed_code
-    assert ".hidden.tf" not in indexed_code
+        conn = idx._get_connection()
+        indexed_code = {
+            row["rel_path"]: row["doc_id"]
+            for row in conn.execute(
+                "SELECT rel_path, doc_id FROM indexed_files WHERE doc_type = 'code/source';"
+            ).fetchall()
+        }
+        assert "main.tf" in indexed_code
+        assert "deploy.yaml" in indexed_code
+        assert "modules/net.tf" in indexed_code
+        assert ".custom.yaml" in indexed_code
+        assert "eidos/eidos.yaml" not in indexed_code
+        assert "node_modules/ignored.tf" not in indexed_code
+        assert "excluded/skip.tf" not in indexed_code
+        assert "subpkg/nested.tf" not in indexed_code
+        assert "escape.tf" not in indexed_code
+        assert ".hidden.tf" not in indexed_code
 
-    syms = {
-        (r["file_path"], r["symbol"])
-        for r in conn.execute("SELECT file_path, symbol FROM code_symbols WHERE is_test = 0;").fetchall()
-    }
-    assert any(fp == "main.tf" for fp, _ in syms)
-    assert any(fp == "modules/net.tf" for fp, _ in syms)
-    assert any(fp == "deploy.yaml" for fp, _ in syms)
+        syms = {
+            (r["file_path"], r["symbol"])
+            for r in conn.execute("SELECT file_path, symbol FROM code_symbols WHERE is_test = 0;").fetchall()
+        }
+        assert any(fp == "main.tf" for fp, _ in syms)
+        assert any(fp == "modules/net.tf" for fp, _ in syms)
+        assert any(fp == "deploy.yaml" for fp, _ in syms)
 
-    # Clean immediately after force sync (no infinite dirty loop)
-    dirty, to_upd, deleted = idx.is_dirty()
-    assert (dirty, to_upd, deleted) == (False, [], [])
+        # Clean immediately after force sync (no infinite dirty loop)
+        dirty, to_upd, deleted = idx.is_dirty()
+        assert (dirty, to_upd, deleted) == (False, [], [])
 
-    # Adding new root-level & nested .tf files is detected by is_dirty() and indexed incrementally
-    extra_tf = _write(repo / "extra.tf", 'variable "extra_var" {}\n')
-    vpc_tf = _write(repo / "modules" / "vpc.tf", 'variable "subnet_id" {}\n')
-    dirty2, to_upd2, deleted2 = idx.is_dirty()
-    assert dirty2 is True
-    assert deleted2 == []
-    upd_resolved = {p.resolve() for p in to_upd2}
-    assert extra_tf.resolve() in upd_resolved
-    assert vpc_tf.resolve() in upd_resolved
+        # Adding new root-level & nested .tf files is detected by is_dirty() and indexed incrementally
+        extra_tf = _write(repo / "extra.tf", 'variable "extra_var" {}\n')
+        vpc_tf = _write(repo / "modules" / "vpc.tf", 'variable "subnet_id" {}\n')
+        dirty2, to_upd2, deleted2 = idx.is_dirty()
+        assert dirty2 is True
+        assert deleted2 == []
+        upd_resolved = {p.resolve() for p in to_upd2}
+        assert extra_tf.resolve() in upd_resolved
+        assert vpc_tf.resolve() in upd_resolved
 
-    idx.sync()
-    assert idx.is_dirty() == (False, [], [])
+        idx.sync()
+        assert idx.is_dirty() == (False, [], [])
 
-    # Deleting extra.tf is detected and pruned
-    extra_tf.unlink()
-    dirty3, _to_upd3, deleted3 = idx.is_dirty()
-    assert dirty3 is True
-    assert Path("extra.tf") in deleted3
-    idx.sync()
-    assert idx.is_dirty() == (False, [], [])
+        # Deleting extra.tf is detected and pruned
+        extra_tf.unlink()
+        dirty3, _to_upd3, deleted3 = idx.is_dirty()
+        assert dirty3 is True
+        assert Path("extra.tf") in deleted3
+        idx.sync()
+        assert idx.is_dirty() == (False, [], [])
+    finally:
+        idx.close()
 
 
 def test_b2_depth1_root_glob_does_not_recurse_into_subdirs(tmp_path: Path) -> None:
@@ -332,7 +338,8 @@ def test_b2_depth1_root_glob_does_not_recurse_into_subdirs(tmp_path: Path) -> No
     _write(repo / "modules" / "deep.tf", 'variable "deep" {}\n')
     # Symlink escaping root must be skipped by depth-1 scan too
     outside = _write(tmp_path / "ext_d1.tf", 'variable "ext" {}\n')
-    (repo / "bad_link.tf").symlink_to(outside)
+    if os.name != "nt":
+        (repo / "bad_link.tf").symlink_to(outside)
 
     # Depth-1 helper edge cases: empty patterns, excluded root file, and subdir ignored
     _write(repo / "ignored_root.tf", 'variable "ign" {}\n')
@@ -365,24 +372,27 @@ source_path:
     )
 
     idx = get_architectural_index(repo_root=repo, eidos_dir=repo / "eidos")
-    idx.sync(force=True)
-    conn = idx._get_connection()
-    indexed = {
-        r["rel_path"]
-        for r in conn.execute("SELECT rel_path FROM indexed_files WHERE doc_type = 'code/source';").fetchall()
-    }
-    assert "root.tf" in indexed
-    assert "[id]/page.tsx" in indexed
-    assert "modules/deep.tf" not in indexed
-    assert idx.is_dirty() == (False, [], [])
+    try:
+        idx.sync(force=True)
+        conn = idx._get_connection()
+        indexed = {
+            r["rel_path"]
+            for r in conn.execute("SELECT rel_path FROM indexed_files WHERE doc_type = 'code/source';").fetchall()
+        }
+        assert "root.tf" in indexed
+        assert "[id]/page.tsx" in indexed
+        assert "modules/deep.tf" not in indexed
+        assert idx.is_dirty() == (False, [], [])
 
-    # Adding a nested .tf file does NOT dirty a depth-1 *.tf glob, while a root .tf file DOES
-    _write(repo / "modules" / "deep2.tf", 'variable "deep2" {}\n')
-    assert idx.is_dirty() == (False, [], [])
-    root2 = _write(repo / "root2.tf", 'variable "top2" {}\n')
-    dirty, to_upd, _ = idx.is_dirty()
-    assert dirty is True
-    assert root2.resolve() in {p.resolve() for p in to_upd}
+        # Adding a nested .tf file does NOT dirty a depth-1 *.tf glob, while a root .tf file DOES
+        _write(repo / "modules" / "deep2.tf", 'variable "deep2" {}\n')
+        assert idx.is_dirty() == (False, [], [])
+        root2 = _write(repo / "root2.tf", 'variable "top2" {}\n')
+        dirty, to_upd, _ = idx.is_dirty()
+        assert dirty is True
+        assert root2.resolve() in {p.resolve() for p in to_upd}
+    finally:
+        idx.close()
 
 
 # ---------------------------------------------------------------------------
@@ -435,8 +445,9 @@ def test_b10_monorepo_commit_range_discovers_subprojects_from_head_ref(
         mono / "docs" / "eidos" / "system.md",
         "---\ntype: product/system\nid: SYS-DOCS\ntitle: Docs\nstatus: active\narchetypes:\n  - library\n---\n# Docs\n",
     )
-    (mono / "sym_pkg").mkdir()
-    (mono / "sym_pkg" / "eidos").symlink_to("../pkg_b/eidos")
+    if os.name != "nt":
+        (mono / "sym_pkg").mkdir()
+        (mono / "sym_pkg" / "eidos").symlink_to("../pkg_b/eidos")
     _git(mono, "add", ".")
     _git(mono, "commit", "-m", "c2 add pkg_b and nested sub")
     c2 = _git(mono, "rev-parse", "HEAD")
@@ -488,13 +499,20 @@ def test_b10_monorepo_commit_range_discovers_subprojects_from_head_ref(
     assert payload["code_files"] == ["src/b.py"]
     assert payload["eidos_dir"] == "pkg_b/eidos"
 
-    # Deleting pkg_b in working tree while on c3 still evaluates pkg_b accurately from HEAD tree
+    # Deleting pkg_b in working tree while on c3 still evaluates pkg_b accurately from HEAD tree (both helper & CLI)
     _git(mono, "checkout", "-q", c3)
     shutil.rmtree(mono / "pkg_b")
     assert not (mono / "pkg_b").exists()
     assert resolve_git_diff_workspace_eidos_dirs(mono, base_ref=c2, head_ref="HEAD", uncommitted=False) == [
         mono.resolve() / "pkg_b" / "eidos"
     ]
+    res_head_cli = runner.invoke(app, ["drift", "--base", c2, "--json"])
+    assert res_head_cli.exit_code == 1, res_head_cli.output
+    head_payload = json.loads(res_head_cli.output)
+    assert head_payload["is_clean"] is False
+    assert head_payload["drift_detected"] is True
+    assert head_payload["eidos_dir"] == "pkg_b/eidos"
+    assert head_payload["code_files"] == ["src/b.py"]
 
     # Non-git dir and invalid ref gracefully return None from _discover_eidos_dirs_at_ref
     non_git = tmp_path / "non_git_b10"

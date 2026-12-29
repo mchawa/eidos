@@ -23,6 +23,7 @@ import {
   resolveC4DiagramNode,
   sanitizeNodeSlug,
 } from "@/components/views/architecture/c4NodeResolver";
+import { applyC4HeatmapOverlay } from "@/lib/c4Highlight";
 import { renderMarkdown } from "@/lib/markdown";
 import { EntityLabelProvider } from "@/lib/presentation";
 import { hydrateDeltaMutations, registerSpecChunks } from "@/lib/specChunks";
@@ -145,6 +146,7 @@ describe("Wave D Living Web Portal frontend regressions (D1, D2, D7, D8, D9, D20
     delete window.__EIDOS_DATA__;
     window.history.replaceState(null, "", "#");
     registerSpecChunks([]);
+    vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
 
@@ -647,6 +649,29 @@ describe("Wave D Living Web Portal frontend regressions (D1, D2, D7, D8, D9, D20
     );
     expect(node.getAttribute("data-blast-hop")).toBe("target");
     expect(node.classList.contains("blast-radius-target")).toBe(true);
+
+    const hmSvg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    const hmL2 = document.createElementNS("http://www.w3.org/2000/svg", "g");
+    hmL2.setAttribute("class", "node");
+    hmL2.setAttribute("id", "flowchart-CNT_A_B-0");
+    const hmL2Num = document.createElementNS("http://www.w3.org/2000/svg", "g");
+    hmL2Num.setAttribute("class", "node");
+    hmL2Num.setAttribute("id", "flowchart-n_123_API-1");
+    hmSvg.appendChild(hmL2);
+    hmSvg.appendChild(hmL2Num);
+
+    const styledL2 = applyC4HeatmapOverlay(hmSvg, {
+      enabled: true,
+      level: 2,
+      hotspots: [
+        { entity_id: "CMP-1", container_id: "CNT-A--B", risk_score: 72 },
+        { entity_id: "CMP-2", container_id: "123-API", risk_score: 45 },
+      ],
+      knownNodeIds: new Set(["CNT_A_B", "n_123_API"]),
+    });
+    expect(styledL2).toBe(2);
+    expect(hmL2.getAttribute("data-risk-level")).toBe("high");
+    expect(hmL2Num.getAttribute("data-risk-level")).toBe("medium");
   });
 
   // -------------------------------------------------------------------------

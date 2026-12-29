@@ -300,6 +300,8 @@ def _collect_active_delta_targets(
                     continue
                 op = str(m.operation or "").strip().lower()
                 declared_delta_targets.add(val_str.lower())
+                if op == "add" and val_str.upper().startswith(("CNT-", "CMP-")):
+                    covers_unmapped_code = True
                 resolved_rel = resolve_delta_target_path(val_str, delta_rel, eidos_rel_prefix=ctx.eidos_rel_prefix)
                 if resolved_rel is not None:
                     norm_p = resolved_rel
@@ -1109,13 +1111,12 @@ def _run_validation_applied_deltas_and_onboarding(
             ctx.eval_eidos,
             repo_root=ctx.eval_root,
             documents=validation_report.documents,
+            git_repo_root=ctx.snap_git_root,
+            source_ref=ctx.snap_source_ref,
         )
         remapped_boundary_violations = ctx.remap_boundary_records(raw_boundary_violations)
         ratchet_shrink_candidates = ctx.remap_boundary_records(raw_shrink_candidates)
-        if filter_boundary_records_fn is not None:
-            remapped_boundary_violations, ratchet_shrink_candidates = filter_boundary_records_fn(
-                ctx, validation_report.documents, remapped_boundary_violations, ratchet_shrink_candidates
-            )
+        _ = filter_boundary_records_fn
         if boundary_check_sev == "warn":
             for v in remapped_boundary_violations:
                 msg = format_boundary_violation_message(v, max_evidence=3)

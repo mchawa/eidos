@@ -110,19 +110,50 @@ def _resolve_index_paths(
     db_path: Path | None = None,
 ) -> tuple[Path, Path, Path]:
     """Resolve canonical (repo_root, eidos_dir, db_path) triples uniformly, enforcing cache symlink containment."""
+    from eidos.core.workspace.project_paths import _is_symlink_or_junction, _safe_resolve_or_none
+
     if repo_root is not None:
-        target_root = Path(repo_root).resolve()
+        raw_root = Path(repo_root)
+        anchored_root = raw_root if raw_root.is_absolute() else (Path.cwd() / raw_root)
         if eidos_dir is not None:
             ed = Path(eidos_dir)
-            target_eidos = ed.resolve() if ed.is_absolute() else (target_root / ed).resolve()
+            raw_eidos = ed if ed.is_absolute() else (anchored_root / ed)
+            containment_root = (
+                anchored_root if (not ed.is_absolute() or raw_eidos.is_relative_to(anchored_root)) else raw_eidos
+            )
         else:
-            target_eidos = (target_root / "eidos").resolve()
+            raw_eidos = anchored_root / "eidos"
+            containment_root = anchored_root
+        if db_path is None:
+            _validate_cache_db_path(raw_eidos / ".cache" / "index.db", containment_root=containment_root)
+        target_root = anchored_root.resolve()
+        target_eidos = raw_eidos.resolve()
     elif eidos_dir is not None:
-        resolved_eidos_arg = Path(eidos_dir).resolve()
+        raw_eidos = Path(eidos_dir)
+        anchored_eidos = raw_eidos if raw_eidos.is_absolute() else (Path.cwd() / raw_eidos)
+        if db_path is None:
+            _validate_cache_db_path(anchored_eidos / ".cache" / "index.db", containment_root=None)
+        resolved_eidos_arg = anchored_eidos.resolve()
         spec_root, target_root = resolve_spec_and_repo_roots(resolved_eidos_arg)
         target_eidos = spec_root if spec_root.exists() else resolved_eidos_arg
+        if db_path is None and target_eidos != resolved_eidos_arg:
+            for child_name in ("eidos", ".spec", "specs"):
+                cand_child = anchored_eidos / child_name
+                if _safe_resolve_or_none(cand_child) == target_eidos or (
+                    child_name == "eidos" and _is_symlink_or_junction(cand_child)
+                ):
+                    _validate_cache_db_path(cand_child / ".cache" / "index.db", containment_root=anchored_eidos)
+                    break
     else:
+        raw_cwd = Path.cwd()
         target_root = find_repo_root(None)
+        if db_path is None:
+            raw_root_eidos = (
+                raw_cwd / "eidos"
+                if _safe_resolve_or_none(raw_cwd) == _safe_resolve_or_none(target_root)
+                else target_root / "eidos"
+            )
+            _validate_cache_db_path(raw_root_eidos / ".cache" / "index.db", containment_root=None)
         target_eidos = (target_root / "eidos").resolve()
     if db_path is not None:
         target_db = Path(":memory:") if _is_memory_db_path(db_path) else _validate_cache_db_path(Path(db_path))

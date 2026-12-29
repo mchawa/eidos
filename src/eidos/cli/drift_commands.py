@@ -114,7 +114,7 @@ def _validate_drift_eidos_dir(
     if (
         detect_drift is _DEFAULT_DETECT_DRIFT
         and not _safe_exists(eidos_dir)
-        and (uncommitted or head == "HEAD" or not _head_tree_has_eidos_dir(eidos_dir, head))
+        and (uncommitted or not _head_tree_has_eidos_dir(eidos_dir, head))
     ):
         fail_cli(
             f"Directory '{eidos_dir}' not found.",

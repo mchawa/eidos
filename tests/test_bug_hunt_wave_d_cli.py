@@ -676,3 +676,21 @@ def test_d19_validate_path_option_parity_and_conflict_rejection(
     solo_payload = _parse_json(res_solo)
     assert solo_payload["is_clean"] is True
     assert "monorepo_projects" not in solo_payload
+
+
+def test_d11_spec_create_cli_renders_clean_warning_without_raw_python_stackline(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Wave F D11: CLI spec create captures create_spec UserWarning into clean Rich warning output without Python stacklines."""
+    repo = tmp_path / "d11_cli_warn"
+    repo.mkdir()
+    monkeypatch.chdir(repo)
+    res_init = runner.invoke(app, ["init", "--title", "Demo App", "--no-agents-md"])
+    assert res_init.exit_code == 0, res_init.output
+
+    res_create = runner.invoke(app, ["spec", "create", "capability", "CAP-CHECKOUT", "--title", "Checkout"])
+    assert res_create.exit_code == 0, res_create.output
+    assert "Warning:" in res_create.output
+    assert "DOM-DEMO-APP" in res_create.output
+    assert "UserWarning:" not in res_create.output

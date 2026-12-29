@@ -321,85 +321,100 @@ def _evaluate_declarative_postcondition(
 
     Returns True if satisfied, False if unsatisfied, or None if no declarative post-condition is specified.
     """
-    expect = m.get("expect")
-    if isinstance(expect, dict) and expect:
-        unsupported_top = [k for k in expect if k not in ("body", "frontmatter")]
-        if unsupported_top:
+    if "expect" not in m or m["expect"] is None:
+        return None
+    expect = m["expect"]
+    if not isinstance(expect, dict) or not expect:
+        if diagnostics is not None:
+            diagnostics.append("expect must be a non-empty mapping with 'body' and/or 'frontmatter'")
+        return False
+
+    unsupported_top = [k for k in expect if k not in ("body", "frontmatter")]
+    if unsupported_top:
+        if diagnostics is not None:
+            diagnostics.append(
+                f"expect contains unsupported top-level keys {unsupported_top} (expected 'body' and/or 'frontmatter')"
+            )
+        return False
+
+    body_block = expect.get("body")
+    if "body" in expect and body_block is not None:
+        if not isinstance(body_block, dict):
+            if diagnostics is not None:
+                diagnostics.append("expect.body must be a mapping")
+            return False
+        if not body_block:
+            if diagnostics is not None:
+                diagnostics.append("expect.body must be a non-empty mapping")
+            return False
+        unsupported_body = [k for k in body_block if k not in ("contains", "not_contains")]
+        if unsupported_body:
             if diagnostics is not None:
                 diagnostics.append(
-                    f"expect contains unsupported top-level keys {unsupported_top} (expected 'body' and/or 'frontmatter')"
+                    f"expect.body contains unsupported keys {unsupported_body} (expected 'contains' and/or 'not_contains')"
                 )
             return False
 
-        body_block = expect.get("body")
-        if body_block is not None:
-            if not isinstance(body_block, dict):
-                if diagnostics is not None:
-                    diagnostics.append("expect.body must be a mapping")
-                return False
-            unsupported_body = [k for k in body_block if k not in ("contains", "not_contains")]
-            if unsupported_body:
-                if diagnostics is not None:
-                    diagnostics.append(
-                        f"expect.body contains unsupported keys {unsupported_body} (expected 'contains' and/or 'not_contains')"
-                    )
-                return False
-
-        fm_block = expect.get("frontmatter")
-        if fm_block is not None and not isinstance(fm_block, dict):
+    fm_block = expect.get("frontmatter")
+    if "frontmatter" in expect and fm_block is not None:
+        if not isinstance(fm_block, dict):
             if diagnostics is not None:
                 diagnostics.append("expect.frontmatter must be a mapping")
             return False
+        if not fm_block:
+            if diagnostics is not None:
+                diagnostics.append("expect.frontmatter must be a non-empty mapping")
+            return False
 
-        contains_items, not_contains_items, fm_expectations = _normalize_expect_spec(expect)
-        contains_items = [item for item in contains_items if item]
-        not_contains_items = [item for item in not_contains_items if item]
-        if not contains_items and not not_contains_items and not fm_expectations:
-            return None
+    contains_items, not_contains_items, fm_expectations = _normalize_expect_spec(expect)
+    contains_items = [item for item in contains_items if item]
+    not_contains_items = [item for item in not_contains_items if item]
+    if not contains_items and not not_contains_items and not fm_expectations:
+        if diagnostics is not None:
+            diagnostics.append("expect block contains no effective body or frontmatter assertions")
+        return False
 
-        target_dict: dict[str, Any] = {}
-        raw_text = ""
-        if target in invariant_map:
-            inv_path, inv_data = invariant_map[target]
-            target_dict = inv_data
-            if inv_path.exists():
-                raw_text = inv_path.read_text(encoding="utf-8")
-        elif target in specs_by_id:
-            spec_path, _, spec_fm = specs_by_id[target]
-            target_dict = spec_fm or {}
-            if spec_path.exists():
-                raw_text = spec_path.read_text(encoding="utf-8")
-        elif target_file is not None and target_file.exists():
-            raw_text = target_file.read_text(encoding="utf-8")
-            parsed_fm, _, _ = extract_frontmatter(raw_text)
-            if isinstance(parsed_fm, dict):
-                target_dict = parsed_fm
+    target_dict: dict[str, Any] = {}
+    raw_text = ""
+    if target in invariant_map:
+        inv_path, inv_data = invariant_map[target]
+        target_dict = inv_data
+        if inv_path.exists():
+            raw_text = inv_path.read_text(encoding="utf-8")
+    elif target in specs_by_id:
+        spec_path, _, spec_fm = specs_by_id[target]
+        target_dict = spec_fm or {}
+        if spec_path.exists():
+            raw_text = spec_path.read_text(encoding="utf-8")
+    elif target_file is not None and target_file.exists():
+        raw_text = target_file.read_text(encoding="utf-8")
+        parsed_fm, _, _ = extract_frontmatter(raw_text)
+        if isinstance(parsed_fm, dict):
+            target_dict = parsed_fm
 
-        uncommented_body = ""
-        if raw_text:
-            fm_dict, extracted_body, fm_err = extract_frontmatter(raw_text)
-            if fm_dict is not None and fm_err is None:
-                uncommented_body = strip_markdown_comments(extracted_body) if extracted_body else ""
-            else:
-                uncommented_body = _strip_spec_comments(raw_text)
+    uncommented_body = ""
+    if raw_text:
+        fm_dict, extracted_body, fm_err = extract_frontmatter(raw_text)
+        if fm_dict is not None and fm_err is None:
+            uncommented_body = strip_markdown_comments(extracted_body) if extracted_body else ""
+        else:
+            uncommented_body = _strip_spec_comments(raw_text)
 
-        for needle in contains_items:
-            if needle not in uncommented_body:
-                if diagnostics is not None:
-                    diagnostics.append(f"body.contains missing '{needle}'")
-                return False
+    for needle in contains_items:
+        if needle not in uncommented_body:
+            if diagnostics is not None:
+                diagnostics.append(f"body.contains missing '{needle}'")
+            return False
 
-        for forbidden in not_contains_items:
-            if forbidden and forbidden in uncommented_body:
-                if diagnostics is not None:
-                    diagnostics.append(f"body.not_contains matched forbidden '{forbidden}'")
-                return False
+    for forbidden in not_contains_items:
+        if forbidden and forbidden in uncommented_body:
+            if diagnostics is not None:
+                diagnostics.append(f"body.not_contains matched forbidden '{forbidden}'")
+            return False
 
-        return not fm_expectations or _evaluate_frontmatter_expectations(
-            target_dict, fm_expectations, diagnostics=diagnostics
-        )
-
-    return None
+    return not fm_expectations or _evaluate_frontmatter_expectations(
+        target_dict, fm_expectations, diagnostics=diagnostics
+    )
 
 
 def _is_shallow_committed_delta(

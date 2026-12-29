@@ -989,8 +989,37 @@ export interface C4HeatmapOverlayOptions {
   knownNodeIds: Set<string>;
 }
 
-function sanitizeEntitySlug(id: string): string {
-  return id.replace(/[^a-zA-Z0-9_]/g, "_");
+const FLOWCHART_MERMAID_RESERVED_IDS = new Set<string>([
+  "callback",
+  "call",
+  "class",
+  "classdef",
+  "click",
+  "default",
+  "direction",
+  "end",
+  "flowchart",
+  "graph",
+  "href",
+  "link",
+  "links",
+  "linkstyle",
+  "style",
+  "subgraph",
+]);
+
+export function sanitizeNodeSlug(id: string): string {
+  const cleaned = String(id ?? "")
+    .trim()
+    .replace(/[^A-Za-z0-9_]+/g, "_")
+    .replace(/^_+|_+$/g, "");
+  if (!cleaned) {
+    return "node";
+  }
+  if (/^[0-9]/.test(cleaned) || FLOWCHART_MERMAID_RESERVED_IDS.has(cleaned.toLowerCase())) {
+    return `n_${cleaned}`;
+  }
+  return cleaned;
 }
 
 export function riskLevelForScore(score: number): HeatmapRiskLevel {
@@ -1063,7 +1092,7 @@ export function applyC4HeatmapOverlay(
     const slugToRisk = new Map<string, { score: number; level: HeatmapRiskLevel }>();
     containerRisk.forEach((risk, cid) => {
       slugToRisk.set(cid, risk);
-      slugToRisk.set(sanitizeEntitySlug(cid), risk);
+      slugToRisk.set(sanitizeNodeSlug(cid), risk);
     });
 
     nodeEls.forEach((nodeEl) => {
@@ -1090,7 +1119,7 @@ export function applyC4HeatmapOverlay(
       score: h.risk_score,
       level: riskLevelForScore(h.risk_score),
     };
-    const slug = sanitizeEntitySlug(eid);
+    const slug = sanitizeNodeSlug(eid);
     compSlugToRisk.set(eid, entry);
     compSlugToRisk.set(slug, entry);
     compSlugToRisk.set(`mod_${slug}`, entry);

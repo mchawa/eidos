@@ -53,7 +53,7 @@ Packages and lazily loads the pre-compiled single-file React 19, Tailwind v4, `m
 ## Public Surface
 - `get_portal_html_template() -> str`, `get_portal_favicon_svg() -> str`
 - `PORTAL_HTML_TEMPLATE: str`, `PORTAL_FAVICON_SVG: str`
-- `hydrateDeltaMutations`
+- `hydrateDeltaMutations`, `sanitizeNodeSlug`
 
 ## Design Constraints & Operational Notes
 - **Air-Gapped & Zero-Node Runtime (`INV-PORTAL-AIR-GAPPED-BUNDLE`, `INV-PORTAL-ZERO-NODE-DEP`)**: All fonts (`@fontsource` Geist / Geist Mono), Mermaid v12, and `markdown-it` are bundled inline; `build_assets.py --check` rejects any remote `http://` or `https://` subresource references.
