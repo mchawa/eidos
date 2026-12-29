@@ -218,6 +218,7 @@ Validate all Markdown specification documents against their bundled v1 JSON/YAML
 
 ```bash
 eidos validate eidos
+eidos validate --path eidos
 eidos validate --json
 eidos validate --fail-on-warnings --json
 eidos validate --no-fail-on-warnings --json
@@ -225,12 +226,13 @@ eidos validate --no-fail-on-warnings --json
 
 Options:
 * `PATH`: Positional path to the specification directory or file (default: `eidos`).
+* `--path, -p PATH`: Path to the eidos specifications directory or workspace (overrides global `eidos -p`; cannot be combined with positional `PATH`).
 * `--fail-on-warnings / --no-fail-on-warnings`: Escalate non-empty advisory validation warnings to exit code `1`, or explicitly disable `drift.fail_on_warnings: true` from `eidos/eidos.yaml` (built-in default: `False`).
 * `--json`: Output structured JSON validation report (including non-blocking advisory `warnings` and `warning_count`).
 
 Exit Codes:
 * `0`: All specifications (and optional `eidos/eidos.yaml`) conform to schema with zero broken cross-references or missing file bindings (advisory `warnings` do not fail exit code `0` unless effective `fail_on_warnings` is active).
-* `1`: Schema validation errors, invalid `eidos/eidos.yaml`, broken cross-references, missing declared files, undocumented/stale contract operations, or advisory warnings under `--fail-on-warnings` detected.
+* `1`: Schema validation errors, invalid `eidos/eidos.yaml`, conflicting positional `PATH` + `--path`, broken cross-references, missing declared files, undocumented/stale contract operations, or advisory warnings under `--fail-on-warnings` detected.
 
 > [!NOTE]
 > `eidos validate` is a static catalog linter (with schema-digest-keyed fast-path caching for historical `status: applied` SpecDeltas). It does not inspect Git diffs or scan the test suite for polyglot invariant coverage, making it sub-second fast for local specification authoring and TDD.

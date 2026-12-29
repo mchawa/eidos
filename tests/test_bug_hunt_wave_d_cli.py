@@ -578,7 +578,7 @@ def test_d19_validate_path_option_parity_and_conflict_rejection(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """D19: validate supports -p/--path, global -p, positional, default, override precedence, and conflict rejection."""
+    """INV-CLI-VALIDATE-PATH-AND-PORTAL-SAFE-EXPORT (D19): validate supports -p/--path, global -p, positional, default, override precedence, and conflict rejection."""
     # 1. Single-project repo: all 4 valid invocations succeed; positional + --path fails closed
     single = tmp_path / "d19_single"
     _scaffold_clean_project(single, with_git=False)

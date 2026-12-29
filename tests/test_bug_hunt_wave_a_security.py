@@ -69,7 +69,7 @@ def _write_minimal_system_spec(eidos_dir: Path, sys_id: str = "SYS-DEMO", title:
 
 @_POSIX_ONLY
 def test_a1_pwd_cwd_symlink_bypass_blocked_in_git_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A1: In-repo symlinks under .git are never exempted via $PWD/Path.cwd() ambient stops."""
+    """INV-WORKSPACE-OUTERMOST-GIT-CONTAINMENT (A1): In-repo symlinks under .git are never exempted via $PWD/Path.cwd() ambient stops."""
     repo = tmp_path / "repo"
     outside = tmp_path / "outside"
     _init_git_repo(repo)

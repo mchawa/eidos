@@ -143,7 +143,7 @@ def test_c2_invariant_inherits_parent_spec_status(tmp_path: Path) -> None:
 
 
 def test_c6_solution_tsconfig_isolates_sibling_reference_baseurl_and_rootdirs(tmp_path: Path) -> None:
-    """C6: Solution-style tsconfig.json isolates each referenced config's baseUrl and rootDirs independently."""
+    """INV-INDEX-ACTIVE-STATUS-AND-TS-ISOLATION (C6): Solution-style tsconfig.json isolates each referenced config's baseUrl and rootDirs independently."""
     repo = tmp_path / "c6_repo"
     init_repository(repo, title="C6 Solution Repo")
     eidos_dir = repo / "eidos"

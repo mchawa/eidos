@@ -15,7 +15,7 @@ from eidos.core.workspace.project import (
     _safe_resolve_or_none,
     validate_contained_path,
 )
-from eidos.core.workspace.safe_fs import safe_mkdir, safe_write_bytes
+from eidos.core.workspace.safe_fs import safe_mkdir, safe_unlink, safe_write_bytes
 from eidos.portal.assets import get_portal_favicon_svg, get_portal_html_template
 from eidos.portal.generator import get_portal_data
 
@@ -305,7 +305,7 @@ def _prune_stale_portal_files(
             if entry.is_symlink() or not entry.is_file():
                 continue
             if entry.suffix == ".json" and (single_file or entry.name not in written_specs):
-                entry.unlink()
+                safe_unlink(entry, root=out_path, missing_ok=True, error_cls=ValueError)
         if single_file and not any(specs_dir.iterdir()):
             specs_dir.rmdir()
 
@@ -316,7 +316,7 @@ def _prune_stale_portal_files(
                 continue
             is_portal_asset = entry.name.startswith("portal-") and entry.suffix in (".js", ".css")
             if is_portal_asset and (single_file or entry.name not in written_assets):
-                entry.unlink()
+                safe_unlink(entry, root=out_path, missing_ok=True, error_cls=ValueError)
         if single_file and not any(assets_dir.iterdir()):
             assets_dir.rmdir()
 

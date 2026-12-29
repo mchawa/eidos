@@ -634,7 +634,7 @@ def test_b4_correlated_list_of_dicts_frontmatter_expect(tmp_path: Path) -> None:
 
 
 def test_b4_bool_vs_int_strict_equality_and_empty_expect_schema(tmp_path: Path) -> None:
-    """B4(c)-(d): bool never matches int/float in expect.frontmatter, and empty expect blocks fail delta.schema.yaml."""
+    """INV-DELTA-NON-EMPTY-EXPECT-AND-CORRELATED-MATCH (B4): bool never matches int/float in expect.frontmatter, and empty expect blocks fail delta.schema.yaml."""
     # Direct helper checks
     assert _values_equal(True, 1) is False
     assert _values_equal(1, True) is False

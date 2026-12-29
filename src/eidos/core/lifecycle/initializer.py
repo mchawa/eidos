@@ -13,7 +13,7 @@ from eidos.core.workspace.project import (
     _has_symlink_loop,
     validate_contained_path,
 )
-from eidos.core.workspace.safe_fs import safe_mkdir, safe_unlink, safe_write_bytes, safe_write_text
+from eidos.core.workspace.safe_fs import safe_mkdir, safe_rmtree, safe_unlink, safe_write_bytes, safe_write_text
 
 _PROJECT_ROOT_MARKERS = (
     ".git",
@@ -325,15 +325,8 @@ def init_repository(
                 safe_unlink(f_rm, root=eidos_dir, missing_ok=True, error_cls=ValueError)
         cache_dir = eidos_dir / ".cache"
         if not cache_existed and cache_dir.is_dir() and not cache_dir.is_symlink():
-            for cache_entry in sorted(cache_dir.rglob("*"), key=lambda p: len(p.parts), reverse=True):
-                if cache_entry.is_file() or cache_entry.is_symlink():
-                    with contextlib.suppress(OSError):
-                        cache_entry.unlink(missing_ok=True)
-                elif cache_entry.is_dir():
-                    with contextlib.suppress(OSError):
-                        cache_entry.rmdir()
-            with contextlib.suppress(OSError):
-                cache_dir.rmdir()
+            with contextlib.suppress(OSError, ValueError):
+                safe_rmtree(cache_dir, root=eidos_dir, missing_ok=True, error_cls=ValueError)
         for d_rm in sorted(set(newly_created_dirs), key=lambda p: len(p.parts), reverse=True):
             if d_rm.is_dir() and not d_rm.is_symlink():
                 with contextlib.suppress(OSError):

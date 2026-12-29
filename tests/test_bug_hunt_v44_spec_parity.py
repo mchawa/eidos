@@ -1585,7 +1585,8 @@ def test_finding_04_validator_symlink_mount_git_root_and_zero_config_symlinks(tm
     assert not rep_flat_ext.is_clean
     assert any("symbolic link" in msg.lower() for msgs in rep_flat_ext.schema_errors.values() for msg in msgs)
 
-    # 9. Valid symlinked git repo root nested inside an outer .git directory still passes cleanly
+    # 9. Wave A (A1) outermost-.git containment: a symlink strictly inside an outer .git directory
+    # MUST fail closed even when its target contains a nested .git marker (blocking repo/evil -> victim_git_repo).
     outer_git = tmp_path / "outer_git"
     (outer_git / ".git").mkdir(parents=True)
     nested_real_git = outer_git / "nested_real_git"
@@ -1596,8 +1597,8 @@ def test_finding_04_validator_symlink_mount_git_root_and_zero_config_symlinks(tm
     nested_sym_git.symlink_to(nested_real_git, target_is_directory=True)
     for target in (nested_sym_git, nested_sym_git / "eidos"):
         rep_nested = validator.validate_directory(target)
-        assert rep_nested.schema_errors == {}, f"Unexpected errors for {target}: {rep_nested.schema_errors}"
-        assert rep_nested.is_clean
+        assert not rep_nested.is_clean
+        assert any("symbolic link" in msg.lower() for msgs in rep_nested.schema_errors.values() for msg in msgs)
 
 
 # ---------------------------------------------------------------------------
