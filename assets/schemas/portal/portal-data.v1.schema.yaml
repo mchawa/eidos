@@ -1,0 +1,1644 @@
+$schema: "https://json-schema.org/draft/2020-12/schema"
+title: EidosPortalDataV1
+description: >
+  Canonical JSON payload contract for the Eidos Living Web Portal (/api/data,
+  static data.json, chunked portal-data-*.js bootstrap) and lazy per-spec chunks
+  ($defs.SpecChunk under specs/<id>.json). Enforces strict string typing on
+  coerced frontmatter scalars, Markdown heading discipline (rejecting legacy
+  AsciiDoc '= SpecDelta:' headers), and structural parity between the Python
+  portal generator/builder and the TypeScript frontend.
+type: object
+additionalProperties: false
+required:
+  - overview
+  - validation
+  - governance_health
+  - edges
+  - system_architecture
+  - specs
+  - components
+  - contracts
+  - domains
+  - capabilities
+  - personas
+  - policies
+  - invariants
+  - decisions
+  - deltas
+  - design_systems
+  - ui_components
+  - screens
+  - clients
+  - flows
+  - explorations
+  - memories
+  - memory_audit
+  - diagrams
+
+properties:
+  overview:
+    $ref: "#/$defs/SpecOverview"
+  validation:
+    $ref: "#/$defs/SpecValidationSummary"
+  governance_health:
+    $ref: "#/$defs/GovernanceHealth"
+  edges:
+    type: array
+    items:
+      $ref: "#/$defs/SpecEdge"
+  system_architecture:
+    oneOf:
+      - type: "null"
+      - $ref: "#/$defs/SystemArchitectureSpec"
+  specs:
+    type: array
+    items:
+      $ref: "#/$defs/SpecItem"
+  components:
+    type: array
+    items:
+      $ref: "#/$defs/SpecComponent"
+  contracts:
+    type: array
+    items:
+      $ref: "#/$defs/SpecContract"
+  domains:
+    type: array
+    items:
+      $ref: "#/$defs/SpecDomain"
+  capabilities:
+    type: array
+    items:
+      $ref: "#/$defs/SpecCapability"
+  personas:
+    type: array
+    items:
+      $ref: "#/$defs/SpecPersona"
+  policies:
+    type: array
+    items:
+      $ref: "#/$defs/SpecPolicy"
+  invariants:
+    type: array
+    items:
+      $ref: "#/$defs/SpecInvariant"
+  decisions:
+    type: array
+    items:
+      $ref: "#/$defs/PortalDecision"
+  deltas:
+    $ref: "#/$defs/DeltasByStatus"
+  design_systems:
+    type: array
+    items:
+      $ref: "#/$defs/SpecDesignSystem"
+  ui_components:
+    type: array
+    items:
+      $ref: "#/$defs/SpecUIComponent"
+  screens:
+    type: array
+    items:
+      $ref: "#/$defs/SpecScreen"
+  clients:
+    type: array
+    items:
+      $ref: "#/$defs/SpecClient"
+  flows:
+    type: array
+    items:
+      $ref: "#/$defs/SpecFlow"
+  explorations:
+    type: array
+    items:
+      $ref: "#/$defs/SpecExploration"
+  memories:
+    type: array
+    items:
+      $ref: "#/$defs/PortalMemory"
+  memory_audit:
+    $ref: "#/$defs/PortalMemoryAudit"
+  diagrams:
+    $ref: "#/$defs/PortalDiagrams"
+
+$defs:
+  non_empty_string:
+    type: string
+    minLength: 1
+    pattern: "\\S"
+    description: "Non-empty string containing at least one non-whitespace character."
+
+  non_negative_int:
+    type: integer
+    minimum: 0
+
+  percentage:
+    type: number
+    minimum: 0
+    maximum: 100
+
+  string_array:
+    type: array
+    items:
+      type: string
+
+  markdown_body:
+    type: string
+    not:
+      pattern: "^\\s*=\\s+SpecDelta:"
+    description: "Markdown specification prose that never begins with a legacy AsciiDoc '= SpecDelta:' header."
+
+  SpecOverview:
+    type: object
+    additionalProperties: false
+    required:
+      - system_id
+      - system_title
+      - total_specs
+      - valid_specs
+      - is_clean
+      - domains_count
+      - capabilities_count
+      - policies_count
+      - personas_count
+      - components_count
+      - contracts_count
+      - deltas_count
+      - invariants_count
+      - design_systems_count
+      - ui_components_count
+      - screens_count
+      - clients_count
+      - flows_count
+      - explorations_count
+      - memories_count
+      - active_memories_count
+      - decisions_count
+    properties:
+      system_id:
+        $ref: "#/$defs/non_empty_string"
+      system_title:
+        $ref: "#/$defs/non_empty_string"
+      total_specs:
+        $ref: "#/$defs/non_negative_int"
+      valid_specs:
+        $ref: "#/$defs/non_negative_int"
+      is_clean:
+        type: boolean
+      domains_count:
+        $ref: "#/$defs/non_negative_int"
+      capabilities_count:
+        $ref: "#/$defs/non_negative_int"
+      policies_count:
+        $ref: "#/$defs/non_negative_int"
+      personas_count:
+        $ref: "#/$defs/non_negative_int"
+      components_count:
+        $ref: "#/$defs/non_negative_int"
+      contracts_count:
+        $ref: "#/$defs/non_negative_int"
+      deltas_count:
+        $ref: "#/$defs/non_negative_int"
+      invariants_count:
+        $ref: "#/$defs/non_negative_int"
+      design_systems_count:
+        $ref: "#/$defs/non_negative_int"
+      ui_components_count:
+        $ref: "#/$defs/non_negative_int"
+      screens_count:
+        $ref: "#/$defs/non_negative_int"
+      clients_count:
+        $ref: "#/$defs/non_negative_int"
+      flows_count:
+        $ref: "#/$defs/non_negative_int"
+      explorations_count:
+        $ref: "#/$defs/non_negative_int"
+      memories_count:
+        $ref: "#/$defs/non_negative_int"
+      active_memories_count:
+        $ref: "#/$defs/non_negative_int"
+      decisions_count:
+        $ref: "#/$defs/non_negative_int"
+      repo_status:
+        type: string
+      active_branch:
+        type: string
+
+  SpecValidationSummary:
+    type: object
+    additionalProperties: false
+    required:
+      - is_clean
+      - total_docs
+      - valid_docs
+      - schema_errors
+      - broken_references
+      - warnings
+      - warning_count
+    properties:
+      is_clean:
+        type: boolean
+      total_docs:
+        $ref: "#/$defs/non_negative_int"
+      valid_docs:
+        $ref: "#/$defs/non_negative_int"
+      schema_errors:
+        type: object
+        additionalProperties:
+          $ref: "#/$defs/string_array"
+      broken_references:
+        $ref: "#/$defs/string_array"
+      warnings:
+        $ref: "#/$defs/string_array"
+      warning_count:
+        $ref: "#/$defs/non_negative_int"
+
+  GovernanceHotspot:
+    type: object
+    additionalProperties: false
+    required:
+      - entity_id
+      - title
+      - container_id
+      - container_title
+      - risk_score
+      - risk_level
+      - commit_count
+      - weighted_commits
+      - incoming_fan_in
+      - incoming_ref_count
+      - invariant_count
+      - ratchet_debt_count
+      - file_count
+    properties:
+      entity_id:
+        type: string
+      title:
+        type: string
+      container_id:
+        type: string
+      container_title:
+        type: string
+      risk_score:
+        type: number
+        minimum: 0
+        maximum: 100
+      risk_level:
+        type: string
+        enum: ["low", "medium", "high"]
+      commit_count:
+        $ref: "#/$defs/non_negative_int"
+      weighted_commits:
+        type: number
+        minimum: 0
+      incoming_fan_in:
+        $ref: "#/$defs/non_negative_int"
+      incoming_ref_count:
+        $ref: "#/$defs/non_negative_int"
+      invariant_count:
+        $ref: "#/$defs/non_negative_int"
+      ratchet_debt_count:
+        $ref: "#/$defs/non_negative_int"
+      file_count:
+        $ref: "#/$defs/non_negative_int"
+
+  ShadowBoundaryFilePair:
+    type: object
+    additionalProperties: false
+    required:
+      - file_a
+      - file_b
+      - cochange_count
+      - confidence
+      - lift
+    properties:
+      file_a:
+        type: string
+      file_b:
+        type: string
+      cochange_count:
+        $ref: "#/$defs/non_negative_int"
+      confidence:
+        type: number
+        minimum: 0
+      lift:
+        type: number
+        minimum: 0
+
+  ShadowBoundaryViolation:
+    type: object
+    additionalProperties: false
+    required:
+      - container_a
+      - container_b
+      - container_a_title
+      - container_b_title
+      - rule_a_to_b
+      - rule_b_to_a
+      - support
+      - confidence
+      - lift
+      - file_pair_count
+    properties:
+      container_a:
+        type: string
+      container_b:
+        type: string
+      container_a_title:
+        type: string
+      container_b_title:
+        type: string
+      rule_a_to_b:
+        type: string
+      rule_b_to_a:
+        type: string
+      support:
+        $ref: "#/$defs/non_negative_int"
+      confidence:
+        type: number
+        minimum: 0
+      lift:
+        type: number
+        minimum: 0
+      file_pair_count:
+        $ref: "#/$defs/non_negative_int"
+      sample_file_pairs:
+        type: array
+        items:
+          $ref: "#/$defs/ShadowBoundaryFilePair"
+
+  GovernanceMemorySummary:
+    type: object
+    additionalProperties: false
+    required:
+      - total
+      - active
+      - draft
+      - promoted
+      - archived
+      - fresh
+      - stale
+      - expired
+      - unverifiable
+    properties:
+      total:
+        $ref: "#/$defs/non_negative_int"
+      active:
+        $ref: "#/$defs/non_negative_int"
+      draft:
+        $ref: "#/$defs/non_negative_int"
+      promoted:
+        $ref: "#/$defs/non_negative_int"
+      archived:
+        $ref: "#/$defs/non_negative_int"
+      fresh:
+        $ref: "#/$defs/non_negative_int"
+      stale:
+        $ref: "#/$defs/non_negative_int"
+      expired:
+        $ref: "#/$defs/non_negative_int"
+      unverifiable:
+        $ref: "#/$defs/non_negative_int"
+
+  GovernanceHealth:
+    type: object
+    additionalProperties: false
+    required:
+      - source_ownership
+      - public_surface
+      - contracts
+      - capabilities
+      - validation
+      - ratchet_debt
+      - memory_audit
+      - hotspots
+      - shadow_boundary_violations
+    properties:
+      source_ownership:
+        type: object
+        additionalProperties: false
+        required:
+          - total_code_files
+          - owned_code_files
+          - coverage_pct
+          - unowned_files
+        properties:
+          total_code_files:
+            $ref: "#/$defs/non_negative_int"
+          owned_code_files:
+            $ref: "#/$defs/non_negative_int"
+          coverage_pct:
+            $ref: "#/$defs/percentage"
+          unowned_files:
+            $ref: "#/$defs/string_array"
+      public_surface:
+        type: object
+        additionalProperties: false
+        required:
+          - total_components
+          - documented_components
+          - total_containers
+          - documented_containers
+          - total_entities
+          - documented_entities
+          - coverage_pct
+        properties:
+          total_components:
+            $ref: "#/$defs/non_negative_int"
+          documented_components:
+            $ref: "#/$defs/non_negative_int"
+          total_containers:
+            $ref: "#/$defs/non_negative_int"
+          documented_containers:
+            $ref: "#/$defs/non_negative_int"
+          total_entities:
+            $ref: "#/$defs/non_negative_int"
+          documented_entities:
+            $ref: "#/$defs/non_negative_int"
+          coverage_pct:
+            $ref: "#/$defs/percentage"
+      contracts:
+        type: object
+        additionalProperties: false
+        required:
+          - total_active
+          - verified_with_spec_file
+          - coverage_pct
+        properties:
+          total_active:
+            $ref: "#/$defs/non_negative_int"
+          verified_with_spec_file:
+            $ref: "#/$defs/non_negative_int"
+          coverage_pct:
+            $ref: "#/$defs/percentage"
+      capabilities:
+        type: object
+        additionalProperties: false
+        required:
+          - total_active
+          - with_bound_invariants
+          - total_invariants
+          - bound_invariants
+          - coverage_pct
+        properties:
+          total_active:
+            $ref: "#/$defs/non_negative_int"
+          with_bound_invariants:
+            $ref: "#/$defs/non_negative_int"
+          total_invariants:
+            $ref: "#/$defs/non_negative_int"
+          bound_invariants:
+            $ref: "#/$defs/non_negative_int"
+          coverage_pct:
+            $ref: "#/$defs/percentage"
+      validation:
+        type: object
+        additionalProperties: false
+        required:
+          - is_clean
+          - error_count
+          - warning_count
+        properties:
+          is_clean:
+            type: boolean
+          error_count:
+            $ref: "#/$defs/non_negative_int"
+          warning_count:
+            $ref: "#/$defs/non_negative_int"
+      ratchet_debt:
+        type: object
+        additionalProperties: false
+        required:
+          - entry_count
+          - total_max_imports
+        properties:
+          entry_count:
+            $ref: "#/$defs/non_negative_int"
+          total_max_imports:
+            $ref: "#/$defs/non_negative_int"
+      memory_audit:
+        $ref: "#/$defs/GovernanceMemorySummary"
+      hotspots:
+        type: array
+        items:
+          $ref: "#/$defs/GovernanceHotspot"
+      shadow_boundary_violations:
+        type: array
+        items:
+          $ref: "#/$defs/ShadowBoundaryViolation"
+
+  SpecEdge:
+    type: object
+    additionalProperties: false
+    required:
+      - source
+      - target
+      - type
+    properties:
+      source:
+        type: string
+      target:
+        type: string
+      type:
+        type: string
+
+  EmbeddedInvariant:
+    type: object
+    additionalProperties: true
+    required:
+      - id
+      - rule
+    properties:
+      id:
+        type: string
+      rule:
+        type: string
+      test_binding:
+        type: string
+
+  RejectedAlternative:
+    oneOf:
+      - type: string
+      - type: object
+        additionalProperties: true
+        properties:
+          option:
+            type: string
+          reason_rejected:
+            type: string
+
+  EmbeddedDecision:
+    type: object
+    additionalProperties: true
+    properties:
+      id:
+        type: string
+      title:
+        type: string
+      decision:
+        type: string
+      rationale:
+        type: string
+      graduated_from:
+        type: string
+      rejected_alternatives:
+        type: array
+        items:
+          $ref: "#/$defs/RejectedAlternative"
+
+  PortalDecision:
+    allOf:
+      - $ref: "#/$defs/EmbeddedDecision"
+      - type: object
+        required:
+          - source_entity
+          - source_id
+          - source_type
+        properties:
+          source_entity:
+            type: string
+          source_id:
+            type: string
+          source_type:
+            type: string
+
+  InternalComponent:
+    type: object
+    additionalProperties: false
+    required:
+      - id
+      - title
+      - responsibility
+      - source_path
+      - file_path
+      - spec_path
+      - domain
+      - dependencies
+      - consumes_components
+      - invariants
+      - decisions
+      - status
+    properties:
+      id:
+        type: string
+      title:
+        type: string
+      responsibility:
+        type: string
+      source_path:
+        oneOf:
+          - type: string
+          - $ref: "#/$defs/string_array"
+      file_path:
+        type: string
+      spec_path:
+        type: string
+      domain:
+        type: string
+      dependencies:
+        $ref: "#/$defs/string_array"
+      consumes_components:
+        $ref: "#/$defs/string_array"
+      invariants:
+        type: array
+        items:
+          $ref: "#/$defs/EmbeddedInvariant"
+      decisions:
+        type: array
+        items:
+          $ref: "#/$defs/EmbeddedDecision"
+      status:
+        type: string
+      description:
+        $ref: "#/$defs/markdown_body"
+
+  SpecComponent:
+    type: object
+    additionalProperties: false
+    required:
+      - id
+      - title
+      - container_type
+      - runtime
+      - source_path
+      - domain
+      - responsibility
+      - summary
+      - internal_components
+      - dependencies
+      - contracts
+      - invariants
+      - decisions
+      - tier
+      - tier_name
+    properties:
+      id:
+        type: string
+      title:
+        type: string
+      container_type:
+        type: string
+      runtime:
+        type: string
+      source_path:
+        type: string
+      domain:
+        type: string
+      responsibility:
+        type: string
+      summary:
+        type: string
+      internal_components:
+        type: array
+        items:
+          $ref: "#/$defs/InternalComponent"
+      dependencies:
+        type: object
+        additionalProperties: false
+        required:
+          - internal_containers
+          - external_services
+        properties:
+          internal_containers:
+            $ref: "#/$defs/string_array"
+          external_services:
+            $ref: "#/$defs/string_array"
+      contracts:
+        type: object
+        additionalProperties: true
+        properties:
+          provides:
+            $ref: "#/$defs/string_array"
+          consumes:
+            $ref: "#/$defs/string_array"
+      invariants:
+        type: array
+        items:
+          $ref: "#/$defs/EmbeddedInvariant"
+      decisions:
+        type: array
+        items:
+          $ref: "#/$defs/EmbeddedDecision"
+      tier:
+        type: string
+      tier_name:
+        type: string
+      description:
+        $ref: "#/$defs/markdown_body"
+
+  SpecContract:
+    type: object
+    additionalProperties: false
+    required:
+      - id
+      - title
+      - protocol
+      - custom_protocol
+      - container
+      - specification_file
+    properties:
+      id:
+        type: string
+      title:
+        type: string
+      protocol:
+        type: string
+      custom_protocol:
+        type: ["string", "null"]
+      container:
+        type: string
+      specification_file:
+        type: string
+      description:
+        $ref: "#/$defs/markdown_body"
+
+  SpecDomain:
+    type: object
+    additionalProperties: true
+    required:
+      - id
+      - title
+      - path
+      - mission
+      - capabilities
+    properties:
+      id:
+        type: string
+      title:
+        type: string
+      type:
+        type: string
+      status:
+        type: string
+      classification:
+        type: string
+      mission:
+        type: string
+      path:
+        type: string
+      body:
+        $ref: "#/$defs/markdown_body"
+      capabilities:
+        $ref: "#/$defs/string_array"
+      boundaries:
+        type: object
+        additionalProperties: true
+        properties:
+          responsibilities:
+            $ref: "#/$defs/string_array"
+          out_of_scope:
+            $ref: "#/$defs/string_array"
+      decisions:
+        type: array
+        items:
+          $ref: "#/$defs/EmbeddedDecision"
+
+  SpecCapability:
+    type: object
+    additionalProperties: true
+    required:
+      - id
+      - title
+      - path
+      - summary
+      - invariants
+    properties:
+      id:
+        type: string
+      title:
+        type: string
+      type:
+        type: string
+      domain:
+        type: string
+      status:
+        type: string
+      version:
+        type: string
+      summary:
+        type: string
+      path:
+        type: string
+      body:
+        $ref: "#/$defs/markdown_body"
+      business:
+        type: object
+        additionalProperties: true
+        properties:
+          jtbd:
+            type: string
+          personas:
+            $ref: "#/$defs/string_array"
+          policies:
+            $ref: "#/$defs/string_array"
+      technical:
+        type: object
+        additionalProperties: true
+        properties:
+          containers:
+            $ref: "#/$defs/string_array"
+          components:
+            $ref: "#/$defs/string_array"
+          contracts:
+            $ref: "#/$defs/string_array"
+          invariants:
+            type: array
+            items:
+              $ref: "#/$defs/EmbeddedInvariant"
+      invariants:
+        type: array
+        items:
+          $ref: "#/$defs/EmbeddedInvariant"
+      decisions:
+        type: array
+        items:
+          $ref: "#/$defs/EmbeddedDecision"
+
+  SpecPersona:
+    type: object
+    additionalProperties: true
+    required:
+      - id
+      - title
+      - path
+      - role
+      - archetype
+    properties:
+      id:
+        type: string
+      title:
+        type: string
+      type:
+        type: string
+      status:
+        type: string
+      role_type:
+        type: string
+      role:
+        type: string
+      archetype:
+        type: string
+      goals:
+        $ref: "#/$defs/string_array"
+      pain_points:
+        $ref: "#/$defs/string_array"
+      interaction_modes:
+        $ref: "#/$defs/string_array"
+      decisions:
+        type: array
+        items:
+          $ref: "#/$defs/EmbeddedDecision"
+      path:
+        type: string
+      body:
+        $ref: "#/$defs/markdown_body"
+
+  SpecPolicy:
+    type: object
+    additionalProperties: true
+    required:
+      - id
+      - title
+      - category
+      - invariants
+      - path
+    properties:
+      id:
+        type: string
+      title:
+        type: string
+      type:
+        type: string
+      category:
+        type: string
+      severity:
+        type: string
+      status:
+        type: string
+      invariants:
+        type: array
+        items:
+          $ref: "#/$defs/EmbeddedInvariant"
+      decisions:
+        type: array
+        items:
+          $ref: "#/$defs/EmbeddedDecision"
+      path:
+        type: string
+      body:
+        $ref: "#/$defs/markdown_body"
+
+  SpecInvariant:
+    type: object
+    additionalProperties: false
+    required:
+      - id
+      - title
+      - rule
+      - category
+      - source_type
+      - source_title
+      - test_binding
+    properties:
+      id:
+        type: string
+      title:
+        type: string
+      rule:
+        type: string
+      category:
+        type: string
+      severity:
+        type: string
+      source_type:
+        type: string
+      source_title:
+        type: string
+      test_binding:
+        type: string
+
+  SpecMutation:
+    type: object
+    additionalProperties: true
+    properties:
+      operation:
+        type: string
+      target:
+        type: string
+      title:
+        type: string
+      details:
+        type: string
+      entity_type:
+        type: string
+      expect:
+        type: object
+
+  SpecDelta:
+    type: object
+    additionalProperties: false
+    required:
+      - id
+      - title
+      - status
+      - kind
+      - motivation
+      - mutations
+      - affects
+      - blast_radius
+      - vcs
+      - is_archived
+      - path
+    properties:
+      id:
+        type: string
+      title:
+        type: string
+      status:
+        type: string
+      kind:
+        type: string
+      motivation:
+        type: string
+      mutations:
+        type: array
+        items:
+          $ref: "#/$defs/SpecMutation"
+      affects:
+        type: object
+        additionalProperties:
+          $ref: "#/$defs/string_array"
+      blast_radius:
+        type: object
+        additionalProperties:
+          oneOf:
+            - type: string
+            - $ref: "#/$defs/string_array"
+      vcs:
+        oneOf:
+          - type: "null"
+          - type: object
+            additionalProperties: true
+            properties:
+              branch:
+                type: string
+              base_commit:
+                type: string
+      is_archived:
+        type: boolean
+      body:
+        $ref: "#/$defs/markdown_body"
+      path:
+        type: string
+    if:
+      required:
+        - status
+        - body
+      properties:
+        status:
+          enum: ["applied", "rejected"]
+        body:
+          type: string
+          minLength: 1
+    then:
+      properties:
+        body:
+          pattern: "^# SpecDelta:"
+
+  DeltasByStatus:
+    type: object
+    required:
+      - proposed
+      - in_review
+      - approved
+      - applied
+      - rejected
+    additionalProperties:
+      type: array
+      items:
+        $ref: "#/$defs/SpecDelta"
+
+  NamedOrScalarItem:
+    oneOf:
+      - type: string
+      - type: object
+        additionalProperties: true
+        properties:
+          name:
+            type: string
+          description:
+            type: string
+
+  SpecDesignSystem:
+    type: object
+    additionalProperties: false
+    required:
+      - id
+      - title
+      - client
+      - brand_name
+      - extends
+      - tokens
+    properties:
+      id:
+        type: string
+      title:
+        type: string
+      client:
+        type: string
+      brand_name:
+        type: string
+      extends:
+        type: ["string", "null"]
+      tokens:
+        type: object
+      tokens_warning:
+        type: string
+
+  SpecClient:
+    type: object
+    additionalProperties: false
+    required:
+      - id
+      - title
+      - platform
+      - design_system
+      - container
+      - capabilities
+      - screens
+      - flows
+    properties:
+      id:
+        type: string
+      title:
+        type: string
+      platform:
+        type: string
+      design_system:
+        type: string
+      container:
+        type: string
+      capabilities:
+        $ref: "#/$defs/string_array"
+      screens:
+        $ref: "#/$defs/string_array"
+      flows:
+        $ref: "#/$defs/string_array"
+      body:
+        $ref: "#/$defs/markdown_body"
+
+  SpecFlowStep:
+    type: object
+    additionalProperties: true
+    properties:
+      step:
+        type: ["integer", "string"]
+      title:
+        type: string
+      action:
+        type: string
+      outcome:
+        type: string
+      screen:
+        type: string
+      client:
+        type: string
+      target_screen:
+        type: string
+
+  SpecFlow:
+    type: object
+    additionalProperties: false
+    required:
+      - id
+      - title
+      - status
+      - flow_type
+      - client
+      - clients
+      - capabilities
+      - steps
+      - mermaid
+    properties:
+      id:
+        type: string
+      title:
+        type: string
+      status:
+        type: string
+      flow_type:
+        type: string
+      client:
+        type: ["string", "null"]
+      clients:
+        $ref: "#/$defs/string_array"
+      capabilities:
+        $ref: "#/$defs/string_array"
+      steps:
+        type: array
+        items:
+          $ref: "#/$defs/SpecFlowStep"
+      mermaid:
+        type: string
+      body:
+        $ref: "#/$defs/markdown_body"
+
+  SpecUIComponent:
+    type: object
+    additionalProperties: false
+    required:
+      - id
+      - title
+      - design_system
+      - category
+      - status
+      - variants
+      - states
+      - invariants
+    properties:
+      id:
+        type: string
+      title:
+        type: string
+      design_system:
+        type: string
+      category:
+        type: string
+      status:
+        type: string
+      variants:
+        type: array
+        items:
+          $ref: "#/$defs/NamedOrScalarItem"
+      states:
+        type: array
+        items:
+          $ref: "#/$defs/NamedOrScalarItem"
+      invariants:
+        type: array
+        items:
+          $ref: "#/$defs/EmbeddedInvariant"
+      body:
+        $ref: "#/$defs/markdown_body"
+
+  SpecScreen:
+    type: object
+    additionalProperties: false
+    required:
+      - id
+      - title
+      - route
+      - client
+      - system_ref
+      - states
+      - slots
+      - capabilities
+      - mermaid
+      - path
+    properties:
+      id:
+        type: string
+      title:
+        type: string
+      route:
+        type: string
+      client:
+        type: string
+      system_ref:
+        type: string
+      states:
+        type: array
+        items:
+          $ref: "#/$defs/NamedOrScalarItem"
+      slots:
+        type: object
+      capabilities:
+        $ref: "#/$defs/string_array"
+      mermaid:
+        type: string
+      path:
+        type: string
+      body:
+        $ref: "#/$defs/markdown_body"
+
+  SpecExploration:
+    type: object
+    additionalProperties: false
+    required:
+      - id
+      - title
+      - status
+      - is_archived
+      - hypothesis
+      - exit_criteria
+      - findings
+      - recommendation
+      - resulting_deltas
+      - decision
+      - path
+    properties:
+      id:
+        type: string
+      title:
+        type: string
+      status:
+        type: string
+      is_archived:
+        type: boolean
+      hypothesis:
+        type: string
+      exit_criteria:
+        oneOf:
+          - $ref: "#/$defs/string_array"
+          - type: object
+      findings:
+        type: string
+      recommendation:
+        type: string
+      resulting_deltas:
+        $ref: "#/$defs/string_array"
+      decision:
+        type: object
+        additionalProperties: true
+        properties:
+          outcome:
+            type: string
+          learnings:
+            type: string
+          findings:
+            type: string
+          recommendation:
+            type: string
+          resulting_deltas:
+            $ref: "#/$defs/string_array"
+      body:
+        $ref: "#/$defs/markdown_body"
+      path:
+        type: string
+
+  PortalMemory:
+    type: object
+    additionalProperties: false
+    required:
+      - id
+      - title
+      - category
+      - status
+      - summary
+      - targets
+      - verified_at
+      - verified_commit
+      - expires_at
+      - promoted_to
+      - freshness
+      - freshness_reason
+      - is_archived
+      - path
+      - relative_path
+    properties:
+      id:
+        type: string
+      title:
+        type: string
+      category:
+        type: string
+      status:
+        type: string
+      summary:
+        type: string
+      targets:
+        type: object
+        additionalProperties: false
+        required:
+          - entities
+          - paths
+        properties:
+          entities:
+            $ref: "#/$defs/string_array"
+          paths:
+            $ref: "#/$defs/string_array"
+      verified_at:
+        type: string
+      verified_commit:
+        type: ["string", "null"]
+      expires_at:
+        type: ["string", "null"]
+      promoted_to:
+        type: ["string", "null"]
+      freshness:
+        type: string
+      freshness_reason:
+        type: string
+      is_archived:
+        type: boolean
+      path:
+        type: string
+      relative_path:
+        type: string
+      body:
+        $ref: "#/$defs/markdown_body"
+
+  PortalMemoryAuditItem:
+    type: object
+    additionalProperties: false
+    required:
+      - id
+      - title
+      - reason
+      - relative_path
+    properties:
+      id:
+        type: string
+      title:
+        type: string
+      reason:
+        type: string
+      relative_path:
+        type: string
+
+  PortalMemoryDuplicatePair:
+    type: object
+    additionalProperties: false
+    required:
+      - memory_a
+      - memory_b
+      - score
+      - method
+    properties:
+      memory_a:
+        type: string
+      memory_b:
+        type: string
+      score:
+        type: number
+      method:
+        type: string
+
+  PortalMemorySpecOverlap:
+    type: object
+    additionalProperties: false
+    required:
+      - memory_id
+      - spec_id
+      - spec_type
+      - spec_title
+      - score
+      - method
+    properties:
+      memory_id:
+        type: string
+      spec_id:
+        type: string
+      spec_type:
+        type: string
+      spec_title:
+        type: string
+      score:
+        type: number
+      method:
+        type: string
+
+  PortalMemoryAudit:
+    type: object
+    additionalProperties: false
+    required:
+      - total
+      - active
+      - draft
+      - promoted
+      - archived
+      - fresh
+      - stale
+      - expired
+      - unverifiable
+      - untargeted
+      - stale_memories
+      - expired_memories
+      - unverifiable_memories
+      - untargeted_memories
+      - duplicate_pairs
+      - spec_overlaps
+    properties:
+      total:
+        $ref: "#/$defs/non_negative_int"
+      active:
+        $ref: "#/$defs/non_negative_int"
+      draft:
+        $ref: "#/$defs/non_negative_int"
+      promoted:
+        $ref: "#/$defs/non_negative_int"
+      archived:
+        $ref: "#/$defs/non_negative_int"
+      fresh:
+        $ref: "#/$defs/non_negative_int"
+      stale:
+        $ref: "#/$defs/non_negative_int"
+      expired:
+        $ref: "#/$defs/non_negative_int"
+      unverifiable:
+        $ref: "#/$defs/non_negative_int"
+      untargeted:
+        $ref: "#/$defs/non_negative_int"
+      stale_memories:
+        type: array
+        items:
+          $ref: "#/$defs/PortalMemoryAuditItem"
+      expired_memories:
+        type: array
+        items:
+          $ref: "#/$defs/PortalMemoryAuditItem"
+      unverifiable_memories:
+        type: array
+        items:
+          $ref: "#/$defs/PortalMemoryAuditItem"
+      untargeted_memories:
+        type: array
+        items:
+          $ref: "#/$defs/PortalMemoryAuditItem"
+      duplicate_pairs:
+        type: array
+        items:
+          $ref: "#/$defs/PortalMemoryDuplicatePair"
+      spec_overlaps:
+        type: array
+        items:
+          $ref: "#/$defs/PortalMemorySpecOverlap"
+
+  PortalDiagrams:
+    type: object
+    additionalProperties: false
+    required:
+      - c4_context
+      - c4_containers
+      - c4_components
+    properties:
+      c4_context:
+        type: string
+      c4_containers:
+        type: string
+      c4_components:
+        type: object
+        additionalProperties:
+          type: string
+
+  SystemArchitectureSpec:
+    type: object
+    additionalProperties: false
+    required:
+      - id
+      - title
+      - type
+      - schema
+      - path
+      - filename
+      - frontmatter
+      - is_valid
+      - errors
+    properties:
+      id:
+        type: string
+      title:
+        type: string
+      type:
+        type: string
+      schema:
+        type: ["string", "null"]
+      path:
+        type: string
+      filename:
+        type: string
+      frontmatter:
+        type: object
+      body:
+        $ref: "#/$defs/markdown_body"
+      body_chunk:
+        type: string
+        pattern: "^specs/.+\\.json$"
+      is_valid:
+        type: boolean
+      errors:
+        $ref: "#/$defs/string_array"
+
+  SpecItem:
+    allOf:
+      - $ref: "#/$defs/SystemArchitectureSpec"
+      - type: object
+        required:
+          - body
+    if:
+      required:
+        - type
+        - frontmatter
+        - body
+      properties:
+        type:
+          const: "delta/mutation"
+        frontmatter:
+          type: object
+          required:
+            - status
+          properties:
+            status:
+              enum: ["applied", "rejected"]
+        body:
+          type: string
+          minLength: 1
+    then:
+      properties:
+        body:
+          pattern: "^# SpecDelta:"
+
+  SpecChunk:
+    type: object
+    additionalProperties: false
+    description: "Lazy-loaded per-specification JSON chunk written to specs/<id>.json by chunked static portal builds (retaining full body prose and full frontmatter including delta mutations[].details)."
+    required:
+      - id
+      - body
+      - frontmatter
+    properties:
+      id:
+        $ref: "#/$defs/non_empty_string"
+      body:
+        allOf:
+          - $ref: "#/$defs/markdown_body"
+          - type: string
+            minLength: 1
+      frontmatter:
+        type: object
+    allOf:
+      - if:
+          properties:
+            frontmatter:
+              type: object
+              required:
+                - type
+                - status
+              properties:
+                type:
+                  const: "delta/mutation"
+                status:
+                  enum: ["applied", "rejected"]
+        then:
+          properties:
+            body:
+              pattern: "^# SpecDelta:"
+      - if:
+          properties:
+            frontmatter:
+              type: object
+              required:
+                - type
+                - mutations
+              properties:
+                type:
+                  const: "delta/mutation"
+        then:
+          properties:
+            frontmatter:
+              type: object
+              properties:
+                mutations:
+                  type: array
+                  items:
+                    $ref: "#/$defs/SpecMutation"
