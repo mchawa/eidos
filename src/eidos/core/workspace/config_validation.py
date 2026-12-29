@@ -63,26 +63,134 @@ def _safe_resolve_path(path: Path) -> Path | None:
     return None
 
 
+def _safe_has_git_marker(directory: Path) -> bool:
+    """Return True if ``directory / '.git'`` exists, suppressing OS errors (e.g. ENAMETOOLONG/EACCES)."""
+    with contextlib.suppress(OSError):
+        return (directory / ".git").exists()
+    return False
+
+
+def _find_enclosing_git_root_for_path(path: Path, *, include_self: bool = False) -> Path | None:
+    """Return the outermost non-symlink ``.git`` repo root enclosing ``path`` (walking top-down before ``..``)."""
+    raw = Path(path)
+    uncollapsed = raw if raw.is_absolute() else (Path.cwd() / raw)
+    parts = uncollapsed.parts
+    limit = len(parts) if include_self else max(0, len(parts) - 1)
+    if limit == 0:
+        return None
+    anchor = uncollapsed.anchor
+    cur = Path(anchor) if anchor else Path(".")
+    start_idx = 1 if anchor else 0
+    for idx in range(start_idx, limit):
+        part = parts[idx]
+        if part == "..":
+            break
+        if part in ("", "."):
+            continue
+        cur = cur / part
+        if not _is_symlink_or_junction(cur) and _safe_has_git_marker(cur):
+            return cur
+    return None
+
+
+def _find_symlink_below_git_root(path: Path) -> Path | None:
+    """Return the first symlink/junction in ``path`` (including ``path`` itself) strictly below an enclosing ``.git`` root."""
+    raw = Path(path)
+    uncollapsed = raw if raw.is_absolute() else (Path.cwd() / raw)
+    norm = Path(os.path.normpath(str(uncollapsed)))
+    for cand in (uncollapsed, norm) if norm != uncollapsed else (uncollapsed,):
+        parts = cand.parts
+        if not parts:
+            continue
+        anchor = cand.anchor
+        cur = Path(anchor) if anchor else Path(".")
+        start_idx = 1 if anchor else 0
+        git_root: Path | None = None
+        for idx in range(start_idx, len(parts)):
+            part = parts[idx]
+            if part in ("", "."):
+                continue
+            if part == "..":
+                cur = cur.parent
+                if git_root is not None and cur != git_root and not cur.is_relative_to(git_root):
+                    git_root = None
+                continue
+            cur = cur / part
+            is_sym = _is_symlink_or_junction(cur)
+            if git_root is not None:
+                if is_sym:
+                    return cur
+            elif not is_sym and _safe_has_git_marker(cur):
+                git_root = cur
+    return None
+
+
+def _find_tainted_pwd_symlink_for_path(raw_path: Path, norm_abs: Path) -> Path | None:
+    """If ``$PWD`` resolves to ``Path.cwd()`` through a symlink below ``.git`` and ``raw_path`` targets ``cwd``, return it."""
+    pwd_env = os.environ.get("PWD")
+    if not pwd_env:
+        return None
+    pwd_p = Path(pwd_env)
+    if not pwd_p.is_absolute():
+        return None
+    cwd_res = _safe_resolve_path(Path.cwd())
+    if cwd_res is None or _safe_resolve_path(pwd_p) != cwd_res:
+        return None
+    tainted_sym = _find_symlink_below_git_root(pwd_p)
+    if tainted_sym is None:
+        return None
+    if not Path(raw_path).is_absolute():
+        return tainted_sym
+    if norm_abs == cwd_res or norm_abs.is_relative_to(cwd_res):
+        return tainted_sym
+    norm_res = _safe_resolve_path(norm_abs)
+    if norm_res is not None and (norm_res == cwd_res or norm_res.is_relative_to(cwd_res)):
+        return tainted_sym
+    parent_res = _safe_resolve_path(norm_abs.parent)
+    if parent_res is not None and (parent_res == cwd_res or parent_res.is_relative_to(cwd_res)):
+        return tainted_sym
+    return None
+
+
 def _ambient_stop_ancestors() -> set[Path]:
-    """Return trusted ambient mount-root boundaries (``$TMPDIR``, ``cwd``, ``$PWD``, ``$HOME``) in raw, normalized, and resolved forms."""
+    """Return trusted ambient mount-root boundaries (``$TMPDIR``, ``cwd``, ``$PWD``, ``$HOME``) outside enclosing Git repos."""
     stops: set[Path] = set()
     cwd_p = Path.cwd()
     cwd_res = _safe_resolve_path(cwd_p)
-    host_bases: list[Path] = [Path(tempfile.gettempdir()), cwd_p]
-    with contextlib.suppress(OSError, RuntimeError):
-        host_bases.append(Path.home())
-    for base in host_bases:
-        stops.add(base)
-        stops.add(Path(os.path.normpath(str(base))))
-        resolved_base = _safe_resolve_path(base)
-        if resolved_base is not None:
-            stops.add(resolved_base)
     pwd_env = os.environ.get("PWD")
-    if pwd_env and cwd_res is not None:
-        pwd_p = Path(pwd_env)
-        if _safe_resolve_path(pwd_p) == cwd_res:
+    pwd_p = Path(pwd_env) if pwd_env else None
+    pwd_matches_cwd = bool(
+        pwd_p is not None and pwd_p.is_absolute() and cwd_res is not None and _safe_resolve_path(pwd_p) == cwd_res
+    )
+    pwd_tainted = bool(pwd_matches_cwd and pwd_p is not None and _find_symlink_below_git_root(pwd_p) is not None)
+
+    def _add_if_safe_stop(base: Path) -> None:
+        norm_base = Path(os.path.normpath(str(base)))
+        if (
+            _find_symlink_below_git_root(base) is not None
+            or _find_enclosing_git_root_for_path(norm_base, include_self=False) is not None
+        ):
+            return
+        stops.add(base)
+        stops.add(norm_base)
+        resolved_base = _safe_resolve_path(base)
+        if (
+            resolved_base is not None
+            and _find_symlink_below_git_root(resolved_base) is None
+            and _find_enclosing_git_root_for_path(resolved_base, include_self=False) is None
+        ):
+            stops.add(resolved_base)
+
+    _add_if_safe_stop(Path(tempfile.gettempdir()))
+    if not pwd_tainted:
+        _add_if_safe_stop(cwd_p)
+    with contextlib.suppress(OSError, RuntimeError):
+        _add_if_safe_stop(Path.home())
+    if pwd_matches_cwd and not pwd_tainted and pwd_p is not None:
+        norm_pwd = Path(os.path.normpath(str(pwd_p)))
+        if _find_enclosing_git_root_for_path(norm_pwd, include_self=False) is None:
             stops.add(pwd_p)
-            stops.add(Path(os.path.normpath(str(pwd_p))))
+            stops.add(norm_pwd)
     return stops
 
 
@@ -148,12 +256,20 @@ def _find_symlink_parent_for_config(raw_path: Path, *, repo_root: Path | None = 
     raw_p = Path(raw_path)
     uncollapsed = raw_p if raw_p.is_absolute() else (Path.cwd() / raw_p)
     raw_abs = Path(os.path.normpath(str(uncollapsed)))
+    tainted_pwd = _find_tainted_pwd_symlink_for_path(raw_p, raw_abs)
+    if tainted_pwd is not None:
+        return tainted_pwd
     stop_ancestors = _ambient_stop_ancestors()
 
     def _is_ambient_stop(anc: Path) -> bool:
         return anc in stop_ancestors or _is_root_mount_exemption(anc)
 
-    def _walk_uncollapsed_from(start_dir: Path, rel_dir_parts: tuple[str, ...]) -> Path | None:
+    def _walk_uncollapsed_from(
+        start_dir: Path,
+        rel_dir_parts: tuple[str, ...],
+        *,
+        allow_ambient_stops: bool = True,
+    ) -> Path | None:
         cur = start_dir
         for part in rel_dir_parts:
             if part in ("", "."):
@@ -162,7 +278,7 @@ def _find_symlink_parent_for_config(raw_path: Path, *, repo_root: Path | None = 
                 cur = cur.parent
                 continue
             cur = cur / part
-            if _is_ambient_stop(cur):
+            if allow_ambient_stops and _is_ambient_stop(cur):
                 continue
             if _is_symlink_or_junction(cur):
                 return cur
@@ -171,12 +287,20 @@ def _find_symlink_parent_for_config(raw_path: Path, *, repo_root: Path | None = 
     uncollapsed_dir_parts = uncollapsed.parts[:-1]
     if repo_root is not None:
         rr = Path(repo_root)
-        root_raw = Path(os.path.normpath(str(rr if rr.is_absolute() else (Path.cwd() / rr))))
+        rr_uncollapsed = rr if rr.is_absolute() else (Path.cwd() / rr)
+        tainted_rr = _find_symlink_below_git_root(rr_uncollapsed)
+        if tainted_rr is not None:
+            return tainted_rr
+        root_raw = Path(os.path.normpath(str(rr_uncollapsed)))
         root_res = _safe_resolve_path(root_raw)
         for base_root in dict.fromkeys(p for p in (root_raw, root_res) if p is not None):
             base_parts = base_root.parts
             if len(uncollapsed_dir_parts) >= len(base_parts) and uncollapsed_dir_parts[: len(base_parts)] == base_parts:
-                sym = _walk_uncollapsed_from(base_root, uncollapsed_dir_parts[len(base_parts) :])
+                sym = _walk_uncollapsed_from(
+                    base_root,
+                    uncollapsed_dir_parts[len(base_parts) :],
+                    allow_ambient_stops=False,
+                )
                 if sym is not None:
                     return sym
                 try:
@@ -195,13 +319,14 @@ def _find_symlink_parent_for_config(raw_path: Path, *, repo_root: Path | None = 
         if root_res is not None:
             stop_ancestors.add(root_res)
 
+    found_git_stop = False
+    deepest_stop_path: Path | None = None
     if uncollapsed_dir_parts:
         anchor = uncollapsed.anchor
         cur = Path(anchor) if anchor else Path(".")
         start_idx = 1 if anchor else 0
         deepest_stop_idx = start_idx - 1
         deepest_stop_path = cur
-        found_git_stop = False
         for idx in range(start_idx, len(uncollapsed_dir_parts)):
             part = uncollapsed_dir_parts[idx]
             if part == "..":
@@ -210,26 +335,30 @@ def _find_symlink_parent_for_config(raw_path: Path, *, repo_root: Path | None = 
                 continue
             cur = cur / part
             is_sym = _is_symlink_or_junction(cur)
-            if _is_ambient_stop(cur):
+            if not found_git_stop and _is_ambient_stop(cur):
                 deepest_stop_idx = idx
                 deepest_stop_path = cur
-                found_git_stop = False
-            elif not is_sym and not found_git_stop and raw_abs.is_relative_to(cur) and (cur / ".git").exists():
+            elif not is_sym and not found_git_stop and raw_abs.is_relative_to(cur) and _safe_has_git_marker(cur):
                 deepest_stop_idx = idx
                 deepest_stop_path = cur
                 found_git_stop = True
-        sym = _walk_uncollapsed_from(deepest_stop_path, uncollapsed_dir_parts[deepest_stop_idx + 1 :])
+        sym = _walk_uncollapsed_from(
+            deepest_stop_path,
+            uncollapsed_dir_parts[deepest_stop_idx + 1 :],
+            allow_ambient_stops=not found_git_stop,
+        )
         if sym is not None:
             return sym
 
     for anc in raw_abs.parents:
-        if _is_ambient_stop(anc):
+        if found_git_stop and anc == deepest_stop_path:
+            break
+        if not found_git_stop and _is_ambient_stop(anc):
             break
         if _is_symlink_or_junction(anc):
             return anc
-        with contextlib.suppress(OSError):
-            if (anc / ".git").exists():
-                break
+        if not found_git_stop and _safe_has_git_marker(anc):
+            break
     return None
 
 
@@ -296,8 +425,17 @@ def _resolve_config_candidate_and_root(
         return anchored_ed / CONFIG_FILENAME, inferred_root
     if repo_root is not None:
         rr = Path(repo_root)
+        sym_parent = _find_symlink_parent_for_config(rr / "eidos" / CONFIG_FILENAME, repo_root=rr)
+        if sym_parent is not None:
+            inferred_root = _safe_resolve_path(sym_parent.parent) or sym_parent.parent
+            return rr / "eidos" / CONFIG_FILENAME, inferred_root
         root = _safe_resolve_path(rr) or Path(os.path.normpath(str(rr)))
         return root / "eidos" / CONFIG_FILENAME, root
+    raw_default_ed = Path.cwd() / "eidos"
+    sym_parent = _find_symlink_parent_for_config(raw_default_ed / CONFIG_FILENAME, repo_root=None)
+    if sym_parent is not None:
+        inferred_root = _safe_resolve_path(sym_parent.parent) or sym_parent.parent
+        return raw_default_ed / CONFIG_FILENAME, inferred_root
     cwd = _safe_resolve_path(Path.cwd()) or Path.cwd()
     return cwd / "eidos" / CONFIG_FILENAME, cwd
 

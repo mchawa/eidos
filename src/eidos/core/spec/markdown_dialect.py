@@ -22,14 +22,13 @@ CANONICAL_ALERT_TYPES: frozenset[str] = frozenset({"NOTE", "TIP", "IMPORTANT", "
 
 _MD_LINT_PARSER = MarkdownIt("commonmark", {"html": True}).enable(["table", "strikethrough"])
 
-_HTML_COMMENT_RE = re.compile(r"<!--[\s\S]*?-->")
 _ALERT_MARKER_RE = re.compile(r"^\[!([A-Za-z0-9_-]+)\]([+-])?(.*)$")
 _WIKILINK_RE = re.compile(r"!?\[\[[^\[\]\r\n]+\]\]")
 _MKDOCS_ADMONITION_RE = re.compile(r"^(?:!!!|\?\?\?\+?)[ \t]+[A-Za-z0-9_-]+")
 _PANDOC_FENCED_DIV_RE = re.compile(r"^:{3,}(?:[ \t]+|\{|$)")
-_PANDOC_ATTR_LIST_RE = re.compile(r"[ \t]+\{[.#][A-Za-z0-9_.:=# \t-]+\}[ \t]*$")
+_PANDOC_ATTR_INNER_RE = re.compile(r"[.#][A-Za-z0-9_.:=# \t-]+")
 _GITLAB_MULTILINE_QUOTE_RE = re.compile(r"^>>>(?:[ \t]|$)")
-_FOOTNOTE_RE = re.compile(r"\[\^[^\s\]]+\]")
+_FOOTNOTE_RE = re.compile(r"\[\^[^\[\s\]]+\]")
 
 
 @dataclass(frozen=True)
@@ -44,10 +43,33 @@ class DialectViolation:
 def _is_pure_html_comment(raw_html: str) -> bool:
     """Return True iff ``raw_html`` consists exclusively of valid ``<!-- ... -->`` HTML comments."""
     stripped = raw_html.strip()
-    if not stripped.startswith("<!--"):
+    if not stripped.startswith("<!--") or not stripped.endswith("-->"):
         return False
-    remainder = _HTML_COMMENT_RE.sub("", stripped).strip()
-    return remainder == ""
+    pos = 0
+    n = len(stripped)
+    while pos < n:
+        if not stripped.startswith("<!--", pos):
+            return False
+        end = stripped.find("-->", pos + 4)
+        if end == -1:
+            return False
+        pos = end + 3
+        while pos < n and stripped[pos].isspace():
+            pos += 1
+    return True
+
+
+def _has_pandoc_attr_list(text_line: str) -> bool:
+    """Return True iff ``text_line`` ends with a Pandoc/Kramdown attribute list (`` {#id .class}``) in O(N) time."""
+    if "}" not in text_line:
+        return False
+    stripped = text_line.rstrip(" \t")
+    if not stripped.endswith("}"):
+        return False
+    open_idx = stripped.rfind("{")
+    if open_idx <= 0 or stripped[open_idx - 1] not in (" ", "\t"):
+        return False
+    return _PANDOC_ATTR_INNER_RE.fullmatch(stripped, open_idx + 1, len(stripped) - 1) is not None
 
 
 def _iter_plain_text_lines(inline_tok: Token, base_line: int) -> list[tuple[int, str]]:
@@ -77,7 +99,7 @@ def _iter_plain_text_lines(inline_tok: Token, base_line: int) -> list[tuple[int,
     return lines_out
 
 
-_FOOTNOTE_DEF_LINE_RE = re.compile(r"^[ \t]{0,3}\[\^[^\s\]]+\]:")
+_FOOTNOTE_DEF_LINE_RE = re.compile(r"^[ \t]{0,3}\[\^[^\[\s\]]+\]:")
 
 
 def _find_footnote_def_lines(raw_lines: list[str], fenced_ranges: list[tuple[int, int]]) -> list[int]:
@@ -254,7 +276,7 @@ def lint_markdown_dialect(body: str) -> list[DialectViolation]:
                         child_line,
                         "Obsidian '[[wikilink]]' / '![[embed]]' syntax is forbidden; use standard Markdown links '[label](./file.md)'.",
                     )
-                if _FOOTNOTE_RE.search(txt):
+                if "]" in txt and "[^" in txt and _FOOTNOTE_RE.search(txt):
                     _add(
                         "footnote_syntax",
                         child_line,
@@ -266,7 +288,7 @@ def lint_markdown_dialect(body: str) -> list[DialectViolation]:
         # Heading attribute lists ({#id .class})
         if in_heading and prose_lines:
             last_ln, last_text = prose_lines[-1]
-            if _PANDOC_ATTR_LIST_RE.search(last_text):
+            if _has_pandoc_attr_list(last_text):
                 _add(
                     "pandoc_attr_list",
                     last_ln,

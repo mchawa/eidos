@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import re
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -40,6 +41,7 @@ from eidos.core.workspace.project_globs import (
 from eidos.core.workspace.project_globs import (
     split_brace_aware_csv as split_brace_aware_csv,
 )
+from eidos.core.workspace.project_paths import _is_symlink_or_junction
 
 # Backwards-compatible private aliases delegating directly to canonical project_globs primitives.
 _escape_bracket_glob = escape_bracket_glob
@@ -55,6 +57,30 @@ _segment_aware_bracket_escape = segment_aware_bracket_escape
 _segment_matches = segment_matches_with_literal_brackets
 
 _GLOB_EXCLUDED_DIRS = frozenset(STANDARD_EXCLUDED_DIRS | {".hg", ".svn"})
+
+
+def _has_escaping_leading_prefix(resolved_root: Path, path_segs: Sequence[str]) -> bool:
+    """Return True if any existing concrete leading prefix of ``path_segs`` escapes ``resolved_root`` or loops."""
+    cur = resolved_root
+    for seg in path_segs:
+        if not seg or seg == ".":
+            continue
+        if _has_wildcard_glob(seg) or _is_char_class_bracket_segment(seg):
+            break
+        cur = cur / seg
+        if _has_symlink_loop(cur):
+            return True
+        is_sym = _is_symlink_or_junction(cur)
+        try:
+            exists = cur.exists()
+        except OSError:
+            return True
+        if not exists and not is_sym:
+            break
+        res_cur = _safe_resolve_or_none(cur)
+        if res_cur is None or not res_cur.is_relative_to(resolved_root):
+            return True
+    return False
 
 
 def _choose_head_seg(sp: str, pp: str) -> str:
@@ -240,10 +266,14 @@ def _expand_single_context_file_pattern(
     if existing_matches or existing_only:
         return sorted(dict.fromkeys(existing_matches))
 
+    # Never synthesize planned paths when a concrete leading prefix traverses an escaping symlink/junction/loop.
+    segs = norm_segs
+    if _has_escaping_leading_prefix(resolved_root, segs):
+        return []
+
     # Fallback for planned not-yet-created files in proposed SpecDeltas:
     # 1) Walk existing parent directory segments on disk when at least one directory segment matches.
     synthesized: list[str] = []
-    segs = norm_segs
     if len(segs) >= 2:
         dir_segs = segs[:-1]
         leaf_concrete = (
@@ -291,7 +321,9 @@ def _expand_single_context_file_pattern(
         ) -> None:
             if idx >= len(dir_segs):
                 if matched_depth > 0:
-                    synthesized.append("/".join((*rel_prefix, leaf_concrete)))
+                    cand_parts = (*rel_prefix, leaf_concrete)
+                    if not _has_escaping_leading_prefix(resolved_root, cand_parts):
+                        synthesized.append("/".join(cand_parts))
                 return
             seg = dir_segs[idx]
             if seg == "**":
@@ -326,11 +358,15 @@ def _expand_single_context_file_pattern(
                     else _concretize_glob_segment(s)
                     for s in dir_segs[idx:]
                 )
-                synthesized.append("/".join((*rel_prefix, *rest, leaf_concrete)))
+                cand_parts = (*rel_prefix, *rest, leaf_concrete)
+                if not _has_escaping_leading_prefix(resolved_root, cand_parts):
+                    synthesized.append("/".join(cand_parts))
 
         _walk_dirs(resolved_root, 0, 0, (), root_visited)
 
     # 2) Match indexed symbol_mappings paths and governed source_path / owned_path / package_path prefixes.
+    if conn is None:
+        return sorted(dict.fromkeys(synthesized))
     for row in conn.execute(
         "SELECT DISTINCT symbol, kind FROM symbol_mappings WHERE symbol IS NOT NULL AND symbol != '';"
     ).fetchall():
@@ -343,7 +379,8 @@ def _expand_single_context_file_pattern(
             if not sym:
                 continue
             if not _has_wildcard_glob(sym) and _match_pattern_with_literal_brackets(sym, pat):
-                synthesized.append(sym)
+                if not _has_escaping_leading_prefix(resolved_root, sym.split("/")):
+                    synthesized.append(sym)
                 continue
             if kind in ("package_path", "owned_path", "inferred_path", "source_path"):
                 sym_parts = [s for s in sym.split("/") if s and s != "."]
@@ -366,6 +403,8 @@ def _expand_single_context_file_pattern(
                         else _concretize_glob_segment(s)
                         for s in segs[len(sym_parts) :]
                     ]
-                    synthesized.append("/".join((*head, *tail)))
+                    cand_parts = (*head, *tail)
+                    if not _has_escaping_leading_prefix(resolved_root, cand_parts):
+                        synthesized.append("/".join(cand_parts))
 
     return sorted(dict.fromkeys(synthesized))

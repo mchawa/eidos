@@ -52,11 +52,22 @@ def _sanitize_mermaid_node_id(raw_id: str) -> str:
     return cleaned
 
 
+_MERMAID_ENTITY_SENTINELS: tuple[tuple[str, str], ...] = (
+    ("\ufb02\u00b0\u00b0", "&#"),
+    ("\ufb02\u00b0", "&"),
+    ("\u00b6\u00df", ";"),
+)
+
+
 def _decode_mermaid_entities(text: str) -> str:
-    """Iteratively decode HTML entities and Mermaid's native `#<dec>;` / `#x<hex>;` / `#<name>;` entities."""
+    """Iteratively decode Mermaid internal entity sentinels, HTML entities, and Mermaid native `#...;` entities."""
     cur = text
-    for _ in range(5):
-        unescaped = html.unescape(cur)
+    for _ in range(8):
+        desentinel = cur
+        for sentinel, replacement in _MERMAID_ENTITY_SENTINELS:
+            if sentinel in desentinel:
+                desentinel = desentinel.replace(sentinel, replacement)
+        unescaped = html.unescape(desentinel)
         expanded = re.sub(
             r"(?<!&)#([0-9]+|[xX][0-9a-fA-F]+|[A-Za-z][A-Za-z0-9]*);",
             lambda m: f"&#{m.group(1)};" if re.fullmatch(r"[0-9]+|[xX][0-9a-fA-F]+", m.group(1)) else f"&{m.group(1)};",

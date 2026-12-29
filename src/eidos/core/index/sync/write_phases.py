@@ -42,6 +42,7 @@ from eidos.core.index.sync.spec_edges import (
     _iter_id_chunks,
     _load_contained_spec_updates,
     _project_design_client_edges,
+    _read_file_stat_bytes,
     _reconcile_invariant_coverage,
     _resolve_and_prune_dangling_spec_edges,
     _resolve_contained_code_file,
@@ -710,10 +711,10 @@ def _index_code_and_test_updates(ctx: _SyncWriteContext) -> None:
         if ctx.ws_exclude and is_excluded_by_config(rel_p, ctx.ws_exclude):
             continue
 
-        st = p.stat()
-        mtime = st.st_mtime
-        raw_bytes = p.read_bytes()
-        sha = hashlib.sha256(raw_bytes).hexdigest()
+        if (loaded_code := _read_file_stat_bytes(p)) is None:
+            continue
+        st, raw_bytes = loaded_code
+        mtime, sha = st.st_mtime, hashlib.sha256(raw_bytes).hexdigest()
 
         is_explicit_tb = rel_p in explicit_test_bindings and not (
             ctx.cfg.workspace.tests.exclude and is_excluded_by_config(rel_p, ctx.cfg.workspace.tests.exclude)
@@ -753,10 +754,8 @@ def _index_code_and_test_updates(ctx: _SyncWriteContext) -> None:
             conn.execute("DELETE FROM symbol_mappings WHERE symbol = ? AND kind = 'source_path';", (rel_p,))
             index_test_bindings(conn, ctx.ast_idx, p, rel_p, sha=sha, raw_bytes=raw_bytes, mtime_ns=st.st_mtime_ns)
             conn.execute(
-                """
-                INSERT OR REPLACE INTO indexed_files (rel_path, mtime, sha256, doc_id, doc_type)
-                VALUES (?, ?, ?, 'tests', 'code/test');
-                """,
+                "INSERT OR REPLACE INTO indexed_files (rel_path, mtime, sha256, doc_id, doc_type) "
+                "VALUES (?, ?, ?, 'tests', 'code/test');",
                 (rel_p, mtime, sha),
             )
         else:
@@ -1093,10 +1092,12 @@ def _discover_and_sync_test_files(ctx: _SyncWriteContext) -> None:
 
     for rel_t, tp in sorted(candidate_test_files.items()):
         cached_entry = conn.execute(
-            "SELECT mtime, sha256, doc_type FROM indexed_files WHERE rel_path = ?;",
-            (rel_t,),
+            "SELECT mtime, sha256, doc_type FROM indexed_files WHERE rel_path = ?;", (rel_t,)
         ).fetchone()
-        stat = tp.stat()
+        try:
+            stat = tp.stat()
+        except OSError:
+            continue
         if (
             not cached_entry
             or cached_entry["doc_type"] != "code/test"
@@ -1106,16 +1107,16 @@ def _discover_and_sync_test_files(ctx: _SyncWriteContext) -> None:
             or needs_unindexed_test_scan
             or needs_test_import_backfill
         ):
+            if (loaded_t := _read_file_stat_bytes(tp)) is None:
+                continue
+            stat, t_raw_bytes = loaded_t
             if cached_entry and cached_entry["doc_type"] != "code/test":
                 store_code_symbols(conn, rel_t, [], [])
                 conn.execute("DELETE FROM symbol_mappings WHERE symbol = ? AND kind = 'source_path';", (rel_t,))
-            t_raw_bytes = tp.read_bytes()
             t_sha = hashlib.sha256(t_raw_bytes).hexdigest()
             conn.execute(
-                """
-                INSERT OR REPLACE INTO indexed_files (rel_path, mtime, sha256, doc_id, doc_type)
-                VALUES (?, ?, ?, 'tests', 'code/test');
-                """,
+                "INSERT OR REPLACE INTO indexed_files (rel_path, mtime, sha256, doc_id, doc_type) "
+                "VALUES (?, ?, ?, 'tests', 'code/test');",
                 (rel_t, stat.st_mtime, t_sha),
             )
             index_test_bindings(

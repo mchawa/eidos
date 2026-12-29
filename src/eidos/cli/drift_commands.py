@@ -9,6 +9,9 @@ from rich.table import Table
 
 from eidos.cli._shared import (
     PANEL_GOVERNANCE,
+    _safe_exists,
+    _safe_is_symlink,
+    cli_error_boundary,
     console,
     echo_json,
     fail_cli,
@@ -94,13 +97,13 @@ def _validate_drift_eidos_dir(
             json_output=json_output,
             extra_json={"is_clean": False},
         )
-    if eidos_dir.exists() and not _safe_is_dir(eidos_dir):
+    if _safe_exists(eidos_dir) and not _safe_is_dir(eidos_dir):
         fail_cli(
             f"Path '{eidos_dir}' is not a directory.",
             json_output=json_output,
             extra_json={"is_clean": False},
         )
-    if explicit_path and eidos_dir.exists() and _safe_is_dir(eidos_dir) and not eidos_dir.is_symlink():
+    if explicit_path and _safe_exists(eidos_dir) and _safe_is_dir(eidos_dir) and not _safe_is_symlink(eidos_dir):
         from eidos.cli._workspace import detect_non_spec_sibling_dir_error
 
         non_spec_err = detect_non_spec_sibling_dir_error(eidos_dir, eidos_dir)
@@ -108,7 +111,7 @@ def _validate_drift_eidos_dir(
             fail_cli(non_spec_err, json_output=json_output, extra_json={"is_clean": False})
     if (
         detect_drift is _DEFAULT_DETECT_DRIFT
-        and not eidos_dir.exists()
+        and not _safe_exists(eidos_dir)
         and (uncommitted or head == "HEAD" or not _head_tree_has_eidos_dir(eidos_dir, head))
     ):
         fail_cli(
@@ -564,20 +567,25 @@ def drift_cmd(
         json_output=json_output,
         extra_json={"is_clean": False},
     )
-    cwd_res = Path.cwd().resolve()
+    cwd_res = _safe_resolve_or_none(Path.cwd()) or Path.cwd()
     explicit_path = is_explicit_cli_path(path)
     try:
-        routed_workspaces, all_projects = route_git_diff_workspaces(
-            path,
-            base_ref=base,
-            head_ref=head,
-            uncommitted=uncommitted,
+        with cli_error_boundary(
             json_output=json_output,
-            strict_config=False,
-            reject_symlinks=False,
-            allow_multi=True,
-            fail_on_git_error=False,
-        )
+            extra_json={"is_clean": False},
+            passthrough=(GitResolutionError,),
+        ):
+            routed_workspaces, all_projects = route_git_diff_workspaces(
+                path,
+                base_ref=base,
+                head_ref=head,
+                uncommitted=uncommitted,
+                json_output=json_output,
+                strict_config=False,
+                reject_symlinks=False,
+                allow_multi=True,
+                fail_on_git_error=False,
+            )
     except GitResolutionError as err:
         eff_warn_only = bool(resolve_param_from_config("warn_only", warn_only, False))
         if not eff_warn_only:
@@ -605,16 +613,21 @@ def drift_cmd(
         for ed in target_eidos_dirs:
             rel_ed = format_rel_eidos_paths([ed], cwd_res)[0]
             try:
-                res, eff_warn, eff_fail_warn, proj_root, resolved_ed = _evaluate_project_drift(
-                    ed,
-                    base=base,
-                    head=head,
-                    uncommitted=uncommitted,
-                    warn_only=warn_only,
-                    fail_on_warnings=fail_on_warnings,
-                    strict=strict,
-                    boundaries_only=boundaries_only,
-                )
+                with cli_error_boundary(
+                    json_output=json_output,
+                    extra_json={"is_clean": False},
+                    passthrough=(GitResolutionError,),
+                ):
+                    res, eff_warn, eff_fail_warn, proj_root, resolved_ed = _evaluate_project_drift(
+                        ed,
+                        base=base,
+                        head=head,
+                        uncommitted=uncommitted,
+                        warn_only=warn_only,
+                        fail_on_warnings=fail_on_warnings,
+                        strict=strict,
+                        boundaries_only=boundaries_only,
+                    )
             except GitResolutionError as err:
                 eff_warn = bool(resolve_param_from_config("warn_only", warn_only, False))
                 if not eff_warn:
@@ -790,16 +803,21 @@ def drift_cmd(
     )
     routed_subproject = bool(target_eidos_dirs and target_eidos_dirs[0] != (cwd_res / "eidos"))
     try:
-        result, eff_warn_only, eff_fail_on_warnings, repo_root, resolved_eidos = _evaluate_project_drift(
-            eidos_dir,
-            base=base,
-            head=head,
-            uncommitted=uncommitted,
-            warn_only=warn_only,
-            fail_on_warnings=fail_on_warnings,
-            strict=strict,
-            boundaries_only=boundaries_only,
-        )
+        with cli_error_boundary(
+            json_output=json_output,
+            extra_json={"is_clean": False},
+            passthrough=(GitResolutionError,),
+        ):
+            result, eff_warn_only, eff_fail_on_warnings, repo_root, resolved_eidos = _evaluate_project_drift(
+                eidos_dir,
+                base=base,
+                head=head,
+                uncommitted=uncommitted,
+                warn_only=warn_only,
+                fail_on_warnings=fail_on_warnings,
+                strict=strict,
+                boundaries_only=boundaries_only,
+            )
     except GitResolutionError as err:
         eff_warn_only = bool(resolve_param_from_config("warn_only", warn_only, False))
         if not eff_warn_only:

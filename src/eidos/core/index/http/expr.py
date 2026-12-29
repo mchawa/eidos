@@ -450,8 +450,11 @@ def _expand_template_text(text: str, consts: dict[str, str]) -> str:
     return re.sub(r"\{+([^{}/]+)\}+", _sub_py, res)
 
 
-def _flatten_ast_plus_operands(node: Any) -> list[Any] | None:
-    """If ``node`` is a binary ``+`` expression, return its left-to-right operand AST nodes, else ``None``."""
+_MAX_PLUS_OPERAND_NODES = 16_384
+
+
+def _split_ast_plus_pair(node: Any) -> tuple[Any, Any] | None:
+    """If ``node`` is a binary ``+`` expression, return its ``(left, right)`` operand AST nodes, else ``None``."""
     cur = _unwrap_ts_expr_node(node)
     if cur is None or cur.kind() not in ("binary_expression", "binary_operator", "additive_expression"):
         return None
@@ -464,9 +467,30 @@ def _flatten_ast_plus_operands(node: Any) -> list[Any] | None:
             left, op, right = kids[0], kids[1], kids[2]
     if op is None or op.text().strip() != "+" or left is None or right is None:
         return None
-    l_parts = _flatten_ast_plus_operands(left)
-    r_parts = _flatten_ast_plus_operands(right)
-    return (l_parts if l_parts is not None else [left]) + (r_parts if r_parts is not None else [right])
+    return left, right
+
+
+def _flatten_ast_plus_operands(node: Any) -> list[Any] | None:
+    """If ``node`` is a binary ``+`` expression, return its left-to-right operand AST nodes, else ``None``."""
+    root_pair = _split_ast_plus_pair(node)
+    if root_pair is None:
+        return None
+    left, right = root_pair
+    operands: list[Any] = []
+    stack: list[Any] = [right, left]
+    visited = 1
+    while stack:
+        visited += 1
+        if visited > _MAX_PLUS_OPERAND_NODES:
+            return None
+        item = stack.pop()
+        pair = _split_ast_plus_pair(item)
+        if pair is None:
+            operands.append(item)
+        else:
+            stack.append(pair[1])
+            stack.append(pair[0])
+    return operands
 
 
 def _eval_unquoted_url_literal(lit: str, is_t: bool, consts: dict[str, str], base_prefix: str) -> str:

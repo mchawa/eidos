@@ -407,6 +407,9 @@ def _sg_parse_root_safe(text: str, sg_lang: str) -> Any | None:
         return None
 
 
+_MAX_SG_COMMENT_WALK_NODES = 500_000
+
+
 def _collect_sg_comment_spans(text: str, sg_lang: str) -> list[tuple[int, int]]:
     """Collect sorted non-overlapping ``(start, end)`` char spans of all comment AST nodes across 17 languages via ``SgRoot``."""
     if not text:
@@ -426,24 +429,30 @@ def _collect_sg_comment_spans(text: str, sg_lang: str) -> list[tuple[int, int]]:
     allow_c_block = sg_lang not in ("python", "ruby")
     n = len(text)
 
-    def _walk(node: Any) -> None:
+    stack: list[Any] = [root]
+    visited = 0
+    while stack:
+        visited += 1
+        if visited > _MAX_SG_COMMENT_WALK_NODES:
+            break
+        node = stack.pop()
         kind = node.kind()
         if "comment" in kind:
             rng = node.range()
             s, e = rng.start.index, rng.end.index
             if 0 <= s < e <= n:
                 spans.append((s, e))
-            return
+            continue
         if allow_c_block and kind == "ERROR":
             rng = node.range()
             s = rng.start.index
             if 0 <= s < n and text.startswith("/*", s) and text.find("*/", s + 2) == -1:
                 spans.append((s, n))
-                return
-        for ch in node.children():
-            _walk(ch)
+                continue
+        children = node.children()
+        if children:
+            stack.extend(reversed(children))
 
-    _walk(root)
     if len(spans) <= 1:
         return spans
     spans.sort()

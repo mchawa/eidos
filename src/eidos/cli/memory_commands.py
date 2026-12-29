@@ -12,7 +12,9 @@ from rich.panel import Panel
 from rich.table import Table
 
 from eidos.cli._shared import (
+    MAX_SAFE_CLI_INT,
     _looks_like_path_hint,
+    _safe_exists,
     cli_error_boundary,
     console,
     echo_json,
@@ -136,7 +138,7 @@ def memory_add_cmd(
         "--semantic/--no-semantic",
         help="Use pre-computed Harrier embeddings for overlap detection when available.",
     ),
-    path: Path = typer.Option(Path("eidos"), "--path", "-p", help="Path to eidos specifications directory."),
+    path: Path | None = typer.Option(None, "--path", "-p", help="Path to eidos specifications directory."),
     json_output: bool = typer.Option(False, "--json", help="Output created memory metadata as JSON."),
 ) -> None:
     """Create a schema-validated team operational memory under eidos/memory/."""
@@ -171,7 +173,13 @@ def memory_add_cmd(
     if expires is not None:
         eff_expires: str | None = None if expires.strip().lower() == "none" else expires
     elif repo_cfg.memory.default_expiry_days is not None:
-        eff_expires = (date.today() + timedelta(days=repo_cfg.memory.default_expiry_days)).isoformat()
+        try:
+            eff_expires = (date.today() + timedelta(days=repo_cfg.memory.default_expiry_days)).isoformat()
+        except OverflowError as exc:
+            fail_cli(
+                f"Invalid memory.default_expiry_days '{repo_cfg.memory.default_expiry_days}': {exc}",
+                json_output=json_output,
+            )
     else:
         eff_expires = None
 
@@ -217,7 +225,7 @@ def memory_add_cmd(
                 or norm_rel.lower() == mem_dir_prefix.rstrip("/")
             ):
                 continue
-            if (repo_root / norm_rel).exists() and norm_rel not in eff_paths:
+            if _safe_exists(repo_root / norm_rel) and norm_rel not in eff_paths:
                 eff_paths.append(norm_rel)
 
     with cli_error_boundary(json_output=json_output):
@@ -288,7 +296,7 @@ def memory_update_cmd(
         "--semantic/--no-semantic",
         help="Use pre-computed Harrier embeddings for overlap detection when available.",
     ),
-    path: Path = typer.Option(Path("eidos"), "--path", "-p", help="Path to eidos specifications directory."),
+    path: Path | None = typer.Option(None, "--path", "-p", help="Path to eidos specifications directory."),
     json_output: bool = typer.Option(False, "--json", help="Output updated memory metadata as JSON."),
 ) -> None:
     """Update an active or draft team operational memory in place and re-stamp verification."""
@@ -363,7 +371,7 @@ def memory_list_cmd(
         "--include-archived",
         help="Include archived and promoted memories under eidos/memory/archive/.",
     ),
-    path: Path = typer.Option(Path("eidos"), "--path", "-p", help="Path to eidos specifications directory."),
+    path: Path | None = typer.Option(None, "--path", "-p", help="Path to eidos specifications directory."),
     json_output: bool = typer.Option(False, "--json", help="Output memories as JSON."),
 ) -> None:
     """List team operational memories with computed freshness status."""
@@ -414,10 +422,15 @@ def memory_search_cmd(
         "--semantic/--no-semantic",
         help="Enable opt-in Harrier Hybrid RRF fusion when spec_embeddings are complete.",
     ),
-    path: Path = typer.Option(Path("eidos"), "--path", "-p", help="Path to eidos specifications directory."),
+    path: Path | None = typer.Option(None, "--path", "-p", help="Path to eidos specifications directory."),
     json_output: bool = typer.Option(False, "--json", help="Output search results as JSON."),
 ) -> None:
     """Search active team memories via BM25 and optional Harrier Hybrid RRF."""
+    if limit > MAX_SAFE_CLI_INT:
+        fail_cli(
+            f"Invalid --limit '{limit}'. Expected an integer between 1 and {MAX_SAFE_CLI_INT}.",
+            json_output=json_output,
+        )
     ws = resolve_cli_workspace(path, strict_config=True, require_exists=True, json_output=json_output)
     eidos_dir = ws.eidos_dir
     repo_cfg = ws.config
@@ -452,7 +465,7 @@ def memory_search_cmd(
 @memory_app.command("show")
 def memory_show_cmd(
     id_or_path: str = typer.Argument(..., help="Memory ID (MEM-*), unambiguous prefix, or path."),
-    path: Path = typer.Option(Path("eidos"), "--path", "-p", help="Path to eidos specifications directory."),
+    path: Path | None = typer.Option(None, "--path", "-p", help="Path to eidos specifications directory."),
     json_output: bool = typer.Option(False, "--json", help="Output full memory details as JSON."),
 ) -> None:
     """Display frontmatter metadata, freshness diagnostics, and body of a team memory."""
@@ -491,7 +504,7 @@ def memory_verify_cmd(
     id_or_path: str = typer.Argument(..., help="Memory ID (MEM-*), unambiguous prefix, or path."),
     expires: str | None = typer.Option(None, "--expires", help="Update optional ISO expiration date YYYY-MM-DD."),
     clear_expires: bool = typer.Option(False, "--clear-expires", help="Remove existing expires_at TTL."),
-    path: Path = typer.Option(Path("eidos"), "--path", "-p", help="Path to eidos specifications directory."),
+    path: Path | None = typer.Option(None, "--path", "-p", help="Path to eidos specifications directory."),
     json_output: bool = typer.Option(False, "--json", help="Output updated verification result as JSON."),
 ) -> None:
     """Re-stamp verified_at and verified_commit on a memory after checking live code."""
@@ -517,7 +530,7 @@ def memory_verify_cmd(
 def memory_archive_cmd(
     id_or_path: str = typer.Argument(..., help="Memory ID (MEM-*), unambiguous prefix, or path."),
     reason: str | None = typer.Option(None, "--reason", "-r", help="Optional archival rationale appended to body."),
-    path: Path = typer.Option(Path("eidos"), "--path", "-p", help="Path to eidos specifications directory."),
+    path: Path | None = typer.Option(None, "--path", "-p", help="Path to eidos specifications directory."),
     json_output: bool = typer.Option(False, "--json", help="Output archive result as JSON."),
 ) -> None:
     """Retire a team memory (status: archived) and move it under eidos/memory/archive/."""
@@ -550,7 +563,7 @@ def memory_audit_cmd(
         "--semantic/--no-semantic",
         help="Use pre-computed Harrier embeddings for overlap analysis when available.",
     ),
-    path: Path = typer.Option(Path("eidos"), "--path", "-p", help="Path to eidos specifications directory."),
+    path: Path | None = typer.Option(None, "--path", "-p", help="Path to eidos specifications directory."),
     json_output: bool = typer.Option(False, "--json", help="Output non-blocking memory audit report as JSON."),
 ) -> None:
     """Audit team memories for staleness, expiry, duplicates, and spec overlap (strictly non-blocking, exit 0)."""
@@ -622,7 +635,7 @@ def memory_promote_cmd(
         "--archive/--no-archive",
         help="Move the promoted memory into eidos/memory/archive/ (default: --archive).",
     ),
-    path: Path = typer.Option(Path("eidos"), "--path", "-p", help="Path to eidos specifications directory."),
+    path: Path | None = typer.Option(None, "--path", "-p", help="Path to eidos specifications directory."),
     json_output: bool = typer.Option(False, "--json", help="Output promotion result as JSON."),
 ) -> None:
     """Graduate a team memory into a verified formal DEC-*, INV-*, or POL-* specification."""

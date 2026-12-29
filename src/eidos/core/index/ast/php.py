@@ -136,29 +136,48 @@ def _php_visibility(node: Any) -> str:
     return "public"
 
 
+_MAX_PHP_TOKEN_NODES = 100_000
+
+
 def _php_tokens(node: Any) -> str:
     """Normalize declaration tokens while excluding comments, method bodies, and executable property hook bodies."""
-    kind = node.kind()
-    if kind == "comment":
-        return ""
-    if kind in {"string", "encapsed_string", "heredoc", "nowdoc"}:
-        return node.text()
-    children = node.children()
-    if kind == "property_hook":
-        kept: list[str] = []
-        for child in children:
-            if child.kind() in {"compound_statement", "=>"}:
-                break
-            if child.kind() != ";":
-                tok = _php_tokens(child)
-                if tok:
-                    kept.append(tok)
-        return " ".join(kept)
-    if kind in {"method_declaration", "function_definition"}:
-        children = [c for c in children if c.kind() != "compound_statement"]
-    if not children:
-        return node.text().strip()
-    return " ".join(filter(None, (_php_tokens(c) for c in children)))
+    tokens: list[str] = []
+    stack: list[Any] = [node]
+    visited = 0
+    while stack:
+        visited += 1
+        if visited > _MAX_PHP_TOKEN_NODES:
+            break
+        cur = stack.pop()
+        kind = cur.kind()
+        if kind == "comment":
+            continue
+        if kind in {"string", "encapsed_string", "heredoc", "nowdoc"}:
+            raw_text = cur.text()
+            if raw_text:
+                tokens.append(raw_text)
+            continue
+        children = cur.children()
+        if kind == "property_hook":
+            kept_children: list[Any] = []
+            for child in children:
+                ckind = child.kind()
+                if ckind in {"compound_statement", "=>"}:
+                    break
+                if ckind != ";":
+                    kept_children.append(child)
+            if kept_children:
+                stack.extend(reversed(kept_children))
+            continue
+        if kind in {"method_declaration", "function_definition"}:
+            children = [c for c in children if c.kind() != "compound_statement"]
+        if not children:
+            tok = cur.text().strip()
+            if tok:
+                tokens.append(tok)
+            continue
+        stack.extend(reversed(children))
+    return " ".join(tokens)
 
 
 def _php_preceding_comments(node: Any) -> list[str]:

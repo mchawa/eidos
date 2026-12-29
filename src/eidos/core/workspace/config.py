@@ -113,10 +113,19 @@ from eidos.core.workspace.config_validation import (
     _check_config_symlink_and_containment as _check_config_symlink_and_containment,
 )
 from eidos.core.workspace.config_validation import (
+    _find_enclosing_git_root_for_path as _find_enclosing_git_root_for_path,
+)
+from eidos.core.workspace.config_validation import (
     _find_non_finite_floats as _find_non_finite_floats,
 )
 from eidos.core.workspace.config_validation import (
+    _find_symlink_below_git_root as _find_symlink_below_git_root,
+)
+from eidos.core.workspace.config_validation import (
     _find_symlink_parent_for_config as _find_symlink_parent_for_config,
+)
+from eidos.core.workspace.config_validation import (
+    _find_tainted_pwd_symlink_for_path as _find_tainted_pwd_symlink_for_path,
 )
 from eidos.core.workspace.config_validation import (
     _flatten_schema_properties as _flatten_schema_properties,
@@ -156,6 +165,9 @@ from eidos.core.workspace.config_validation import (
 )
 from eidos.core.workspace.config_validation import (
     _resolve_schema_node as _resolve_schema_node,
+)
+from eidos.core.workspace.config_validation import (
+    _safe_has_git_marker as _safe_has_git_marker,
 )
 from eidos.core.workspace.config_validation import (
     _safe_resolve_path as _safe_resolve_path,
@@ -601,11 +613,18 @@ def init_config_file(eidos_dir: Path, *, force: bool = False) -> Path:
     """Scaffold a commented, schema-validated starter <eidos_dir>/eidos.yaml file."""
 
     raw_dir = Path(eidos_dir)
-    if _is_symlink_or_junction(raw_dir):
+    uncollapsed_dir = raw_dir if raw_dir.is_absolute() else (Path.cwd() / raw_dir)
+    norm_dir = Path(os.path.normpath(str(uncollapsed_dir)))
+    if (
+        _is_symlink_or_junction(raw_dir)
+        or _is_symlink_or_junction(uncollapsed_dir)
+        or _is_symlink_or_junction(norm_dir)
+    ):
         raise FileExistsError(
             f"Specifications directory '{raw_dir}' is a symbolic link; refusing to write configuration through symlink."
         )
-    sym_parent = _find_symlink_parent_for_config(raw_dir / CONFIG_FILENAME)
+    effective_repo_root = _find_enclosing_git_root_for_path(uncollapsed_dir, include_self=False)
+    sym_parent = _find_symlink_parent_for_config(raw_dir / CONFIG_FILENAME, repo_root=effective_repo_root)
     if sym_parent is not None:
         raise FileExistsError(
             f"Parent directory '{sym_parent}' of '{raw_dir}' is a symbolic link; "
@@ -618,6 +637,13 @@ def init_config_file(eidos_dir: Path, *, force: bool = False) -> Path:
             f"Specifications directory '{raw_dir}' traverses a symbolic link loop; "
             "refusing to write configuration through symlink."
         )
+    if effective_repo_root is not None:
+        root_res = _safe_resolve_path(effective_repo_root)
+        if root_res is not None and target_dir != root_res and not target_dir.is_relative_to(root_res):
+            raise FileExistsError(
+                f"Specifications directory '{raw_dir}' resolves outside repository root '{root_res}'; "
+                "refusing to write configuration outside repository."
+            )
     if not target_dir.is_dir():
         raise FileNotFoundError(f"Specifications directory '{target_dir}' does not exist. Run 'eidos init' first.")
     target_file = target_dir / CONFIG_FILENAME

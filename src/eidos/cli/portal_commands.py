@@ -6,6 +6,7 @@ import typer
 from rich.markup import escape
 
 from eidos.cli._shared import (
+    cli_error_boundary,
     console,
     fail_cli,
     resolve_param_from_config,
@@ -54,10 +55,8 @@ def serve_cmd(
 
     if not (0 <= eff_port <= 65535):
         fail_cli(f"Invalid --port '{eff_port}'. Expected an integer between 0 and 65535.")
-    try:
+    with cli_error_boundary():
         run_portal_server(eidos_dir=ws.eidos_dir, host=eff_host, port=eff_port, open_browser=eff_open)
-    except (ValueError, OverflowError, OSError) as exc:
-        fail_cli(str(exc))
 
 
 @portal_app.command("build")
@@ -90,14 +89,12 @@ def build_site_cmd(
     eff_out_dir = Path(resolve_param_from_config("out_dir", out_dir, default_out))
     eff_single_file = bool(resolve_param_from_config("single_file", single_file, ws.config.portal.build.single_file))
 
-    try:
+    with cli_error_boundary():
         generated_dir = build_static_portal(
             eidos_dir=ws.raw_eidos_dir if ws.eidos_dir == ws.target_dir else ws.eidos_dir,
             output_dir=eff_out_dir,
             single_file=eff_single_file,
         )
-    except (ValueError, OSError) as exc:
-        fail_cli(str(exc))
     console.print(
         f"[bold green]✓ Successfully generated static portal at:[/bold green] {escape(str(generated_dir.resolve()))}",
         soft_wrap=True,

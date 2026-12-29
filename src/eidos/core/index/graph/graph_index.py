@@ -42,6 +42,7 @@ from eidos.core.index.graph.storage import (
     SCHEMA_VERSION,
     VALID_CONFIDENCE_LEVELS,
     _is_memory_db_path,
+    _validate_cache_db_path,
     allowed_provenances_for_confidence,
     clone_spec_document,
     ensure_cache_schema,
@@ -70,6 +71,7 @@ from eidos.core.index.sync import (
     check_index_dirty,
     sync_index,
 )
+from eidos.core.workspace.config import _is_symlink_or_junction
 from eidos.core.workspace.project import find_repo_root, resolve_spec_and_repo_roots
 
 __all__ = [
@@ -107,7 +109,7 @@ def _resolve_index_paths(
     eidos_dir: Path | None = None,
     db_path: Path | None = None,
 ) -> tuple[Path, Path, Path]:
-    """Resolve canonical (repo_root, eidos_dir, db_path) triples uniformly."""
+    """Resolve canonical (repo_root, eidos_dir, db_path) triples uniformly, enforcing cache symlink containment."""
     if repo_root is not None:
         target_root = Path(repo_root).resolve()
         if eidos_dir is not None:
@@ -123,9 +125,9 @@ def _resolve_index_paths(
         target_root = find_repo_root(None)
         target_eidos = (target_root / "eidos").resolve()
     if db_path is not None:
-        target_db = Path(":memory:") if _is_memory_db_path(db_path) else Path(db_path).resolve()
+        target_db = Path(":memory:") if _is_memory_db_path(db_path) else _validate_cache_db_path(Path(db_path))
     else:
-        target_db = (target_eidos / ".cache" / "index.db").resolve()
+        target_db = _validate_cache_db_path(target_eidos / ".cache" / "index.db", containment_root=target_eidos)
     return target_root, target_eidos, target_db
 
 
@@ -160,7 +162,7 @@ class ArchitecturalIndex:
             eidos_dir=eidos_dir,
             db_path=db_path,
         )
-        if db_path is None:
+        if db_path is None and not self.db_path.parent.is_dir():
             self.db_path.parent.mkdir(parents=True, exist_ok=True)
 
         self._local = threading.local()
@@ -178,8 +180,10 @@ class ArchitecturalIndex:
         return self._get_connection()
 
     def _db_file_identity(self) -> tuple[int, int] | None:
-        """Return ``(st_dev, st_ino)`` for ``self.db_path`` when backed by a live file, else ``None``."""
+        """Return ``(st_dev, st_ino)`` for ``self.db_path`` when backed by a live non-symlink file, else ``None``."""
         if _is_memory_db_path(self.db_path):
+            return None
+        if _is_symlink_or_junction(self.db_path) or _is_symlink_or_junction(self.db_path.parent):
             return None
         try:
             st = self.db_path.stat()

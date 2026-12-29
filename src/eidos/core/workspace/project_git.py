@@ -22,6 +22,7 @@ from eidos.core.workspace.project_paths import (
     _is_dir_excluded_by_patterns,
     _is_symlink_or_junction,
     _is_symlink_or_junction_entry,
+    _safe_is_dir,
     _safe_is_file,
     _safe_resolve_or_none,
     discover_container_package_paths,
@@ -83,25 +84,39 @@ def clear_subproject_roots_cache() -> None:
 
 def _has_eidos_markers(cand: Path) -> bool:
     """Return True if cand is an initialized Eidos specification directory (ignoring cache-only directories)."""
-    if not cand.is_dir():
+    if not _safe_is_dir(cand):
         return False
-    if (cand / "system.md").is_file() or any((cand / sub).is_dir() for sub in _SPEC_SUBDIRS):
+    if _safe_is_file(cand / "system.md") or any(_safe_is_dir(cand / sub) for sub in _SPEC_SUBDIRS):
         return True
-    return any(
-        p.is_file() and not p.name.startswith("_") and p.name.lower() != "readme.md" and _has_eidos_spec_frontmatter(p)
-        for p in cand.glob("*.md")
-    )
+    with contextlib.suppress(OSError):
+        return any(
+            _safe_is_file(p)
+            and not p.name.startswith("_")
+            and p.name.lower() != "readme.md"
+            and _has_eidos_spec_frontmatter(p)
+            for p in cand.glob("*.md")
+        )
+    return False
+
+
+def _safe_exists(path: Path) -> bool:
+    """Return ``path.exists()`` while suppressing ``OSError`` and ``ValueError``."""
+    with contextlib.suppress(OSError, ValueError):
+        return path.exists()
+    return False
 
 
 def find_git_root(start_dir: Path | None = None) -> Path | None:
     """Find the enclosing Git worktree root (.git) across ancestor directories, or None if not in a Git repo."""
     raw = start_dir or Path.cwd()
-    cwd = (_safe_resolve_or_none(raw) or raw) if raw.exists() else (_safe_resolve_or_none(raw.parent) or raw.parent)
-    if cwd.is_file():
+    cwd = (
+        (_safe_resolve_or_none(raw) or raw) if _safe_exists(raw) else (_safe_resolve_or_none(raw.parent) or raw.parent)
+    )
+    if _safe_is_file(cwd):
         cwd = cwd.parent
 
     for parent in (cwd, *cwd.parents):
-        if (parent / ".git").exists():
+        if _safe_exists(parent / ".git"):
             return parent
 
     return None
@@ -113,9 +128,9 @@ def _infer_enclosing_repo_root_for_plugin_check(resolved_path: Path) -> Path | N
     if git_root is not None:
         return git_root
 
-    candidates = [resolved_path, *resolved_path.parents] if resolved_path.is_dir() else list(resolved_path.parents)
+    candidates = [resolved_path, *resolved_path.parents] if _safe_is_dir(resolved_path) else list(resolved_path.parents)
     for anc in reversed(candidates):
-        if any((anc / marker).exists() for marker in _REPO_MARKERS) or (anc / "src").is_dir():
+        if any(_safe_exists(anc / marker) for marker in _REPO_MARKERS) or _safe_is_dir(anc / "src"):
             return anc
         eidos_dir = anc / "eidos"
         if anc.name != ".agents" and _has_eidos_markers(eidos_dir):

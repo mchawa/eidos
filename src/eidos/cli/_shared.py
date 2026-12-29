@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import json
 import os
 import re
 import sys
@@ -119,15 +120,20 @@ _WORKSPACE_REEXPORTS: frozenset[str] = frozenset(
 )
 
 
+MAX_SAFE_CLI_INT: int = 9007199254740991
+
+
 def echo_json(payload: Any) -> None:
     """Emit machine-readable UTF-8 JSON to stdout without Rich ANSI formatting."""
-    typer.echo(
-        orjson.dumps(
+    try:
+        rendered = orjson.dumps(
             payload,
             option=orjson.OPT_INDENT_2 | orjson.OPT_NON_STR_KEYS,
             default=str,
         ).decode("utf-8")
-    )
+    except TypeError:
+        rendered = json.dumps(payload, indent=2, ensure_ascii=False, default=str)
+    typer.echo(rendered)
 
 
 def fail_cli(
@@ -217,6 +223,7 @@ def cli_error_boundary(
     json_output: bool = False,
     label: str = "Error",
     extra_json: dict[str, Any] | None = None,
+    passthrough: tuple[type[BaseException], ...] = (),
 ):
     """Convert storage, IO, and runtime failures into structured JSON or Rich CLI errors via ``fail_cli``."""
     import sqlite3
@@ -225,7 +232,9 @@ def cli_error_boundary(
         yield
     except (typer.Exit, typer.Abort):
         raise
-    except (OSError, sqlite3.Error, ValueError, RuntimeError) as exc:
+    except (OSError, sqlite3.Error, ValueError, RuntimeError, OverflowError) as exc:
+        if passthrough and isinstance(exc, passthrough):
+            raise
         fail_cli(str(exc), json_output=json_output, label=label, extra_json=extra_json)
 
 
@@ -277,6 +286,13 @@ def _safe_exists(path: Path) -> bool:
     """Return ``path.exists()`` while suppressing ``OSError`` and ``ValueError``."""
     with contextlib.suppress(OSError, ValueError):
         return path.exists()
+    return False
+
+
+def _safe_is_symlink(path: Path) -> bool:
+    """Return ``path.is_symlink()`` while suppressing ``OSError`` and ``ValueError``."""
+    with contextlib.suppress(OSError, ValueError):
+        return path.is_symlink()
     return False
 
 
@@ -357,12 +373,17 @@ def normalize_cli_repo_paths(
     allow_cwd_glob_fallback: bool = False,
 ) -> list[str]:
     """Normalize CLI file paths and glob patterns relative to ``repo_root`` (POSIX style)."""
-    from eidos.core.workspace.project import _safe_resolve_or_none, expand_brace_globs, normalize_repo_rel_path
+    from eidos.core.workspace.project import (
+        _safe_is_dir,
+        _safe_resolve_or_none,
+        expand_brace_globs,
+        normalize_repo_rel_path,
+    )
 
     if not raw_paths:
         return []
-    resolved_root = repo_root.resolve()
-    cwd_resolved = Path.cwd().resolve()
+    resolved_root = _safe_resolve_or_none(repo_root) or Path(os.path.normpath(str(repo_root)))
+    cwd_resolved = _safe_resolve_or_none(Path.cwd()) or Path.cwd()
     normalized: list[str] = []
     for raw_f in raw_paths:
         clean_raw = raw_f.strip()
@@ -370,7 +391,7 @@ def normalize_cli_repo_paths(
             continue
         clean_posix = clean_raw.replace("\\", "/")
         p_f = Path(clean_posix)
-        if not p_f.is_absolute() and not (resolved_root / clean_posix).exists() and (cwd_resolved / p_f).exists():
+        if not p_f.is_absolute() and not _safe_exists(resolved_root / clean_posix) and _safe_exists(cwd_resolved / p_f):
             abs_cwd_cand = _safe_resolve_or_none(cwd_resolved / p_f)
             if abs_cwd_cand is not None and abs_cwd_cand.is_relative_to(resolved_root):
                 norm_early, escaped_early = normalize_repo_rel_path(
@@ -480,14 +501,17 @@ def normalize_cli_repo_paths(
                 if clean_pat.startswith("../") or (
                     cwd_resolved != resolved_root and resolved_root.is_relative_to(cwd_resolved)
                 ):
-                    resolved_head = (cwd_resolved / static_head).resolve() if static_head else cwd_resolved
-                    if resolved_head == resolved_root:
-                        clean_pat = glob_tail
-                    elif resolved_head.is_relative_to(resolved_root):
-                        rel_head = resolved_head.relative_to(resolved_root).as_posix()
-                        clean_pat = f"{rel_head}/{glob_tail}" if glob_tail else rel_head
-                    elif clean_pat.startswith("../") and allow_cwd_glob_fallback:
-                        clean_pat = f"{resolved_head.as_posix()}/{glob_tail}" if glob_tail else resolved_head.as_posix()
+                    resolved_head = _safe_resolve_or_none(cwd_resolved / static_head) if static_head else cwd_resolved
+                    if resolved_head is not None:
+                        if resolved_head == resolved_root:
+                            clean_pat = glob_tail
+                        elif resolved_head.is_relative_to(resolved_root):
+                            rel_head = resolved_head.relative_to(resolved_root).as_posix()
+                            clean_pat = f"{rel_head}/{glob_tail}" if glob_tail else rel_head
+                        elif clean_pat.startswith("../") and allow_cwd_glob_fallback:
+                            clean_pat = (
+                                f"{resolved_head.as_posix()}/{glob_tail}" if glob_tail else resolved_head.as_posix()
+                            )
                 elif (
                     allow_cwd_glob_fallback
                     and cwd_resolved != resolved_root
@@ -506,12 +530,12 @@ def normalize_cli_repo_paths(
                         cwd_has_match = (
                             _dir_matches_glob_variants(cwd_resolved, pat_variants, want_files=True)
                             or _dir_matches_glob_variants(cwd_resolved, parent_variants, want_files=False)
-                            or ((cwd_resolved / clean_pat).exists() and not (resolved_root / clean_pat).exists())
+                            or (_safe_exists(cwd_resolved / clean_pat) and not _safe_exists(resolved_root / clean_pat))
                             or (
                                 bool(raw_parent)
                                 and not any(ch in raw_parent for ch in ("*", "?"))
-                                and (cwd_resolved / raw_parent).is_dir()
-                                and not (resolved_root / raw_parent).is_dir()
+                                and _safe_is_dir(cwd_resolved / raw_parent)
+                                and not _safe_is_dir(resolved_root / raw_parent)
                             )
                         )
                         if cwd_has_match:
@@ -591,7 +615,7 @@ def _looks_like_path_hint(raw: str | None) -> bool:
         return False
     if "/" in val or "\\" in val or val.lower().endswith(".md"):
         return True
-    return Path(val).exists()
+    return _safe_exists(Path(val))
 
 
 def normalize_cli_spec_target(target: str, eidos_dir: Path) -> str:
@@ -602,7 +626,7 @@ def normalize_cli_spec_target(target: str, eidos_dir: Path) -> str:
     from eidos.core.workspace.project import _safe_resolve_or_none
 
     resolved_eidos = _safe_resolve_or_none(eidos_dir) or Path(os.path.normpath(str(eidos_dir)))
-    cwd_res = Path.cwd().resolve()
+    cwd_res = _safe_resolve_or_none(Path.cwd()) or Path.cwd()
     cand = Path(raw)
     abs_cand = _lexical_abs_path(cand, cwd_res)
     if abs_cand.is_relative_to(resolved_eidos):

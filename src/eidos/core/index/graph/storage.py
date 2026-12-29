@@ -473,6 +473,75 @@ def _release_os_file_lock(
 
 
 _try_os_lock = _acquire_os_file_lock
+_DB_SIDECAR_SUFFIXES: tuple[str, ...] = ("-wal", "-shm", "-journal", ".lock")
+_READONLY_ERRNOS: frozenset[int] = frozenset({errno.EACCES, errno.EROFS, errno.EPERM})
+
+
+def _is_readonly_os_error(exc: OSError) -> bool:
+    """Return True when ``exc`` indicates a read-only filesystem or lack of write permission."""
+    return isinstance(exc, PermissionError) or exc.errno in _READONLY_ERRNOS
+
+
+def _validate_cache_db_path(db_path: Path, *, containment_root: Path | None = None) -> Path:
+    """Reject symlinks/junctions/loops on ``db_path``, its parent dir, and SQLite sidecars; return resolved Path."""
+    if _is_memory_db_path(db_path):
+        return Path(":memory:")
+    from eidos.core.workspace.config import (
+        _find_symlink_below_git_root,
+        _find_tainted_pwd_symlink_for_path,
+        _has_symlink_loop_local,
+        _is_symlink_or_junction,
+    )
+    from eidos.core.workspace.workspace_context import validate_contained_path
+
+    raw_db = Path(db_path)
+    uncollapsed = raw_db if raw_db.is_absolute() else (Path.cwd() / raw_db)
+    norm_db = Path(os.path.normpath(str(uncollapsed)))
+
+    for cand in (raw_db, uncollapsed, norm_db):
+        if _is_symlink_or_junction(cand):
+            raise ValueError(f"SQLite cache path '{db_path}' is a symbolic link; refusing to operate through symlink.")
+        if _is_symlink_or_junction(cand.parent):
+            raise ValueError(
+                f"SQLite cache directory '{cand.parent}' is a symbolic link; refusing to operate through symlink."
+            )
+
+    if _has_symlink_loop_local(uncollapsed) or _has_symlink_loop_local(uncollapsed.parent):
+        raise ValueError(
+            f"SQLite cache path '{db_path}' contains a symbolic link loop; refusing to operate through symlink."
+        )
+
+    if containment_root is not None:
+        resolved_db = validate_contained_path(
+            uncollapsed,
+            root=containment_root,
+            require_contained=True,
+            error_cls=ValueError,
+        )
+    else:
+        tainted_git = _find_symlink_below_git_root(uncollapsed)
+        if tainted_git is not None:
+            raise ValueError(
+                f"SQLite cache path '{db_path}' traverses a symbolic link ('{tainted_git}'); "
+                "refusing to operate through symlink."
+            )
+        tainted_pwd = _find_tainted_pwd_symlink_for_path(raw_db, norm_db)
+        if tainted_pwd is not None:
+            raise ValueError(
+                f"SQLite cache path '{db_path}' traverses a symbolic link ('{tainted_pwd}'); "
+                "refusing to operate through symlink."
+            )
+        resolved_db = norm_db.resolve()
+
+    for base_db in dict.fromkeys((norm_db, resolved_db)):
+        for suffix in _DB_SIDECAR_SUFFIXES:
+            sidecar = Path(f"{base_db}{suffix}")
+            if _is_symlink_or_junction(sidecar):
+                raise ValueError(
+                    f"SQLite cache sidecar '{sidecar}' is a symbolic link; refusing to operate through symlink."
+                )
+
+    return resolved_db
 
 
 @contextlib.contextmanager
@@ -491,7 +560,8 @@ def _advisory_db_lock(
         return
     assert db_path is not None
 
-    lock_path = _db_lock_path(db_path)
+    safe_db = _validate_cache_db_path(db_path)
+    lock_path = _db_lock_path(safe_db)
     held: dict[Path, int] | None = getattr(_HELD_DB_LOCKS, "counts", None)
     if held is None:
         held = {}
@@ -524,8 +594,22 @@ def _advisory_db_lock(
     fd = -1
     os_locked = False
     try:
-        lock_path.parent.mkdir(parents=True, exist_ok=True)
-        fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o666)
+        try:
+            if not lock_path.parent.is_dir():
+                lock_path.parent.mkdir(parents=True, exist_ok=True)
+            open_flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
+            fd = os.open(str(lock_path), open_flags, 0o666)
+        except OSError as exc:
+            if exc.errno == errno.ELOOP:
+                raise ValueError(
+                    f"SQLite cache lockfile '{lock_path}' is a symbolic link; refusing to operate through symlink."
+                ) from exc
+            if non_blocking and _is_readonly_os_error(exc):
+                proc_lock.release()
+                proc_held = False
+                yield False
+                return
+            raise
         os_locked = _acquire_os_file_lock(fd, blocking=False)
         if not os_locked:
             if non_blocking:
@@ -624,10 +708,12 @@ def _is_corrupt_database_error(exc: BaseException) -> bool:
 
 
 def _unlink_cache_files(db_path: Path) -> None:
-    """Remove a corrupted SQLite cache database and its WAL/SHM sidecar files."""
-    for candidate in (db_path, Path(f"{db_path}-wal"), Path(f"{db_path}-shm")):
+    """Remove a corrupted SQLite cache database and its WAL/SHM/journal sidecar files (never following symlinks)."""
+    from eidos.core.workspace.config import _is_symlink_or_junction
+
+    for candidate in (db_path, Path(f"{db_path}-wal"), Path(f"{db_path}-shm"), Path(f"{db_path}-journal")):
         with contextlib.suppress(OSError):
-            if candidate.exists():
+            if not _is_symlink_or_junction(candidate) and candidate.exists():
                 candidate.unlink()
 
 
@@ -784,13 +870,78 @@ def ensure_cache_schema(conn: sqlite3.Connection, db_path: Path | None = None) -
         _apply_cache_schema_ddl(conn)
 
 
+def _is_readonly_sqlite_error(exc: BaseException, db_path: Path) -> bool:
+    """Return True when ``exc`` indicates a read-only database file or cache directory."""
+    if isinstance(exc, OSError):
+        return _is_readonly_os_error(exc)
+    if not isinstance(exc, sqlite3.OperationalError):
+        return False
+    msg = str(exc).lower()
+    code = getattr(exc, "sqlite_errorcode", None)
+    return (
+        "readonly" in msg
+        or "read-only" in msg
+        or code == getattr(sqlite3, "SQLITE_READONLY", 8)
+        or (
+            ("unable to open database file" in msg or code == getattr(sqlite3, "SQLITE_CANTOPEN", 14))
+            and db_path.is_file()
+            and (not os.access(db_path, os.W_OK) or not os.access(db_path.parent, os.W_OK))
+        )
+    )
+
+
+def _open_readonly_cache_connection(db_path: Path, *, sqlite_timeout: float) -> sqlite3.Connection:
+    """Open an existing pre-synced SQLite cache read-only (falling back to ``immutable=1`` for WAL DBs in RO dirs)."""
+    if not db_path.is_file():
+        raise sqlite3.OperationalError(f"SQLite cache does not exist yet at {db_path}")
+    base_uri = db_path.as_uri()
+    last_exc: sqlite3.DatabaseError | None = None
+    schema_not_current = False
+    for query in ("mode=ro", "mode=ro&immutable=1"):
+        ro_conn: sqlite3.Connection | None = None
+        try:
+            ro_conn = sqlite3.connect(
+                f"{base_uri}?{query}",
+                uri=True,
+                timeout=sqlite_timeout,
+                check_same_thread=False,
+            )
+            ro_conn.row_factory = sqlite3.Row
+            ro_conn.execute("PRAGMA query_only = ON;")
+            if not _is_schema_current(ro_conn):
+                ro_conn.close()
+                ro_conn = None
+                schema_not_current = True
+                break
+            return ro_conn
+        except BaseException as exc:
+            if ro_conn is not None:
+                with contextlib.suppress(sqlite3.Error):
+                    ro_conn.close()
+            if (
+                query == "mode=ro"
+                and isinstance(exc, sqlite3.OperationalError)
+                and _is_readonly_sqlite_error(exc, db_path)
+            ):
+                last_exc = exc
+                continue
+            raise
+    if schema_not_current:
+        raise sqlite3.OperationalError(
+            f"SQLite cache schema is not initialized or outdated at read-only path {db_path}"
+        )
+    raise last_exc or sqlite3.OperationalError(
+        f"Failed to open read-only SQLite cache at {db_path}"
+    )  # pragma: no cover
+
+
 def open_cache_connection(
     db_path: Path,
     *,
     allow_ddl: bool = True,
     sqlite_timeout: float = 10.0,
 ) -> sqlite3.Connection:
-    """Open a WAL-configured SQLite cache connection with file-locked DDL and safe corruption recovery.
+    """Open a WAL-configured SQLite cache connection with symlink containment, file-locked DDL, and read-only fallback.
 
     When ``allow_ddl=False``, never acquires ``index.db.lock`` for WAL setup or schema migrations and raises
     ``sqlite3.OperationalError`` if the database file is missing or mid-migration so opportunistic cache
@@ -802,10 +953,10 @@ def open_cache_connection(
         if not allow_ddl:
             raise sqlite3.OperationalError("SQLite cache does not exist yet for in-memory database")
     else:
-        db_path = Path(db_path).resolve()
+        db_path = _validate_cache_db_path(db_path)
         if not allow_ddl and not db_path.is_file():
             raise sqlite3.OperationalError(f"SQLite cache does not exist yet at {db_path}")
-        if allow_ddl:
+        if allow_ddl and not db_path.parent.is_dir():
             db_path.parent.mkdir(parents=True, exist_ok=True)
     for attempt in range(3):
         conn: sqlite3.Connection | None = None
@@ -830,14 +981,23 @@ def open_cache_connection(
             conn.execute("PRAGMA foreign_keys = ON;")
             ensure_cache_schema(conn, db_path=None if is_memory else db_path)
             return conn
-        except sqlite3.DatabaseError as exc:
+        except (sqlite3.DatabaseError, OSError) as exc:
             if conn is not None:
                 with contextlib.suppress(sqlite3.Error):
                     conn.close()
-            if not allow_ddl:
+            if (
+                not is_memory
+                and not _is_corrupt_database_error(exc)
+                and _is_readonly_sqlite_error(exc, db_path)
+                and db_path.is_file()
+            ):
+                return _open_readonly_cache_connection(db_path, sqlite_timeout=sqlite_timeout)
+            if not allow_ddl or not isinstance(exc, sqlite3.DatabaseError):
                 raise
             err_msg = str(exc).lower()
             if not is_memory and _is_corrupt_database_error(exc) and attempt == 0:
+                if not os.access(db_path.parent, os.W_OK):
+                    raise
                 with _advisory_db_lock(db_path, non_blocking=True) as acquired:
                     if acquired:
                         _unlink_cache_files(db_path)

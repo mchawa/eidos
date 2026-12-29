@@ -11,6 +11,7 @@ from rich.table import Table
 from eidos.cli._shared import (
     PANEL_GOVERNANCE,
     _safe_exists,
+    _safe_is_symlink,
     cli_error_boundary,
     console,
     echo_json,
@@ -40,6 +41,8 @@ from eidos.core.spec.parser import parse_spec_file
 from eidos.core.spec.validator import SpecValidator
 from eidos.core.workspace.project import (
     _has_symlink_loop,
+    _safe_is_dir,
+    _safe_is_file,
     _safe_resolve_or_none,
 )
 
@@ -90,7 +93,7 @@ def _render_validation_report(
     """Render Rich validation table, advisory warnings, schema/ref errors, and optional pass banner."""
     display_target = (
         target_path
-        if target_path.is_symlink() or _has_symlink_loop(target_path)
+        if _safe_is_symlink(target_path) or _has_symlink_loop(target_path)
         else (_safe_resolve_or_none(target_path) or target_path)
     )
     console.print(
@@ -231,7 +234,8 @@ def validate(
                             config_errors=proj_cfg_errors,
                             compute_nested_prefixes=False,
                         )
-                        report = validator.validate_directory(display_proj_ed, workspace=proj_ws)
+                        with cli_error_boundary(json_output=json_output, extra_json={"is_clean": False}):
+                            report = validator.validate_directory(display_proj_ed, workspace=proj_ws)
                     rel_ed = format_rel_eidos_paths([proj_eidos], cwd_res)[0]
                     try:
                         proj_rel = repo_root.resolve().relative_to(cwd_res).as_posix()
@@ -328,7 +332,8 @@ def validate(
         compute_nested_prefixes=False,
     )
     validator = SpecValidator()
-    report = validator.validate_directory(display_eidos, workspace=val_ws)
+    with cli_error_boundary(json_output=json_output, extra_json={"is_clean": False}):
+        report = validator.validate_directory(display_eidos, workspace=val_ws)
 
     if json_output:
         echo_json(_build_validation_json_payload(report, cwd_res))
@@ -349,8 +354,8 @@ def validate(
 
 @spec_app.command("list")
 def spec_list_cmd(
-    path: Path = typer.Option(
-        Path("eidos"),
+    path: Path | None = typer.Option(
+        None,
         "--path",
         "-p",
         help="Path to eidos specifications directory.",
@@ -384,15 +389,13 @@ def spec_list_cmd(
     """List living specifications in the repository (excludes SpecDeltas; use `eidos delta list`)."""
     ws = resolve_cli_workspace(path, strict_config=False, require_exists=True, json_output=json_output)
     eidos_dir = ws.eidos_dir
-    try:
+    with cli_error_boundary(json_output=json_output):
         specs = list_specs(
             eidos_dir,
             type_filter=type_filter,
             status_filter=status_filter,
             include_archived=include_archived,
         )
-    except (ValueError, OSError) as e:
-        fail_cli(str(e), json_output=json_output)
 
     if json_output:
         echo_json({"count": len(specs), "specs": specs})
@@ -426,8 +429,8 @@ def spec_show_cmd(
         ...,
         help="Document ID, relative path, or filename of the living specification.",
     ),
-    path: Path = typer.Option(
-        Path("eidos"),
+    path: Path | None = typer.Option(
+        None,
         "--path",
         "-p",
         help="Path to eidos specifications directory.",
@@ -445,6 +448,8 @@ def spec_show_cmd(
             )
         except ValueError as exc:
             fail_cli(f"{exc} Use `eidos delta show <ID>` with a specific SpecDelta ID.")
+        except OSError:
+            dlt_path = None
         resolved_id = (parse_spec_file(dlt_path).doc_id if dlt_path else None) or target_clean
         _fail_is_spec_delta(resolved_id)
 
@@ -501,8 +506,8 @@ def spec_create_cmd(
         "-d",
         help="Owning design system ID (DS-*), path, or slug (optional for 'ui-component' and 'client'; auto-resolves first DS-* when omitted).",
     ),
-    path: Path = typer.Option(
-        Path("eidos"),
+    path: Path | None = typer.Option(
+        None,
         "--path",
         "-p",
         help="Path to eidos specifications directory.",
@@ -537,8 +542,8 @@ def spec_delete_cmd(
         ...,
         help="Document ID, path, or filename of the specification to delete.",
     ),
-    path: Path = typer.Option(
-        Path("eidos"),
+    path: Path | None = typer.Option(
+        None,
         "--path",
         "-p",
         help="Path to eidos specifications directory.",
@@ -705,22 +710,22 @@ def spec_discover_cmd(
     if effective_path is not None:
         if _has_symlink_loop(effective_path):
             fail_cli(f"Path '{effective_path}' traverses a symbolic link loop.", json_output=json_output)
-        if not effective_path.is_symlink() and _safe_exists(effective_path) and not effective_path.is_dir():
+        if not _safe_is_symlink(effective_path) and _safe_exists(effective_path) and not _safe_is_dir(effective_path):
             fail_cli(f"Repository path '{effective_path}' is not a directory.", json_output=json_output)
         dot_spec_child = effective_path / ".spec"
-        has_dot_spec = dot_spec_child.is_dir() and (
-            has_eidos_markers(dot_spec_child) or (dot_spec_child / "eidos.yaml").is_file()
+        has_dot_spec = _safe_is_dir(dot_spec_child) and (
+            has_eidos_markers(dot_spec_child) or _safe_is_file(dot_spec_child / "eidos.yaml")
         )
         specs_child = effective_path / "specs"
-        has_specs = specs_child.is_dir() and has_eidos_markers(specs_child)
+        has_specs = _safe_is_dir(specs_child) and has_eidos_markers(specs_child)
         if (
-            not effective_path.is_symlink()
+            not _safe_is_symlink(effective_path)
             and _safe_exists(effective_path)
-            and effective_path.is_dir()
+            and _safe_is_dir(effective_path)
             and not has_eidos_markers(effective_path)
             and (effective_path.name not in ("eidos", ".spec", "specs") or _is_repo_named_eidos(effective_path))
-            and not (effective_path / "eidos").exists()
-            and not (effective_path / "eidos").is_symlink()
+            and not _safe_exists(effective_path / "eidos")
+            and not _safe_is_symlink(effective_path / "eidos")
             and not has_dot_spec
             and not has_specs
         ):
