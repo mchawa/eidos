@@ -671,6 +671,20 @@ def _upsert_parsed_specs_and_invariants(ctx: _SyncWriteContext) -> None:
         rebuild_spec_edges(conn, updated_doc_ids=inc_ids, derive_imports=False)
 
 
+def _lexical_contained_rel_path(
+    p: Path,
+    res_p: Path,
+    rel_p: str,
+    ctx: _SyncWriteContext,
+) -> tuple[Path, str]:
+    """Preserve repo-contained lexical symlink path and ``rel_path`` matching Phase 4 and Phase 6 walks."""
+    if (p.is_symlink() or res_p != p) and ".." not in p.parts:
+        for base in (ctx.root_res, ctx.index.root):
+            if p.is_relative_to(base):
+                return p, p.relative_to(base).as_posix()
+    return res_p, rel_p
+
+
 def _index_code_and_test_updates(ctx: _SyncWriteContext) -> None:
     """Phase 4: Parse modified source and test files and reconcile code ownership mappings."""
     conn = ctx.conn
@@ -689,11 +703,7 @@ def _index_code_and_test_updates(ctx: _SyncWriteContext) -> None:
         if contained is None:
             continue
         res_p, rel_p = contained
-        if (p.is_symlink() or res_p != p) and ".." not in p.parts:
-            for base in (ctx.root_res, ctx.index.root):
-                if p.is_relative_to(base):
-                    rel_p = p.relative_to(base).as_posix()
-                    break
+        _, rel_p = _lexical_contained_rel_path(p, res_p, rel_p, ctx)
         if ctx.nested_prefixes and rel_p.startswith(ctx.nested_prefixes):
             continue
         if ctx.ws_exclude and is_excluded_by_config(rel_p, ctx.ws_exclude):
@@ -855,6 +865,7 @@ def _rebuild_graphs_and_fts_projection(ctx: _SyncWriteContext) -> None:
             conn.execute("INSERT OR REPLACE INTO metadata (key, value) VALUES ('ast_iac_config_indexed', '1');")
 
     if ctx.spec_updates:
+        prune_stale_test_binding_edges(conn)
         conn.execute(
             """
             INSERT OR IGNORE INTO symbol_mappings (symbol, entity_id, kind)
@@ -898,6 +909,18 @@ def _discover_and_sync_test_files(ctx: _SyncWriteContext) -> None:
         or needs_unindexed_test_scan
         or (not ctx.code_updates and not ctx.code_deleted)
     )
+
+    def _is_test_rel(rel_p: str, *, skip_fs_resolve: bool) -> bool:
+        return is_polyglot_test_file(
+            rel_p,
+            repo_root=ctx.index.root,
+            eidos_dir=ctx.index.eidos_dir,
+            package_paths=ctx.pkg_dirs,
+            repo_config=ctx.cfg,
+            _resolved_root=ctx.root_res,
+            _skip_fs_resolve=skip_fs_resolve,
+        )
+
     candidate_test_files: dict[str, Path] = {}
     if should_walk_test_roots:
         pkg_abs_dirs = [
@@ -953,21 +976,14 @@ def _discover_and_sync_test_files(ctx: _SyncWriteContext) -> None:
             test_scan_roots.append(sr)
 
         for inc_f in inc_test_files:
+            inc_p = Path(inc_f)
             contained_inc = _resolve_contained_code_file(
-                Path(inc_f), ctx.root_res, ws_exclude=ctx.ws_exclude, nested_prefixes=ctx.nested_prefixes
+                inc_p, ctx.root_res, ws_exclude=ctx.ws_exclude, nested_prefixes=ctx.nested_prefixes
             )
             if contained_inc is None:
                 continue
-            tp, rel_t = contained_inc
-            if tp.suffix.lower() in _CODE_EXTS and is_polyglot_test_file(
-                rel_t,
-                repo_root=ctx.index.root,
-                eidos_dir=ctx.index.eidos_dir,
-                package_paths=ctx.pkg_dirs,
-                repo_config=ctx.cfg,
-                _resolved_root=ctx.root_res,
-                _skip_fs_resolve=True,
-            ):
+            tp, rel_t = _lexical_contained_rel_path(inc_p, contained_inc[0], contained_inc[1], ctx)
+            if tp.suffix.lower() in _CODE_EXTS and _is_test_rel(rel_t, skip_fs_resolve=not tp.is_symlink()):
                 candidate_test_files.setdefault(rel_t, tp)
 
         for tests_dir in test_scan_roots:
@@ -1008,73 +1024,50 @@ def _discover_and_sync_test_files(ctx: _SyncWriteContext) -> None:
                         rel_t = tp.relative_to(ctx.root_res).as_posix()
                     except ValueError:
                         continue
-                    if is_polyglot_test_file(
-                        rel_t,
-                        repo_root=ctx.index.root,
-                        eidos_dir=ctx.index.eidos_dir,
-                        package_paths=ctx.pkg_dirs,
-                        repo_config=ctx.cfg,
-                        _resolved_root=ctx.root_res,
-                        _skip_fs_resolve=not tp.is_symlink(),
-                    ):
+                    if _is_test_rel(rel_t, skip_fs_resolve=not tp.is_symlink()):
                         candidate_test_files.setdefault(rel_t, tp)
     else:
         for p_c in ctx.code_updates:
             if p_c.suffix.lower() not in _CODE_EXTS:
                 continue
             contained_c = _resolve_contained_code_file(
-                p_c,
-                ctx.root_res,
-                ws_exclude=ctx.ws_exclude,
-                nested_prefixes=ctx.nested_prefixes,
+                p_c, ctx.root_res, ws_exclude=ctx.ws_exclude, nested_prefixes=ctx.nested_prefixes
             )
             if contained_c is not None:
-                tp_c, rel_tc = contained_c
-                if is_polyglot_test_file(
-                    rel_tc,
-                    repo_root=ctx.index.root,
-                    eidos_dir=ctx.index.eidos_dir,
-                    package_paths=ctx.pkg_dirs,
-                    repo_config=ctx.cfg,
-                    _resolved_root=ctx.root_res,
-                    _skip_fs_resolve=not tp_c.is_symlink(),
-                ):
+                tp_c, rel_tc = _lexical_contained_rel_path(p_c, contained_c[0], contained_c[1], ctx)
+                if ctx.nested_prefixes and rel_tc.startswith(ctx.nested_prefixes):
+                    continue
+                if ctx.ws_exclude and is_excluded_by_config(rel_tc, ctx.ws_exclude):
+                    continue
+                if _is_test_rel(rel_tc, skip_fs_resolve=not tp_c.is_symlink()):
                     candidate_test_files.setdefault(rel_tc, tp_c)
         for (rel_src,) in conn.execute("SELECT rel_path FROM indexed_files WHERE doc_type = 'code/source';").fetchall():
             if not rel_src or Path(rel_src).suffix.lower() not in _CODE_EXTS:
                 continue
-            if is_polyglot_test_file(
-                rel_src,
-                repo_root=ctx.index.root,
-                eidos_dir=ctx.index.eidos_dir,
-                package_paths=ctx.pkg_dirs,
-                repo_config=ctx.cfg,
-                _resolved_root=ctx.root_res,
-                _skip_fs_resolve=True,
-            ):
+            if _is_test_rel(rel_src, skip_fs_resolve=True):
+                src_p = ctx.index.root / rel_src
                 contained_s = _resolve_contained_code_file(
-                    ctx.index.root / rel_src,
-                    ctx.root_res,
-                    ws_exclude=ctx.ws_exclude,
-                    nested_prefixes=ctx.nested_prefixes,
+                    src_p, ctx.root_res, ws_exclude=ctx.ws_exclude, nested_prefixes=ctx.nested_prefixes
                 )
                 if contained_s is not None:
-                    candidate_test_files.setdefault(contained_s[1], contained_s[0])
+                    tp_s, rel_ts = _lexical_contained_rel_path(src_p, contained_s[0], contained_s[1], ctx)
+                    candidate_test_files.setdefault(rel_ts, tp_s)
 
     for (tb_sym,) in conn.execute(
         "SELECT DISTINCT symbol FROM symbol_mappings WHERE kind = 'test_binding';"
     ).fetchall():
         if not tb_sym:
             continue
+        tb_p = ctx.index.root / str(tb_sym).strip()
         contained_tb = _resolve_contained_code_file(
-            ctx.index.root / str(tb_sym).strip(),
+            tb_p,
             ctx.root_res,
             ws_exclude=ctx.ws_exclude,
             nested_prefixes=ctx.nested_prefixes,
         )
         if contained_tb is None:
             continue
-        abs_tb, rel_tb = contained_tb
+        abs_tb, rel_tb = _lexical_contained_rel_path(tb_p, contained_tb[0], contained_tb[1], ctx)
         if abs_tb.suffix.lower() in _CODE_EXTS and not (
             ctx.cfg.workspace.tests.exclude and is_excluded_by_config(rel_tb, ctx.cfg.workspace.tests.exclude)
         ):
@@ -1088,7 +1081,7 @@ def _discover_and_sync_test_files(ctx: _SyncWriteContext) -> None:
             stat = tp.stat()
         except OSError:
             continue
-        if (
+        needs_reindex = (
             not cached_entry
             or cached_entry["doc_type"] != "code/test"
             or abs(stat.st_mtime - cached_entry["mtime"]) > 1e-7
@@ -1096,8 +1089,17 @@ def _discover_and_sync_test_files(ctx: _SyncWriteContext) -> None:
             or ctx.config_changed
             or needs_unindexed_test_scan
             or needs_test_import_backfill
-        ):
-            if (loaded_t := _read_file_stat_bytes(tp)) is None:
+        )
+        preloaded_t: tuple[os.stat_result, bytes] | None = None
+        if not needs_reindex and tp.is_symlink():
+            preloaded_t = _read_file_stat_bytes(tp)
+            if preloaded_t is None:
+                continue
+            if hashlib.sha256(preloaded_t[1]).hexdigest() != cached_entry["sha256"]:
+                needs_reindex = True
+        if needs_reindex:
+            loaded_t = preloaded_t if preloaded_t is not None else _read_file_stat_bytes(tp)
+            if loaded_t is None:
                 continue
             stat, t_raw_bytes = loaded_t
             if cached_entry and cached_entry["doc_type"] != "code/test":

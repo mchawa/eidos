@@ -52,6 +52,8 @@ def _has_symlink_loop_local(path: Path) -> bool:
         path.stat()
     except OSError as exc:
         return exc.errno == errno.ELOOP or getattr(exc, "winerror", None) == 1921
+    except ValueError:
+        return False
     return False
 
 
@@ -64,8 +66,8 @@ def _safe_resolve_path(path: Path) -> Path | None:
 
 
 def _safe_has_git_marker(directory: Path) -> bool:
-    """Return True if ``directory / '.git'`` exists, suppressing OS errors (e.g. ENAMETOOLONG/EACCES)."""
-    with contextlib.suppress(OSError):
+    """Return True if ``directory / '.git'`` exists, suppressing OS and path-value errors."""
+    with contextlib.suppress(OSError, ValueError):
         return (directory / ".git").exists()
     return False
 
@@ -209,12 +211,12 @@ def _is_junction_path(p: Path) -> bool:
     """Return True if ``p`` is a Windows NTFS directory junction / mount point reparse point."""
     is_junc_fn = getattr(os.path, "isjunction", None)
     if is_junc_fn is not None:
-        with contextlib.suppress(OSError):
+        with contextlib.suppress(OSError, ValueError):
             if is_junc_fn(p):
                 return True
     mount_tag = getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", None)
     if mount_tag is not None:
-        with contextlib.suppress(OSError):
+        with contextlib.suppress(OSError, ValueError):
             st = os.lstat(p)
             if getattr(st, "st_reparse_tag", 0) == mount_tag:
                 return True
@@ -239,7 +241,7 @@ def _is_junction_entry(entry: os.DirEntry[str]) -> bool:
 
 def _is_symlink_or_junction(p: Path) -> bool:
     """Return True if ``p`` is a symbolic link or Windows NTFS directory junction."""
-    with contextlib.suppress(OSError):
+    with contextlib.suppress(OSError, ValueError):
         if p.is_symlink():
             return True
     return _is_junction_path(p)

@@ -113,6 +113,8 @@ def _has_symlink_loop(path: Path) -> bool:
         path.stat()
     except OSError as exc:
         return exc.errno == errno.ELOOP or getattr(exc, "winerror", None) == 1921
+    except ValueError:
+        return False
     return False
 
 
@@ -682,13 +684,13 @@ def _is_under_nested_subproject_on_disk(
     *,
     active_eidos_res: Path | None = None,
 ) -> bool:
-    """Return True if any proper ancestor dir of ``rel_path`` under ``root_res`` is a nested Eidos subproject."""
+    """Return True if ``rel_path`` or any ancestor dir of ``rel_path`` under ``root_res`` is a nested Eidos subproject."""
     parts = [seg for seg in rel_path.split("/") if seg and seg != "."]
-    if len(parts) < 2:
+    if not parts:
         return False
     cur = root_res
     rel_parts_so_far: list[str] = []
-    for seg in parts[:-1]:
+    for seg in parts:
         if seg in _NESTED_SUBPROJECT_SKIP_DIRS or seg.startswith("."):
             return False
         cur = cur / seg
@@ -1037,19 +1039,46 @@ class RepoFileFilter:
             has_git_root=actual_git is not None,
         )
 
+    def _normalize_input_path(self, raw_path: str | Path) -> str:
+        """Normalize a repo-relative or ``repo_root``-contained absolute path to clean POSIX form."""
+        raw_str = str(raw_path or "").strip()
+        if not raw_str or "\x00" in raw_str:
+            return ""
+        raw_p = Path(raw_path)
+        if raw_p.is_absolute():
+            pairs = (
+                (_safe_resolve_or_none(raw_p), _safe_resolve_or_none(self.repo_root)),
+                (Path(os.path.normpath(str(raw_p))), Path(os.path.normpath(str(self.repo_root)))),
+            )
+            for cand_p, cand_r in pairs:
+                if cand_p is not None and cand_r is not None:
+                    if cand_p == cand_r:
+                        return ""
+                    if cand_p.is_relative_to(cand_r):
+                        return normalize_rel_path(cand_p.relative_to(cand_r).as_posix())
+            if isinstance(raw_path, Path):
+                return ""
+        return normalize_rel_path(raw_str)
+
     @staticmethod
     def prefix_pathspec(pathspec: str, sub_prefix: str) -> str:
         """Prefix a subproject-relative Git pathspec with ``sub_prefix`` relative to the enclosing Git root."""
         clean_prefix = sub_prefix.strip("/")
         if not clean_prefix:
             return pathspec
-        if pathspec.startswith(":(literal)"):
-            return f":(literal){clean_prefix}/{pathspec[len(':(literal)') :]}"
-        if pathspec.startswith(":(glob)"):
-            esc = re.sub(r"([*?\[\]])", r"[\1]", clean_prefix)
-            return f":(glob){esc}/{pathspec[len(':(glob)') :]}"
+        esc_prefix = re.sub(r"([*?\[\]])", r"[\1]", clean_prefix)
+        if m := re.match(r"^:\(([^)]*)\)(.*)$", pathspec):
+            body, rest = m.group(1), m.group(2)
+            eff = clean_prefix if "literal" in {t.strip().lower() for t in body.split(",") if t.strip()} else esc_prefix
+            return f":({body}){eff}/{rest}" if rest else f":({body}){eff}"
+        if m := re.match(r"^:([!^/]+)(?::)?(.*)$", pathspec):
+            sig, rest = m.group(1), m.group(2)
+            return f":{sig}{esc_prefix}/{rest}" if rest else f":{sig}{esc_prefix}"
+        if _has_glob_magic(pathspec):
+            joined_glob = f"{esc_prefix}/{pathspec}"
+            return f":(glob){joined_glob}" if clean_prefix.startswith(":") else joined_glob
         joined = f"{clean_prefix}/{pathspec}"
-        return f":(literal){joined}" if (_has_glob_magic(joined) or joined.startswith(":")) else joined
+        return f":(literal){joined}" if (_has_glob_magic(clean_prefix) or clean_prefix.startswith(":")) else joined
 
     def prefix_git_pathspec(self, pathspec: str) -> str:
         """Prefix ``pathspec`` with this filter's resolved ``repo_rel_prefix``."""
@@ -1060,10 +1089,11 @@ class RepoFileFilter:
         ws_excl = self.repo_config.workspace.exclude
         return bool(ws_excl) and is_excluded_by_config(rel_path, ws_excl, repo_root=self.repo_root)
 
-    def is_dir_excluded(self, rel_dir: str) -> bool:
+    def is_dir_excluded(self, rel_dir: str | Path) -> bool:
         """Return True if ``rel_dir`` and all descendants are excluded by ``workspace.exclude``."""
         ws_excl = self.repo_config.workspace.exclude
-        return bool(ws_excl) and _is_dir_excluded_by_patterns(rel_dir, ws_excl)
+        norm_dir = self._normalize_input_path(rel_dir)
+        return bool(ws_excl and norm_dir) and _is_dir_excluded_by_patterns(norm_dir, ws_excl)
 
     def is_submodule_dir(self, dir_path: Path) -> bool:
         """Return True if ``dir_path`` is a nested Git repository or submodule (``.git`` file or dir)."""
@@ -1072,7 +1102,7 @@ class RepoFileFilter:
 
     def is_under_submodule(self, rel_path: str | Path) -> bool:
         """Return True if any proper ancestor directory of ``rel_path`` under ``repo_root`` is a Git submodule."""
-        parts = [seg for seg in normalize_rel_path(str(rel_path)).split("/") if seg and seg != "."]
+        parts = [seg for seg in self._normalize_input_path(rel_path).split("/") if seg and seg != "."]
         cur = self.repo_root
         for seg in parts[:-1]:
             cur = cur / seg
@@ -1082,54 +1112,53 @@ class RepoFileFilter:
 
     def is_under_nested_subproject(self, rel_path: str | Path) -> bool:
         """Return True if ``rel_path`` falls inside a nested Eidos subproject under ``repo_root``."""
-        norm = normalize_rel_path(str(rel_path))
+        norm = self._normalize_input_path(rel_path)
         if not norm:
             return False
         if self.nested_prefixes is not None:
             return bool(self.nested_prefixes) and (
                 norm.startswith(self.nested_prefixes) or f"{norm}/".startswith(self.nested_prefixes)
             )
-        ed_res: Path | None = None
-        if self.eidos_dir is not None:
-            ed_p = Path(self.eidos_dir)
-            ed_res = _safe_resolve_or_none(ed_p if ed_p.is_absolute() else (self.repo_root / ed_p))
+        ed_p = Path(self.eidos_dir) if self.eidos_dir is not None else None
+        ed_res = _safe_resolve_or_none(ed_p if ed_p.is_absolute() else (self.repo_root / ed_p)) if ed_p else None
         return _is_under_nested_subproject_on_disk(
             norm, self.repo_root, self.repo_config.workspace.subprojects_exclude, active_eidos_res=ed_res
         )
 
-    def generated_or_vendored(self, rel_paths: Iterable[str] | str | Path) -> set[str]:
+    def generated_or_vendored(self, rel_paths: Iterable[str | Path] | str | Path) -> set[str]:
         """Return normalized subset of ``rel_paths`` marked ``linguist-generated`` or ``linguist-vendored``."""
-        paths_list = [str(rel_paths)] if isinstance(rel_paths, (str, Path)) else [str(p) for p in rel_paths]
+        paths_list = [rel_paths] if isinstance(rel_paths, (str, Path)) else list(rel_paths)
         if not paths_list or not self.has_git_root or self.git_cwd is None:
             return set()
-        if self.source_ref is not None and (
-            not self.source_ref
-            or self.source_ref.startswith("-")
-            or any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in self.source_ref)
+        ref = self.source_ref
+        if ref is not None and (
+            not ref or ref.startswith("-") or any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in ref)
         ):
             return set()
         sub_prefix = self.repo_rel_prefix.strip("/")
         git_to_caller: dict[str, list[str]] = {}
         for raw_p in paths_list:
-            if "\x00" in raw_p or not (norm_p := normalize_rel_path(raw_p)):
-                continue
-            git_to_caller.setdefault(f"{sub_prefix}/{norm_p}" if sub_prefix else norm_p, []).append(norm_p)
+            if norm_p := self._normalize_input_path(raw_p):
+                git_to_caller.setdefault(f"{sub_prefix}/{norm_p}" if sub_prefix else norm_p, []).append(norm_p)
         if not git_to_caller:
             return set()
         input_data = "\0".join(git_to_caller)
         base_tail = ["--stdin", "-z", "linguist-generated", "linguist-vendored"]
-        cmd = ["git", "-c", "core.quotePath=false", "check-attr"]
-        if self.source_ref is not None:
-            cmd.append(f"--source={self.source_ref}")
-        cmd.extend(base_tail)
+        cmd = [
+            "git",
+            "-c",
+            "core.quotePath=false",
+            "check-attr",
+            *([f"--source={ref}"] if ref is not None else []),
+            *base_tail,
+        ]
         skipped: set[str] = set()
         with contextlib.suppress(OSError):
             res = _run_git_cmd(cmd, self.git_cwd, input_data=input_data)
-            if self.source_ref is not None and res.returncode != 0:
+            if ref is not None and res.returncode != 0:
                 err_low = (res.stderr or "").lower()
                 if res.returncode == 129 or "unknown option" in err_low or "usage:" in err_low:
-                    fb = _check_attr_from_tree_fallback(self.git_cwd, self.source_ref, base_tail, input_data)
-                    if fb is None:
+                    if (fb := _check_attr_from_tree_fallback(self.git_cwd, ref, base_tail, input_data)) is None:
                         return skipped
                     res = fb
             if res.returncode == 0 and res.stdout:
@@ -1141,15 +1170,15 @@ class RepoFileFilter:
 
     def excluded_paths(
         self,
-        rel_paths: Iterable[str] | str | Path,
+        rel_paths: Iterable[str | Path] | str | Path,
         *,
         include_generated: bool = True,
         include_submodules: bool = False,
         include_nested: bool = False,
     ) -> set[str]:
         """Return normalized paths excluded by config, nested/submodule checks, or ``.gitattributes``."""
-        raw_items = [str(rel_paths)] if isinstance(rel_paths, (str, Path)) else [str(p) for p in rel_paths]
-        norm_items = [n for p in raw_items if "\x00" not in p and (n := normalize_rel_path(p))]
+        raw_items = [rel_paths] if isinstance(rel_paths, (str, Path)) else list(rel_paths)
+        norm_items = [n for p in raw_items if (n := self._normalize_input_path(p))]
         if not norm_items:
             return set()
         excluded: set[str] = set()

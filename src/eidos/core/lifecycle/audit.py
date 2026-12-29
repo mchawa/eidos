@@ -247,6 +247,30 @@ class AuditEngine:
             )
 
         delta_id = delta_doc.frontmatter.get("id") or delta_file.stem.upper()
+        if "mutations" in delta_doc.frontmatter:
+            raw_mutations = delta_doc.frontmatter.get("mutations")
+            if not isinstance(raw_mutations, list):
+                return DeltaAuditResult(
+                    delta_id=delta_id,
+                    status="ERROR",
+                    is_clean=False,
+                    error_message=(
+                        f"Malformed 'mutations' field in SpecDelta '{delta_id}': "
+                        f"expected a list of mutation objects, got {type(raw_mutations).__name__}."
+                    ),
+                )
+            bad_items = [type(m).__name__ for m in raw_mutations if not isinstance(m, dict)]
+            if bad_items:
+                return DeltaAuditResult(
+                    delta_id=delta_id,
+                    status="ERROR",
+                    is_clean=False,
+                    error_message=(
+                        f"Malformed 'mutations' entry in SpecDelta '{delta_id}': "
+                        f"expected mapping objects, got {', '.join(bad_items)}."
+                    ),
+                )
+
         targets, search_tokens, tombstone = self._extract_targets_and_tokens(delta_doc, delta_file=delta_file)
 
         if not targets and not search_tokens:
@@ -408,7 +432,8 @@ class AuditEngine:
     ) -> tuple[set[str], set[str], dict[str, Any]]:
         """Extract deleted or deprecated target entity IDs and associated search tokens."""
         fm = delta_doc.frontmatter
-        mutations = fm.get("mutations", [])
+        raw_mutations = fm.get("mutations", [])
+        mutations = raw_mutations if isinstance(raw_mutations, list) else []
         targets: set[str] = set()
         search_tokens: set[str] = set()
 

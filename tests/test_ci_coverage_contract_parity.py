@@ -1010,12 +1010,12 @@ def test_mcp_python_incomplete_decorator_fallback_imperative_registration_and_ed
     verify_mcp_contract(doc_mcp, server_py, rep_mcp)
     assert rep_mcp.broken_references == []
 
-    # Trailing bare decorator and unclosed paren at EOF must not crash
+    # Trailing bare decorator and unclosed paren at EOF fail closed without crashing
     eof_py = tmp_path / "mcp_eof.py"
     eof_py.write_text('@mcp.tool(name="unclosed"\n@mcp.tool', encoding="utf-8")
     rep_eof = ValidationReport()
     verify_mcp_contract(doc_empty, eof_py, rep_eof)
-    assert rep_eof.broken_references == []
+    assert any("Invalid MCP specification_file" in e and "mcp_eof.py" in e for e in rep_eof.broken_references)
 
 
 def test_polyglot_cli_rust_clap_escapes_char_literals_malformed_attrs_and_contrast_cues(tmp_path: Path) -> None:

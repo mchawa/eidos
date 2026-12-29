@@ -3,13 +3,44 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
-from dataclasses import dataclass
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass, replace
 from enum import StrEnum
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
 from eidos.core.index.ast.lexers import blank_comments_outside_strings, parse_sg_root
+
+FUNCTION_SCOPE_NODE_KINDS: frozenset[str] = frozenset(
+    {
+        "function_definition",
+        "function_declaration",
+        "function_signature",
+        "function_expression",
+        "arrow_function",
+        "generator_function",
+        "generator_function_declaration",
+        "func_literal",
+        "closure_expression",
+        "lambda_expression",
+        "anonymous_method_expression",
+        "method_definition",
+        "method_signature",
+        "abstract_method_signature",
+        "protocol_function_declaration",
+        "function_item",
+        "function_signature_item",
+        "method_declaration",
+        "method_elem",
+        "method_spec",
+        "method",
+        "singleton_method",
+        "local_function_statement",
+        "constructor_declaration",
+        "static_initializer",
+        "instance_initializer",
+    }
+)
 
 
 class CapabilityTier(StrEnum):
@@ -109,6 +140,21 @@ def parse_tree_root(content: str, lang: str) -> Any | None:
         return None
 
 
+def has_ancestor_kind(node: Any, kinds: frozenset[str]) -> bool:
+    """Return True if any strict ancestor of ``node`` has a Tree-sitter node kind in ``kinds``."""
+    cur = node.parent() if node is not None else None
+    while cur is not None:
+        if cur.kind() in kinds:
+            return True
+        cur = cur.parent()
+    return False
+
+
+def is_in_function_scope(node: Any) -> bool:
+    """Return True if ``node`` is declared inside a function, method, constructor, or closure body."""
+    return has_ancestor_kind(node, FUNCTION_SCOPE_NODE_KINDS)
+
+
 @runtime_checkable
 class LanguageAdapter(Protocol):
     """Protocol implemented by every registered language ecosystem adapter."""
@@ -148,7 +194,20 @@ class LanguageAdapterSpec:
     manifest_filenames: frozenset[str] = frozenset()
     tree_sitter_languages: tuple[str, ...] = ()
     structural_member_extractor: StructuralMemberExtractor | None = None
+    structural_member_extensions: frozenset[str] | None = None
     import_classifier: ImportClassifier | None = None
+
+    def effective_capabilities(self, extensions: Iterable[str | Path] | None = None) -> LanguageCapabilities:
+        """Return effective capabilities scoped to ``extensions`` (reconciling per-extension structural member depth)."""
+        caps = self.capabilities
+        if caps.structural_members:
+            if self.structural_member_extractor is None:
+                return replace(caps, structural_members=False)
+            if extensions is not None and self.structural_member_extensions is not None:
+                norm_exts = {normalize_extension(e) for e in extensions if e}
+                if norm_exts and not (norm_exts & self.structural_member_extensions):
+                    return replace(caps, structural_members=False)
+        return caps
 
     def extract_structural_members(self, content: str, suffix: str) -> dict[tuple[str, str, str], str]:
         """Extract normalized enum/struct/class structural member summaries via the ecosystem hook."""

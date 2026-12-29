@@ -141,7 +141,7 @@ _WINDOWS_RESERVED_STEMS = frozenset(
 def _spec_chunk_filename(spec_id: str, used_lower: set[str]) -> str:
     """Build a deterministic, collision-free, length-bounded URL-safe JSON chunk filename for a specification ID."""
     raw_base = re.sub(r"[^A-Za-z0-9._-]+", "_", spec_id.strip()).strip("._") or "spec"
-    if raw_base.upper() in _WINDOWS_RESERVED_STEMS:
+    if raw_base.split(".", 1)[0].upper() in _WINDOWS_RESERVED_STEMS:
         raw_base = f"spec_{raw_base}"
     digest = hashlib.sha256(spec_id.encode("utf-8")).hexdigest()[:8]
     stem = raw_base[:_MAX_SPEC_CHUNK_BASE_LEN].rstrip("._") or "spec"

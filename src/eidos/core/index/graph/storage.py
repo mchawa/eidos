@@ -567,6 +567,19 @@ def validate_cache_db(
             f"SQLite cache path '{db_path}' contains a symbolic link loop; refusing to operate through symlink."
         )
 
+    tainted_git = _find_symlink_below_git_root(uncollapsed)
+    if tainted_git is not None:
+        raise ValueError(
+            f"SQLite cache path '{db_path}' traverses a symbolic link ('{tainted_git}'); "
+            "refusing to operate through symlink."
+        )
+    tainted_pwd = _find_tainted_pwd_symlink_for_path(raw_db, norm_db)
+    if tainted_pwd is not None:
+        raise ValueError(
+            f"SQLite cache path '{db_path}' traverses a symbolic link ('{tainted_pwd}'); "
+            "refusing to operate through symlink."
+        )
+
     resolved_root: Path | None = None
     if containment_root is not None:
         contained = resolve_contained_path(
@@ -578,18 +591,6 @@ def validate_cache_db(
         resolved_db = contained.resolved
         resolved_root = contained.root
     else:
-        tainted_git = _find_symlink_below_git_root(uncollapsed)
-        if tainted_git is not None:
-            raise ValueError(
-                f"SQLite cache path '{db_path}' traverses a symbolic link ('{tainted_git}'); "
-                "refusing to operate through symlink."
-            )
-        tainted_pwd = _find_tainted_pwd_symlink_for_path(raw_db, norm_db)
-        if tainted_pwd is not None:
-            raise ValueError(
-                f"SQLite cache path '{db_path}' traverses a symbolic link ('{tainted_pwd}'); "
-                "refusing to operate through symlink."
-            )
         sym_parent = _find_symlink_parent_for_config(uncollapsed, repo_root=None)
         if sym_parent is not None:
             eidos_cand = uncollapsed.parent.parent if uncollapsed.parent.name == ".cache" else uncollapsed.parent
@@ -1267,14 +1268,17 @@ def get_cached_spec_document(
 ) -> tuple[SpecDocument | None, str, int]:
     """Return ``(SpecDocument, sha256, mtime_ns)`` using unified in-memory and SQLite spec_validation_cache state."""
     from eidos.core.spec.parser import SpecDocument, _parse_spec_content, is_root_system_spec_file
+    from eidos.core.workspace.project_paths import _safe_resolve_or_none
 
+    res_fp = _safe_resolve_or_none(file_path)
+    if res_fp is None:
+        return None, "", 0
     try:
-        res_fp = file_path.resolve()
         if mtime_ns is None or st_size is None:
             st = file_path.stat()
             mtime_ns = st.st_mtime_ns
             st_size = st.st_size
-    except OSError:
+    except (OSError, ValueError):
         return None, "", 0
 
     mem_hit = _PARSED_SPEC_MEM_CACHE.get(res_fp)

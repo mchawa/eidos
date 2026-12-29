@@ -157,6 +157,11 @@ def test_all_nine_language_adapters_registered_and_protocol_compliant() -> None:
     assert dotnet_lang.ADAPTER.capabilities.same_package_consumers is True
     assert php_lang.ADAPTER.capabilities.same_package_consumers is True
     assert iac_lang.ADAPTER.capabilities.public_surface is False
+    assert iac_lang.ADAPTER.capabilities.structural_members is False
+    assert jvm_lang.ADAPTER.capabilities.unresolved_import_diagnostics is True
+    assert ruby_lang.ADAPTER.capabilities.unresolved_import_diagnostics is True
+    for adapter in adapters:
+        assert adapter.capabilities.structural_members == (adapter.structural_member_extractor is not None)
 
 
 @pytest.mark.parametrize(
@@ -166,7 +171,6 @@ def test_all_nine_language_adapters_registered_and_protocol_compliant() -> None:
         (".py", "python"),
         (".PY", "python"),
         ("py", "python"),
-        (".pyi", "python"),
         (".ts", "js_ts"),
         (".tsx", "js_ts"),
         (".mts", "js_ts"),
@@ -185,7 +189,6 @@ def test_all_nine_language_adapters_registered_and_protocol_compliant() -> None:
         (".kt", "jvm"),
         (".kts", "jvm"),
         (".cs", "dotnet"),
-        (".csx", "dotnet"),
         (".php", "php"),
         (".rb", "ruby"),
         (".tf", "iac"),
@@ -193,7 +196,6 @@ def test_all_nine_language_adapters_registered_and_protocol_compliant() -> None:
         (".hcl", "iac"),
         (".yaml", "iac"),
         (".yml", "iac"),
-        (".sql", "iac"),
         # Compound & multi-dot extensions
         ("src/utils.test.mts", "js_ts"),
         (".test.mts", "js_ts"),
@@ -213,7 +215,10 @@ def test_all_nine_language_adapters_registered_and_protocol_compliant() -> None:
         (Path("src/Billing/Tax.php"), "php"),
         (Path("crates/core/src/lib.rs"), "rust"),
         (Path("cmd/server/main.go"), "go"),
-        # Negative cases (unmapped, extensionless, hidden dotfiles without suffix)
+        # Negative cases (unmapped, unanalyzed, extensionless, hidden dotfiles without suffix)
+        (".pyi", None),
+        (".csx", None),
+        (".sql", None),
         ("", None),
         ("   ", None),
         (".", None),
@@ -333,23 +338,25 @@ def test_summarize_language_capabilities_deterministic_telemetry() -> None:
         "ruby": "tier2_syntactic",
         "rust": "tier1_semantic",
     }
-    assert summary_fwd["covered_files"] == 16
-    assert summary_fwd["unmapped_file_count"] == 6
+    assert summary_fwd["covered_files"] == 15
+    assert summary_fwd["unmapped_file_count"] == 7
     assert summary_fwd["total_files"] == 22
     assert summary_fwd["tier_counts"] == {
         "tier1_semantic": 11,
-        "tier2_syntactic": 5,
+        "tier2_syntactic": 4,
     }
     assert summary_fwd["unmapped_extensions"] == {
         "<none>": 4,
         ".cpp": 1,
         ".md": 1,
+        ".sql": 1,
     }
     by_name = {entry["name"]: entry for entry in summary_fwd["languages"]}
     assert by_name["js_ts"]["file_count"] == 4
     assert by_name["js_ts"]["extensions"] == [".js", ".svelte", ".tsx", ".vue"]
-    assert by_name["iac"]["file_count"] == 4
-    assert by_name["iac"]["extensions"] == [".hcl", ".sql", ".tf", ".yml"]
+    assert by_name["iac"]["file_count"] == 3
+    assert by_name["iac"]["extensions"] == [".hcl", ".tf", ".yml"]
+    assert by_name["iac"]["capabilities"]["structural_members"] is False
     assert by_name["jvm"]["extensions"] == [".java", ".kt"]
     assert by_name["python"]["capabilities"]["barrel_consumers"] is True
 
@@ -520,7 +527,7 @@ def test_structural_member_extractors_and_parse_error_fail_closed(monkeypatch: p
     rs_members = ast_diff._extract_structural_member_summaries(rs_src, ".rs")
     assert rs_members[("enum", "", "Color")] == "Red; Green(u8)"
     assert rs_members[("struct", "", "Point")] == "pub x: i32; pub(crate) y: i32"
-    assert rs_members[("struct", "", "Pair")] == "0: u32; 2: String"
+    assert rs_members[("struct", "", "Pair")] == "0: pub u32; 2: pub(super) String"
     assert rust_lang.extract_rust_structural_members(rs_src, ".go") == {}
 
     # JVM (.java vs .kt)
@@ -530,10 +537,10 @@ def test_structural_member_extractors_and_parse_error_fail_closed(monkeypatch: p
     }
     assert jvm_lang.extract_jvm_structural_members(java_src, ".kt") == {}
 
-    # .NET (.cs & .csx)
+    # .NET (.cs analyzed; .csx unanalyzed)
     cs_src = "public enum Tier { Free = 0, Pro = 1 }\n"
     assert ast_diff._extract_structural_member_summaries(cs_src, ".cs") == {("enum", "", "Tier"): "Free = 0; Pro = 1"}
-    assert ast_diff._extract_structural_member_summaries(cs_src, ".csx") == {("enum", "", "Tier"): "Free = 0; Pro = 1"}
+    assert ast_diff._extract_structural_member_summaries(cs_src, ".csx") == {}
     assert dotnet_lang.extract_dotnet_structural_members(cs_src, ".java") == {}
 
     # Unsupported / empty / unmapped extensions

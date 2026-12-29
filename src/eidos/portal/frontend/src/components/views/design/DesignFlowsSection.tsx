@@ -15,6 +15,13 @@ import { cn } from "@/lib/utils";
 import type { SpecClient, SpecFlow, SpecFlowStep } from "@/types";
 import type { DesignSubTab } from "./designHelpers";
 
+function toSafeDisplayText(val: unknown): string {
+  if (val === null || val === undefined) return "";
+  if (typeof val === "string") return val;
+  if (typeof val === "number" || typeof val === "boolean") return String(val);
+  return "";
+}
+
 export function FlowStepsList({
   steps,
   variant = "card",
@@ -32,62 +39,74 @@ export function FlowStepsList({
   if (variant === "ordered") {
     return (
       <ol className="divide-y divide-border/50">
-        {safeSteps.map((st, idx) => (
-          <li key={st.step ?? idx} className="py-2.5 first:pt-0 flex items-start gap-2.5 text-xs">
-            <span className="h-5 w-5 rounded-full bg-primary/15 text-primary font-bold text-[10px] flex items-center justify-center shrink-0 mt-0.5">
-              {st.step}
-            </span>
-            <div className="space-y-0.5 min-w-0">
-              <p className="font-semibold text-foreground leading-snug">{st.title || st.action}</p>
-              {st.action && st.title && (
-                <p className="text-[11px] text-muted-foreground leading-relaxed">{st.action}</p>
-              )}
-              {st.outcome && (
-                <p className="text-[11px] text-emerald-500 dark:text-emerald-400">
-                  {outcomePrefix}
-                  {st.outcome}
-                </p>
-              )}
-            </div>
-          </li>
-        ))}
+        {safeSteps.map((st, idx) => {
+          const stepLabel = toSafeDisplayText(st.step) || String(idx + 1);
+          const stepTitle = toSafeDisplayText(st.title);
+          const stepAction = toSafeDisplayText(st.action);
+          const stepOutcome = toSafeDisplayText(st.outcome);
+          return (
+            <li key={`${stepLabel}-${idx}`} className="py-2.5 first:pt-0 flex items-start gap-2.5 text-xs">
+              <span className="h-5 w-5 rounded-full bg-primary/15 text-primary font-bold text-[10px] flex items-center justify-center shrink-0 mt-0.5">
+                {stepLabel}
+              </span>
+              <div className="space-y-0.5 min-w-0">
+                <p className="font-semibold text-foreground leading-snug">{stepTitle || stepAction}</p>
+                {stepAction && stepTitle && (
+                  <p className="text-[11px] text-muted-foreground leading-relaxed">{stepAction}</p>
+                )}
+                {stepOutcome && (
+                  <p className="text-[11px] text-emerald-500 dark:text-emerald-400">
+                    {outcomePrefix}
+                    {stepOutcome}
+                  </p>
+                )}
+              </div>
+            </li>
+          );
+        })}
       </ol>
     );
   }
 
   return (
     <div className="space-y-1.5">
-      {safeSteps.map((st, idx) => (
-        <div
-          key={st.step ?? idx}
-          className="flex items-start gap-2 text-xs p-2 rounded-lg bg-muted/20 border border-border/50"
-        >
-          <span
-            className={cn(
-              "h-4 w-4 rounded-full font-bold text-[10px] flex items-center justify-center shrink-0 mt-0.5",
-              accent === "purple"
-                ? "bg-purple-500/20 text-purple-400"
-                : "bg-primary/20 text-primary"
-            )}
+      {safeSteps.map((st, idx) => {
+        const stepLabel = toSafeDisplayText(st.step) || String(idx + 1);
+        const stepTitle = toSafeDisplayText(st.title);
+        const stepAction = toSafeDisplayText(st.action);
+        const stepOutcome = toSafeDisplayText(st.outcome);
+        return (
+          <div
+            key={`${stepLabel}-${idx}`}
+            className="flex items-start gap-2 text-xs p-2 rounded-lg bg-muted/20 border border-border/50"
           >
-            {st.step}
-          </span>
-          <div className="space-y-0.5">
-            <span className="font-semibold text-foreground text-[11px]">
-              {st.title || st.action}
+            <span
+              className={cn(
+                "h-4 w-4 rounded-full font-bold text-[10px] flex items-center justify-center shrink-0 mt-0.5",
+                accent === "purple"
+                  ? "bg-purple-500/20 text-purple-400"
+                  : "bg-primary/20 text-primary"
+              )}
+            >
+              {stepLabel}
             </span>
-            {st.action && st.title && (
-              <p className="text-[10px] text-muted-foreground">{st.action}</p>
-            )}
-            {st.outcome && (
-              <p className="text-[10px] text-emerald-400">
-                {outcomePrefix}
-                {st.outcome}
-              </p>
-            )}
+            <div className="space-y-0.5">
+              <span className="font-semibold text-foreground text-[11px]">
+                {stepTitle || stepAction}
+              </span>
+              {stepAction && stepTitle && (
+                <p className="text-[10px] text-muted-foreground">{stepAction}</p>
+              )}
+              {stepOutcome && (
+                <p className="text-[10px] text-emerald-400">
+                  {outcomePrefix}
+                  {stepOutcome}
+                </p>
+              )}
+            </div>
           </div>
-        </div>
-      ))}
+        );
+      })}
     </div>
   );
 }
@@ -120,6 +139,8 @@ export function FlowCard({
   onOpenFullscreen: (flow: SpecFlow) => void;
 }) {
   const flowTitle = formatDisplayTitle(flow.title, flow.id);
+  const flowDescription = toSafeDisplayText(flow.description);
+  const flowSteps = Array.isArray(flow.steps) ? flow.steps : [];
   return (
     <Card className="p-4 space-y-3">
       <div className="flex items-center justify-between gap-2">
@@ -141,15 +162,15 @@ export function FlowCard({
           </button>
         </div>
       </div>
-      {flow.description && <p className="text-[11px] text-muted-foreground">{flow.description}</p>}
+      {flowDescription && <p className="text-[11px] text-muted-foreground">{flowDescription}</p>}
 
-      {flow.steps && flow.steps.length > 0 && (
+      {flowSteps.length > 0 && (
         <div className="space-y-1.5 pt-2 border-t border-border/60">
           <span className="text-[10px] font-bold text-foreground uppercase tracking-wider block">
             {stepsHeading}
           </span>
           <FlowStepsList
-            steps={flow.steps}
+            steps={flowSteps}
             variant="card"
             accent={stepAccent}
             outcomePrefix={outcomePrefix}
@@ -364,6 +385,8 @@ export function FlowFullscreenDialog({
   onReadSpec,
   darkMode,
 }: FlowFullscreenDialogProps) {
+  const fullscreenSteps = Array.isArray(fullscreenFlow?.steps) ? fullscreenFlow.steps : [];
+  const fullscreenDescription = toSafeDisplayText(fullscreenFlow?.description);
   return (
     <FullscreenDialog
       id="flowFullscreenDialog"
@@ -388,7 +411,7 @@ export function FlowFullscreenDialog({
       headerActions={
         fullscreenFlow ? (
           <>
-            {Boolean(fullscreenFlow.steps && fullscreenFlow.steps.length > 0) && (
+            {fullscreenSteps.length > 0 && (
               <button
                 type="button"
                 aria-pressed={showFullscreenSteps}
@@ -401,7 +424,7 @@ export function FlowFullscreenDialog({
                 )}
               >
                 <ListOrdered className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Steps ({fullscreenFlow.steps!.length})</span>
+                <span>Steps ({fullscreenSteps.length})</span>
               </button>
             )}
             {hasSpecBodyOrChunk(fullscreenFlow.id, fullscreenFlow.body) && (
@@ -420,20 +443,19 @@ export function FlowFullscreenDialog({
     >
       {fullscreenFlow && (
         <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
-          {Boolean(fullscreenFlow.steps && fullscreenFlow.steps.length > 0) &&
-            showFullscreenSteps && (
-              <aside
-                aria-label="Flow steps"
-                className="w-full lg:w-80 xl:w-96 shrink-0 border-b lg:border-b-0 lg:border-r border-border/70 overflow-y-auto p-4 space-y-3 max-h-[35vh] lg:max-h-none"
-              >
-                {fullscreenFlow.description && (
-                  <p className="text-xs text-muted-foreground leading-relaxed pb-2 border-b border-border/60">
-                    {fullscreenFlow.description}
-                  </p>
-                )}
-                <FlowStepsList steps={fullscreenFlow.steps!} variant="ordered" />
-              </aside>
-            )}
+          {fullscreenSteps.length > 0 && showFullscreenSteps && (
+            <aside
+              aria-label="Flow steps"
+              className="w-full lg:w-80 xl:w-96 shrink-0 border-b lg:border-b-0 lg:border-r border-border/70 overflow-y-auto p-4 space-y-3 max-h-[35vh] lg:max-h-none"
+            >
+              {fullscreenDescription && (
+                <p className="text-xs text-muted-foreground leading-relaxed pb-2 border-b border-border/60">
+                  {fullscreenDescription}
+                </p>
+              )}
+              <FlowStepsList steps={fullscreenSteps} variant="ordered" />
+            </aside>
+          )}
 
           <div className="flex-1 min-w-0 min-h-0 p-3 flex flex-col">
             {fullscreenFlow.mermaid ? (

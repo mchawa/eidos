@@ -320,16 +320,28 @@ def _apply_env_overrides(
             merged["context"]["semantic"]["model_mirror_url"] = raw_mirror
             sources["context.semantic.model_mirror_url"] = "env"
 
+    max_inline_cap = 9_007_199_254_740_991
     raw_max_inline = _raw("EIDOS_SEMANTIC_MAX_INLINE_REFRESH")
     if raw_max_inline is not None:
+        display_val = (
+            raw_max_inline if len(raw_max_inline) <= 64 else f"{raw_max_inline[:32]}...({len(raw_max_inline)} chars)"
+        )
         if not (raw_max_inline.isascii() and raw_max_inline.isdigit()):
             errors.append(
-                f"Environment variable 'EIDOS_SEMANTIC_MAX_INLINE_REFRESH' has invalid value '{raw_max_inline}' "
-                "(expected a non-negative integer >= 0)."
+                f"Environment variable 'EIDOS_SEMANTIC_MAX_INLINE_REFRESH' has invalid value '{display_val}' "
+                f"(expected an integer between 0 and {max_inline_cap})."
             )
         else:
-            merged["context"]["semantic"]["max_inline_refresh"] = int(raw_max_inline)
-            sources["context.semantic.max_inline_refresh"] = "env"
+            stripped_inline = raw_max_inline.lstrip("0") or "0"
+            parsed_inline = int(stripped_inline) if len(stripped_inline) <= 16 else None
+            if parsed_inline is None or parsed_inline > max_inline_cap:
+                errors.append(
+                    f"Environment variable 'EIDOS_SEMANTIC_MAX_INLINE_REFRESH' has out-of-range value '{display_val}' "
+                    f"(expected an integer between 0 and {max_inline_cap})."
+                )
+            else:
+                merged["context"]["semantic"]["max_inline_refresh"] = parsed_inline
+                sources["context.semantic.max_inline_refresh"] = "env"
 
     raw_cc_en = _raw("EIDOS_COCHANGE_ENABLED")
     if raw_cc_en is not None:

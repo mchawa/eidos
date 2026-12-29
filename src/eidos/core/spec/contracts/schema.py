@@ -917,6 +917,114 @@ def _collect_avro_json_symbols(
     _walk(node, enclosing_ns)
 
 
+def _check_dsl_lexical_and_balance_errors(
+    text: str,
+    pairs: tuple[tuple[str, str], ...],
+    *,
+    line_comments: tuple[str, ...] = (),
+    block_comments: bool = False,
+    double_quotes: bool = True,
+    single_quotes: bool = False,
+    block_strings: bool = False,
+    backtick_ident: bool = False,
+) -> str | None:
+    """Validate O(N) DSL lexical closure (strings, block strings, block comments, backticks) and delimiter balance."""
+    open_chars = {o for o, _ in pairs}
+    close_to_open = {c: o for o, c in pairs}
+    depths = {o: 0 for o, _ in pairs}
+    n = len(text)
+    i = 0
+
+    while i < n:
+        ch = text[i]
+        matched_lc = False
+        for prefix in line_comments:
+            if text.startswith(prefix, i):
+                nl = text.find("\n", i + len(prefix))
+                i = n if nl == -1 else nl + 1
+                matched_lc = True
+                break
+        if matched_lc:
+            continue
+
+        if block_comments and text.startswith("/*", i):
+            close = text.find("*/", i + 2)
+            if close == -1:
+                return "unclosed block comment"
+            i = close + 2
+            continue
+
+        if block_strings and text.startswith('"""', i):
+            i += 3
+            closed = False
+            while i < n:
+                if text.startswith('\\"""', i):
+                    i += 4
+                    continue
+                if text.startswith('"""', i):
+                    i += 3
+                    closed = True
+                    break
+                i += 1
+            if not closed:
+                return "unterminated block string"
+            continue
+
+        if (double_quotes and ch == '"') or (single_quotes and ch == "'"):
+            quote_ch = ch
+            i += 1
+            closed = False
+            while i < n:
+                c = text[i]
+                if c == "\\":
+                    if i + 1 < n:
+                        i += 2
+                        continue
+                    break
+                if c == quote_ch:
+                    i += 1
+                    closed = True
+                    break
+                if c in ("\n", "\r"):
+                    break
+                i += 1
+            if not closed:
+                return "unterminated string literal"
+            continue
+
+        if backtick_ident and ch == "`":
+            i += 1
+            closed = False
+            while i < n:
+                if text[i] == "`":
+                    if i + 1 < n and text[i + 1] == "`":
+                        i += 2
+                        continue
+                    i += 1
+                    closed = True
+                    break
+                if text[i] in ("\n", "\r"):
+                    break
+                i += 1
+            if not closed:
+                return "unterminated quoted identifier"
+            continue
+
+        if ch in open_chars:
+            depths[ch] += 1
+        elif ch in close_to_open:
+            opener = close_to_open[ch]
+            depths[opener] -= 1
+            if depths[opener] < 0:
+                return f"unmatched '{ch}'"
+        i += 1
+
+    for open_ch, _close_ch in pairs:
+        if depths[open_ch] != 0:
+            return f"unclosed '{open_ch}'"
+    return None
+
+
 def verify_avro_contract(doc: SpecDocument, spec_file: Path, report: ValidationReport) -> None:
     """Verify bidirectional parity for Avro .avsc (JSON) and .avdl (IDL) schemas."""
     suffix = spec_file.suffix.lower()
@@ -951,6 +1059,19 @@ def verify_avro_contract(doc: SpecDocument, spec_file: Path, report: ValidationR
             forward_aliases=forward_aliases,
         )
     elif suffix == ".avdl":
+        avdl_err = _check_dsl_lexical_and_balance_errors(
+            text,
+            (("{", "}"), ("(", ")"), ("[", "]")),
+            line_comments=("//",),
+            block_comments=True,
+            double_quotes=True,
+            backtick_ident=True,
+        )
+        if avdl_err:
+            report.broken_references.append(
+                f"Invalid Avro specification_file in {doc.file_path.name}: '{spec_file.name}' failed to parse ({avdl_err})"
+            )
+            return
         avdl = parse_avdl_declarations(text)
         for tname in avdl.types:
             defined_types.append(tname)

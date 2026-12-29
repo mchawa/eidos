@@ -21,10 +21,10 @@ from eidos.core.spec.contracts.dsl_parsers import (
     parse_prisma_declarations,
     parse_proto_declarations,
     parse_sql_ddl_declarations,
-    tokenize_dsl,
 )
 from eidos.core.spec.contracts.schema import (
     CONTRAST_CUE_RE,
+    _check_dsl_lexical_and_balance_errors,
     check_forward_and_reverse_symbols,
     collect_protocol_source_files,
     format_spec_target_label,
@@ -687,12 +687,18 @@ def _ensure_spec_bytes_readable(
 
 
 def _parse_proto_file_checked(doc: SpecDocument, spec_file: Path, report: ValidationReport) -> ProtoDeclarations | None:
-    """Read, delimiter-check, and parse a ``.proto`` specification file fail-closed."""
+    """Read, delimiter/lexical-check, and parse a ``.proto`` specification file fail-closed."""
     text, decode_err = _read_dsl_contract_text(doc, spec_file, "Protobuf", report)
     if text is None:
         return None
-    tokens = tokenize_dsl(text, line_comments=("//",), block_comments=True, single_quotes=True)
-    bal_err = _check_balanced_dsl_tokens(tokens, (("{", "}"), ("(", ")")))
+    bal_err = _check_dsl_lexical_and_balance_errors(
+        text,
+        (("{", "}"), ("(", ")")),
+        line_comments=("//",),
+        block_comments=True,
+        double_quotes=True,
+        single_quotes=True,
+    )
     if bal_err:
         report.broken_references.append(
             f"Invalid Protobuf specification_file in {doc.file_path.name}: '{spec_file.name}' failed to parse ({bal_err})"
@@ -710,12 +716,19 @@ def _parse_proto_file_checked(doc: SpecDocument, spec_file: Path, report: Valida
 def _parse_graphql_file_checked(
     doc: SpecDocument, spec_file: Path, report: ValidationReport
 ) -> GraphqlDeclarations | None:
-    """Read, delimiter-check, and parse a GraphQL SDL specification file fail-closed."""
+    """Read, delimiter/lexical-check, and parse a GraphQL SDL specification file fail-closed."""
     text, decode_err = _read_dsl_contract_text(doc, spec_file, "GraphQL", report)
     if text is None:
         return None
-    tokens = tokenize_dsl(text, line_comments=("#",), block_strings=True)
-    bal_err = _check_balanced_dsl_tokens(tokens, (("{", "}"), ("(", ")"), ("[", "]")))
+    bal_err = _check_dsl_lexical_and_balance_errors(
+        text,
+        (("{", "}"), ("(", ")"), ("[", "]")),
+        line_comments=("#",),
+        block_comments=False,
+        double_quotes=True,
+        single_quotes=False,
+        block_strings=True,
+    )
     if bal_err:
         report.broken_references.append(
             f"Invalid GraphQL specification_file in {doc.file_path.name}: '{spec_file.name}' failed to parse ({bal_err})"
@@ -758,10 +771,14 @@ def _validate_sql_ddl_file(doc: SpecDocument, path: Path, report: ValidationRepo
     if text is None:
         return
     if path.suffix.lower() == ".prisma":
-        tokens = tokenize_dsl(
-            text, line_comments=("//",), block_comments=True, double_quote_mode="string", single_quotes=False
+        bal_err = _check_dsl_lexical_and_balance_errors(
+            text,
+            (("{", "}"), ("(", ")")),
+            line_comments=("//",),
+            block_comments=True,
+            double_quotes=True,
+            single_quotes=False,
         )
-        bal_err = _check_balanced_dsl_tokens(tokens, (("{", "}"),))
         if bal_err:
             report.broken_references.append(
                 f"Invalid SQL/DDL specification_file in {doc.file_path.name}: '{path.name}' failed to parse ({bal_err})"

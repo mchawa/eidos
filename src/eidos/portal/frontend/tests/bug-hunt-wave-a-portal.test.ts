@@ -495,7 +495,8 @@ describe("Phase 3.2 Portal Lockdown — Option A strict <foreignObject> & SVG CS
 
       const styleCss = frag.querySelector("style")?.textContent || "";
       expect(styleCss).not.toMatch(/@font-face|@media|attacker\.example|--evil|position|z-index|inset|100dvw|100vh|\btop\s*:/i);
-      expect(styleCss).toContain("@keyframes dash");
+      expect(styleCss).toMatch(/@keyframes eidos-mermaid-p3-css-allowlist-\d+-dash\b/);
+      expect(styleCss).not.toMatch(/@keyframes dash\b/);
       expect(styleCss).toContain("stroke-dashoffset: 0");
       expect(styleCss).toContain("filter: url(#drop-shadow)");
       expect(styleCss).toContain("fill: #0284c7");

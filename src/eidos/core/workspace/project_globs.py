@@ -373,17 +373,31 @@ def _glob_fragment_to_regex(glob_pat: str, *, literal_brackets: bool = False) ->
     out: list[str] = []
     while i < n:
         if glob_pat[i : i + 4] == "/**/":
-            out.append("(?:/|/.+/)")
             i += 4
+            while glob_pat[i : i + 3] == "**/":
+                i += 3
+            if glob_pat[i:] == "**":
+                out.append("/.*")
+                i = n
+            else:
+                out.append("(?:/|/.+/)")
         elif glob_pat[i : i + 3] == "**/" and (i == 0 or glob_pat[i - 1] == "/"):
-            out.append("(?:.+/)?")
             i += 3
+            while glob_pat[i : i + 3] == "**/":
+                i += 3
+            if glob_pat[i:] == "**":
+                out.append(".*")
+                i = n
+            else:
+                out.append("(?:.+/)?")
         elif glob_pat[i : i + 3] == "/**" and i + 3 == n:
             out.append("(?:/.*)?")
             i += 3
         elif glob_pat[i : i + 2] == "**":
             out.append(".*")
             i += 2
+            while i < n and glob_pat[i] == "*":
+                i += 1
         elif glob_pat[i] == "*":
             out.append("[^/]*")
             i += 1

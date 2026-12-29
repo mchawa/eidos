@@ -552,8 +552,56 @@ def index_test_bindings(
                 )
 
 
+def _prune_stale_synthetic_assert_edges(conn: sqlite3.Connection) -> None:
+    """Drop synthetic parametrized/suffix ``asserts`` edges no longer declared by any invariant's ``test_binding``."""
+    cache_funcs: dict[str, dict[str, list[str]]] = {}
+    for c_fp, c_fjson in conn.execute("SELECT file_path, functions_json FROM test_binding_cache;").fetchall():
+        with contextlib.suppress(ValueError, TypeError):
+            parsed_funcs = orjson.loads(c_fjson)
+            if isinstance(parsed_funcs, dict):
+                cache_funcs[str(c_fp)] = parsed_funcs
+    if not cache_funcs:
+        return
+
+    declared_refs: dict[str, set[str]] = {}
+    for inv_id, raw_json in conn.execute("SELECT id, data_json FROM entities WHERE type = 'invariant';").fetchall():
+        tb_raw = str(parse_json_dict(raw_json).get("test_binding") or "").strip()
+        parsed_tb = parse_test_binding(tb_raw, allow_bare_file=False) if tb_raw else None
+        if parsed_tb is not None and parsed_tb[0] and parsed_tb[1]:
+            norm_f = _normalize_rel_path(parsed_tb[0])
+            if norm_f:
+                declared_refs.setdefault(str(inv_id), set()).add(f"{norm_f}::{parsed_tb[1]}")
+
+    stale_edges: list[tuple[str, str]] = []
+    for src_id, tgt_id in conn.execute(
+        "SELECT source_id, target_id FROM edges WHERE rel_type = 'asserts' AND instr(source_id, '::') > 0;"
+    ).fetchall():
+        src_s, tgt_s = str(src_id), str(tgt_id)
+        parsed_edge = parse_test_binding(src_s)
+        if parsed_edge is None:
+            stale_edges.append((src_s, tgt_s))
+            continue
+        ef, efunc = parsed_edge
+        funcs = cache_funcs.get(ef)
+        if funcs is None:
+            continue
+        if efunc in funcs and tgt_s in funcs[efunc]:
+            continue
+        still_declared = src_s in declared_refs.get(tgt_s, ()) and any(
+            tgt_s in toks for k, toks in funcs.items() if matches_bound_test_symbol(k, efunc, ef)
+        )
+        if not still_declared:
+            stale_edges.append((src_s, tgt_s))
+
+    if stale_edges:
+        conn.executemany(
+            "DELETE FROM edges WHERE source_id = ? AND target_id = ? AND rel_type = 'asserts';",
+            stale_edges,
+        )
+
+
 def prune_stale_test_binding_edges(conn: sqlite3.Connection) -> None:
-    """Drop test-binding edges whose invariant entity or test file no longer exists."""
+    """Drop test-binding edges whose invariant entity, test file, or synthetic parametrized binding no longer exists."""
     conn.execute(
         """
         DELETE FROM edges
@@ -568,6 +616,7 @@ def prune_stale_test_binding_edges(conn: sqlite3.Connection) -> None:
           );
         """
     )
+    _prune_stale_synthetic_assert_edges(conn)
     conn.execute(
         """
         DELETE FROM symbol_mappings
@@ -618,28 +667,47 @@ def _reconcile_invariant_coverage(
         if not tb_sym or not _is_tb_allowed(str(tb_sym))[0]:
             conn.execute("DELETE FROM symbol_mappings WHERE symbol = ? AND kind = 'test_binding';", (tb_sym,))
 
+    inv_id_set = {str(r["id"]) for r in inv_rows if r["id"]}
+    indexed_test_files = {
+        str(r[0])
+        for r in conn.execute("SELECT rel_path FROM indexed_files WHERE doc_type = 'code/test';").fetchall()
+        if r[0]
+    }
+    test_cache_by_file: dict[str, tuple[dict[str, list[str]], set[str]]] = {}
+    for c_fp, c_fjson, c_ftjson in conn.execute(
+        "SELECT file_path, functions_json, file_tokens_json FROM test_binding_cache;"
+    ).fetchall():
+        with contextlib.suppress(ValueError, TypeError):
+            parsed_funcs = orjson.loads(c_fjson)
+            parsed_toks = set(orjson.loads(c_ftjson))
+            if isinstance(parsed_funcs, dict):
+                c_fp_s = str(c_fp)
+                test_cache_by_file[c_fp_s] = (parsed_funcs, parsed_toks)
+                if (
+                    c_fp_s in indexed_test_files
+                    and parsed_funcs
+                    and (parsed_toks & inv_id_set)
+                    and _is_tb_allowed(c_fp_s)[0]
+                ):
+                    for fn_name, fn_toks in parsed_funcs.items():
+                        ident = f"{c_fp_s}::{fn_name}"
+                        for tok in fn_toks:
+                            if tok in inv_id_set:
+                                upsert_edge(conn, ident, tok, "asserts", "ast_symbol", ident)
+                                conn.execute(
+                                    "INSERT OR IGNORE INTO symbol_mappings VALUES (?, ?, 'test_binding');",
+                                    (c_fp_s, tok),
+                                )
+
     assert_edges: dict[str, list[str]] = {}
     for source_id, target_id in conn.execute(
-        "SELECT source_id, target_id FROM edges WHERE rel_type = 'asserts' AND instr(source_id, '::') > 0;"
+        "SELECT source_id, target_id FROM edges WHERE rel_type = 'asserts' AND instr(source_id, '::') > 0 ORDER BY source_id ASC;"
     ).fetchall():
         parsed_edge = parse_test_binding(source_id)
         if parsed_edge is not None and _is_tb_allowed(parsed_edge[0])[0]:
             assert_edges.setdefault(target_id, []).append(source_id)
 
-    test_cache_by_file: dict[str, tuple[dict[str, list[str]], set[str]]] | None = None
-
     def _get_cached_test_tokens(tb_file: str, abs_tb: Path | None) -> tuple[dict[str, list[str]], set[str]]:
-        nonlocal test_cache_by_file
-        if test_cache_by_file is None:
-            test_cache_by_file = {}
-            for c_fp, c_fjson, c_ftjson in conn.execute(
-                "SELECT file_path, functions_json, file_tokens_json FROM test_binding_cache;"
-            ).fetchall():
-                with contextlib.suppress(ValueError, TypeError):
-                    test_cache_by_file[c_fp] = (
-                        orjson.loads(c_fjson),
-                        set(orjson.loads(c_ftjson)),
-                    )
         if tb_file not in test_cache_by_file and abs_tb is not None and abs_tb.is_file():
             index_test_bindings(conn, ast_idx, abs_tb, tb_file)
             c_row = conn.execute(

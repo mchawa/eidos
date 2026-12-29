@@ -8,15 +8,17 @@ import sys
 from eidos.core.index.ast.lexers import non_comment_named_children
 from eidos.core.index.ast.signatures import _extract_sg_node_name
 from eidos.core.index.languages.base import (
+    FUNCTION_SCOPE_NODE_KINDS,
     CapabilityTier,
     ImportKind,
     LanguageAdapterSpec,
     LanguageCapabilities,
     clean_member_text,
+    has_ancestor_kind,
     parse_tree_root,
 )
 
-PYTHON_EXTENSIONS: frozenset[str] = frozenset({".py", ".pyi"})
+PYTHON_EXTENSIONS: frozenset[str] = frozenset({".py"})
 PYTHON_BARREL_FILENAMES: frozenset[str] = frozenset({"__init__.py"})
 PYTHON_MANIFEST_FILENAMES: frozenset[str] = frozenset({"pyproject.toml", "setup.py", "setup.cfg"})
 
@@ -24,6 +26,7 @@ PY_ENUM_BASE_NAMES: frozenset[str] = frozenset({"Enum", "IntEnum", "StrEnum", "F
 PY_FIELD_BASE_NAMES: frozenset[str] = frozenset({"TypedDict", "NamedTuple"})
 PY_DATACLASS_DECO_RE = re.compile(r"@(?:[\w.]+\.)?dataclass\b")
 _PY_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_PY_NESTED_SCOPE_KINDS: frozenset[str] = FUNCTION_SCOPE_NODE_KINDS | frozenset({"class_definition"})
 
 
 def extract_python_structural_members(content: str, suffix: str = ".py") -> dict[tuple[str, str, str], str]:
@@ -35,14 +38,9 @@ def extract_python_structural_members(content: str, suffix: str = ".py") -> dict
     if root is None:
         return summaries
     for cls in root.find_all(kind="class_definition"):
-        cur = cls.parent()
-        nested = False
-        while cur is not None:
-            if cur.kind() in ("function_definition", "class_definition"):
-                nested = True
-                break
-            cur = cur.parent()
-        cname = _extract_sg_node_name(cls, "python") if not nested else None
+        if has_ancestor_kind(cls, _PY_NESTED_SCOPE_KINDS):
+            continue
+        cname = _extract_sg_node_name(cls, "python")
         body = cls.field("body") if cname else None
         if not cname or body is None:
             continue

@@ -562,11 +562,18 @@ def test_a10_echo_json_fallback_and_cli_overflow_guards(
     _scaffold_governed_repo(repo, title="OK Repo")
     monkeypatch.chdir(repo)
 
-    # Huge EIDOS_SEMANTIC_MAX_INLINE_REFRESH env var still emits valid JSON via echo_json fallback
+    # Out-of-range EIDOS_SEMANTIC_MAX_INLINE_REFRESH (>9007199254740991 schema cap) fails closed with valid JSON
     monkeypatch.setenv("EIDOS_SEMANTIC_MAX_INLINE_REFRESH", huge_str)
     res_env_cfg = runner.invoke(app, ["config", "show", "--json"])
-    assert res_env_cfg.exit_code == 0, res_env_cfg.output
-    assert _parse_json_stdout(res_env_cfg)["config"]["context"]["semantic"]["max_inline_refresh"] == huge_int
+    assert res_env_cfg.exit_code == 1, res_env_cfg.output
+    env_err_payload = _parse_json_stdout(res_env_cfg)
+    assert "error" in env_err_payload and any(
+        "EIDOS_SEMANTIC_MAX_INLINE_REFRESH" in e for e in env_err_payload.get("errors", [])
+    )
+    monkeypatch.setenv("EIDOS_SEMANTIC_MAX_INLINE_REFRESH", "9007199254740991")
+    res_env_cap = runner.invoke(app, ["config", "show", "--json"])
+    assert res_env_cap.exit_code == 0, res_env_cap.output
+    assert _parse_json_stdout(res_env_cap)["config"]["context"]["semantic"]["max_inline_refresh"] == 9007199254740991
     monkeypatch.delenv("EIDOS_SEMANTIC_MAX_INLINE_REFRESH", raising=False)
 
     # Huge SQLite --limit on index search / find-symbol / find-references caught by cli_error_boundary

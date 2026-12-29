@@ -102,37 +102,40 @@ export function BusinessInspectorDrawer({
                 />
               </div>
 
-              {selectedEntity.item.invariants && selectedEntity.item.invariants.length > 0 && (
-                <div className="space-y-2">
-                  <h4 className="text-[11px] font-bold text-muted-foreground uppercase tracking-wider flex items-center gap-1.5">
-                    <ShieldCheck className="h-3.5 w-3.5 text-blue-500" aria-hidden="true" />
-                    Enforced Policy Rules ({selectedEntity.item.invariants.length})
-                  </h4>
-                  <div className="divide-y divide-border/60 border-l-2 border-blue-500 pl-4 space-y-2">
-                    {selectedEntity.item.invariants.map((inv, idx) => (
-                      <div key={inv.id || idx} className="pt-2 first:pt-0 space-y-1">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="font-semibold text-foreground">
-                            {humanizeInvariantTitle(inv as SpecInvariant)}
-                          </span>
-                          {hasRealTestBinding(inv.test_binding) && (
-                            <span className="text-[11px] text-emerald-500 font-medium">
-                              Test Verified
+              {Array.isArray(selectedEntity.item.invariants) &&
+                selectedEntity.item.invariants.length > 0 && (
+                  <div className="space-y-2">
+                    <h4 className="text-[11px] font-bold text-muted-foreground uppercase tracking-wider flex items-center gap-1.5">
+                      <ShieldCheck className="h-3.5 w-3.5 text-blue-500" aria-hidden="true" />
+                      Enforced Policy Rules ({selectedEntity.item.invariants.length})
+                    </h4>
+                    <div className="divide-y divide-border/60 border-l-2 border-blue-500 pl-4 space-y-2">
+                      {selectedEntity.item.invariants.map((inv, idx) => (
+                        <div key={inv.id || idx} className="pt-2 first:pt-0 space-y-1">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-semibold text-foreground">
+                              {humanizeInvariantTitle(inv as SpecInvariant)}
                             </span>
-                          )}
+                            {hasRealTestBinding(inv.test_binding) && (
+                              <span className="text-[11px] text-emerald-500 font-medium">
+                                Test Verified
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-muted-foreground leading-relaxed">
+                            "{formatHumanProse(inv.rule, labelIndex)}"
+                          </p>
                         </div>
-                        <p className="text-muted-foreground leading-relaxed">
-                          "{formatHumanProse(inv.rule, labelIndex)}"
-                        </p>
-                      </div>
-                    ))}
+                      ))}
+                    </div>
                   </div>
-                </div>
-              )}
+                )}
 
               {(() => {
-                const boundCaps = capabilities.filter((c) =>
-                  c.business?.policies?.some((pRef) => matchesEntityRef(pRef, selectedEntity.item))
+                const boundCaps = capabilities.filter(
+                  (c) =>
+                    Array.isArray(c.business?.policies) &&
+                    c.business.policies.some((pRef) => matchesEntityRef(pRef, selectedEntity.item))
                 );
                 if (boundCaps.length === 0) return null;
                 return (
@@ -195,41 +198,51 @@ export function BusinessInspectorDrawer({
               )}
 
               {/* Collapsible Structured Scope & Capabilities */}
-              {((selectedEntity.item.boundaries?.responsibilities?.length ?? 0) > 0 ||
-                (selectedEntity.item.boundaries?.out_of_scope?.length ?? 0) > 0) && (
-                <details className="portal-disclosure border-y border-border/60 py-2.5">
-                  <summary className="flex items-center gap-2 text-xs font-semibold text-foreground select-none">
-                    <ChevronRight className="disclosure-chevron h-3.5 w-3.5 text-muted-foreground shrink-0" aria-hidden="true" />
-                    <span>Scope &amp; Boundaries</span>
-                  </summary>
-                  <div className="pt-3 pl-5 grid grid-cols-1 md:grid-cols-2 gap-4">
-                    {(selectedEntity.item.boundaries?.responsibilities?.length ?? 0) > 0 && (
-                      <div className="space-y-1.5">
-                        <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-500">
-                          In Scope
-                        </span>
-                        <ul className="space-y-1 list-disc pl-4 text-xs text-foreground/90">
-                          {selectedEntity.item.boundaries!.responsibilities!.map((r, i) => (
-                            <li key={i}>{r}</li>
-                          ))}
-                        </ul>
-                      </div>
-                    )}
-                    {(selectedEntity.item.boundaries?.out_of_scope?.length ?? 0) > 0 && (
-                      <div className="space-y-1.5">
-                        <span className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
-                          Out of Scope
-                        </span>
-                        <ul className="space-y-1 list-disc pl-4 text-xs text-muted-foreground">
-                          {selectedEntity.item.boundaries!.out_of_scope!.map((o, i) => (
-                            <li key={i}>{o}</li>
-                          ))}
-                        </ul>
-                      </div>
-                    )}
-                  </div>
-                </details>
-              )}
+              {(() => {
+                const responsibilities = Array.isArray(
+                  selectedEntity.item.boundaries?.responsibilities
+                )
+                  ? selectedEntity.item.boundaries.responsibilities
+                  : [];
+                const outOfScope = Array.isArray(selectedEntity.item.boundaries?.out_of_scope)
+                  ? selectedEntity.item.boundaries.out_of_scope
+                  : [];
+                if (responsibilities.length === 0 && outOfScope.length === 0) return null;
+                return (
+                  <details className="portal-disclosure border-y border-border/60 py-2.5">
+                    <summary className="flex items-center gap-2 text-xs font-semibold text-foreground select-none">
+                      <ChevronRight className="disclosure-chevron h-3.5 w-3.5 text-muted-foreground shrink-0" aria-hidden="true" />
+                      <span>Scope &amp; Boundaries</span>
+                    </summary>
+                    <div className="pt-3 pl-5 grid grid-cols-1 md:grid-cols-2 gap-4">
+                      {responsibilities.length > 0 && (
+                        <div className="space-y-1.5">
+                          <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-500">
+                            In Scope
+                          </span>
+                          <ul className="space-y-1 list-disc pl-4 text-xs text-foreground/90">
+                            {responsibilities.map((r, i) => (
+                              <li key={i}>{String(r ?? "")}</li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+                      {outOfScope.length > 0 && (
+                        <div className="space-y-1.5">
+                          <span className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
+                            Out of Scope
+                          </span>
+                          <ul className="space-y-1 list-disc pl-4 text-xs text-muted-foreground">
+                            {outOfScope.map((o, i) => (
+                              <li key={i}>{String(o ?? "")}</li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+                    </div>
+                  </details>
+                );
+              })()}
 
               {(() => {
                 const domCaps = capabilities.filter((c) =>
@@ -282,6 +295,12 @@ export function BusinessInspectorDrawer({
             const capSourcePath =
               selectedEntity.item.path ||
               getSpecPathById(selectedEntity.item.id, data.specs);
+            const rawJtbd = selectedEntity.item.business?.jtbd;
+            const safeJtbd =
+              typeof rawJtbd === "string" || typeof rawJtbd === "number"
+                ? String(rawJtbd)
+                : "";
+            const capDescription = safeJtbd || selectedEntity.item.summary;
             return (
               <div className="space-y-5">
                 <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-border/60">
@@ -322,24 +341,40 @@ export function BusinessInspectorDrawer({
                   />
                 </div>
 
-                {(selectedEntity.item.business?.jtbd || selectedEntity.item.summary) && (
+                {capDescription && (
                   <p className="text-sm text-foreground/90 leading-relaxed max-w-3xl">
-                    {selectedEntity.item.business?.jtbd || selectedEntity.item.summary}
+                    {capDescription}
                   </p>
                 )}
 
                 {/* Collapsible Structured Links & Verified Rules */}
                 {(() => {
-                  const invs =
-                    selectedEntity.item.invariants ||
-                    selectedEntity.item.technical?.invariants ||
-                    [];
+                  const invs = Array.isArray(selectedEntity.item.invariants)
+                    ? selectedEntity.item.invariants
+                    : Array.isArray(selectedEntity.item.technical?.invariants)
+                    ? selectedEntity.item.technical.invariants
+                    : [];
+                  const techContracts = Array.isArray(selectedEntity.item.technical?.contracts)
+                    ? selectedEntity.item.technical.contracts
+                    : [];
+                  const techContainers = Array.isArray(selectedEntity.item.technical?.containers)
+                    ? selectedEntity.item.technical.containers
+                    : [];
+                  const techComponents = Array.isArray(selectedEntity.item.technical?.components)
+                    ? selectedEntity.item.technical.components
+                    : [];
+                  const bizPersonas = Array.isArray(selectedEntity.item.business?.personas)
+                    ? selectedEntity.item.business.personas
+                    : [];
+                  const bizPolicies = Array.isArray(selectedEntity.item.business?.policies)
+                    ? selectedEntity.item.business.policies
+                    : [];
                   const hasLinks = Boolean(
-                    selectedEntity.item.technical?.contracts?.length ||
-                      selectedEntity.item.technical?.containers?.length ||
-                      selectedEntity.item.technical?.components?.length ||
-                      selectedEntity.item.business?.personas?.length ||
-                      selectedEntity.item.business?.policies?.length
+                    techContracts.length ||
+                      techContainers.length ||
+                      techComponents.length ||
+                      bizPersonas.length ||
+                      bizPolicies.length
                   );
                   if (invs.length === 0 && !hasLinks) return null;
                   return (
@@ -381,10 +416,10 @@ export function BusinessInspectorDrawer({
                             <span>Architecture, Personas &amp; Policies</span>
                           </summary>
                           <div className="pt-3 pl-5 space-y-3">
-                            {selectedEntity.item.technical?.contracts && selectedEntity.item.technical.contracts.length > 0 && (
+                            {techContracts.length > 0 && (
                               <div className="flex flex-wrap items-center gap-1.5">
                                 <span className="text-[11px] text-muted-foreground mr-1">Contracts:</span>
-                                {selectedEntity.item.technical.contracts.map((ctr, i) => (
+                                {techContracts.map((ctr, i) => (
                                   <button
                                     key={i}
                                     type="button"
@@ -402,10 +437,10 @@ export function BusinessInspectorDrawer({
                                 ))}
                               </div>
                             )}
-                            {selectedEntity.item.technical?.containers && selectedEntity.item.technical.containers.length > 0 && (
+                            {techContainers.length > 0 && (
                               <div className="flex flex-wrap items-center gap-1.5">
                                 <span className="text-[11px] text-muted-foreground mr-1">Containers:</span>
-                                {selectedEntity.item.technical.containers.map((c, i) => (
+                                {techContainers.map((c, i) => (
                                   <button
                                     key={i}
                                     type="button"
@@ -423,10 +458,10 @@ export function BusinessInspectorDrawer({
                                 ))}
                               </div>
                             )}
-                            {selectedEntity.item.technical?.components && selectedEntity.item.technical.components.length > 0 && (
+                            {techComponents.length > 0 && (
                               <div className="flex flex-wrap items-center gap-1.5">
                                 <span className="text-[11px] text-muted-foreground mr-1">Components:</span>
-                                {selectedEntity.item.technical.components.map((c, i) => (
+                                {techComponents.map((c, i) => (
                                   <button
                                     key={i}
                                     type="button"
@@ -444,10 +479,10 @@ export function BusinessInspectorDrawer({
                                 ))}
                               </div>
                             )}
-                            {selectedEntity.item.business?.personas && selectedEntity.item.business.personas.length > 0 && (
+                            {bizPersonas.length > 0 && (
                               <div className="flex flex-wrap items-center gap-1.5">
                                 <span className="text-[11px] text-muted-foreground mr-1">Personas:</span>
-                                {selectedEntity.item.business.personas.map((pRef, i) => {
+                                {bizPersonas.map((pRef, i) => {
                                   const persona = resolveEntityByRef(personasById, pRef);
                                   return (
                                     <button
@@ -458,16 +493,16 @@ export function BusinessInspectorDrawer({
                                       }}
                                       className="px-2 py-0.5 rounded text-[11px] font-medium bg-purple-500/10 text-purple-500 dark:text-purple-400 hover:bg-purple-500/20 cursor-pointer"
                                     >
-                                      {persona ? formatDisplayTitle(persona.title, persona.id) : resolveEntityTitle(pRef, labelIndex, undefined, capSourcePath)}
+                                      {persona ? formatDisplayTitle(persona.title, persona.id) : resolveEntityTitle(String(pRef), labelIndex, undefined, capSourcePath)}
                                     </button>
                                   );
                                 })}
                               </div>
                             )}
-                            {selectedEntity.item.business?.policies && selectedEntity.item.business.policies.length > 0 && (
+                            {bizPolicies.length > 0 && (
                               <div className="flex flex-wrap items-center gap-1.5">
                                 <span className="text-[11px] text-muted-foreground mr-1">Policies:</span>
-                                {selectedEntity.item.business.policies.map((pRef, i) => {
+                                {bizPolicies.map((pRef, i) => {
                                   const policy = resolveEntityByRef(policiesById, pRef);
                                   return (
                                     <button
@@ -478,7 +513,7 @@ export function BusinessInspectorDrawer({
                                       }}
                                       className="px-2 py-0.5 rounded text-[11px] font-medium bg-blue-500/10 text-blue-500 dark:text-blue-400 hover:bg-blue-500/20 cursor-pointer"
                                     >
-                                      {policy ? formatDisplayTitle(policy.title, policy.id) : resolveEntityTitle(pRef, labelIndex, undefined, capSourcePath)}
+                                      {policy ? formatDisplayTitle(policy.title, policy.id) : resolveEntityTitle(String(pRef), labelIndex, undefined, capSourcePath)}
                                     </button>
                                   );
                                 })}
@@ -508,79 +543,86 @@ export function BusinessInspectorDrawer({
           })()}
 
           {/* PERSONA DETAIL DRAWER */}
-          {selectedEntity.type === "persona" && (
-            <div className="space-y-5">
-              <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-border/60">
-                <div className="flex flex-wrap items-center gap-2">
-                  <Badge variant="primary">Persona</Badge>
-                  <Badge variant="outline">{humanizeToken(selectedEntity.item.archetype)}</Badge>
-                  {selectedEntity.item.role && (
-                    <span className="text-xs text-muted-foreground">{selectedEntity.item.role}</span>
-                  )}
+          {selectedEntity.type === "persona" && (() => {
+            const goals = Array.isArray(selectedEntity.item.goals) ? selectedEntity.item.goals : [];
+            const painPoints = Array.isArray(selectedEntity.item.pain_points)
+              ? selectedEntity.item.pain_points
+              : [];
+            const interactionModes = Array.isArray(selectedEntity.item.interaction_modes)
+              ? selectedEntity.item.interaction_modes
+              : [];
+            return (
+              <div className="space-y-5">
+                <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-border/60">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Badge variant="primary">Persona</Badge>
+                    <Badge variant="outline">{humanizeToken(selectedEntity.item.archetype)}</Badge>
+                    {selectedEntity.item.role && (
+                      <span className="text-xs text-muted-foreground">{selectedEntity.item.role}</span>
+                    )}
+                  </div>
+                  <OpenInReaderButton
+                    specId={selectedEntity.item.id}
+                    onBeforeNavigate={onCloseDrawer}
+                  />
                 </div>
-                <OpenInReaderButton
+
+                {(goals.length > 0 || painPoints.length > 0 || interactionModes.length > 0) && (
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-5 pb-4 border-b border-border/60">
+                    {goals.length > 0 && (
+                      <div className="space-y-1.5">
+                        <span className="text-[11px] font-bold uppercase tracking-wider text-purple-500 dark:text-purple-400">
+                          Goals &amp; Desired Outcomes
+                        </span>
+                        <ul className="space-y-1 list-disc pl-4 text-xs text-foreground/90">
+                          {goals.map((goal, i) => (
+                            <li key={i}>{String(goal ?? "")}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                    {painPoints.length > 0 && (
+                      <div className="space-y-1.5">
+                        <span className="text-[11px] font-bold uppercase tracking-wider text-rose-500 dark:text-rose-400 flex items-center gap-1">
+                          <AlertTriangle className="h-3 w-3" aria-hidden="true" />
+                          Pain Points &amp; Challenges
+                        </span>
+                        <ul className="space-y-1 list-disc pl-4 text-xs text-foreground/90">
+                          {painPoints.map((pain, i) => (
+                            <li key={i}>{String(pain ?? "")}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                    {interactionModes.length > 0 && (
+                      <div className="space-y-1.5 md:col-span-2">
+                        <span className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
+                          Interaction Modes
+                        </span>
+                        <div className="flex flex-wrap gap-1.5">
+                          {interactionModes.map((mode, i) => (
+                            <Badge key={i} variant="secondary" className="text-xs font-normal">
+                              {String(mode ?? "")}
+                            </Badge>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                <DrawerSpecDocumentSection
                   specId={selectedEntity.item.id}
-                  onBeforeNavigate={onCloseDrawer}
+                  sourcePath={
+                    selectedEntity.item.path ||
+                    getSpecPathById(selectedEntity.item.id, data.specs)
+                  }
+                  content={selectedEntity.item.body}
+                  heading="Persona Profile"
                 />
               </div>
-
-              {((selectedEntity.item.goals?.length ?? 0) > 0 ||
-                (selectedEntity.item.pain_points?.length ?? 0) > 0 ||
-                (selectedEntity.item.interaction_modes?.length ?? 0) > 0) && (
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-5 pb-4 border-b border-border/60">
-                  {(selectedEntity.item.goals?.length ?? 0) > 0 && (
-                    <div className="space-y-1.5">
-                      <span className="text-[11px] font-bold uppercase tracking-wider text-purple-500 dark:text-purple-400">
-                        Goals &amp; Desired Outcomes
-                      </span>
-                      <ul className="space-y-1 list-disc pl-4 text-xs text-foreground/90">
-                        {selectedEntity.item.goals!.map((goal, i) => (
-                          <li key={i}>{goal}</li>
-                        ))}
-                      </ul>
-                    </div>
-                  )}
-                  {(selectedEntity.item.pain_points?.length ?? 0) > 0 && (
-                    <div className="space-y-1.5">
-                      <span className="text-[11px] font-bold uppercase tracking-wider text-rose-500 dark:text-rose-400 flex items-center gap-1">
-                        <AlertTriangle className="h-3 w-3" aria-hidden="true" />
-                        Pain Points &amp; Challenges
-                      </span>
-                      <ul className="space-y-1 list-disc pl-4 text-xs text-foreground/90">
-                        {selectedEntity.item.pain_points!.map((pain, i) => (
-                          <li key={i}>{pain}</li>
-                        ))}
-                      </ul>
-                    </div>
-                  )}
-                  {(selectedEntity.item.interaction_modes?.length ?? 0) > 0 && (
-                    <div className="space-y-1.5 md:col-span-2">
-                      <span className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
-                        Interaction Modes
-                      </span>
-                      <div className="flex flex-wrap gap-1.5">
-                        {selectedEntity.item.interaction_modes!.map((mode, i) => (
-                          <Badge key={i} variant="secondary" className="text-xs font-normal">
-                            {mode}
-                          </Badge>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-                </div>
-              )}
-
-              <DrawerSpecDocumentSection
-                specId={selectedEntity.item.id}
-                sourcePath={
-                  selectedEntity.item.path ||
-                  getSpecPathById(selectedEntity.item.id, data.specs)
-                }
-                content={selectedEntity.item.body}
-                heading="Persona Profile"
-              />
-            </div>
-          )}
+            );
+          })()}
 
           {/* RULE / INVARIANT DETAIL DRAWER */}
           {selectedEntity.type === "invariant" && (

@@ -102,10 +102,31 @@ def match_fence_open(line: str, *, max_indent: int | None = None) -> tuple[str, 
     return fence_char, fence_len, info
 
 
-def is_matching_fence_close(line: str, fence_char: str, min_len: int) -> bool:
-    """Return True when ``line`` (stripped) closes a fence of ``fence_char`` with length >= ``min_len``."""
-    stripped = line.strip()
-    return len(stripped) >= min_len and set(stripped) == {fence_char}
+def is_matching_fence_close(
+    line: str,
+    fence_char: str,
+    min_len: int,
+    *,
+    max_indent: int | None = 3,
+) -> bool:
+    """Return True when ``line`` closes a CommonMark fence of ``fence_char`` with length >= ``min_len``.
+
+    Enforces CommonMark §4.5's ``<= 3`` leading-column indent rule by default (4+ columns is code
+    content rather than a closing fence). Pass ``max_indent=None`` only when container indentation
+    has already been stripped.
+    """
+    if not fence_char or min_len <= 0:
+        return False
+    no_eol = line.rstrip("\r\n")
+    stripped_right = no_eol.rstrip(" \t")
+    content = stripped_right.lstrip(" \t")
+    if len(content) < min_len or set(content) != {fence_char}:
+        return False
+    if max_indent is not None:
+        indent = stripped_right[: len(stripped_right) - len(content)]
+        if len(indent.expandtabs(4)) > max_indent:
+            return False
+    return True
 
 
 def _is_inline_tilde_span_line(line: str) -> bool:
@@ -117,23 +138,94 @@ def _is_inline_tilde_span_line(line: str) -> bool:
     return len(indent.expandtabs(4)) <= 3 and fence[0] == "~" and fence in info
 
 
-def _split_leading_blockquote(line: str) -> tuple[str, str]:
-    """Split optional leading CommonMark blockquote ``>`` prefix(es) from ``line``."""
-    pos = 0
+def _consume_ws_cols(
+    line: str,
+    pos: int,
+    col: int,
+    extra_spaces: int,
+    max_cols: int,
+) -> tuple[int, int, int, int]:
+    """Consume up to ``max_cols`` CommonMark visual columns (4-column tab stops) of spaces/tabs from ``line``."""
+    consumed = 0
+    if extra_spaces > 0:
+        take = min(extra_spaces, max_cols)
+        extra_spaces -= take
+        col += take
+        consumed += take
     n = len(line)
-    while pos < n:
-        lead = pos
-        col = 0
-        while lead < n and line[lead] == " " and col < 3:
-            lead += 1
+    while consumed < max_cols and pos < n:
+        ch = line[pos]
+        if ch == " ":
+            pos += 1
             col += 1
-        if lead < n and line[lead] == ">":
-            pos = lead + 1
-            if pos < n and line[pos] in (" ", "\t"):
-                pos += 1
-            continue
-        break
-    return line[:pos], line[pos:]
+            consumed += 1
+        elif ch == "\t":
+            tab_w = 4 - (col % 4)
+            pos += 1
+            need = max_cols - consumed
+            if tab_w <= need:
+                col += tab_w
+                consumed += tab_w
+            else:
+                col += need
+                consumed += need
+                extra_spaces = tab_w - need
+        else:
+            break
+    return pos, col, extra_spaces, consumed
+
+
+def _match_list_marker_at(
+    line: str,
+    pos: int,
+    col: int,
+    lead_cols: int,
+) -> tuple[int, int, int, int] | None:
+    """If ``line[pos:]`` starts a CommonMark list marker, return ``(req_cols, next_pos, next_col, next_extra)``."""
+    n = len(line)
+    if pos >= n:
+        return None
+    ch = line[pos]
+    if ch in ("-", "*", "+"):
+        m_end = pos + 1
+        if m_end < n and line[m_end] not in (" ", "\t"):
+            return None
+        if ch in ("-", "*"):
+            count_ch = 0
+            is_thematic = True
+            for scan_ch in line[pos:]:
+                if scan_ch == ch:
+                    count_ch += 1
+                elif scan_ch not in (" ", "\t"):
+                    is_thematic = False
+                    break
+            if is_thematic and count_ch >= 3:
+                return None
+    elif "0" <= ch <= "9":
+        m_end = pos + 1
+        while m_end < n and m_end - pos < 9 and "0" <= line[m_end] <= "9":
+            m_end += 1
+        if m_end >= n or line[m_end] not in (".", ")"):
+            return None
+        m_end += 1
+        if m_end < n and line[m_end] not in (" ", "\t"):
+            return None
+    else:
+        return None
+
+    marker_len = m_end - pos
+    after_col = col + marker_len
+    ws_end = m_end
+    while ws_end < n and line[ws_end] in (" ", "\t"):
+        ws_end += 1
+    p2, c2, e2, after_cols = _consume_ws_cols(line, m_end, after_col, 0, 5)
+    if ws_end == n or after_cols >= 5:
+        sp_cols = 1
+        next_pos, next_col, next_extra, _ = _consume_ws_cols(line, m_end, after_col, 0, 1)
+    else:
+        sp_cols = after_cols
+        next_pos, next_col, next_extra = p2, c2, e2
+    return lead_cols + marker_len + sp_cols, next_pos, next_col, next_extra
 
 
 def neutralize_inline_tilde_spans(text: str) -> str:
@@ -141,32 +233,98 @@ def neutralize_inline_tilde_spans(text: str) -> str:
     if not text or "~~~" not in text:
         return text
     out: list[str] = []
+    # Active CommonMark container stack: ``0`` denotes a blockquote ``>``; positive ``int`` denotes
+    # a list item requiring that many leading visual columns of indentation.
+    containers: list[int] = []
+    bq_indices: list[int] = []
     in_fence_char: str | None = None
     in_fence_len = 0
-    in_fence_bq_depth = 0
+    in_fence_depth = 0
+
     for body, ending in split_commonmark_lines(text):
-        bq_prefix, inner = _split_leading_blockquote(body)
-        bq_depth = bq_prefix.count(">")
-        if in_fence_char is not None:
-            if bq_depth < in_fence_bq_depth:
-                in_fence_char = None
-                in_fence_len = 0
-                in_fence_bq_depth = 0
-            else:
-                if is_matching_fence_close(inner if in_fence_bq_depth > 0 else body, in_fence_char, in_fence_len):
+        n = len(body)
+        pos = 0
+        col = 0
+        extra = 0
+
+        if not body.strip(" \t"):
+            if bq_indices:
+                cut = bq_indices[0]
+                del containers[cut:]
+                bq_indices.clear()
+                if in_fence_char is not None and len(containers) < in_fence_depth:
                     in_fence_char = None
                     in_fence_len = 0
-                    in_fence_bq_depth = 0
-                out.append(body + ending)
-                continue
-        fence_open = match_fence_open(inner, max_indent=3)
-        if fence_open is not None:
-            in_fence_char, in_fence_len, _ = fence_open
-            in_fence_bq_depth = bq_depth
+                    in_fence_depth = 0
             out.append(body + ending)
             continue
-        if _is_inline_tilde_span_line(inner):
-            tilde_pos = len(bq_prefix) + inner.find("~")
+
+        matched = 0
+        for req in containers:
+            if req == 0:
+                p1, c1, e1, _ = _consume_ws_cols(body, pos, col, extra, 3)
+                if e1 == 0 and p1 < n and body[p1] == ">":
+                    pos, col, extra, _ = _consume_ws_cols(body, p1 + 1, c1 + 1, 0, 1)
+                    matched += 1
+                    continue
+                break
+            p1, c1, e1, got = _consume_ws_cols(body, pos, col, extra, req)
+            if got == req:
+                pos, col, extra = p1, c1, e1
+                matched += 1
+                continue
+            if p1 == n and e1 == 0:
+                next_bq = next((idx for idx in bq_indices if idx >= matched), None)
+                matched = next_bq if next_bq is not None else len(containers)
+                pos, col, extra = n, c1, 0
+            break
+
+        if matched < len(containers):
+            del containers[matched:]
+            while bq_indices and bq_indices[-1] >= matched:
+                bq_indices.pop()
+
+        remainder = (" " * extra) + body[pos:]
+
+        if in_fence_char is not None:
+            if len(containers) < in_fence_depth:
+                in_fence_char = None
+                in_fence_len = 0
+                in_fence_depth = 0
+            else:
+                if is_matching_fence_close(remainder, in_fence_char, in_fence_len, max_indent=3):
+                    in_fence_char = None
+                    in_fence_len = 0
+                    in_fence_depth = 0
+                out.append(body + ending)
+                continue
+
+        while pos < n:
+            p1, c1, e1, lead_cols = _consume_ws_cols(body, pos, col, extra, 3)
+            if e1 > 0 or p1 >= n or (lead_cols == 3 and body[p1] in (" ", "\t")):
+                break
+            if body[p1] == ">":
+                bq_indices.append(len(containers))
+                containers.append(0)
+                pos, col, extra, _ = _consume_ws_cols(body, p1 + 1, c1 + 1, 0, 1)
+                continue
+            list_match = _match_list_marker_at(body, p1, c1, lead_cols)
+            if list_match is not None:
+                req_cols, pos, col, extra = list_match
+                containers.append(req_cols)
+                continue
+            break
+
+        remainder = (" " * extra) + body[pos:]
+
+        fence_open = match_fence_open(remainder, max_indent=3)
+        if fence_open is not None:
+            in_fence_char, in_fence_len, _ = fence_open
+            in_fence_depth = len(containers)
+            out.append(body + ending)
+            continue
+        if _is_inline_tilde_span_line(remainder):
+            tilde_pos = body.find("~", pos)
             out.append(body[:tilde_pos] + "\\" + body[tilde_pos:] + ending)
             continue
         out.append(body + ending)

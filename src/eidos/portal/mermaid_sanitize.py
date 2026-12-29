@@ -172,8 +172,74 @@ def _is_unsafe_mermaid_click_statement(stmt: str) -> bool:
     return False
 
 
+_MERMAID_SHAPE_IMG_KEY_RE = re.compile(r"(?:^|[\s,{;?])['\"]?img['\"]?\s*(?::|\n|\r|$)", flags=re.IGNORECASE)
+_MERMAID_SHAPE_IMG_TYPE_RE = re.compile(r"(?:^|[\s,{;?])['\"]?shape['\"]?\s*:\s*['\"]?image", flags=re.IGNORECASE)
+_MERMAID_SHAPE_ESCAPED_KEY_RE = re.compile(r'(?:^|[\s,{;?])"[^"\\]*\\[\s\S](?:[^"\\]|\\[\s\S])*"\s*:')
+_MERMAID_SHAPE_YAML_EXPLICIT_KEY_RE = re.compile(r"(?:^|[\n,{])\s*\?(?:\s|$)")
+_MERMAID_SHAPE_YAML_ANCHOR_OR_TAG_RE = re.compile(r"(?:^|[\s,{:])(?:[&*][^\s,{}[\]]+|!![^\s,{}[\]]+|<<\s*:)")
+
+
+def _strip_quoted_strings_for_yaml_scan(text: str) -> str:
+    """Replace single- and double-quoted literals with spaces so structural YAML scans ignore label text."""
+    return re.sub(r'"(?:[^"\\]|\\.)*"|\'(?:[^\']|\'\')*\'', " ", text)
+
+
+def _is_unsafe_mermaid_shape_data(inner: str) -> bool:
+    """Return True if a Mermaid v12 ``@{ ... }`` shape metadata block can trigger image loading."""
+    if (
+        _MERMAID_SHAPE_IMG_KEY_RE.search(inner)
+        or _MERMAID_SHAPE_IMG_TYPE_RE.search(inner)
+        or _MERMAID_SHAPE_ESCAPED_KEY_RE.search(inner)
+    ):
+        return True
+    unquoted = _strip_quoted_strings_for_yaml_scan(inner)
+    return bool(
+        _MERMAID_SHAPE_YAML_EXPLICIT_KEY_RE.search(unquoted) or _MERMAID_SHAPE_YAML_ANCHOR_OR_TAG_RE.search(unquoted)
+    )
+
+
+def _strip_unsafe_mermaid_image_shapes(code: str) -> str:
+    """Strip Mermaid v12 ``@{ ... img ... }`` image-shape metadata blocks before rendering."""
+    if "@{" not in code:
+        return code
+    out: list[str] = []
+    i = 0
+    n = len(code)
+    while i < n:
+        if code[i] == "@" and i + 1 < n and code[i + 1] == "{":
+            j = i + 2
+            in_double_quote = False
+            brace_depth = 1
+            first_unquoted_close = -1
+            while j < n and brace_depth > 0:
+                ch = code[j]
+                if in_double_quote:
+                    if ch == '"':
+                        in_double_quote = False
+                elif ch == '"':
+                    in_double_quote = True
+                elif ch == "{":
+                    brace_depth += 1
+                elif ch == "}":
+                    if first_unquoted_close < 0:
+                        first_unquoted_close = j
+                    brace_depth -= 1
+                j += 1
+            end_idx = j if brace_depth == 0 else (first_unquoted_close + 1 if first_unquoted_close >= 0 else n)
+            inner = code[i + 2 : end_idx - 1] if end_idx > i + 2 and code[end_idx - 1] == "}" else code[i + 2 : end_idx]
+            if _is_unsafe_mermaid_shape_data(inner):
+                i = end_idx
+                continue
+            out.append(code[i:end_idx])
+            i = end_idx
+            continue
+        out.append(code[i])
+        i += 1
+    return "".join(out)
+
+
 def _sanitize_mermaid_block(raw_code: str) -> str:
-    """Strip unsafe Mermaid directives (`%%{init:...}%%`, YAML frontmatter config) and unsafe click/link/callback directives."""
+    """Strip unsafe Mermaid directives (`%%{init:...}%%`, YAML frontmatter config), `@{ img }` shapes, and unsafe clicks."""
     cleaned = re.sub(r"\r\n?", "\n", raw_code or "")
     while True:
         next_cleaned = re.sub(r"^[\s\ufeff]+", "", cleaned)
@@ -182,7 +248,11 @@ def _sanitize_mermaid_block(raw_code: str) -> str:
             "",
             next_cleaned,
         )
+        # Strip Mermaid detectDirective's `%%}%%...` comment lines BEFORE `%%{...}%%` inside the fixed-point
+        # loop so `%%%}%%\n%{init:...}%%` can never reassemble a live directive across comment removal.
+        next_cleaned = re.sub(r"%%\}%%[^\n]*(?:\n|\Z)", "", next_cleaned)
         next_cleaned = re.sub(r"%%\{[\s\S]*?(?:\}%%|\Z)", "", next_cleaned)
+        next_cleaned = _strip_unsafe_mermaid_image_shapes(next_cleaned)
         safe_lines: list[str] = []
         for line in next_cleaned.split("\n"):
             stmts = _split_mermaid_statements(line)

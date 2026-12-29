@@ -52,7 +52,7 @@ _MD_HEADING_RE = re.compile(r"^#{1,6}\s+(.+)$")
 _BULLET_RE = re.compile(r"^(\s*)([-*+])\s+(.+)$")
 _ORDERED_LIST_RE = re.compile(r"^(\s*)\d{1,9}[.)]\s+(.+)$")
 _VALID_LANG_RE = re.compile(r"^[A-Za-z0-9_+-]+$")
-_HR_OR_SETEXT_RE = re.compile(r"^(?:={3,}|-{3,}|'{3,})$")
+_HR_OR_SETEXT_RE = re.compile(r"^(?:=+|-+|'{3,})$")
 _NON_COMMENT_HTML_RE = re.compile(
     r"<(?!!--)(?!(?:https?|mailto):)(?![A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+>)"
     r"(?:(?P<special>[/?!][A-Za-z0-9_?!-])|(?P<tag>[A-Za-z0-9][A-Za-z0-9_.:-]*))"
@@ -263,12 +263,14 @@ def sanitize_memory_markdown_body(raw_text: str) -> str:
         if fence_open is not None:
             in_list = False
             fence_char, fence_len, raw_lang = fence_open
+            open_indent = len(line[: len(line) - len(line.lstrip(" \t"))].expandtabs(4))
+            close_max_indent = 3 if open_indent <= 3 else open_indent + 3
             lang = _normalize_code_lang(raw_lang)
             buf: list[str] = []
             idx += 1
             while idx < total:
                 inner = lines[idx]
-                if is_matching_fence_close(inner, fence_char, fence_len):
+                if is_matching_fence_close(inner, fence_char, fence_len, max_indent=close_max_indent):
                     idx += 1
                     break
                 buf.append(inner)
@@ -276,7 +278,7 @@ def sanitize_memory_markdown_body(raw_text: str) -> str:
             _emit_fenced_block(out, buf, lang)
             continue
 
-        # 2. Standalone horizontal rules / Setext underline traps (---, ----, ===, ''')
+        # 2. Standalone horizontal rules / Setext underline traps (=, ==, ===, -, --, ---, ''')
         if _HR_OR_SETEXT_RE.match(stripped):
             in_list = False
             if out and out[-1] != "":
@@ -320,7 +322,7 @@ def sanitize_memory_markdown_body(raw_text: str) -> str:
             idx += 1
             continue
 
-        # 7. Blank lines or plain paragraphs (strip 4+ space indent outside lists so no indented code block forms)
+        # 7. Blank lines or plain paragraphs (strip >=4-column indent outside lists so no indented code block forms)
         if not stripped:
             in_list = False
             if out and out[-1] != "":
@@ -328,7 +330,8 @@ def sanitize_memory_markdown_body(raw_text: str) -> str:
             idx += 1
             continue
 
-        clean_line = stripped if (not in_list and (line.startswith("\t") or line.startswith("    "))) else line
+        lead_ws = line[: len(line) - len(line.lstrip(" \t"))]
+        clean_line = stripped if (not in_list and len(lead_ws.expandtabs(4)) >= 4) else line
         in_list = False
         out.append(_escape_raw_html_outside_code(clean_line))
         idx += 1

@@ -508,9 +508,7 @@ def _load_head_commit_config(
         cfg_env_only, _errs, _sources = parse_config_yaml_text("", repo_root=None)
         return cfg_env_only
 
-    cfg, errs, sources = parse_config_yaml_text(raw_text, repo_root=None)
-    if errs:
-        return cfg
+    cfg, _errs, sources = parse_config_yaml_text(raw_text, repo_root=None)
     if (
         raw_text
         and sources.get("portal.build.out_dir") == "file"
@@ -728,7 +726,7 @@ def _collect_snapshot_spec_aliases(
             continue
         try:
             fm, _, _ = extract_frontmatter(spec_md.read_text(encoding="utf-8"))
-        except OSError:
+        except (OSError, UnicodeDecodeError):
             continue
         if not isinstance(fm, dict):
             continue
@@ -852,7 +850,7 @@ def _verify_delta_at_apply_commit(
         return unres, snap_canon, snap_child
     snap_decl_muts: list[dict[str, Any]] = []
     if rep_ac.delta_file.is_file():
-        with contextlib.suppress(OSError):
+        with contextlib.suppress(OSError, UnicodeDecodeError):
             s_fm, _, _ = extract_frontmatter(rep_ac.delta_file.read_text(encoding="utf-8"))
             if isinstance(s_fm, dict) and isinstance(s_fm.get("mutations"), list):
                 snap_decl_muts = [m for m in s_fm["mutations"] if isinstance(m, dict)]

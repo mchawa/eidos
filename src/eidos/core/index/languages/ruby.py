@@ -71,7 +71,7 @@ ADAPTER = LanguageAdapterSpec(
         test_spans=True,
         public_surface=True,
         http_topology=False,
-        unresolved_import_diagnostics=False,
+        unresolved_import_diagnostics=True,
     ),
     manifest_filenames=RUBY_MANIFEST_FILENAMES,
     tree_sitter_languages=("ruby",),

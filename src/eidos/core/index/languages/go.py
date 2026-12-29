@@ -10,6 +10,7 @@ from eidos.core.index.languages.base import (
     LanguageAdapterSpec,
     LanguageCapabilities,
     clean_member_text,
+    is_in_function_scope,
     parse_tree_root,
 )
 
@@ -26,10 +27,12 @@ def extract_go_structural_members(content: str, suffix: str = ".go") -> dict[tup
     if root is None:
         return summaries
     for tspec in root.find_all(kind="type_spec"):
+        if is_in_function_scope(tspec):
+            continue
         tname, tnode = _extract_sg_node_name(tspec, "go"), tspec.field("type")
         flist = (
             next((c for c in tnode.children() if c.kind() == "field_declaration_list"), None)
-            if tname and tnode is not None and tnode.kind() == "struct_type"
+            if tname and tname[0].isupper() and tnode is not None and tnode.kind() == "struct_type"
             else None
         )
         if not tname or flist is None:

@@ -2,15 +2,24 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 from eidos.core.index.ast.lexers import _extract_sfc_script_blocks, non_comment_named_children
 from eidos.core.index.ast.signatures import _extract_sg_node_name
-from eidos.core.index.ast.visibility import _ts_enclosing_namespace_name
+from eidos.core.index.ast.visibility import (
+    _evaluate_ts_namespace_visibility,
+    _extract_ast_node_modifiers,
+    _extract_ts_exported_names,
+    _ts_enclosing_namespace_name,
+)
 from eidos.core.index.languages.base import (
     CapabilityTier,
     ImportKind,
     LanguageAdapterSpec,
     LanguageCapabilities,
     clean_member_text,
+    has_ancestor_kind,
+    is_in_function_scope,
     parse_tree_root,
 )
 
@@ -33,14 +42,27 @@ JS_TS_BARREL_FILENAMES: frozenset[str] = frozenset(
 JS_TS_MANIFEST_FILENAMES: frozenset[str] = frozenset({"package.json", "tsconfig.json", "jsconfig.json"})
 
 _JS_TS_STDLIB_PREFIXES: tuple[str, ...] = ("node:", "bun:", "deno:")
-_JS_TS_VIRTUAL_PREFIXES: tuple[str, ...] = ("virtual:", "astro:", "$app/", "$env/", "~icons/", "#build/")
-_JS_TS_VIRTUAL_EXACT: frozenset[str] = frozenset({"$service-worker", "#imports"})
+_JS_TS_VIRTUAL_PREFIXES: tuple[str, ...] = ("virtual:", "astro:", "$app/", "$env/", "~icons/", "#build/", "#app/")
+_JS_TS_VIRTUAL_EXACT: frozenset[str] = frozenset({"$service-worker", "#imports", "#components", "#app"})
 _JS_TS_EXTERNAL_PREFIXES: tuple[str, ...] = ("http://", "https://", "data:")
 _JS_TS_ALIAS_PREFIXES: tuple[str, ...] = ("@/", "~/", "@@/", "~~/", "$/")
+_TS_ENCLOSING_CLASS_KINDS: frozenset[str] = frozenset(
+    {"class_declaration", "abstract_class_declaration", "class", "class_body"}
+)
+
+
+def _is_exported_ts_structural_decl(decl: Any, name: str, ts_exports: set[str], suffix: str) -> bool:
+    if is_in_function_scope(decl) or has_ancestor_kind(decl, _TS_ENCLOSING_CLASS_KINDS):
+        return False
+    mods = _extract_ast_node_modifiers(decl, suffix)
+    ns_vis = _evaluate_ts_namespace_visibility(decl, name, ts_exports, mods, is_class_member=False)
+    if ns_vis is not None:
+        return ns_vis
+    return "export" in mods or name in ts_exports
 
 
 def extract_js_ts_structural_members(content: str, suffix: str = ".ts") -> dict[tuple[str, str, str], str]:
-    """Extract normalized TS/TSX/Vue/Svelte enum members and public class fields."""
+    """Extract normalized exported TS/TSX/Vue/Svelte enum members and public class fields."""
     summaries: dict[tuple[str, str, str], str] = {}
     if suffix not in TS_STRUCTURAL_MEMBER_EXTS:
         return summaries
@@ -50,10 +72,11 @@ def extract_js_ts_structural_members(content: str, suffix: str = ".ts") -> dict[
         root = parse_tree_root(blk, ts_lang)
         if root is None:
             continue
+        ts_exports = _extract_ts_exported_names(blk, ts_root=root, lang=ts_lang, include_local_names=True)
         for edecl in root.find_all(kind="enum_declaration"):
             ename = _extract_sg_node_name(edecl, ts_lang)
             body = edecl.field("body") or next((c for c in edecl.children() if c.kind() == "enum_body"), None)
-            if not ename or body is None:
+            if not ename or body is None or not _is_exported_ts_structural_decl(edecl, ename, ts_exports, suffix):
                 continue
             members = [
                 cleaned
@@ -67,7 +90,7 @@ def extract_js_ts_structural_members(content: str, suffix: str = ".ts") -> dict[
             for cdecl in root.find_all(kind=ck):
                 cname = _extract_sg_node_name(cdecl, ts_lang)
                 body = cdecl.field("body") or next((c for c in cdecl.children() if c.kind() == "class_body"), None)
-                if not cname or body is None:
+                if not cname or body is None or not _is_exported_ts_structural_decl(cdecl, cname, ts_exports, suffix):
                     continue
                 fields: list[str] = []
                 for ch in non_comment_named_children(body):
@@ -154,5 +177,6 @@ ADAPTER = LanguageAdapterSpec(
     manifest_filenames=JS_TS_MANIFEST_FILENAMES,
     tree_sitter_languages=("typescript", "tsx", "javascript", "jsx"),
     structural_member_extractor=extract_js_ts_structural_members,
+    structural_member_extensions=TS_STRUCTURAL_MEMBER_EXTS,
     import_classifier=classify_js_ts_import_specifier,
 )

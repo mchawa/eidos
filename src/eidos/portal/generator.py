@@ -136,6 +136,18 @@ def _coerce_optional_portal_str(value: Any) -> str | None:
     return coerced if coerced else None
 
 
+def _coerce_resolved_ref_list(raw_val: Any, resolve_ref_id: Any, source_file_path: str | None) -> list[str]:
+    """Coerce a frontmatter reference field (list or single scalar) into a resolved list of strings."""
+    if isinstance(raw_val, list):
+        return [
+            resolve_ref_id(ref_str, source_file_path=source_file_path) or ref_str
+            for item in raw_val
+            if (ref_str := _coerce_portal_str(item).strip())
+        ]
+    single = _coerce_portal_str(raw_val).strip()
+    return [resolve_ref_id(single, source_file_path=source_file_path) or single] if single else []
+
+
 def _coerce_mutation_entries(raw_muts: Any) -> list[dict[str, Any]]:
     """Normalize a frontmatter mutations list so every SpecMutation scalar field is strictly a string."""
     if not isinstance(raw_muts, list):
@@ -352,12 +364,14 @@ def _build_portal_business_payload(
         d = dict(s["frontmatter"])
         d["id"] = _coerce_portal_str(d.get("id")) or _coerce_portal_str(s.get("id"))
         d["title"] = _coerce_portal_str(d.get("title")) or _coerce_portal_str(s.get("title")) or d["id"]
+        d["type"] = _coerce_portal_str(d.get("type"), "product/domain")
         if "classification" in d:
             d["classification"] = _coerce_portal_str(d.get("classification"))
         if "status" in d:
             d["status"] = _coerce_portal_str(d.get("status"))
-        if isinstance(d.get("boundaries"), dict):
-            bnd = dict(d["boundaries"])
+        if "boundaries" in d:
+            raw_bnd = d.get("boundaries")
+            bnd = dict(raw_bnd) if isinstance(raw_bnd, dict) else {}
             if "responsibilities" in bnd:
                 bnd["responsibilities"] = _coerce_portal_str_list(bnd.get("responsibilities"))
             if "out_of_scope" in bnd:
@@ -378,6 +392,7 @@ def _build_portal_business_payload(
     for s in specs_by_type.get("product/capability", []):
         c = dict(s["frontmatter"])
         c["id"] = _coerce_portal_str(c.get("id")) or _coerce_portal_str(s.get("id"))
+        c["type"] = _coerce_portal_str(c.get("type"), "product/capability")
         s_path = _coerce_portal_str(s.get("path")) or None
         raw_cap_domain = _coerce_portal_str(c.get("domain")).strip()
         if raw_cap_domain:
@@ -388,22 +403,15 @@ def _build_portal_business_payload(
             c["status"] = _coerce_portal_str(c.get("status"))
         if "version" in c:
             c["version"] = _coerce_portal_str(c.get("version"))
-        if isinstance(c.get("business"), dict):
-            biz = dict(c["business"])
+        if "business" in c:
+            raw_biz = c.get("business")
+            biz = dict(raw_biz) if isinstance(raw_biz, dict) else {}
             if "jtbd" in biz:
                 biz["jtbd"] = _coerce_portal_str(biz.get("jtbd"))
-            if isinstance(biz.get("policies"), list):
-                biz["policies"] = [
-                    resolve_ref_id(p_str, source_file_path=s_path) or p_str
-                    for p_ref in biz["policies"]
-                    if (p_str := _coerce_portal_str(p_ref).strip())
-                ]
-            if isinstance(biz.get("personas"), list):
-                biz["personas"] = [
-                    resolve_ref_id(per_str, source_file_path=s_path) or per_str
-                    for per_ref in biz["personas"]
-                    if (per_str := _coerce_portal_str(per_ref).strip())
-                ]
+            if "policies" in biz:
+                biz["policies"] = _coerce_resolved_ref_list(biz.get("policies"), resolve_ref_id, s_path)
+            if "personas" in biz:
+                biz["personas"] = _coerce_resolved_ref_list(biz.get("personas"), resolve_ref_id, s_path)
             c["business"] = biz
         c["body"] = s.get("body", "")
         c["path"] = s.get("path", "")
@@ -411,7 +419,7 @@ def _build_portal_business_payload(
         c["summary"] = extract_markdown_section_summary(s.get("body", ""), r"^Job To Be Done\b")
         raw_tech = c.get("technical")
         tech_dict = dict(raw_tech) if isinstance(raw_tech, dict) else {}
-        if tech_dict:
+        if "technical" in c or tech_dict:
             for list_key in ("containers", "components", "contracts"):
                 if list_key in tech_dict:
                     tech_dict[list_key] = _coerce_portal_str_list(tech_dict.get(list_key))
@@ -428,6 +436,7 @@ def _build_portal_business_payload(
         p = dict(s["frontmatter"])
         p["id"] = _coerce_portal_str(p.get("id")) or _coerce_portal_str(s.get("id"))
         p["title"] = _coerce_portal_str(p.get("title")) or _coerce_portal_str(s.get("title")) or p["id"] or "Persona"
+        p["type"] = _coerce_portal_str(p.get("type"), "product/persona")
         if "status" in p:
             p["status"] = _coerce_portal_str(p.get("status"))
         p["body"] = s.get("body", "")
@@ -449,6 +458,7 @@ def _build_portal_business_payload(
         pol = dict(s["frontmatter"])
         pol["id"] = _coerce_portal_str(pol.get("id")) or _coerce_portal_str(s.get("id"))
         pol["title"] = _coerce_portal_str(pol.get("title")) or _coerce_portal_str(s.get("title")) or pol["id"]
+        pol["type"] = _coerce_portal_str(pol.get("type"), "product/policy")
         pol["category"] = _coerce_portal_str(pol.get("category"), "governance")
         if "severity" in pol:
             pol["severity"] = _coerce_portal_str(pol.get("severity"))
@@ -656,7 +666,7 @@ def _build_portal_deltas_and_explorations(
             decision_dict["findings"] = findings
         if recommendation:
             decision_dict["recommendation"] = recommendation
-        if resulting_deltas:
+        if resulting_deltas or "resulting_deltas" in decision_dict:
             decision_dict["resulting_deltas"] = resulting_deltas
         exp_path_norm = str(exp.get("path", "")).replace("\\", "/")
         exp_id = _coerce_portal_str(exp.get("id"))
