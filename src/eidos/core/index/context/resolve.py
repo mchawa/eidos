@@ -63,14 +63,14 @@ _TASK_PATH_TOKEN_RE = re.compile(
 
 
 _INACTIVE_STATUS_SQL = "('deprecated', 'retired', 'archived', 'superseded', 'rejected')"
-_ACTIVE_ENTITY_SQL = f"LOWER(COALESCE(status, 'active')) NOT IN {_INACTIVE_STATUS_SQL}"
-_ACTIVE_E_SQL = f"LOWER(COALESCE(e.status, 'active')) NOT IN {_INACTIVE_STATUS_SQL}"
+_ACTIVE_ENTITY_SQL = f"LOWER(TRIM(COALESCE(status, 'active'))) NOT IN {_INACTIVE_STATUS_SQL}"
+_ACTIVE_E_SQL = f"LOWER(TRIM(COALESCE(e.status, 'active'))) NOT IN {_INACTIVE_STATUS_SQL}"
 _ACTIVE_E_INV_SQL = (
     f"{_ACTIVE_E_SQL} AND (e.type != 'invariant' OR NOT EXISTS ("
-    "SELECT 1 FROM entities _p WHERE ("
+    "SELECT 1 FROM entities _p WHERE _p.type != 'invariant' AND ("
     "(json_valid(e.data_json) AND _p.id = json_extract(e.data_json, '$.source_id')) "
-    "OR (e.file_path != '' AND _p.file_path = e.file_path AND _p.type != 'invariant')"
-    f") AND LOWER(COALESCE(_p.status, 'active')) IN {_INACTIVE_STATUS_SQL}))"
+    "OR (e.file_path != '' AND _p.file_path = e.file_path)"
+    f") AND LOWER(TRIM(COALESCE(_p.status, 'active'))) IN {_INACTIVE_STATUS_SQL}))"
 )
 
 

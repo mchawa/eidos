@@ -647,6 +647,48 @@ def test_inv_index_incremental_force_equivalence() -> None:
     }.issubset(observed_signals), f"Non-vacuity check failed; missing signals: {observed_signals}"
 
 
+def test_cochange_live_subdir_gitattributes_unexclude_equivalence(tmp_path: Path) -> None:
+    """Adding an uncommitted subdir .gitattributes that un-excludes previously filtered files must trigger dirty sync."""
+    from eidos.core.lifecycle.initializer import init_repository
+
+    repo = tmp_path / "cochange_unexclude"
+    _init_git_repo(repo)
+    init_repository(repo, title="Unexclude Demo")
+    eidos_dir = repo / "eidos"
+    _write(repo / ".gitattributes", "src/b/*.py linguist-generated=true\n")
+    base_ts = 1_736_000_000
+    _commit_all(repo, "init gitattributes", ts=base_ts)
+    for idx_i in range(6):
+        _write(repo / "src" / "a" / "foo.py", f"def foo() -> int:\n    return {idx_i}\n")
+        _write(repo / "src" / "b" / "bar.py", f"def bar() -> int:\n    return {idx_i * 2}\n")
+        _commit_all(repo, f"cochange {idx_i}", ts=base_ts + (idx_i + 1) * 3600)
+
+    idx_inc = ArchitecturalIndex(db_path=tmp_path / "inc.db", repo_root=repo, eidos_dir=eidos_dir)
+    try:
+        idx_inc.sync()
+        snap_before = _snapshot_index_tables(idx_inc._get_connection())
+        assert {(r[0], r[1], r[2]) for r in snap_before["git_cochange_pairs"]} == set()
+
+        # Uncommitted subdir .gitattributes un-excludes src/b/bar.py -> must mark cochange dirty and match force=True
+        _write(repo / "src" / "b" / ".gitattributes", "bar.py -linguist-generated\n")
+        assert idx_inc.is_dirty()[0] is True
+        idx_inc.sync()
+        assert idx_inc.is_dirty() == (False, [], [])
+        inc_snap = _snapshot_index_tables(idx_inc._get_connection())
+    finally:
+        idx_inc.close()
+
+    idx_force = ArchitecturalIndex(db_path=tmp_path / "force.db", repo_root=repo, eidos_dir=eidos_dir)
+    try:
+        idx_force.sync(force=True)
+        force_snap = _snapshot_index_tables(idx_force._get_connection())
+    finally:
+        idx_force.close()
+
+    assert {(r[0], r[1], r[2]) for r in inc_snap["git_cochange_pairs"]} == {("src/a/foo.py", "src/b/bar.py", 6)}
+    assert inc_snap["git_cochange_pairs"] == force_snap["git_cochange_pairs"]
+
+
 def _write_arch_with_boundaries(
     arch_path: Path,
     arch_id: str,

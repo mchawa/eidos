@@ -13,7 +13,7 @@ from typer.testing import CliRunner
 
 from eidos.cli.drift_commands import _merge_monorepo_analysis_coverage
 from eidos.cli.main import app
-from eidos.core.index.graph.graph_index import get_architectural_index
+from eidos.core.index.graph.graph_index import _INDEX_INSTANCES, get_architectural_index
 from eidos.core.index.languages.base import ImportKind
 from eidos.core.index.sync.analysis_coverage import (
     _check_ns,
@@ -36,6 +36,16 @@ from eidos.core.workspace.config import CONFIG_ENV_VARS, CONFIG_FILENAME
 from eidos.vcs.drift import detect_drift
 
 runner = CliRunner()
+
+
+def _close_indexes_under(root: Path) -> None:
+    """Close and evict cached ArchitecturalIndex singletons under ``root`` for Windows file-handle hygiene."""
+    root_res = root.resolve()
+    for key in list(_INDEX_INSTANCES.keys()):
+        if key == root_res or key.is_relative_to(root_res):
+            idx = _INDEX_INSTANCES.pop(key, None)
+            if idx is not None:
+                idx.close()
 
 
 def _clear_config_env(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -315,7 +325,10 @@ def test_inv_analysis_coverage_honesty(tmp_path: Path, monkeypatch: pytest.Monke
 
     # JS/TS count matches collect_unresolved_js_ts_imports 100% identically
     idx = get_architectural_index(repo_root=repo, eidos_dir=ed)
-    js_direct = collect_unresolved_js_ts_imports(repo, conn=idx._get_connection(), eidos_dir=ed)
+    try:
+        js_direct = collect_unresolved_js_ts_imports(repo, conn=idx._get_connection(), eidos_dir=ed)
+    finally:
+        _close_indexes_under(tmp_path)
     assert ulib["js_ts"]["total_imports"] == js_direct.total_js_ts_imports
     assert ulib["js_ts"]["unresolved_count"] == js_direct.unresolved_count == 2
     assert set(ulib["js_ts"]["sample_prefixes"]) == {"./", "@/"}
@@ -501,7 +514,8 @@ def test_empty_repo_and_explicit_override_and_exclusions(tmp_path: Path, monkeyp
     _write(repo / "dotnet_proj" / "bin" / "skip.sql", "SELECT 6;\n")
     outside = tmp_path / "outside.sql"
     _write(outside, "SELECT 99;\n")
-    (repo / "assets" / "sym_escape.sql").symlink_to(outside)
+    if os.name != "nt":
+        (repo / "assets" / "sym_escape.sql").symlink_to(outside)
 
     _write(
         ed / "architecture" / "containers" / "assets.md",
@@ -515,8 +529,11 @@ def test_empty_repo_and_explicit_override_and_exclusions(tmp_path: Path, monkeyp
     _git(repo, "commit", "-q", "-m", "init excl")
 
     idx = get_architectural_index(repo_root=repo, eidos_dir=ed)
-    idx.sync()
-    cov_excl = collect_analysis_coverage(repo, eidos_dir=ed)
+    try:
+        idx.sync()
+        cov_excl = collect_analysis_coverage(repo, eidos_dir=ed)
+    finally:
+        _close_indexes_under(tmp_path)
     assert cov_excl["unanalyzed_owned_files"]["sample_files"] == [
         "assets/kept.sql",
         "dotnet_proj/App.csproj",
@@ -681,17 +698,18 @@ def test_drift_symlink_escape_and_monorepo_merge_resilience(tmp_path: Path, monk
     assert "empty_lang" not in merged["unresolved_local_imports_by_lang"]
 
     # Symlinked eidos_dir returns empty analysis_coverage safely without escaping repo root
-    repo = tmp_path / "sym_repo"
-    ext_eidos = tmp_path / "outside_eidos"
-    repo.mkdir()
-    ext_eidos.mkdir()
-    _git(repo, "init", "-b", "main")
-    _git(repo, "config", "user.email", "test@example.com")
-    _git(repo, "config", "user.name", "Eidos Test")
-    (repo / "eidos").symlink_to(ext_eidos)
-    dr = detect_drift(repo_root=repo, eidos_dir=repo / "eidos", uncommitted=True)
-    assert dr.is_clean is False
-    assert dr.analysis_coverage == empty_analysis_coverage()
+    if os.name != "nt":
+        repo = tmp_path / "sym_repo"
+        ext_eidos = tmp_path / "outside_eidos"
+        repo.mkdir()
+        ext_eidos.mkdir()
+        _git(repo, "init", "-b", "main")
+        _git(repo, "config", "user.email", "test@example.com")
+        _git(repo, "config", "user.name", "Eidos Test")
+        (repo / "eidos").symlink_to(ext_eidos, target_is_directory=True)
+        dr = detect_drift(repo_root=repo, eidos_dir=repo / "eidos", uncommitted=True)
+        assert dr.is_clean is False
+        assert dr.analysis_coverage == empty_analysis_coverage()
 
 
 def test_corrupt_conn_and_go_ruby_relative_on_disk(tmp_path: Path) -> None:
@@ -735,8 +753,11 @@ def test_corrupt_conn_and_go_ruby_relative_on_disk(tmp_path: Path) -> None:
     _git(repo, "add", ".")
     _git(repo, "commit", "-q", "-m", "init rel")
     idx = get_architectural_index(repo_root=repo, eidos_dir=ed)
-    idx.sync()
-    cov = collect_analysis_coverage(repo, conn=idx._get_connection(), eidos_dir=ed)
+    try:
+        idx.sync()
+        cov = collect_analysis_coverage(repo, conn=idx._get_connection(), eidos_dir=ed)
+    finally:
+        _close_indexes_under(tmp_path)
     assert cov["unresolved_local_imports_by_lang"]["go"]["unresolved_count"] == 1
     assert cov["unresolved_local_imports_by_lang"]["go"]["sample_prefixes"] == ["../"]
     assert cov["unresolved_local_imports_by_lang"]["ruby"]["unresolved_count"] == 1

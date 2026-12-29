@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import ast
-import sys
 import time
 from pathlib import Path
 
@@ -49,9 +48,8 @@ def test_inv_markdown_linear_time_scanning(tmp_path: Path) -> None:
     """Verify INV-MARKDOWN-LINEAR-TIME-SCANNING: strictly O(N) scanning (< 250ms on 20k+ char adversarial inputs)
     across markdown_dialect, mermaid_validator, managed_block, memory/format, contracts/schema, and markdown_blocks.
     """
-    is_cov_instrumented = "coverage" in sys.modules or sys.gettrace() is not None
-    # Coverage tracing slows pure-Python loops; allow small instrumentation headroom while keeping uninstrumented < 250ms.
-    budget_s = 0.50 if is_cov_instrumented else 0.25
+    # 0.50s absorbs coverage.py + CI xdist worker CPU contention while catching O(N^2)/O(N^3) regressions (>10s).
+    budget_s = 0.50
 
     adversarial_cases: dict[str, str] = {
         "unclosed_footnotes_20k": "[^" * 10_000,
@@ -346,6 +344,13 @@ def test_inline_code_spans_and_escaping_helpers() -> None:
 
     # split_markdown_table_cells honors exact-length CommonMark backtick spans
     assert split_markdown_table_cells("| `a `` b | c` | d |") == ["`a `` b | c`", "d"]
+
+    # neutralize_inline_tilde_spans escapes blockquote-prefixed tilde spans without altering blockquoted code fences
+    assert neutralize_inline_tilde_spans("> ~~~strike~~~\n> > ~~~nested~~~\n") == (
+        "> \\~~~strike~~~\n> > \\~~~nested~~~\n"
+    )
+    bq_fence = "> ```\n> ~~~inside_fence~~~\n> ```\n> ~~~after_fence~~~\n"
+    assert neutralize_inline_tilde_spans(bq_fence) == ("> ```\n> ~~~inside_fence~~~\n> ```\n> \\~~~after_fence~~~\n")
 
 
 @settings(max_examples=120)

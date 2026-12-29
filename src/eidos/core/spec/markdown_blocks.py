@@ -117,6 +117,25 @@ def _is_inline_tilde_span_line(line: str) -> bool:
     return len(indent.expandtabs(4)) <= 3 and fence[0] == "~" and fence in info
 
 
+def _split_leading_blockquote(line: str) -> tuple[str, str]:
+    """Split optional leading CommonMark blockquote ``>`` prefix(es) from ``line``."""
+    pos = 0
+    n = len(line)
+    while pos < n:
+        lead = pos
+        col = 0
+        while lead < n and line[lead] == " " and col < 3:
+            lead += 1
+            col += 1
+        if lead < n and line[lead] == ">":
+            pos = lead + 1
+            if pos < n and line[pos] in (" ", "\t"):
+                pos += 1
+            continue
+        break
+    return line[:pos], line[pos:]
+
+
 def neutralize_inline_tilde_spans(text: str) -> str:
     """Escape leading inline tilde spans (``~~~foo~~~``) outside real fences so CommonMark never opens a fence."""
     if not text or "~~~" not in text:
@@ -124,20 +143,30 @@ def neutralize_inline_tilde_spans(text: str) -> str:
     out: list[str] = []
     in_fence_char: str | None = None
     in_fence_len = 0
+    in_fence_bq_depth = 0
     for body, ending in split_commonmark_lines(text):
+        bq_prefix, inner = _split_leading_blockquote(body)
+        bq_depth = bq_prefix.count(">")
         if in_fence_char is not None:
-            if is_matching_fence_close(body, in_fence_char, in_fence_len):
+            if bq_depth < in_fence_bq_depth:
                 in_fence_char = None
                 in_fence_len = 0
-            out.append(body + ending)
-            continue
-        fence_open = match_fence_open(body, max_indent=3)
+                in_fence_bq_depth = 0
+            else:
+                if is_matching_fence_close(inner if in_fence_bq_depth > 0 else body, in_fence_char, in_fence_len):
+                    in_fence_char = None
+                    in_fence_len = 0
+                    in_fence_bq_depth = 0
+                out.append(body + ending)
+                continue
+        fence_open = match_fence_open(inner, max_indent=3)
         if fence_open is not None:
             in_fence_char, in_fence_len, _ = fence_open
+            in_fence_bq_depth = bq_depth
             out.append(body + ending)
             continue
-        if _is_inline_tilde_span_line(body):
-            tilde_pos = body.find("~")
+        if _is_inline_tilde_span_line(inner):
+            tilde_pos = len(bq_prefix) + inner.find("~")
             out.append(body[:tilde_pos] + "\\" + body[tilde_pos:] + ending)
             continue
         out.append(body + ending)

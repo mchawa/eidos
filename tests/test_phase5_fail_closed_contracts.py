@@ -270,6 +270,8 @@ def test_inv_contracts_and_deltas_fail_closed(tmp_path: Path) -> None:
         ("unbal.sql", "CREATE TABLE users (id INT;\n", "unclosed '('"),
         ("str.sql", "CREATE TABLE users (id INT); SELECT 'unterminated", "unterminated string literal"),
         ("estr.sql", "SELECT E'unterminated", "unterminated escape string literal"),
+        ("estr_bs.sql", r"SELECT E'foo\'", "unterminated escape string literal"),
+        ("str_dbl_eof.sql", "SELECT 'a''", "unterminated string literal"),
         ("dollar.sql", "CREATE FUNCTION f() RETURNS void AS $$ BEGIN", "unterminated dollar-quoted string"),
         ("qident.sql", 'SELECT "unterminated', "unterminated quoted identifier"),
         ("bcomment.sql", "CREATE TABLE users (id INT); /* unclosed comment", "unclosed block comment"),
@@ -282,7 +284,7 @@ def test_inv_contracts_and_deltas_fail_closed(tmp_path: Path) -> None:
 
     sql_line_comment_ok = _write(
         tmp_path / "line_comment_ok.sql",
-        "CREATE TABLE users (id INT); -- /* not an unclosed block comment\n# /* also fine\n",
+        "CREATE TABLE users (id INT); -- /* not an unclosed block comment\n# /* also fine\nSELECT E'foo\\\\'",
     )
     r = ValidationReport()
     validator._verify_contract_protocol(

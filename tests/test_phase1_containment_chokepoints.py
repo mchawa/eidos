@@ -256,6 +256,31 @@ def test_validated_cache_db_and_open_chokepoint_modes(tmp_path: Path, monkeypatc
     finally:
         idx.close()
 
+    # 6. Non-Git ancestor symlinks fail closed when containment_root=None while benign host mounts remain allowed
+    if os.name != "nt":
+        outside = tmp_path / "outside_non_git"
+        (outside / "eidos" / ".cache").mkdir(parents=True)
+        proj = tmp_path / "non_git_proj"
+        proj.mkdir()
+        (proj / "eidos").symlink_to(outside / "eidos", target_is_directory=True)
+        with pytest.raises(ValueError, match="symlink"):
+            validate_cache_db(proj / "eidos" / ".cache" / "index.db")
+        with pytest.raises(ValueError, match="symlink"):
+            open_validated_cache_connection(proj / "eidos" / ".cache" / "index.db")
+
+        (proj / "sub").symlink_to(outside, target_is_directory=True)
+        with pytest.raises(ValueError, match="symlink"):
+            validate_cache_db(proj / "sub" / "eidos" / ".cache" / "index.db")
+        with pytest.raises(ValueError, match="symlink"):
+            ArchitecturalIndex(eidos_dir=proj / "sub" / "eidos")
+
+        real_mount = tmp_path / "real_mount_ng"
+        (real_mount / "svc" / "eidos" / ".cache").mkdir(parents=True)
+        mnt_link = tmp_path / "mnt_link_ng"
+        mnt_link.symlink_to(real_mount, target_is_directory=True)
+        mnt_tok = validate_cache_db(mnt_link / "svc" / "eidos" / ".cache" / "index.db")
+        assert mnt_tok.resolved_path == (real_mount / "svc" / "eidos" / ".cache" / "index.db").resolve()
+
 
 @_NON_ROOT_POSIX
 def test_readonly_mount_chokepoint_eval_harness_and_snapshot_fallback(tmp_path: Path) -> None:

@@ -31,7 +31,7 @@ from eidos.core.spec.contracts.schema import (
     iter_contract_interface_sections,
     strip_markdown_comments,
 )
-from eidos.core.spec.contracts.sql_lexer import match_dollar_quote_delim, tokenize_sql
+from eidos.core.spec.contracts.sql_lexer import match_dollar_quote_delim, scan_doubled_quote, tokenize_sql
 from eidos.core.spec.models import SpecDocument, ValidationReport
 
 _CLI_EXTS = frozenset({".py", ".go", ".rs", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts", ".cs"})
@@ -786,16 +786,24 @@ def _validate_sql_ddl_file(doc: SpecDocument, path: Path, report: ValidationRepo
             raw = text[last.start : last.end]
             unterminated: str | None = None
             if last.kind == "string":
-                if raw.startswith("'") and (len(raw) < 2 or not raw.endswith("'")):
-                    unterminated = "unterminated string literal"
-                elif raw[:2] in ("E'", "e'") and (len(raw) < 3 or not raw.endswith("'")):
-                    unterminated = "unterminated escape string literal"
+                if raw.startswith("'"):
+                    _, end_pos, _ = scan_doubled_quote(
+                        raw + "\n", 1, "'", allow_backslash=True, smart_sql_backslash=True
+                    )
+                    if end_pos > len(raw):
+                        unterminated = "unterminated string literal"
+                elif raw[:2] in ("E'", "e'"):
+                    _, end_pos, _ = scan_doubled_quote(raw + "\n", 2, "'", allow_backslash=True)
+                    if end_pos > len(raw):
+                        unterminated = "unterminated escape string literal"
                 elif raw.startswith("$"):
                     delim = match_dollar_quote_delim(text, last.start)
                     if delim is not None and (len(raw) < 2 * len(delim) or not raw.endswith(delim)):
                         unterminated = "unterminated dollar-quoted string"
-            elif last.kind == "quoted_ident" and raw[:1] in ('"', "`") and (len(raw) < 2 or not raw.endswith(raw[0])):
-                unterminated = "unterminated quoted identifier"
+            elif last.kind == "quoted_ident" and raw[:1] in ('"', "`"):
+                _, end_pos, _ = scan_doubled_quote(raw + "\n", 1, raw[0])
+                if end_pos > len(raw):
+                    unterminated = "unterminated quoted identifier"
             if unterminated:
                 report.broken_references.append(
                     f"Invalid SQL/DDL specification_file in {doc.file_path.name}: '{path.name}' failed to parse ({unterminated})"

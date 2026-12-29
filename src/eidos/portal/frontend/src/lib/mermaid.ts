@@ -596,13 +596,19 @@ const BOUNDED_LENGTH_RE = /^(\d+(?:\.\d+)?)(px|em|rem|%)$/i;
 const UNITLESS_NUMBER_RE = /^\d+(?:\.\d+)?$/;
 
 function decodeCssEscapes(raw: string): string {
-  return raw
-    .replace(/\/\*[\s\S]*?(?:\*\/|$)/g, "")
-    .replace(/\\([0-9a-fA-F]{1,6})(?:\r\n|[ \t\r\n\f])?/g, (_, hex: string) => {
-      const cp = Number.parseInt(hex, 16);
-      return Number.isFinite(cp) && cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : "";
-    })
-    .replace(/\\([^\r\n\f])/g, "$1");
+  let cur = raw;
+  for (let pass = 0; pass < 4; pass += 1) {
+    const next = cur
+      .replace(/\/\*[\s\S]*?(?:\*\/|$)/g, "")
+      .replace(/\\([0-9a-fA-F]{1,6})(?:\r\n|[ \t\r\n\f])?/g, (_, hex: string) => {
+        const cp = Number.parseInt(hex, 16);
+        return Number.isFinite(cp) && cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : "";
+      })
+      .replace(/\\([^\r\n\f])/g, "$1");
+    if (next === cur) break;
+    cur = next;
+  }
+  return cur;
 }
 
 function splitCssDeclarations(cssText: string): string[] {
@@ -795,6 +801,7 @@ function sanitizeForeignObjectCss(rawStyle: string): string {
     const rawVal = decl.slice(colonIdx + 1).trim();
     if (!rawProp || !rawVal) continue;
 
+    if (rawProp.includes("\\") || rawVal.includes("\\")) continue;
     const prop = decodeCssEscapes(rawProp).replace(/[\u0000-\u001F\u007F]+/g, "").trim().toLowerCase();
     const validator = Object.prototype.hasOwnProperty.call(FOREIGN_OBJECT_CSS_VALIDATORS, prop)
       ? FOREIGN_OBJECT_CSS_VALIDATORS[prop]
@@ -842,6 +849,19 @@ function hasUnsafeCssFunctionOrScheme(decodedVal: string): boolean {
   );
 }
 
+function hasBalancedCssQuotes(value: string): boolean {
+  let quote = "";
+  for (let i = 0; i < value.length; i += 1) {
+    const ch = value[i];
+    if (quote) {
+      if (ch === quote) quote = "";
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+    }
+  }
+  return quote === "";
+}
+
 function sanitizeSvgCss(rawStyle: string): string {
   const withoutComments = rawStyle.replace(/\/\*[\s\S]*?(?:\*\/|$)/g, "");
   const kept: string[] = [];
@@ -851,12 +871,13 @@ function sanitizeSvgCss(rawStyle: string): string {
     const rawProp = decl.slice(0, colonIdx).trim();
     const rawVal = decl.slice(colonIdx + 1).trim();
     if (!rawProp || !rawVal) continue;
+    if (rawProp.includes("\\") || rawVal.includes("\\")) continue;
 
     const prop = decodeCssEscapes(rawProp).replace(/[\u0000-\u001F\u007F]+/g, "").trim().toLowerCase();
     if (!SVG_ALLOWED_CSS_PROPS.has(prop)) continue;
 
     const decodedVal = decodeCssEscapes(rawVal).replace(/[\u0000-\u001F\u007F]+/g, " ").trim();
-    if (!decodedVal) continue;
+    if (!decodedVal || /[\\;{}@<>]/.test(decodedVal) || !hasBalancedCssQuotes(decodedVal)) continue;
     if (hasUnsafeCssFunctionOrScheme(decodedVal) || VIEWPORT_UNIT_RE.test(decodedVal)) {
       continue;
     }
@@ -1002,7 +1023,104 @@ function findNextTopLevelCssChar(cssText: string, start: number, target: string)
   return -1;
 }
 
-function sanitizeCssBlockBody(body: string, depth = 0): string {
+const SAFE_KEYFRAMES_PRELUDE_RE = /^@keyframes\s+[A-Za-z0-9_-]+$/i;
+const UNSAFE_CSS_SELECTOR_PSEUDO_RE = /:\s*(?:has|is|where|not|matches|host|host-context)\s*\(/i;
+const GLOBAL_DOCUMENT_SELECTOR_RE =
+  /(?:^|[\s>+~,(])(?:html|body|head|script|style|iframe|link|meta|:root)(?=$|[\s>+~.,:#[)])/i;
+
+function splitCssSelectorList(rawSelector: string): string[] {
+  const parts: string[] = [];
+  let cur = "";
+  let quote = "";
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  for (let i = 0; i < rawSelector.length; i += 1) {
+    const ch = rawSelector[i];
+    if (quote) {
+      cur += ch;
+      if (ch === "\\" && i + 1 < rawSelector.length) {
+        i += 1;
+        cur += rawSelector[i];
+      } else if (ch === quote) {
+        quote = "";
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      cur += ch;
+    } else if (ch === "(") {
+      parenDepth += 1;
+      cur += ch;
+    } else if (ch === ")") {
+      parenDepth = Math.max(0, parenDepth - 1);
+      cur += ch;
+    } else if (ch === "[") {
+      bracketDepth += 1;
+      cur += ch;
+    } else if (ch === "]") {
+      bracketDepth = Math.max(0, bracketDepth - 1);
+      cur += ch;
+    } else if (ch === "," && parenDepth === 0 && bracketDepth === 0) {
+      if (cur.trim()) parts.push(cur.trim());
+      cur = "";
+    } else {
+      cur += ch;
+    }
+  }
+  if (cur.trim()) parts.push(cur.trim());
+  return parts;
+}
+
+function isSafeCssSelectorItem(sel: string): boolean {
+  if (!sel || sel.includes("\\")) return false;
+  const decoded = decodeCssEscapes(sel).replace(/[\u0000-\u001F\u007F]+/g, " ").trim();
+  if (!decoded || /[\\;{}@<>]/.test(decoded) || !hasBalancedCssQuotes(decoded)) return false;
+  if (hasUnsafeCssFunctionOrScheme(decoded)) return false;
+  if (UNSAFE_CSS_SELECTOR_PSEUDO_RE.test(decoded) || GLOBAL_DOCUMENT_SELECTOR_RE.test(decoded)) {
+    return false;
+  }
+  return true;
+}
+
+function startsWithScopeId(sel: string, scopeId: string): boolean {
+  const prefix = `#${scopeId}`;
+  if (!sel.startsWith(prefix)) return false;
+  if (sel.length === prefix.length) return true;
+  return /[\s>+~.:[,]/.test(sel[prefix.length]);
+}
+
+function sanitizeTopLevelCssSelector(rawSelector: string, scopeId?: string): string | null {
+  const trimmed = rawSelector.trim();
+  if (!trimmed || trimmed.includes("\\")) return null;
+  if (trimmed.startsWith("@")) {
+    return SAFE_KEYFRAMES_PRELUDE_RE.test(trimmed) ? trimmed : null;
+  }
+  const kept: string[] = [];
+  for (const item of splitCssSelectorList(trimmed)) {
+    if (!isSafeCssSelectorItem(item)) continue;
+    if (scopeId && !startsWithScopeId(item, scopeId)) {
+      kept.push(`#${scopeId} ${item}`);
+    } else {
+      kept.push(item);
+    }
+  }
+  return kept.length > 0 ? kept.join(", ") : null;
+}
+
+function sanitizeNestedCssSelector(rawSelector: string, inKeyframes: boolean): string | null {
+  const trimmed = rawSelector.trim();
+  if (!trimmed || trimmed.includes("\\")) return null;
+  if (inKeyframes) {
+    const stops = splitCssSelectorList(trimmed);
+    const valid = stops.filter((s) => /^(?:from|to|\d+(?:\.\d+)?%)$/i.test(s));
+    return valid.length > 0 ? valid.join(", ") : null;
+  }
+  const kept = splitCssSelectorList(trimmed).filter(isSafeCssSelectorItem);
+  return kept.length > 0 ? kept.join(", ") : null;
+}
+
+function sanitizeCssBlockBody(body: string, depth = 0, inKeyframes = false): string {
   if (depth > 8) return "";
   const firstOpen = findNextTopLevelCssChar(body, 0, "{");
   if (firstOpen < 0) {
@@ -1039,18 +1157,19 @@ function sanitizeCssBlockBody(body: string, depth = 0): string {
         out += `${cleanDecls}; `;
       }
     }
-    const selector = lastSemi >= 0 ? prelude.slice(lastSemi + 1) : prelude;
+    const rawNestedSelector = lastSemi >= 0 ? prelude.slice(lastSemi + 1) : prelude;
     const inner = body.slice(openIdx + 1, closeIdx);
-    const cleanInner = sanitizeCssBlockBody(inner, depth + 1);
-    if (!hasUnsafeCssFunctionOrScheme(decodeCssEscapes(selector))) {
-      out += `${selector}{${cleanInner}}`;
+    const cleanInner = sanitizeCssBlockBody(inner, depth + 1, false);
+    const safeNestedSelector = sanitizeNestedCssSelector(rawNestedSelector, inKeyframes);
+    if (safeNestedSelector && cleanInner) {
+      out += `${safeNestedSelector}{${cleanInner}}`;
     }
     pos = closeIdx < body.length ? closeIdx + 1 : body.length;
   }
   return out;
 }
 
-function sanitizeSvgStyleSheet(cssText: string): string {
+function sanitizeSvgStyleSheet(cssText: string, scopeId?: string): string {
   const stripped = stripUnsafeCssAtRules(cssText.replace(/\/\*[\s\S]*?(?:\*\/|$)/g, ""));
   let out = "";
   let i = 0;
@@ -1058,13 +1177,18 @@ function sanitizeSvgStyleSheet(cssText: string): string {
   while (i < n) {
     const openIdx = findNextTopLevelCssChar(stripped, i, "{");
     if (openIdx < 0) {
-      out += stripped.slice(i);
       break;
     }
     const closeIdx = findMatchingCssBrace(stripped, openIdx);
-    const selector = stripped.slice(i, openIdx);
-    const cleanBody = sanitizeCssBlockBody(stripped.slice(openIdx + 1, closeIdx), 0);
-    out += `${selector}{${cleanBody}}`;
+    const rawSelector = stripped.slice(i, openIdx);
+    const safeSelector = sanitizeTopLevelCssSelector(rawSelector, scopeId);
+    if (safeSelector) {
+      const isKeyframes = safeSelector.toLowerCase().startsWith("@keyframes");
+      const cleanBody = sanitizeCssBlockBody(stripped.slice(openIdx + 1, closeIdx), 0, isKeyframes);
+      if (cleanBody) {
+        out += `${safeSelector}{${cleanBody}}`;
+      }
+    }
     i = closeIdx < n ? closeIdx + 1 : n;
   }
   return out;
@@ -1225,7 +1349,7 @@ function sanitizeSvgElementAttrs(el: Element): void {
   }
 }
 
-function sanitizeSvgSubtree(parent: Element): void {
+function sanitizeSvgSubtree(parent: Element, scopeId?: string): void {
   for (const el of Array.from(parent.children)) {
     const tag = el.localName.toLowerCase();
     if (MERMAID_SVG_FORBIDDEN_TAGS.has(tag)) {
@@ -1233,7 +1357,7 @@ function sanitizeSvgSubtree(parent: Element): void {
       continue;
     }
     if (tag === "style") {
-      el.textContent = sanitizeSvgStyleSheet(el.textContent || "");
+      el.textContent = sanitizeSvgStyleSheet(el.textContent || "", scopeId);
       for (const attr of Array.from(el.attributes)) {
         if (attr.name.toLowerCase() !== "type" || attr.value.trim().toLowerCase() !== "text/css") {
           el.removeAttribute(attr.name);
@@ -1246,7 +1370,7 @@ function sanitizeSvgSubtree(parent: Element): void {
       sanitizeForeignObjectSubtree(el, true);
       continue;
     }
-    sanitizeSvgSubtree(el);
+    sanitizeSvgSubtree(el, scopeId);
   }
 }
 
@@ -1254,10 +1378,10 @@ function sanitizeSvgSubtree(parent: Element): void {
  * Deterministic post-sanitizer for rendered Mermaid SVGs and `<foreignObject>` HTML subtrees.
  * Enforces Option A strict allowlists inside `<foreignObject>` (tiny phrasing/layout HTML tag
  * allowlist, `{xmlns, class, style}` attribute allowlist, Mermaid-only label class allowlist,
- * and bounded literal CSS property/value allowlist) plus strict allowlist-based SVG `<style>`
- * sanitization while preserving benign Mermaid layout, `<br/>` breaks, and C4 SVG metadata.
+ * and bounded literal CSS property/value allowlist) plus strict allowlist-based `#scopeId`-scoped
+ * SVG `<style>` sanitization while preserving benign Mermaid layout, `<br/>` breaks, and C4 SVG metadata.
  */
-function sanitizeMermaidSvg(rawSvg: string): string {
+function sanitizeMermaidSvg(rawSvg: string, scopeId?: string): string {
   if (!rawSvg || typeof document === "undefined") {
     return "";
   }
@@ -1271,7 +1395,8 @@ function sanitizeMermaidSvg(rawSvg: string): string {
   }
 
   sanitizeSvgElementAttrs(svgEl);
-  sanitizeSvgSubtree(svgEl);
+  const effScopeId = scopeId || svgEl.getAttribute("id") || undefined;
+  sanitizeSvgSubtree(svgEl, effScopeId);
 
   const wrap = document.createElement("div");
   wrap.appendChild(svgEl);
@@ -1358,7 +1483,7 @@ export function renderMermaidSvg(
       if (typeof document !== "undefined") {
         document.getElementById(`d${uniqueId}`)?.remove();
       }
-      return { svg: sanitizeMermaidSvg(result.svg) };
+      return { svg: sanitizeMermaidSvg(result.svg, uniqueId) };
     } catch (err) {
       cleanupOrphanMermaidErrorNodes(uniqueId);
       throw err;

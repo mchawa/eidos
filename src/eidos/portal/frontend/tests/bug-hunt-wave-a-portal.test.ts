@@ -536,4 +536,64 @@ describe("Phase 3.2 Portal Lockdown — Option A strict <foreignObject> & SVG CS
     expect(frag.textContent).toContain("Line 1");
     expect(frag.textContent).toContain("Line 2");
   });
+
+  test("real mermaid@12.4.1 blocks <style> selector breakout, remote url() escapes, and 2-pass inline CSS smuggling", async () => {
+    // PoC 1a: <style> rule breakout into global body{} + escaped remote url() exfiltration
+    const pocStyleBreakoutUrl = [
+      "flowchart TD",
+      "  A[Hello]:::bad",
+      String.raw`  classDef bad font-family:'\22 \7d body\7b background\3a \\5c 75rl\28 https\3a //evil.example/leak.png\29 \7d .x\7b font-family\3a \22 '`,
+    ].join("\n");
+    const res1a = await renderMermaidSvg("p6-poc-style-url", pocStyleBreakoutUrl, false);
+    const frag1a = parseRenderedSvg(res1a.svg);
+    const css1a = frag1a.querySelector("style")?.textContent || "";
+    expect(res1a.svg).not.toMatch(/evil\.example/i);
+    expect(css1a).not.toMatch(/\bbody\s*\{/i);
+    expect(css1a).not.toMatch(/\\75rl|url\s*\(\s*['"]?https?:/i);
+    expect(css1a).not.toMatch(/\bbackground\s*:[^;}]*url\s*\(/i);
+    expect(css1a).not.toMatch(/\.bad\b|\.x\b/i);
+
+    // PoC 1b: <style> rule breakout trying to hide host Portal DOM via body{display:none !important}
+    const pocStyleBreakoutHide = [
+      "flowchart TD",
+      "  A[Hello]:::bad",
+      String.raw`  classDef bad font-family:'\22 \7d body\7b display\3a none !important\7d .x\7b font-family\3a \22 '`,
+    ].join("\n");
+    const res1b = await renderMermaidSvg("p6-poc-style-hide", pocStyleBreakoutHide, false);
+    const frag1b = parseRenderedSvg(res1b.svg);
+    const css1b = frag1b.querySelector("style")?.textContent || "";
+    expect(css1b).not.toMatch(/\bbody\s*\{/i);
+    expect(css1b).not.toMatch(/\bdisplay\s*:\s*none/i);
+
+    // PoC 2a: Inline SVG style 2-pass escape smuggling position:fixed;inset:0;z-index:99999
+    const pocInlineOverlay = [
+      "graph TD",
+      "  A[Hello]",
+      String.raw`  classDef bad fill:red\\5c 3b position\\5c 3a fixed\\5c 3b inset\\5c 3a 0\\5c 3b z-index\\5c 3a 99999`,
+      "  class A bad",
+    ].join("\n");
+    const res2a = await renderMermaidSvg("p6-poc-inline-overlay", pocInlineOverlay, false);
+    expect(res2a.svg).not.toMatch(/position\s*:\s*fixed|inset\s*:\s*0|z-index\s*:\s*99999/i);
+
+    // PoC 2b: Inline SVG style multi-pass escape smuggling remote background-image:url(...)
+    const pocInlineExfil = [
+      "graph TD",
+      "  A[Hello]",
+      String.raw`  classDef bad fill:red\\5c 3b background-image\\5c 3a \\5c \\5c 5c 75rl\\5c 28 https\\5c 3a //evil.example/exfil.svg\\5c 29`,
+      "  class A bad",
+    ].join("\n");
+    const res2b = await renderMermaidSvg("p6-poc-inline-exfil", pocInlineExfil, false);
+    expect(res2b.svg).not.toMatch(/evil\.example|background-image|\\75rl/i);
+
+    // Verify all top-level non-@keyframes rules emitted in <style> remain strictly scoped to the diagram SVG ID
+    const svgId = frag1a.querySelector("svg")?.getAttribute("id") || "";
+    expect(svgId.startsWith("eidos-mermaid-p6-poc-style-url-")).toBe(true);
+    for (const ruleMatch of css1a.matchAll(/(?:^|\})([^{}@]+)\{/g)) {
+      const selectorList = ruleMatch[1].trim();
+      if (!selectorList) continue;
+      for (const sel of selectorList.split(",")) {
+        expect(sel.trim().startsWith(`#${svgId}`)).toBe(true);
+      }
+    }
+  });
 });

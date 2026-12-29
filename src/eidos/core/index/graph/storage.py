@@ -541,11 +541,15 @@ def validate_cache_db(
 
     from eidos.core.workspace.config import (
         _find_symlink_below_git_root,
+        _find_symlink_parent_for_config,
         _find_tainted_pwd_symlink_for_path,
         _has_symlink_loop_local,
         _is_symlink_or_junction,
     )
-    from eidos.core.workspace.workspace_context import resolve_contained_path
+    from eidos.core.workspace.workspace_context import (
+        _infer_ambient_mount_repo_root,
+        resolve_contained_path,
+    )
 
     uncollapsed = raw_db if raw_db.is_absolute() else (Path.cwd() / raw_db)
     norm_db = Path(os.path.normpath(str(uncollapsed)))
@@ -586,6 +590,14 @@ def validate_cache_db(
                 f"SQLite cache path '{db_path}' traverses a symbolic link ('{tainted_pwd}'); "
                 "refusing to operate through symlink."
             )
+        sym_parent = _find_symlink_parent_for_config(uncollapsed, repo_root=None)
+        if sym_parent is not None:
+            eidos_cand = uncollapsed.parent.parent if uncollapsed.parent.name == ".cache" else uncollapsed.parent
+            if _infer_ambient_mount_repo_root(eidos_cand, sym_parent) is None:
+                raise ValueError(
+                    f"SQLite cache path '{db_path}' traverses a symbolic link ('{sym_parent}'); "
+                    "refusing to operate through symlink."
+                )
         resolved_db = norm_db.resolve()
 
     for base_db in dict.fromkeys((norm_db, resolved_db)):

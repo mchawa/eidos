@@ -307,6 +307,16 @@ def _is_gitattributes_in_scope(git_rel_path: str, subproject_prefix: str) -> boo
     return git_rel_path.startswith(f"{subproject_prefix}/")
 
 
+def _git_subproject_prefix(git_root: Path, git_source_root: Path) -> tuple[Path, str]:
+    git_root_res = _safe_resolve_or_none(git_root) or git_root
+    git_source_res = _safe_resolve_or_none(git_source_root) or git_source_root
+    try:
+        sub_rel = git_source_res.relative_to(git_root_res).as_posix()
+        return git_root_res, ("" if sub_rel == "." else sub_rel)
+    except ValueError:
+        return git_root_res, ""
+
+
 def _read_gitattributes_signature(
     conn: sqlite3.Connection | None,
     git_root: Path,
@@ -316,20 +326,8 @@ def _read_gitattributes_signature(
     prev_sig: str = "",
     extra_rel_files: Iterable[str] = (),
 ) -> str:
-    """Return a deterministic signature over in-scope ``.gitattributes`` and ``.git/info/attributes`` files.
-
-    In snapshot mode (``head_sha`` provided), reads committed ``.gitattributes`` blobs from ``head_sha``
-    via ``git ls-tree`` + ``git cat-file``. In live mode (``head_sha is None``), inspects working-tree
-    files with zero subprocesses across ancestor directories, tracked ``git_file_commits`` parent
-    directories, and previously recorded ``.gitattributes`` paths.
-    """
-    git_root_res = _safe_resolve_or_none(git_root) or git_root
-    git_source_res = _safe_resolve_or_none(git_source_root) or git_source_root
-    try:
-        sub_rel = git_source_res.relative_to(git_root_res).as_posix()
-        subproject_prefix = "" if sub_rel == "." else sub_rel
-    except ValueError:
-        subproject_prefix = ""
+    """Return a deterministic signature over in-scope ``.gitattributes`` and ``.git/info/attributes`` files."""
+    git_root_res, subproject_prefix = _git_subproject_prefix(git_root, git_source_root)
 
     entries: dict[str, str] = {}
 
@@ -394,6 +392,15 @@ def _read_gitattributes_signature(
                 tracked_files.extend(
                     str(r[0]) for r in conn.execute("SELECT file_path FROM git_file_commits;").fetchall() if r[0]
                 )
+                row_wd = conn.execute(
+                    "SELECT value FROM git_cochange_state WHERE key = 'gitattributes_watched_dirs';"
+                ).fetchone()
+                if row_wd and row_wd[0]:
+                    for watched_dir in str(row_wd[0]).splitlines():
+                        if watched_dir and _is_gitattributes_in_scope(
+                            f"{watched_dir}/.gitattributes", subproject_prefix
+                        ):
+                            cand_rel_paths.add(f"{watched_dir}/.gitattributes")
         pref_slash = f"{subproject_prefix}/" if subproject_prefix else ""
         for rel_f in tracked_files:
             norm_f = _normalize_rel_path(rel_f)
@@ -973,6 +980,21 @@ def sync_git_cochange(
             pair_rows,
         )
 
+    _, subproject_prefix = _git_subproject_prefix(git_root, git_source_root)
+    pref_slash = f"{subproject_prefix}/" if subproject_prefix else ""
+    watched_dirs: set[str] = (
+        {d for d in state.get("gitattributes_watched_dirs", "").splitlines() if d} if incremental else set()
+    )
+    for rel_f in non_ignored_candidates:
+        norm_f = _normalize_rel_path(rel_f)
+        if not norm_f:
+            continue
+        cur_dir = ""
+        for seg in f"{pref_slash}{norm_f}".split("/")[:-1]:
+            cur_dir = f"{cur_dir}/{seg}" if cur_dir else seg
+            watched_dirs.add(cur_dir)
+    watched_dirs_val = "\n".join(sorted(watched_dirs))
+
     final_gitattrs_sig = (
         current_gitattrs_sig
         if head_ref is not None
@@ -982,7 +1004,7 @@ def sync_git_cochange(
             git_source_root,
             head_sha=None,
             prev_sig=current_gitattrs_sig,
-            extra_rel_files=(f for _, _, raw_files in commits for f in raw_files),
+            extra_rel_files=non_ignored_candidates,
         )
     )
     conn.executemany(
@@ -993,6 +1015,7 @@ def sync_git_cochange(
             ("config_sig", config_sig),
             ("shallow_sig", current_shallow_sig),
             ("gitattributes_sig", final_gitattrs_sig),
+            ("gitattributes_watched_dirs", watched_dirs_val),
             ("window_commits", str(window_commits)),
             ("max_files_per_commit", str(max_files_per_commit)),
             ("half_life_days", str(half_life_days)),
