@@ -15,7 +15,7 @@ from eidos.core.index.ast.iac import STRUCTURAL_CONFIG_EXTS
 from eidos.core.index.ast.indexer import get_ast_indexer
 from eidos.core.index.graph.fts_query import compound_identifier_subtokens, expand_architectural_synonyms
 from eidos.core.index.graph.storage import get_cached_spec_document, json_dumps, parse_json_dict
-from eidos.core.index.sync.cochange import sync_git_cochange
+from eidos.core.index.sync.cochange import _get_index_cochange_git_source, sync_git_cochange
 from eidos.core.index.sync.code_graph import (
     _CODE_EXTS,
     _check_polyglot_manifests_dirty,
@@ -1172,6 +1172,7 @@ def _finalize_sync_metadata_and_cochange(ctx: _SyncWriteContext) -> None:
         ctx.index, conn, ctx.ast_idx, repo_config=ctx.cfg, nested_prefixes=ctx.nested_prefixes
     )
     cc_cfg = ctx.cfg.context.cochange
+    cc_git_root, cc_head_ref = _get_index_cochange_git_source(ctx.index)
     sync_git_cochange(
         conn,
         ctx.index.root,
@@ -1192,4 +1193,6 @@ def _finalize_sync_metadata_and_cochange(ctx: _SyncWriteContext) -> None:
             or ctx.config_changed
             or ctx.composer_changed
         ),
+        git_repo_root=cc_git_root,
+        head_ref=cc_head_ref,
     )

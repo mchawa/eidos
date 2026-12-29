@@ -56,7 +56,11 @@ def validate_import_boundary_declarations(
     resolved_doc_map = _build_resolved_doc_path_to_id_map(report.documents)
     valid_tiers: set[str] = {"presentation", "service", "core", "persistence", "extensibility"}
     for doc in report.documents:
-        if doc.doc_type == "tech/container" and doc.model.tier:
+        if (
+            doc.doc_type == "tech/container"
+            and doc.model.tier
+            and (doc.model.status or "active").strip().lower() not in ("deprecated", "retired")
+        ):
             valid_tiers.add(doc.model.tier.strip())
 
     declared_rule_tiers: set[str] = set()
@@ -561,8 +565,50 @@ def evaluate_import_boundaries(
             _evaluate_pair(b_src, b_dst, ", ".join(sorted(rule_names)), spec_rel, ev_list)
 
     # Emit ratchet_shrink_candidates for any remaining ratchet_baseline entries with fewer observed couplings
+    active_boundary_entities = set(cnt_rel_paths) | set(cmp_rel_paths)
     for (r_src, r_dst), (max_imp, _r_reason, r_spec) in sorted(ratchet_map.items()):
         if (r_src, r_dst) in handled_ratchet_pairs:
+            continue
+        if r_src not in active_boundary_entities or r_dst not in active_boundary_entities:
+            shrink_candidates.append(
+                {
+                    "source": r_src,
+                    "target": r_dst,
+                    "observed_imports": 0,
+                    "max_imports": max_imp,
+                    "suggested_max_imports": 0,
+                    "action": "remove_entry",
+                    "spec_path": r_spec,
+                }
+            )
+            continue
+        src_c = r_src if r_src.startswith("CNT-") else cmp_to_cnt.get(r_src, "")
+        dst_c = r_dst if r_dst.startswith("CNT-") else cmp_to_cnt.get(r_dst, "")
+        is_explicitly_allowed = False
+        if src_c and dst_c and src_c != dst_c:
+            if src_c in cnt_bounds:
+                _c_rel, c_fp, c_ib = cnt_bounds[src_c]
+                if dst_c in {_res_id(x, c_fp) for x in c_ib.allow if x}:
+                    is_explicitly_allowed = True
+            if not is_explicitly_allowed:
+                s_tier = cnt_tiers.get(src_c, "")
+                d_tier = cnt_tiers.get(dst_c, "")
+                for _aid, _arel, _afp, ibs in arch_specs:
+                    if s_tier and d_tier and s_tier in ibs.tier_rules and d_tier in ibs.tier_rules[s_tier].allow:
+                        is_explicitly_allowed = True
+                        break
+        if is_explicitly_allowed:
+            shrink_candidates.append(
+                {
+                    "source": r_src,
+                    "target": r_dst,
+                    "observed_imports": 0,
+                    "max_imports": max_imp,
+                    "suggested_max_imports": 0,
+                    "action": "remove_entry",
+                    "spec_path": r_spec,
+                }
+            )
             continue
         if r_src.startswith("CMP-"):
             if r_src in cmp_bounds:

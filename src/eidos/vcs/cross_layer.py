@@ -10,6 +10,8 @@ non-blocking ``cross_layer_review`` nudges.
 
 from __future__ import annotations
 
+import contextlib
+import posixpath
 import re
 import sqlite3
 from collections.abc import Callable, Iterable
@@ -20,7 +22,7 @@ import orjson
 
 from eidos.core.index.graph.storage import build_spec_path_resolver
 from eidos.core.spec.parser import extract_frontmatter
-from eidos.core.workspace.project import normalize_rel_path
+from eidos.core.workspace.project import is_generated_or_vendored, normalize_rel_path
 
 _TRIGGER_TYPES: frozenset[str] = frozenset({"tech/component", "tech/container", "tech/contract"})
 _EXCLUDED_TARGET_TYPES: frozenset[str] = frozenset(
@@ -399,9 +401,25 @@ def find_cross_layer_review(
 
     # Seed fallback edges for deleted specs, reparented owners, and removed contract bindings
     deleted_trigger_ids: set[str] = set()
+    deleted_path_to_id: dict[str, str] = {}
+    deleted_match_tokens_low: set[str] = set()
     for trig in triggers:
         if any(c.endswith("->removed") for c in trig.changes):
             deleted_trigger_ids.add(trig.entity_id)
+            deleted_match_tokens_low.add(trig.entity_id.lower())
+            for raw_dp in (trig.old_spec_path, trig.spec_path):
+                clean_dp = normalize_rel_path(raw_dp).lower()
+                if not clean_dp:
+                    continue
+                deleted_path_to_id[clean_dp] = trig.entity_id
+                deleted_match_tokens_low.add(clean_dp)
+                base_dp = posixpath.basename(clean_dp)
+                if base_dp:
+                    deleted_match_tokens_low.add(base_dp)
+                if clean_dp.startswith("eidos/"):
+                    deleted_path_to_id[clean_dp[6:]] = trig.entity_id
+                else:
+                    deleted_path_to_id[f"eidos/{clean_dp}"] = trig.entity_id
         if trig.fallback_owner_ref:
             owner_id = str(resolve_ref(trig.fallback_owner_ref, source_file_path=trig.old_spec_path) or "").strip()
             if owner_id.startswith("CNT-"):
@@ -415,10 +433,39 @@ def find_cross_layer_review(
                 contracts_of.setdefault(trig.entity_id, set()).add(ctr_id)
                 parties_of_contract.setdefault(ctr_id, set()).add(trig.entity_id)
 
+    def _resolve_deleted_ref(raw_val: Any, *, source_file_path: str) -> str:
+        val = str(raw_val or "").strip()
+        if not val:
+            return ""
+        if val in deleted_trigger_ids:
+            return val
+        raw_slash = val.replace("\\", "/")
+        is_explicit_rel = raw_slash.startswith(("./", "../")) or ".." in raw_slash.split("/")
+        norm = normalize_rel_path(val).lower()
+        if source_file_path and ("/" in norm or norm.endswith(".md")):
+            base_dir = posixpath.dirname(normalize_rel_path(source_file_path).lower())
+            joined = posixpath.normpath(posixpath.join(base_dir, norm)) if base_dir else posixpath.normpath(norm)
+            if joined in deleted_path_to_id:
+                return deleted_path_to_id[joined]
+            if is_explicit_rel:
+                return ""
+        if norm in deleted_path_to_id:
+            return deleted_path_to_id[norm]
+        if norm and ("/" in norm or norm.endswith(".md")):
+            matched_ids = {
+                cid for cpath, cid in deleted_path_to_id.items() if cpath == norm or cpath.endswith(f"/{norm}")
+            }
+            if len(matched_ids) == 1:
+                return next(iter(matched_ids))
+        return str(resolve_ref(raw_val, source_file_path=source_file_path) or "").strip()
+
     # Restore incoming container-contract and capability-implements edges pruned when a target spec was deleted
     if deleted_trigger_ids:
         for eid, (etype, epath, data_json) in eligible_entities.items():
-            if not data_json or not any(did in data_json for did in deleted_trigger_ids):
+            if not data_json:
+                continue
+            data_low = data_json.lower()
+            if not any(tok in data_low for tok in deleted_match_tokens_low):
                 continue
             try:
                 parsed_meta = orjson.loads(data_json)
@@ -429,10 +476,15 @@ def find_cross_layer_review(
             if etype == "tech/container":
                 prov_set, cons_set = _extract_container_contracts(parsed_meta)
                 for raw_ctr in prov_set | cons_set:
-                    ctr_id = str(resolve_ref(raw_ctr, source_file_path=epath) or "").strip()
+                    ctr_id = _resolve_deleted_ref(raw_ctr, source_file_path=epath)
                     if ctr_id in deleted_trigger_ids:
                         contracts_of.setdefault(eid, set()).add(ctr_id)
                         parties_of_contract.setdefault(ctr_id, set()).add(eid)
+            elif etype == "tech/contract":
+                cnt_id = _resolve_deleted_ref(parsed_meta.get("container"), source_file_path=epath)
+                if cnt_id in deleted_trigger_ids:
+                    contracts_of.setdefault(cnt_id, set()).add(eid)
+                    parties_of_contract.setdefault(eid, set()).add(cnt_id)
             elif etype == "product/capability":
                 tech = parsed_meta.get("technical")
                 if isinstance(tech, dict):
@@ -441,7 +493,7 @@ def find_cross_layer_review(
                         if not isinstance(raw_refs, list):
                             continue
                         for raw_ref in raw_refs:
-                            tid = str(resolve_ref(raw_ref, source_file_path=epath) or "").strip()
+                            tid = _resolve_deleted_ref(raw_ref, source_file_path=epath)
                             if tid in deleted_trigger_ids:
                                 caps_implementing.setdefault(tid, set()).add(eid)
 
@@ -539,3 +591,201 @@ def find_cross_layer_review(
             }
         )
     return out
+
+
+def _boundary_ev_src_file(ev: str) -> str:
+    """Extract normalized source file path from ``'<src_file>:<line> -> <target_ref>'`` evidence text."""
+    lhs = ev.rsplit(" -> ", 1)[0] if " -> " in ev else ev
+    return normalize_rel_path(lhs.rsplit(":", 1)[0] if ":" in lhs else lhs)
+
+
+def _filter_generated_boundary_records(
+    ctx: Any,
+    documents: list[Any],
+    violations: list[dict[str, Any]],
+    shrinks: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Exclude ``linguist-generated`` / ``linguist-vendored`` source files from boundary violations and ratchet counts."""
+    from eidos.core.spec.boundary_validator import (
+        _build_doc_path_to_id_map,
+        _build_resolved_doc_path_to_id_map,
+        _resolve_boundary_ref,
+    )
+
+    path_to_id = _build_doc_path_to_id_map(documents, ctx.eval_root, spec_root=ctx.eval_eidos)
+    resolved_map = _build_resolved_doc_path_to_id_map(documents)
+    eval_root_res = ctx.eval_root.resolve()
+    ratchet_specs: dict[tuple[str, str], tuple[int, str]] = {}
+    for doc in documents:
+        if (
+            doc.doc_type == "tech/architecture"
+            and (doc.model.status or "active").strip().lower() not in ("deprecated", "retired")
+            and doc.model.import_boundaries is not None
+            and doc.model.import_boundaries.ratchet_baseline
+        ):
+            doc_res = doc.file_path.resolve()
+            spec_rel = (
+                doc_res.relative_to(eval_root_res).as_posix()
+                if doc_res.is_relative_to(eval_root_res)
+                else ctx.remap_path(str(doc.file_path))
+            )
+            for rb in doc.model.import_boundaries.ratchet_baseline:
+                r_src = _resolve_boundary_ref(
+                    rb.source,
+                    declaring_doc_path=doc.file_path,
+                    spec_root=ctx.eval_eidos,
+                    repo_root=ctx.eval_root,
+                    resolved_map=resolved_map,
+                    string_map=path_to_id,
+                )
+                r_dst = _resolve_boundary_ref(
+                    rb.target,
+                    declaring_doc_path=doc.file_path,
+                    spec_root=ctx.eval_eidos,
+                    repo_root=ctx.eval_root,
+                    resolved_map=resolved_map,
+                    string_map=path_to_id,
+                )
+                if r_src and r_dst:
+                    ratchet_specs[(r_src, r_dst)] = (int(rb.max_imports), spec_rel)
+
+    if not violations and not ratchet_specs:
+        return violations, shrinks
+
+    cand_files: set[str] = set()
+    for v in violations:
+        for ev in v.get("evidence") or ():
+            sf = _boundary_ev_src_file(str(ev))
+            if sf:
+                cand_files.add(sf)
+
+    coupling_rows: list[Any] = []
+    if ratchet_specs and ctx.idx is not None:
+        with contextlib.suppress(sqlite3.Error, OSError):
+            coupling_rows = (
+                ctx.idx._get_connection()
+                .execute(
+                    """
+                SELECT source_entity_id, target_entity_id, source_cnt_id, target_cnt_id,
+                       provenance, src_file, line_start, target_ref
+                FROM code_couplings;
+                """
+                )
+                .fetchall()
+            )
+            for r in coupling_rows:
+                sf = normalize_rel_path(str(r["src_file"] or ""))
+                if sf:
+                    cand_files.add(sf)
+
+    if not cand_files:
+        return violations, shrinks
+
+    gen_files = {
+        normalize_rel_path(p)
+        for p in is_generated_or_vendored(
+            ctx.eval_root,
+            sorted(cand_files),
+            git_repo_root=ctx.snap_git_root,
+            source_ref=ctx.snap_source_ref,
+        )
+    }
+    if not gen_files:
+        return violations, shrinks
+
+    filtered_violations: list[dict[str, Any]] = []
+    shrink_by_pair: dict[tuple[str, str], dict[str, Any]] = {
+        (str(s["source"]), str(s["target"])): dict(s) for s in shrinks
+    }
+    handled_pairs: set[tuple[str, str]] = set()
+    for v in violations:
+        pair = (str(v["source"]), str(v["target"]))
+        ev_items = [str(ev) for ev in (v.get("evidence") or ())]
+        kept_ev = [ev for ev in ev_items if _boundary_ev_src_file(ev) not in gen_files]
+        new_obs = len(kept_ev)
+        max_imp = int(v.get("max_imports") or 0)
+        handled_pairs.add(pair)
+        if max_imp > 0:
+            if new_obs > max_imp:
+                filtered_violations.append(
+                    {**v, "observed_imports": new_obs, "evidence": kept_ev, "total_evidence": new_obs}
+                )
+            elif new_obs < max_imp:
+                shrink_by_pair[pair] = {
+                    "source": pair[0],
+                    "target": pair[1],
+                    "observed_imports": new_obs,
+                    "max_imports": max_imp,
+                    "suggested_max_imports": new_obs,
+                    "action": "remove_entry" if new_obs == 0 else f"lower max_imports to {new_obs}",
+                    "spec_path": str(v.get("spec_path") or ""),
+                }
+        elif new_obs > 0:
+            filtered_violations.append(
+                {**v, "observed_imports": new_obs, "evidence": kept_ev, "total_evidence": new_obs}
+            )
+
+    if ratchet_specs and coupling_rows:
+        gen_sites_by_pair: dict[tuple[str, str], set[tuple[str, int, str, str]]] = {}
+        non_gen_sites_by_pair: dict[tuple[str, str], set[tuple[str, int, str, str]]] = {}
+        for r in coupling_rows:
+            norm_src = normalize_rel_path(str(r["src_file"] or ""))
+            src_ent = str(r["source_entity_id"] or "")
+            dst_ent = str(r["target_entity_id"] or "")
+            src_cnt = str(r["source_cnt_id"] or "")
+            dst_cnt = str(r["target_cnt_id"] or "")
+            site_key = (norm_src, int(r["line_start"] or 0), str(r["target_ref"] or ""), str(r["provenance"] or ""))
+            for cand_key in (
+                (src_ent, dst_ent) if (src_ent and dst_ent) else None,
+                (src_ent, dst_cnt) if (src_ent and dst_cnt) else None,
+                (src_cnt, dst_ent) if (src_cnt and dst_ent) else None,
+                (src_cnt, dst_cnt) if (src_cnt and dst_cnt) else None,
+            ):
+                if cand_key is not None and cand_key in ratchet_specs:
+                    target_map = gen_sites_by_pair if norm_src in gen_files else non_gen_sites_by_pair
+                    target_map.setdefault(cand_key, set()).add(site_key)
+                    break
+        for pair, (max_imp, r_spec) in ratchet_specs.items():
+            if pair in handled_pairs:
+                continue
+            gen_cnt = len(gen_sites_by_pair.get(pair, ()))
+            if gen_cnt <= 0:
+                continue
+            if pair in shrink_by_pair:
+                new_obs = max(0, int(shrink_by_pair[pair]["observed_imports"]) - gen_cnt)
+            else:
+                new_obs = len(non_gen_sites_by_pair.get(pair, ()))
+            if new_obs < max_imp:
+                shrink_by_pair[pair] = {
+                    "source": pair[0],
+                    "target": pair[1],
+                    "observed_imports": new_obs,
+                    "max_imports": max_imp,
+                    "suggested_max_imports": new_obs,
+                    "action": "remove_entry" if new_obs == 0 else f"lower max_imports to {new_obs}",
+                    "spec_path": r_spec,
+                }
+
+    return filtered_violations, [shrink_by_pair[k] for k in sorted(shrink_by_pair)]
+
+
+def _delta_targets_system_spec(ctx: Any, declared_delta_targets: set[str]) -> bool:
+    """Return True when ``declared_delta_targets`` references any ``product/system`` or ``tech/architecture`` ID."""
+    from eidos.core.index.graph.storage import get_cached_spec_document
+
+    if not declared_delta_targets:
+        return False
+    sys_docs = (
+        ctx.idx.get_entities()
+        if ctx.idx is not None
+        else [
+            {"id": d.doc_id, "type": d.doc_type}
+            for sp in ctx.system_spec_paths
+            if (ctx.eval_root / sp).is_file() and (d := get_cached_spec_document(ctx.eval_root / sp)[0]) is not None
+        ]
+    )
+    return any(
+        str(e.get("id", "")).strip().lower() in declared_delta_targets
+        for e in sys_docs
+        if str(e.get("type", "")).strip().lower() in ("product/system", "tech/architecture")
+    )

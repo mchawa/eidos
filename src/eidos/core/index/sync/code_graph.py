@@ -214,6 +214,8 @@ class _CodeOwnershipResolver:
         self._inactive_declared_by: dict[str, set[str]] = {}
 
         self._declared_by: dict[str, set[str]] = {}
+        self._scan_dirs: set[str] = set()
+        self._root_globs: set[str] = set()
         for row in conn.execute(
             """
             SELECT id, status, data_json FROM entities
@@ -239,11 +241,12 @@ class _CodeOwnershipResolver:
                     if not norm:
                         continue
                     has_star_q = any(ch in norm for ch in "*?")
+                    has_bracket = "[" in norm
+                    self._record_glob_scan_target(norm, has_star_q=has_star_q, has_bracket=has_bracket)
                     if has_star_q:
                         if cid:
                             comp_patterns.append((norm, cid))
                         continue
-                    has_bracket = "[" in norm
                     last_seg = norm.rsplit("/", 1)[-1]
                     seg_ext = posixpath.splitext(last_seg)[1].lower()
                     if cid and (has_bracket or not seg_ext or seg_ext not in _KNOWN_FILE_EXTS):
@@ -269,7 +272,6 @@ class _CodeOwnershipResolver:
                 """
             )
         ]
-        self._scan_dirs: set[str] = set()
         for raw_sym, ent_id, ent_status in raw_owned:
             is_active = is_active_entity_status(ent_status)
             owned_bucket = self._active_owned if is_active else self._inactive_owned
@@ -281,27 +283,12 @@ class _CodeOwnershipResolver:
                 owned_bucket.append((norm, ent_id))
                 has_star_q = any(ch in norm for ch in "*?")
                 has_bracket = "[" in norm
-                if has_star_q or has_bracket:
-                    prefix_parts = []
-                    for part in norm.split("/"):
-                        if any(ch in part for ch in "*?["):
-                            break
-                        prefix_parts.append(part)
-                    if prefix_parts:
-                        self._scan_dirs.add("/".join(prefix_parts))
+                self._record_glob_scan_target(norm, has_star_q=has_star_q, has_bracket=has_bracket)
                 if not has_star_q:
                     self._scan_dirs.add(norm)
                     if "." in norm.rsplit("/", 1)[-1]:
                         declared_tier.setdefault(norm, set()).add(ent_id)
                         self._declared_by.setdefault(norm, set()).add(ent_id)
-                elif has_bracket:
-                    lit_parts = []
-                    for part in norm.split("/"):
-                        if any(ch in part for ch in "*?"):
-                            break
-                        lit_parts.append(part)
-                    if lit_parts:
-                        self._scan_dirs.add("/".join(lit_parts))
         for r in conn.execute(
             """
             SELECT s.symbol, s.entity_id, e.status
@@ -324,29 +311,40 @@ class _CodeOwnershipResolver:
                     continue
                 has_star_q = any(ch in norm for ch in "*?")
                 has_bracket = "[" in norm
-                if has_star_q or has_bracket:
-                    prefix_parts = []
-                    for part in norm.split("/"):
-                        if any(ch in part for ch in "*?["):
-                            break
-                        prefix_parts.append(part)
-                    if prefix_parts:
-                        self._scan_dirs.add("/".join(prefix_parts))
+                self._record_glob_scan_target(norm, has_star_q=has_star_q, has_bracket=has_bracket)
                 if has_star_q:
-                    if has_bracket:
-                        lit_parts = []
-                        for part in norm.split("/"):
-                            if any(ch in part for ch in "*?"):
-                                break
-                            lit_parts.append(part)
-                        if lit_parts:
-                            self._scan_dirs.add("/".join(lit_parts))
                     continue
                 pkg_bucket.append((norm, r["entity_id"]))
                 self._scan_dirs.add(norm)
                 if "." in norm.rsplit("/", 1)[-1]:  # literal file declared as package_path
                     declared_tier.setdefault(norm, set()).add(r["entity_id"])
                     self._declared_by.setdefault(norm, set()).add(r["entity_id"])
+
+    def _record_glob_scan_target(self, norm: str, *, has_star_q: bool, has_bracket: bool) -> None:
+        """Record static scan directory prefixes and root-level (empty-prefix) globs for ``norm``."""
+        if not (has_star_q or has_bracket):
+            return
+        prefix_parts: list[str] = []
+        for part in norm.split("/"):
+            if any(ch in part for ch in "*?["):
+                break
+            prefix_parts.append(part)
+        if prefix_parts:
+            self._scan_dirs.add("/".join(prefix_parts))
+        else:
+            self._root_globs.add(norm)
+        if has_star_q and has_bracket:
+            lit_parts: list[str] = []
+            for part in norm.split("/"):
+                if any(ch in part for ch in "*?"):
+                    break
+                lit_parts.append(part)
+            if lit_parts:
+                self._scan_dirs.add("/".join(lit_parts))
+
+    def root_globs(self) -> tuple[str, ...]:
+        """Sorted glob patterns whose static prefix before ``*?[`` is empty (requiring repo-root scanning)."""
+        return tuple(sorted(self._root_globs))
 
     def package_dirs(self) -> set[str]:
         """All literal ``package_path`` entries and non-glob ``owned_path`` prefixes (callers filter for existing directories)."""

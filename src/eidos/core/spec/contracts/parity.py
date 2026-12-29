@@ -38,6 +38,12 @@ from eidos.core.spec.contracts.schema import (
     verify_wsdl_contract,
 )
 from eidos.core.spec.contracts.schema_ref import (
+    _OPENAPI_METHOD_COL_HEADER_RE,
+    _OPENAPI_PATH_COL_HEADER_RE,
+    _extract_openapi_table_row_candidates,
+    _is_openapi_op_documented,
+    _is_openapi_route_documented,
+    _is_openapi_route_row,
     collect_composed_object_properties,
     extract_openapi_base_prefixes,
     resolve_schema_node,
@@ -104,7 +110,7 @@ _AUTH_COL_ANON_RE = re.compile(
 _AUTH_COL_AUTH_RE = re.compile(
     r"\b(?:authorize|authorized|authenticated|protected|required|bearer|jwt)\b", re.IGNORECASE
 )
-_REST_PATH_COL_HEADER_RE = re.compile(r"\b(?:path|route|endpoint|uri|url)\b", re.IGNORECASE)
+_REST_PATH_COL_HEADER_RE = _OPENAPI_PATH_COL_HEADER_RE
 _AUTH_COL_HEADER_RE = re.compile(r"\b(?:auth|authorization|authentication|access|security|permission)\b", re.IGNORECASE)
 
 _ = _strip_route_query_string
@@ -253,66 +259,29 @@ class ContractParityValidator:
                     if route == "/":
                         valid_route_map.setdefault(f"{bp}/", route)
 
-            def _is_openapi_route_documented(route: str) -> bool:
-                candidates = [route]
-                for bp in base_prefixes:
-                    candidates.append(bp if route == "/" else f"{bp}{route}")
-                    if route == "/":
-                        candidates.append(f"{bp}/")
-                for cand in candidates:
-                    if cand == "/":
-                        if re.search(
-                            r"(?:`\s*/\s*`|\|\s*/\s*(?:\||$)|\b(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|TRACE)\s+/(?=$|[\s`\"'|),;\]>?]|[:.](?=$|[\s`\"'|),;\]>?])))",
-                            body,
-                            re.MULTILINE,
-                        ):
-                            return True
-                    elif re.search(
-                        rf"(?<![A-Za-z0-9_./:~-]){re.escape(cand)}(?=$|[\s`\"'|),;\]>?]|[:.](?=$|[\s`\"'|),;\]>?]))",
-                        body,
-                    ):
-                        return True
-                return False
-
-            for route in sorted(defined_routes):
-                if not _is_openapi_route_documented(route):
-                    report.broken_references.append(
-                        f"Contract drift in {doc.file_path.name}: OpenAPI path '{route}' defined in '{spec_file.name}' is not documented in contract '{doc.doc_id}'"
-                    )
-
             sections_to_scan = self._iter_contract_interface_sections(body)
-
             doc_route_candidates: list[tuple[str | None, str]] = []
             for sec_chunk in sections_to_scan:
-                for raw_line, cells, _in_delimited, _is_first_row in iter_markdown_section_rows(sec_chunk):
+                method_col_idx: int | None = None
+                path_col_idx: int | None = None
+                for raw_line, cells, in_delimited, is_first_row in iter_markdown_section_rows(sec_chunk):
                     if cells is not None:
-                        row_verbs: list[str] = []
-                        row_paths: list[str] = []
-                        for cell in cells:
-                            m_comb = re.fullmatch(
-                                r"(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|TRACE)\s+(/\S*)",
-                                cell,
-                            )
-                            if m_comb:
-                                stripped_c = _extract_route_path_from_token(m_comb.group(2), allow_brackets=False)
-                                if stripped_c is not None:
-                                    doc_route_candidates.append((m_comb.group(1), stripped_c))
-                                    continue
-                            cell_words = re.findall(r"[A-Za-z]+", cell)
-                            if (
-                                cell_words
-                                and re.fullmatch(r"[A-Za-z,\s/`*]+", cell)
-                                and all(w.upper() in _HTTP_VERBS or w.upper() == "TRACE" for w in cell_words)
-                            ):
-                                row_verbs.extend(w.upper() for w in cell_words)
+                        if in_delimited and is_first_row:
+                            method_col_idx = path_col_idx = None
+                            if not _is_openapi_route_row(cells, raw_line.strip()):
+                                for ci, hdr in enumerate(cells):
+                                    if method_col_idx is None and _OPENAPI_METHOD_COL_HEADER_RE.search(hdr):
+                                        method_col_idx = ci
+                                    if path_col_idx is None and _REST_PATH_COL_HEADER_RE.search(hdr):
+                                        path_col_idx = ci
                                 continue
-                            stripped_p = _extract_route_path_from_token(cell, allow_brackets=False)
-                            if stripped_p is not None:
-                                row_paths.append(stripped_p)
-                        if row_verbs and row_paths:
-                            for rv in row_verbs:
-                                for rp in row_paths:
-                                    doc_route_candidates.append((rv, rp))
+                        elif not in_delimited:
+                            method_col_idx = path_col_idx = None
+                        doc_route_candidates.extend(
+                            _extract_openapi_table_row_candidates(cells, method_col_idx, path_col_idx)
+                        )
+                    else:
+                        method_col_idx = path_col_idx = None
                     for m in re.finditer(
                         r"`\s*(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|TRACE)\s+(/[^\s`\r\n]*)(?:\s[^`\r\n]*)?`",
                         raw_line,
@@ -328,6 +297,35 @@ class ContractParityValidator:
                         stripped_bt = _extract_route_path_from_token(m.group(2), allow_brackets=False)
                         if stripped_bt is not None:
                             doc_route_candidates.append((m.group(1), stripped_bt))
+
+            documented_ops_by_route: dict[str, set[str]] = {}
+            has_documented_ops = False
+            for doc_method, doc_route in doc_route_candidates:
+                if doc_method is not None:
+                    has_documented_ops = True
+                    if (canon_op := valid_route_map.get(doc_route)) is not None:
+                        documented_ops_by_route.setdefault(canon_op, set()).add(doc_method)
+
+            for route in sorted(defined_routes):
+                if not _is_openapi_route_documented(body, route, base_prefixes):
+                    report.broken_references.append(
+                        f"Contract drift in {doc.file_path.name}: OpenAPI path '{route}' defined in '{spec_file.name}' is not documented in contract '{doc.doc_id}'"
+                    )
+                    continue
+                methods_for_route = sorted(defined_path_methods.get(route, ()))
+                route_doc_ops = documented_ops_by_route.get(route, set())
+                if methods_for_route and (
+                    has_documented_ops
+                    or any(
+                        _is_openapi_op_documented(body, m, route, base_prefixes, route_doc_ops)
+                        for m in methods_for_route
+                    )
+                ):
+                    for method in methods_for_route:
+                        if not _is_openapi_op_documented(body, method, route, base_prefixes, route_doc_ops):
+                            report.broken_references.append(
+                                f"Contract drift in {doc.file_path.name}: OpenAPI operation '{method} {route}' defined in '{spec_file.name}' is not documented in contract '{doc.doc_id}'"
+                            )
 
             seen_missing_paths: set[str] = set()
             seen_missing_ops: set[tuple[str, str]] = set()

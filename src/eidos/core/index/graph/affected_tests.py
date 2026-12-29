@@ -53,7 +53,7 @@ AFFECTED_TEST_TIER_ORDER: dict[str, int] = {
 SUPPORTED_AFFECTED_TEST_FORMATS: frozenset[str] = frozenset({"json", "paths", "pytest", "vitest", "go"})
 
 _PYTHON_EXTS = frozenset({".py"})
-_JS_TS_EXTS = frozenset({".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"})
+_JS_TS_EXTS = frozenset({".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"})
 
 _parse_json_dict = parse_json_dict
 _is_active_status = is_active_entity_status
@@ -647,7 +647,10 @@ def format_affected_tests(
             if cand not in seen:
                 seen.add(cand)
                 targets.append(cand)
-        return ("pytest " + " ".join(shlex.quote(t) for t in targets)) if targets else ""
+        if not targets:
+            return ""
+        sep = "-- " if any(t.startswith("-") for t in targets) else ""
+        return "pytest " + sep + " ".join(shlex.quote(t) for t in targets)
 
     if norm_fmt == "vitest":
         js_files = list(
@@ -655,7 +658,10 @@ def format_affected_tests(
                 str(item["file"]) for item in affected if _is_vitest_runnable_file(str(item.get("file") or ""))
             )
         )
-        return ("vitest run " + " ".join(shlex.quote(f) for f in js_files)) if js_files else ""
+        if not js_files:
+            return ""
+        sep = "-- " if any(f.startswith("-") for f in js_files) else ""
+        return "vitest run " + sep + " ".join(shlex.quote(f) for f in js_files)
 
     # norm_fmt == "go"
     go_pkgs: list[str] = []

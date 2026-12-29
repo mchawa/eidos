@@ -647,6 +647,7 @@ def extract_invariants_and_verify(
 
     scan_roots: list[tuple[str, tuple[str, ...]]] = [
         ("domains", ("product/capability", "product/domain")),
+        ("product", ("product/capability", "product/domain", "product/policy")),
         ("policies", ("product/policy",)),
         ("architecture", ("tech/component", "tech/container")),
         ("design", ("design/ui-component", "design/system", "design/client", "design/screen", "design/flow")),

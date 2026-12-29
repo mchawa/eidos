@@ -699,6 +699,11 @@ def drift_cmd(
                 "touched_components": list(
                     dict.fromkeys(c for p in project_entries for c in p.get("touched_components", []))
                 ),
+                "unmapped_code_files": [
+                    prefix_project_path(p["project_root"], f)
+                    for p in project_entries
+                    for f in p.get("unmapped_code_files", [])
+                ],
                 "validation_errors": [
                     prefix_project_item(p["project_root"], e)
                     for p in project_entries
@@ -715,11 +720,92 @@ def drift_cmd(
                     for p in project_entries
                     for oi in p.get("orphan_invariants", [])
                 ],
+                "trivially_covered_files": [
+                    {
+                        **tcf,
+                        "project_root": p["project_root"],
+                        "file": prefix_project_path(p["project_root"], str(tcf.get("file") or "")),
+                        "owner": (
+                            prefix_project_path(p["project_root"], str(tcf.get("owner") or ""))
+                            if tcf.get("owner")
+                            else ""
+                        ),
+                        "spec_files": [
+                            prefix_project_path(p["project_root"], str(sf)) for sf in (tcf.get("spec_files") or [])
+                        ],
+                    }
+                    for p in project_entries
+                    for tcf in p.get("trivially_covered_files", [])
+                ],
                 "boundary_violations": [
                     {**bv, "project_root": p["project_root"]}
                     for p in project_entries
                     for bv in p.get("boundary_violations", [])
                 ],
+                "ratchet_shrink_candidates": [
+                    {
+                        **rsc,
+                        "project_root": p["project_root"],
+                        "spec_path": (
+                            prefix_project_path(p["project_root"], str(rsc.get("spec_path") or ""))
+                            if rsc.get("spec_path")
+                            else ""
+                        ),
+                    }
+                    for p in project_entries
+                    for rsc in p.get("ratchet_shrink_candidates", [])
+                ],
+                "ready_to_apply_deltas": sorted(
+                    [
+                        {
+                            **rd,
+                            "project_root": p["project_root"],
+                            "path": prefix_project_path(p["project_root"], str(rd.get("path") or "")),
+                        }
+                        for p in project_entries
+                        for rd in p.get("ready_to_apply_deltas", [])
+                    ],
+                    key=lambda item: (
+                        str(item.get("project_root") or ""),
+                        str(item.get("id") or ""),
+                        str(item.get("path") or ""),
+                    ),
+                ),
+                "untouched_consumers": sorted(
+                    [
+                        {
+                            **uc,
+                            "project_root": p["project_root"],
+                            "file": prefix_project_path(p["project_root"], str(uc.get("file") or "")),
+                            "target_file": prefix_project_path(p["project_root"], str(uc.get("target_file") or "")),
+                            "via": (prefix_project_path(p["project_root"], str(uc["via"])) if uc.get("via") else None),
+                        }
+                        for p in project_entries
+                        for uc in p.get("untouched_consumers", [])
+                    ],
+                    key=lambda item: (
+                        str(item.get("project_root") or ""),
+                        str(item.get("target_file") or ""),
+                        str(item.get("file") or ""),
+                        int(item.get("line") or 0),
+                    ),
+                ),
+                "affected_memories": sorted(
+                    [
+                        {
+                            **am,
+                            "project_root": p["project_root"],
+                            "relative_path": prefix_project_path(p["project_root"], str(am.get("relative_path") or "")),
+                            "matched_paths": [
+                                prefix_project_path(p["project_root"], str(mp))
+                                for mp in (am.get("matched_paths") or [])
+                            ],
+                        }
+                        for p in project_entries
+                        for am in p.get("affected_memories", [])
+                    ],
+                    key=lambda item: (str(item.get("project_root") or ""), str(item.get("id") or "")),
+                ),
                 "unanalyzed_owned_files": sorted(
                     [
                         {

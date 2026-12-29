@@ -390,18 +390,6 @@ def verify_delta_mutations(
                 target_file = specs_by_id[lookup_target][0]
             elif target_path_resolved is not None:
                 target_file = target_path_resolved
-            elif entity_kind == "architecture":
-                for arch_id, (p, d_type, _) in specs_by_id.items():
-                    if d_type == "tech/architecture":
-                        target_file = p
-                        lookup_target = arch_id
-                        break
-            elif entity_kind == "system":
-                for sys_id, (p, d_type, _) in specs_by_id.items():
-                    if d_type == "product/system":
-                        target_file = p
-                        lookup_target = sys_id
-                        break
 
             if target_file is None or not target_file.exists():
                 verified = False
@@ -613,7 +601,10 @@ def detect_delta_conflicts(
 
     deltas_dir = eidos_dir / "deltas"
     active_statuses = {"proposed", "in_review", "approved"}
-    specs_by_id, _ = _build_spec_catalog_with_invariants(eidos_dir)
+    specs_by_id, invariant_map = _build_spec_catalog_with_invariants(eidos_dir)
+    spec_id_by_path: dict[Path, str] = {}
+    for spec_id, (spec_path, _, _) in specs_by_id.items():
+        spec_id_by_path[_safe_resolve_or_none(spec_path) or spec_path] = spec_id
 
     active_records: list[dict[str, Any]] = []
     if deltas_dir.is_dir():
@@ -643,6 +634,12 @@ def detect_delta_conflicts(
                     lex_rel = _lexical_eidos_rel_path(raw_t, eidos_dir, delta_file=fp)
                     if lex_rel is not None:
                         canon_t = lex_rel
+                inv_entry = invariant_map.get(canon_t) or invariant_map.get(raw_t)
+                if inv_entry is not None:
+                    inv_owner_path = _safe_resolve_or_none(inv_entry[0]) or inv_entry[0]
+                    owner_spec_id = spec_id_by_path.get(inv_owner_path)
+                    if owner_spec_id:
+                        canon_t = owner_spec_id
                 targets_ops.setdefault(canon_t, set()).add(op or "modify")
             active_records.append(
                 {

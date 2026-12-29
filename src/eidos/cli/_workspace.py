@@ -306,18 +306,37 @@ def ensure_single_subproject_hints(
     return spanned
 
 
-def discover_workspace_eidos_dirs(start_dir: Path | None = None) -> list[Path]:
-    """Return all initialized eidos/ directories under ``start_dir`` (root eidos/ first if present, then sorted nested sub-projects)."""
-    from eidos.core.workspace.project import _safe_resolve_or_none, discover_nested_subproject_roots
+def discover_workspace_eidos_dirs(
+    start_dir: Path | None = None,
+    *,
+    head_ref: str | None = None,
+) -> list[Path]:
+    """Return all initialized eidos/ directories under ``start_dir`` (root eidos/ first if present, then sorted nested sub-projects).
+
+    When ``head_ref`` is provided and ``start_dir`` resides in a Git repository whose ``head_ref`` tree can be
+    inspected, discovers sub-projects strictly from ``head_ref`` via ``git ls-tree`` instead of the working tree.
+    """
+    from eidos.core.workspace.project import _safe_resolve_or_none, discover_nested_subproject_roots, find_git_root
+    from eidos.core.workspace.project_git import _discover_eidos_dirs_at_ref, is_safe_git_ref
 
     base = (start_dir or Path.cwd()).resolve()
+    if head_ref is not None and is_safe_git_ref(head_ref):
+        git_root = find_git_root(base)
+        if git_root is not None:
+            from eidos.vcs.snapshot import _load_head_commit_config
+
+            head_cfg = _load_head_commit_config(git_root, base, "eidos", head_ref)
+            at_ref = _discover_eidos_dirs_at_ref(base, head_ref, repo_config=head_cfg)
+            if at_ref is not None:
+                return at_ref
+
     found: list[Path] = []
     seen: set[Path] = set()
     root_eidos = base / "eidos"
     if has_eidos_markers(root_eidos):
         found.append(root_eidos)
         seen.add(_safe_resolve_or_none(root_eidos) or root_eidos)
-    for sub_root in discover_nested_subproject_roots(base):
+    for sub_root in discover_nested_subproject_roots(base, recursive=True):
         sub_eidos = sub_root / "eidos"
         sub_key = _safe_resolve_or_none(sub_eidos) or sub_eidos
         if sub_key not in seen and has_eidos_markers(sub_eidos):
@@ -444,23 +463,38 @@ def resolve_git_diff_workspace_eidos_dirs(
     from eidos.vcs.snapshot import _load_head_commit_config
 
     base = (base_dir or Path.cwd()).resolve()
-    projects = list(eidos_dirs) if eidos_dirs is not None else discover_workspace_eidos_dirs(base)
+    projects = list(eidos_dirs) if eidos_dirs is not None else discover_workspace_eidos_dirs(base, head_ref=head_ref)
     if not projects:
         return []
+
+    proj_entries = [(_resolve_cli_config_roots(ed), ed) for ed in projects]
+    all_proj_roots = [info[3].resolve() for info, _ in proj_entries]
+    use_explicit_nested = eidos_dirs is None or len(projects) > 1
 
     dirty: list[Path] = []
     first_err: GitResolutionError | None = None
     succeeded_any = False
-    for ed in projects:
-        raw_ed, cfg_root, _display_ed, proj_root = _resolve_cli_config_roots(ed)
+    for (raw_ed, cfg_root, _display_ed, proj_root), ed in proj_entries:
+        proj_res = proj_root.resolve()
         git_root = find_git_root(proj_root)
         raw_eidos_prefix = resolve_eidos_rel_prefix(raw_ed, proj_root)
         eidos_rel_prefix = raw_eidos_prefix or "eidos"
         mem_prefix = f"{raw_eidos_prefix}/memory" if raw_eidos_prefix else "memory"
         if git_root is not None:
-            head_cfg = _load_head_commit_config(git_root, proj_root.resolve(), eidos_rel_prefix, head_ref)
+            head_cfg = _load_head_commit_config(git_root, proj_res, eidos_rel_prefix, head_ref)
         else:
             head_cfg, _ = load_repo_config_with_errors(eidos_dir=raw_ed, repo_root=cfg_root)
+        proj_nested = (
+            tuple(
+                sorted(
+                    f"{other.relative_to(proj_res).as_posix().strip('/')}/"
+                    for other in all_proj_roots
+                    if other != proj_res and other.is_relative_to(proj_res)
+                )
+            )
+            if use_explicit_nested
+            else None
+        )
         try:
             diff_files = get_git_diff_files(
                 proj_root,
@@ -469,6 +503,7 @@ def resolve_git_diff_workspace_eidos_dirs(
                 uncommitted=False,
                 repo_config=head_cfg,
                 eidos_dir=raw_ed,
+                nested_prefixes=proj_nested,
             )
             succeeded_any = True
             filtered = [
@@ -501,8 +536,9 @@ def route_git_diff_subproject(
     """Auto-route ``--uncommitted`` / ``--base`` diffs to a single dirty monorepo sub-project or fail on multi-span."""
     if is_explicit_cli_path(path):
         return path, []
-    workspace_projects = discover_workspace_eidos_dirs()
-    has_root_eidos = has_eidos_markers(Path("eidos"))
+    workspace_projects = discover_workspace_eidos_dirs(head_ref=None if uncommitted else head_ref)
+    root_eidos = Path.cwd().resolve() / "eidos"
+    has_root_eidos = (root_eidos in workspace_projects) if not uncommitted else has_eidos_markers(Path("eidos"))
     if not (len(workspace_projects) > 1 or (workspace_projects and not has_root_eidos)):
         return None, workspace_projects
 
@@ -596,7 +632,7 @@ def require_cli_eidos_dir(
     ):
         from eidos.core.workspace.project import discover_nested_subproject_roots
 
-        nested = [sub / "eidos" for sub in discover_nested_subproject_roots(Path.cwd())]
+        nested = [sub / "eidos" for sub in discover_nested_subproject_roots(Path.cwd(), recursive=True)]
         if nested:
             rel_list = format_rel_eidos_paths(nested)
             msg = (
@@ -1034,9 +1070,9 @@ def route_git_diff_workspaces(
 
     if allow_multi:
         cwd_res = Path.cwd().resolve()
-        all_projects = discover_workspace_eidos_dirs(cwd_res)
+        all_projects = discover_workspace_eidos_dirs(cwd_res, head_ref=None if uncommitted else head_ref)
         root_eidos = cwd_res / "eidos"
-        has_root = has_eidos_markers(root_eidos)
+        has_root = (root_eidos in all_projects) if not uncommitted else has_eidos_markers(root_eidos)
         nested_projects = [p for p in all_projects if p != root_eidos]
         if nested_projects:
             from eidos.vcs.diff import GitResolutionError

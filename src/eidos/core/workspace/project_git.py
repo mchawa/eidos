@@ -25,6 +25,7 @@ from eidos.core.workspace.project_paths import (
     _safe_is_dir,
     _safe_is_file,
     _safe_resolve_or_none,
+    _text_has_eidos_spec_frontmatter,
     discover_container_package_paths,
     is_dotnet_bin_dir,
     is_excluded_by_config,
@@ -60,7 +61,7 @@ _GIT_TRACKED_EXCLUDED_DIRS = frozenset(
     }
 )
 _SUBPROJECT_ROOTS_CACHE: dict[
-    Path,
+    tuple[Path, bool],
     tuple[tuple[tuple[tuple[str, int, int, bytes], ...], tuple[str, ...]], list[Path]],
 ] = {}
 _SUBPROJECT_ROOTS_LOCK = threading.Lock()
@@ -337,11 +338,17 @@ def _subproject_cache_signature(root: Path, skip_dirs: set[str]) -> tuple[tuple[
             if entry.name in skip_dirs or entry.name.startswith("."):
                 continue
             child_rel = f"{rel_prefix}/{entry.name}" if rel_prefix else entry.name
+            child_p = Path(entry.path)
             with contextlib.suppress(OSError):
                 dst = entry.stat(follow_symlinks=False)
                 sig.append((child_rel, dst.st_mtime_ns, dst.st_size, b""))
+            if _safe_exists(child_p / ".git"):
+                with contextlib.suppress(OSError):
+                    gst = (child_p / ".git").stat()
+                    sig.append((f"{child_rel}/.git", gst.st_mtime_ns, gst.st_size, b""))
+                continue
             if depth < 16:
-                _scan_dir(Path(entry.path), child_rel, depth + 1)
+                _scan_dir(child_p, child_rel, depth + 1)
 
     with contextlib.suppress(OSError):
         rst = root.stat()
@@ -382,6 +389,7 @@ def discover_nested_subproject_roots(
     repo_root: Path,
     *,
     repo_config: EidosConfig | None = None,
+    recursive: bool = False,
 ) -> list[Path]:
     """Return resolved child directories under repo_root that contain their own independent eidos/ specification root."""
     root = repo_root.resolve()
@@ -391,8 +399,9 @@ def discover_nested_subproject_roots(
     sub_excl = cfg.workspace.subprojects_exclude
     skip_dirs = STANDARD_EXCLUDED_DIRS | {"eidos", "assets", "docs", "tests", "test", "__tests__"}
     sig = (_subproject_cache_signature(root, skip_dirs), sub_excl)
+    cache_key = (root, bool(recursive))
     with _SUBPROJECT_ROOTS_LOCK:
-        cached = _SUBPROJECT_ROOTS_CACHE.get(root)
+        cached = _SUBPROJECT_ROOTS_CACHE.get(cache_key)
     if cached is not None and cached[0] == sig and all(_has_eidos_markers(p / "eidos") for p in cached[1]):
         return list(cached[1])
 
@@ -423,14 +432,15 @@ def discover_nested_subproject_roots(
                     and not _is_inside_plugin_or_assets(eidos_cand, repo_root=root)
                 ):
                     nested.append(cur_res)
-                    dirnames[:] = []
-                    continue
+                    if not recursive:
+                        dirnames[:] = []
+                        continue
         next_dirs: list[str] = []
         for d in dirnames:
             if d in skip_dirs or d.startswith("."):
                 continue
             child_d = cur / d
-            if _is_symlink_or_junction(child_d):
+            if _is_symlink_or_junction(child_d) or _safe_exists(child_d / ".git"):
                 continue
             resolved_d = _safe_resolve_or_none(child_d)
             if resolved_d is None or resolved_d in ignored_dirs:
@@ -443,7 +453,7 @@ def discover_nested_subproject_roots(
         dirnames[:] = next_dirs
     result = sorted(nested)
     with _SUBPROJECT_ROOTS_LOCK:
-        _SUBPROJECT_ROOTS_CACHE[root] = (sig, result)
+        _SUBPROJECT_ROOTS_CACHE[cache_key] = (sig, result)
     return list(result)
 
 
@@ -456,6 +466,114 @@ def discover_nested_subproject_prefixes(
     root = repo_root.resolve()
     nested_roots = discover_nested_subproject_roots(root, repo_config=repo_config)
     return tuple(f"{nr.relative_to(root).as_posix().strip('/')}/" for nr in nested_roots if nr.is_relative_to(root))
+
+
+def _discover_eidos_dirs_at_ref(
+    start_dir: Path,
+    head_ref: str,
+    *,
+    repo_config: EidosConfig | None = None,
+) -> list[Path] | None:
+    """Discover root and arbitrarily nested ``<subproj>/eidos`` dirs strictly from Git tree ``head_ref``.
+
+    Returns ``None`` when ``start_dir`` is outside Git or ``head_ref`` cannot be listed (letting callers fall back).
+    Honors ``repo_config.workspace.subprojects_exclude`` and ignores submodules (``160000`` / ``.git``) and symlinks.
+    """
+    base = start_dir.resolve()
+    git_root = find_git_root(base)
+    if git_root is None or not is_safe_git_ref(head_ref):
+        return None
+    git_res = _safe_resolve_or_none(git_root) or git_root
+    if base != git_res and not base.is_relative_to(git_res):
+        return None
+    sub_rel = base.relative_to(git_res).as_posix().strip("/") if base != git_res else ""
+    tree_spec = f"{head_ref}:{sub_rel}" if sub_rel else f"{head_ref}^{{tree}}"
+    try:
+        res = subprocess.run(
+            ["git", "-c", "core.quotePath=false", "ls-tree", "-r", "-z", "--end-of-options", tree_spec],
+            cwd=git_res,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+    except OSError:
+        return None
+    if res.returncode != 0:
+        return None
+
+    skip_dirs = STANDARD_EXCLUDED_DIRS | {"eidos", "assets", "docs", "tests", "test", "__tests__"}
+    confirmed_subs: set[str] = set()
+    md_candidates: dict[str, list[str]] = {}
+    for rec in res.stdout.split("\0"):
+        if not rec or "\t" not in rec:
+            continue
+        meta, entry_path = rec.split("\t", 1)
+        meta_parts = meta.split()
+        if len(meta_parts) < 3:
+            continue
+        mode, osha = meta_parts[0], meta_parts[2]
+        # Skip submodules (160000 gitlinks — ls-tree -r never descends into them) and symlinks (120000).
+        if mode not in ("100644", "100755"):
+            continue
+        norm_entry = entry_path.replace("\\", "/").strip("/")
+        if not norm_entry:
+            continue
+        parts = norm_entry.split("/")
+        if "eidos" not in parts[:-1]:
+            continue
+        eidx = parts[:-1].index("eidos")
+        anc = parts[:eidx]
+        if any(seg in skip_dirs or seg.startswith(".") for seg in anc):
+            continue
+        rel_sub = "/".join(anc)
+        after = parts[eidx + 1 :]
+        if after == ["system.md"] or (len(after) >= 2 and after[0] in _SPEC_SUBDIRS):
+            confirmed_subs.add(rel_sub)
+        elif (
+            len(after) == 1
+            and after[0].lower().endswith(".md")
+            and not after[0].startswith("_")
+            and after[0].lower() != "readme.md"
+        ):
+            md_candidates.setdefault(rel_sub, []).append(osha)
+
+    for rel_sub, shas in md_candidates.items():
+        if rel_sub in confirmed_subs:
+            continue
+        for osha in shas:
+            try:
+                blob_res = subprocess.run(
+                    ["git", "cat-file", "-p", osha],
+                    cwd=git_res,
+                    capture_output=True,
+                    check=False,
+                )
+            except OSError:
+                break
+            if blob_res.returncode == 0 and _text_has_eidos_spec_frontmatter(
+                blob_res.stdout[:2048].decode("utf-8", errors="ignore")
+            ):
+                confirmed_subs.add(rel_sub)
+                break
+
+    sub_excl = repo_config.workspace.subprojects_exclude if repo_config is not None else ()
+    found: list[Path] = []
+    if "" in confirmed_subs:
+        found.append(base / "eidos")
+    for rel_sub in sorted(s for s in confirmed_subs if s):
+        anc_parts = rel_sub.split("/")
+        if sub_excl and (
+            is_excluded_by_config(rel_sub, sub_excl)
+            or is_excluded_by_config(f"{rel_sub}/eidos", sub_excl)
+            or any(
+                _is_dir_excluded_by_patterns("/".join(anc_parts[:k]), sub_excl) for k in range(1, len(anc_parts) + 1)
+            )
+        ):
+            continue
+        found.append(base / rel_sub / "eidos")
+    return found
 
 
 def _check_attr_from_source_ref_index(

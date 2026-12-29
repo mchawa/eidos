@@ -38,7 +38,7 @@ from eidos.core.index.sync.code_graph import (
     resolve_import_target_files,
 )
 from eidos.core.workspace.config import load_repo_config_with_errors
-from eidos.core.workspace.project import normalize_rel_path
+from eidos.core.workspace.project import is_generated_or_vendored, normalize_rel_path
 from eidos.vcs.structural import (
     _boundary_removed_keys,
     _clean_symbol_name,
@@ -887,6 +887,8 @@ def find_untouched_consumers(
     symbol_diffs: dict[str, Any],
     all_changed_files: Iterable[str] = (),
     repo_config: Any = None,
+    git_repo_root: Path | None = None,
+    source_ref: str | None = None,
 ) -> list[dict[str, Any]]:
     """Find untouched governed source files outside the diff importing and referencing modified symbols.
 
@@ -1052,6 +1054,23 @@ def find_untouched_consumers(
                         candidate_token_files.add(hop2_file)
 
     if not candidate_token_files:
+        return []
+
+    generated_consumers: set[str] = set()
+    if idx_root is not None:
+        check_cands = sorted(f for f in candidate_token_files if f not in excluded_diff_files)
+        if check_cands:
+            generated_consumers = {
+                _norm_path(p)
+                for p in is_generated_or_vendored(
+                    idx_root,
+                    check_cands,
+                    git_repo_root=git_repo_root,
+                    source_ref=source_ref,
+                )
+            }
+    excluded_consumer_files = excluded_diff_files | generated_consumers
+    if not (candidate_token_files - excluded_consumer_files):
         return []
 
     tokens_by_file = _load_file_tokens(conn, candidate_token_files)
@@ -1249,7 +1268,7 @@ def find_untouched_consumers(
     for target_file, summary in summaries.items():
         direct_importers = importers_by_target.get(target_file, {})
         for src_file, (line_no, src_ent, is_ns) in direct_importers.items():
-            if src_file in excluded_diff_files:
+            if src_file in excluded_consumer_files:
                 continue
             src_tokens = tokens_by_file.get(src_file, set())
             if summary.is_deleted:
@@ -1376,7 +1395,7 @@ def find_untouched_consumers(
             if not propagated:
                 continue
             for hop2_file, (hop2_line, hop2_ent, _hop2_ns) in importers_by_target.get(mid_file, {}).items():
-                if hop2_file in excluded_diff_files or hop2_file == target_file or hop2_file in direct_importers:
+                if hop2_file in excluded_consumer_files or hop2_file == target_file or hop2_file in direct_importers:
                     continue
                 hop2_tokens = tokens_by_file.get(hop2_file, set())
                 hop2_binding = _get_js_ts_import_binding(hop2_file, mid_file)

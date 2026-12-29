@@ -527,23 +527,24 @@ def verify_polyglot_cli_contract(doc: SpecDocument, spec_file: Path | list[Path]
 
     commands = list(dict.fromkeys(commands))
     flags = list(dict.fromkeys(flags))
-    if not commands:
+    if not commands and not flags:
         return
 
     target_label = format_spec_target_label(spec_file)
     body = strip_markdown_comments(doc.body or "")
-    allowed = set(commands) | set(flags) | _BUILTIN_CLI_FLAGS
-    check_forward_and_reverse_symbols(
-        doc,
-        target_label,
-        body,
-        commands,
-        allowed_symbols=allowed,
-        entity_label="CLI command",
-        table_header_re=r"\b(?:command|subcommand)\b",
-        backtick_prefixes=("command", "subcommand"),
-        report=report,
-    )
+    if commands:
+        allowed = set(commands) | set(flags) | _BUILTIN_CLI_FLAGS
+        check_forward_and_reverse_symbols(
+            doc,
+            target_label,
+            body,
+            commands,
+            allowed_symbols=allowed,
+            entity_label="CLI command",
+            table_header_re=r"\b(?:command|subcommand)\b",
+            backtick_prefixes=("command", "subcommand"),
+            report=report,
+        )
 
     for flg in flags:
         if not re.search(rf"(?<![A-Za-z0-9_-]){re.escape(flg)}(?![A-Za-z0-9_-])", body):

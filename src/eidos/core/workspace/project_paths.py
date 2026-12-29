@@ -626,13 +626,20 @@ def is_polyglot_test_file(
             )
         )
 
-    if any(
-        name.endswith(ext)
-        for ext in (
+    if name.endswith(
+        (
             ".test.ts",
             ".spec.ts",
+            ".test.mts",
+            ".spec.mts",
+            ".test.cts",
+            ".spec.cts",
             ".test.js",
             ".spec.js",
+            ".test.mjs",
+            ".spec.mjs",
+            ".test.cjs",
+            ".spec.cjs",
             ".test.tsx",
             ".spec.tsx",
             ".test.jsx",
@@ -766,14 +773,9 @@ _EIDOS_FM_TYPE_RE = re.compile(r"^\s*type:\s*['\"]?[a-z][a-z0-9_-]*/[a-z][a-z0-9
 _EIDOS_FM_ID_RE = re.compile(r"^\s*id:\s*['\"]?[A-Z][A-Z0-9]*-[A-Za-z0-9_.-]+['\"]?\s*$")
 
 
-def _has_eidos_spec_frontmatter(path: Path) -> bool:
-    """Return True when ``path`` begins with YAML frontmatter declaring an Eidos ``type`` or ``id``."""
-    try:
-        with path.open("rb") as fh:
-            head = fh.read(2048).decode("utf-8", errors="ignore").lstrip("\ufeff")
-    except OSError:
-        return False
-    lines = head.splitlines()
+def _text_has_eidos_spec_frontmatter(head: str) -> bool:
+    """Return True when ``head`` begins with YAML frontmatter declaring an Eidos ``type`` or ``id``."""
+    lines = head.lstrip("\ufeff").splitlines()
     if not lines or lines[0].strip() != "---":
         return False
     for line in lines[1:40]:
@@ -783,6 +785,16 @@ def _has_eidos_spec_frontmatter(path: Path) -> bool:
         if _EIDOS_FM_TYPE_RE.match(line) or _EIDOS_FM_ID_RE.match(line):
             return True
     return False
+
+
+def _has_eidos_spec_frontmatter(path: Path) -> bool:
+    """Return True when ``path`` begins with YAML frontmatter declaring an Eidos ``type`` or ``id``."""
+    try:
+        with path.open("rb") as fh:
+            head = fh.read(2048).decode("utf-8", errors="ignore")
+    except OSError:
+        return False
+    return _text_has_eidos_spec_frontmatter(head)
 
 
 def _has_eidos_markers_local(cand: Path) -> bool:
@@ -950,3 +962,108 @@ def extract_entity_paths(entity_data: dict[str, Any]) -> list[str]:
         _append_path_values(patterns, entity_data.get(key))
 
     return patterns
+
+
+def _iter_root_glob_files(
+    root_res: Path,
+    patterns: Iterable[str],
+    *,
+    eidos_res: Path | None = None,
+    nested_roots: set[Path] | frozenset[Path] = frozenset(),
+    nested_prefixes: tuple[str, ...] = (),
+    ws_exclude: tuple[str, ...] = (),
+    allowed_dot_dirs: set[str] | frozenset[str] = frozenset(),
+) -> list[tuple[str, Path]]:
+    """Return sorted ``(rel_posix, abs_path)`` files matching root-level globs (empty static prefix before ``*?[``).
+
+    Depth-1 patterns (e.g. ``*.tf``, ``*.yaml``) only inspect ``root_res`` directly; recursive patterns
+    (e.g. ``**/*.tf``, ``*/*.yaml``) perform a pruned walk excluding ``STANDARD_EXCLUDED_DIRS``, ``eidos``,
+    ``eidos_res``, nested subprojects, symlinks/junctions, .NET ``bin/``, and ``workspace.exclude``.
+    """
+    clean_pats = tuple(
+        dict.fromkeys(
+            norm
+            for raw in patterns
+            if (norm := normalize_rel_path(str(raw or ""), strip_leading_slash=True, strip_trailing_slash=False))
+            and not norm.startswith("..")
+            and not (len(norm) >= 2 and norm[1] == ":")
+        )
+    )
+    if not clean_pats or not _safe_is_dir(root_res):
+        return []
+
+    dot_leaf_pats = tuple(p for p in clean_pats if p.rsplit("/", 1)[-1].startswith("."))
+    needs_recursive = any("/" in p or "**" in p for p in clean_pats)
+
+    def _matches(rel_p: str, fn: str, in_allowed_dot: bool) -> bool:
+        active = clean_pats if (not fn.startswith(".") or in_allowed_dot) else dot_leaf_pats
+        return bool(active) and any(match_path_pattern(rel_p, pat) > 0 for pat in active)
+
+    def _under_nested(rel_p: str) -> bool:
+        return bool(nested_prefixes) and (rel_p.startswith(nested_prefixes) or f"{rel_p}/".startswith(nested_prefixes))
+
+    found: dict[str, Path] = {}
+    if not needs_recursive:
+        with contextlib.suppress(OSError), os.scandir(root_res) as it:
+            for entry in sorted(it, key=lambda e: e.name):
+                name = entry.name
+                try:
+                    if entry.is_dir(follow_symlinks=False):
+                        continue
+                    is_sym = entry.is_symlink()
+                    if not is_sym and not entry.is_file(follow_symlinks=False):
+                        continue
+                except OSError:
+                    continue
+                if _under_nested(name) or (ws_exclude and is_excluded_by_config(name, ws_exclude)):
+                    continue
+                if not _matches(name, name, False):
+                    continue
+                p_file = Path(entry.path)
+                res_f = _safe_resolve_or_none(p_file)
+                if res_f is None or not res_f.is_relative_to(root_res) or not _safe_is_file(res_f):
+                    continue
+                found[name] = p_file
+        return sorted(found.items())
+
+    for dirpath, dirnames, filenames in os.walk(str(root_res)):
+        cur_p = Path(dirpath)
+        next_dirs: list[str] = []
+        for d in sorted(dirnames):
+            child = cur_p / d
+            if (
+                d in STANDARD_EXCLUDED_DIRS
+                or d == "eidos"
+                or (d.startswith(".") and d not in allowed_dot_dirs)
+                or _is_symlink_or_junction(child)
+                or (res_child := _safe_resolve_or_none(child)) is None
+                or not res_child.is_relative_to(root_res)
+                or (eidos_res is not None and res_child == eidos_res)
+                or res_child in nested_roots
+                or _safe_is_file(child / ".git")
+                or _safe_is_dir(child / ".git")
+                or is_dotnet_bin_dir(child)
+            ):
+                continue
+            rel_d = child.relative_to(root_res).as_posix()
+            if _under_nested(rel_d) or (ws_exclude and _is_dir_excluded_by_patterns(rel_d, ws_exclude)):
+                continue
+            next_dirs.append(d)
+        dirnames[:] = next_dirs
+
+        cur_rel = cur_p.relative_to(root_res).as_posix()
+        in_allowed_dot = (
+            bool(allowed_dot_dirs) and cur_rel != "." and any(seg in allowed_dot_dirs for seg in cur_rel.split("/"))
+        )
+        for fn in sorted(filenames):
+            rel_p = fn if cur_rel == "." else f"{cur_rel}/{fn}"
+            if _under_nested(rel_p) or (ws_exclude and is_excluded_by_config(rel_p, ws_exclude)):
+                continue
+            if not _matches(rel_p, fn, in_allowed_dot):
+                continue
+            p_file = cur_p / fn
+            res_f = _safe_resolve_or_none(p_file)
+            if res_f is None or not res_f.is_relative_to(root_res) or not _safe_is_file(res_f):
+                continue
+            found[rel_p] = p_file
+    return sorted(found.items())

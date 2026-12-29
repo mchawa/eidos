@@ -989,8 +989,8 @@ class AuditEngine:
                 risk_level="low",
             )
 
-        # 7. Documentation Rationale / Educational Context in governed Markdown docs
-        if rel_str.startswith("docs/") or rel_path.suffix.lower() == ".md":
+        # 7. Documentation Rationale / Educational Context in non-spec Markdown docs (never active living specs)
+        if not is_living_spec_file and (rel_str.startswith("docs/") or rel_path.suffix.lower() == ".md"):
             rationale_indicators = (
                 "decommissioned",
                 "deprecated",
@@ -1018,9 +1018,7 @@ class AuditEngine:
         # --- UNACKNOWLEDGED LEAKS ---
 
         # 8. Active Living Specification Leak (Highest Risk)
-        if self._is_under_eidos_prefix(rel_str, eidos_prefix) or (
-            doc_type and doc_type not in ("code/source", "code/test")
-        ):
+        if is_living_spec_file:
             return AuditFinding(
                 file_path=rel_str,
                 line_number=line_number,

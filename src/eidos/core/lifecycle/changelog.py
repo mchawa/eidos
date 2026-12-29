@@ -199,10 +199,46 @@ class ChangelogGenerator:
         )
         return (int(m.group(1)), int(m.group(2)), int(m.group(3)), is_final, pre_parts)
 
+    @staticmethod
+    def _is_preferred_cotag(
+        name_a: str,
+        name_b: str,
+        sv_a: tuple[int, int, int, int, tuple[tuple[int, int, str], ...]] | None,
+        sv_b: tuple[int, int, int, int, tuple[tuple[int, int, str], ...]] | None,
+    ) -> bool:
+        """Return True if ``name_a`` is strictly preferred over co-tagged ``name_b`` on the same commit."""
+        tier_a = 2 if sv_a is None else (0 if sv_a[3] == 1 else 1)
+        tier_b = 2 if sv_b is None else (0 if sv_b[3] == 1 else 1)
+        if tier_a != tier_b:
+            return tier_a < tier_b
+        if sv_a is not None and sv_b is not None and sv_a != sv_b:
+            return sv_a > sv_b
+        if sv_a is not None and sv_b is not None:
+            v_a = 0 if name_a.startswith("v") else 1
+            v_b = 0 if name_b.startswith("v") else 1
+            if v_a != v_b:
+                return v_a < v_b
+        return name_a < name_b
+
+    @classmethod
+    def _sort_cotagged_group(
+        cls,
+        group: list[dict[str, Any]],
+        semver_by_name: dict[str, tuple[int, int, int, int, tuple[tuple[int, int, str], ...]] | None],
+    ) -> list[dict[str, Any]]:
+        """Order tags pointing to the same commit with canonical stable SemVer releases first."""
+        from functools import cmp_to_key
+
+        def _cmp(ta: dict[str, Any], tb: dict[str, Any]) -> int:
+            na, nb = ta["name"], tb["name"]
+            return -1 if cls._is_preferred_cotag(na, nb, semver_by_name[na], semver_by_name[nb]) else int(na != nb)
+
+        return sorted(group, key=cmp_to_key(_cmp))
+
     def get_git_tags(self) -> list[dict[str, str]]:
         """Return git tags reachable from HEAD in topological ancestry + SemVer chronological order: [{name, date, commit}]."""
         try:
-            fmt = "%(refname:short)|%(creatordate:short)|%(creatordate:unix)|%(objectname)|%(*objectname)"
+            fmt = "%(refname:lstrip=2)|%(creatordate:short)|%(creatordate:unix)|%(objectname)|%(*objectname)"
             try:
                 output = subprocess.check_output(
                     ["git", "for-each-ref", "--merged", "HEAD", f"--format={fmt}", "refs/tags"],
@@ -249,49 +285,56 @@ class ChangelogGenerator:
             if len(raw_tags) <= 1:
                 return [{"name": t["name"], "date": t["date"], "commit": t["commit"]} for t in raw_tags]
 
-            anc_by_tag = {t["name"]: self._get_tag_ancestors(t["name"]) for t in raw_tags}
-            by_name = {t["name"]: t for t in raw_tags}
             semver_by_name = {t["name"]: self._semver_sort_key(t["name"]) for t in raw_tags}
-            indegree: dict[str, int] = {t["name"]: 0 for t in raw_tags}
-            adj: dict[str, list[str]] = {t["name"]: [] for t in raw_tags}
-            for ta in raw_tags:
-                na, ca = ta["name"], ta["commit"]
-                sa = semver_by_name[na]
-                for tb in raw_tags:
-                    nb, cb = tb["name"], tb["commit"]
-                    if na == nb:
-                        continue
-                    if ca == cb:
-                        sb = semver_by_name[nb]
-                        if sa is not None and sb is not None and sa < sb:
-                            adj[na].append(nb)
-                            indegree[nb] += 1
-                        continue
-                    if ca in anc_by_tag[nb] and cb not in anc_by_tag[na]:
-                        adj[na].append(nb)
-                        indegree[nb] += 1
+            tags_by_commit: dict[str, list[dict[str, Any]]] = {}
+            for t in raw_tags:
+                tags_by_commit.setdefault(t["commit"], []).append(t)
 
-            def _tie_key(name: str) -> tuple[Any, ...]:
-                t = by_name[name]
+            ordered_cotags: dict[str, list[dict[str, Any]]] = {
+                commit_sha: (group if len(group) == 1 else self._sort_cotagged_group(group, semver_by_name))
+                for commit_sha, group in tags_by_commit.items()
+            }
+            if len(ordered_cotags) == 1:
+                only_group = next(iter(ordered_cotags.values()))
+                return [{"name": t["name"], "date": t["date"], "commit": t["commit"]} for t in only_group]
+
+            canonical_by_commit = {c: grp[0] for c, grp in ordered_cotags.items()}
+            anc_by_commit = {c: self._get_tag_ancestors(t["name"]) for c, t in canonical_by_commit.items()}
+            indegree: dict[str, int] = {c: 0 for c in canonical_by_commit}
+            adj: dict[str, list[str]] = {c: [] for c in canonical_by_commit}
+            commits_list = list(canonical_by_commit.keys())
+            for ca in commits_list:
+                for cb in commits_list:
+                    if ca == cb:
+                        continue
+                    if ca in anc_by_commit[cb] and cb not in anc_by_commit[ca]:
+                        adj[ca].append(cb)
+                        indegree[cb] += 1
+
+            def _commit_tie_key(commit_sha: str) -> tuple[Any, ...]:
+                t = canonical_by_commit[commit_sha]
+                name = t["name"]
                 sv = semver_by_name[name]
                 return (t["_unix"], 0 if sv is not None else 1, sv or (), name)
 
-            ready = sorted([n for n, deg in indegree.items() if deg == 0], key=_tie_key)
-            ordered_names: list[str] = []
+            ready = sorted([c for c, deg in indegree.items() if deg == 0], key=_commit_tie_key)
+            ordered_commits: list[str] = []
             while ready:
                 cur = ready.pop(0)
-                ordered_names.append(cur)
+                ordered_commits.append(cur)
                 for nxt in adj[cur]:
                     indegree[nxt] -= 1
                     if indegree[nxt] == 0:
                         ready.append(nxt)
-                ready.sort(key=_tie_key)
-            if len(ordered_names) < len(raw_tags):
-                rem = sorted([n for n in by_name if n not in set(ordered_names)], key=_tie_key)
-                ordered_names.extend(rem)
+                ready.sort(key=_commit_tie_key)
+            if len(ordered_commits) < len(canonical_by_commit):
+                rem = sorted([c for c in canonical_by_commit if c not in set(ordered_commits)], key=_commit_tie_key)
+                ordered_commits.extend(rem)
+
             return [
-                {"name": by_name[n]["name"], "date": by_name[n]["date"], "commit": by_name[n]["commit"]}
-                for n in ordered_names
+                {"name": t["name"], "date": t["date"], "commit": t["commit"]}
+                for c in ordered_commits
+                for t in ordered_cotags[c]
             ]
         except (OSError, subprocess.SubprocessError):
             return []
@@ -339,6 +382,7 @@ class ChangelogGenerator:
                     "-c",
                     "diff.relative=false",
                     "log",
+                    "--first-parent",
                     "--reverse",
                     "-m",
                     "--name-only",
@@ -570,15 +614,40 @@ class ChangelogGenerator:
         return results
 
     def _resolve_delta_release(self, commit: str, tags: list[dict[str, str]]) -> str:
-        """Find the earliest release tag containing the given commit using cached batched tag ancestry sets."""
+        """Find the earliest release tag containing the given commit, preferring canonical SemVer tags on co-tagged commits."""
         if not commit or not tags:
             return "Unreleased"
 
+        matched_commit: str | None = None
+        matched_ancestors: set[str] | None = None
+        candidates: list[str] = []
         for tag in tags:
-            if commit in self._get_tag_ancestors(tag["name"]):
-                return tag["name"]
+            t_name = tag["name"]
+            anc = self._get_tag_ancestors(t_name)
+            if commit not in anc:
+                continue
+            t_commit = tag.get("commit", "")
+            if not candidates:
+                matched_commit = t_commit
+                matched_ancestors = anc
+                candidates.append(t_name)
+            elif (matched_commit and t_commit and t_commit == matched_commit) or (
+                not (matched_commit and t_commit) and anc == matched_ancestors
+            ):
+                candidates.append(t_name)
+            else:
+                break
 
-        return "Unreleased"
+        if not candidates:
+            return "Unreleased"
+        if len(candidates) == 1:
+            return candidates[0]
+        semver_by_name = {name: self._semver_sort_key(name) for name in candidates}
+        best = candidates[0]
+        for cand in candidates[1:]:
+            if self._is_preferred_cotag(cand, best, semver_by_name[cand], semver_by_name[best]):
+                best = cand
+        return best
 
     def _get_commits_between(self, prev_ref: str | None, target_ref: str) -> list[str]:
         """Fetch notable conventional commit subjects between two git revisions."""
@@ -588,6 +657,8 @@ class ChangelogGenerator:
             git_root = find_git_root(self.root)
             if git_root is not None and self.root != git_root.resolve():
                 cmd.extend(["--", "."])
+            else:
+                cmd.append("--")
             raw = subprocess.check_output(
                 cmd,
                 cwd=self.root,
@@ -620,8 +691,8 @@ class ChangelogGenerator:
 
         # 1. Unreleased section
         unreleased_deltas = deltas_by_tag.get("Unreleased", [])
-        latest_tag = tags[-1]["name"] if tags else None
-        unreleased_commits = self._get_commits_between(latest_tag, "HEAD")
+        latest_tag_ref = f"refs/tags/{tags[-1]['name']}" if tags else None
+        unreleased_commits = self._get_commits_between(latest_tag_ref, "HEAD")
 
         sec_unreleased = ReleaseSection(tag="Unreleased", version_label="Unreleased", date="")
         for d in unreleased_deltas:
@@ -647,8 +718,8 @@ class ChangelogGenerator:
 
             # If tag has few or no deltas, backfill from conventional commits
             tag_idx = len(tags) - 1 - i
-            prev_tag = tags[tag_idx - 1]["name"] if tag_idx > 0 else None
-            tag_commits = self._get_commits_between(prev_tag, t_name)
+            prev_tag_ref = f"refs/tags/{tags[tag_idx - 1]['name']}" if tag_idx > 0 else None
+            tag_commits = self._get_commits_between(prev_tag_ref, f"refs/tags/{t_name}")
 
             for msg in tag_commits:
                 self._add_commit_to_section(sec, msg, existing_deltas=tag_deltas)

@@ -20,6 +20,7 @@ from eidos.core.index.context.memories import (
 )
 from eidos.core.index.graph.graph_index import get_architectural_index
 from eidos.core.index.graph.storage import iter_sqlite_chunks
+from eidos.core.index.sync.cochange import _bind_index_cochange_git_source
 from eidos.core.index.sync.code_graph import resolve_unindexed_file_owners
 from eidos.core.spec.parser import parse_spec_file
 from eidos.core.spec.validator import ValidationReport
@@ -43,7 +44,7 @@ from eidos.core.workspace.project import (
     normalize_rel_path,
 )
 from eidos.vcs.consumers import find_untouched_consumers
-from eidos.vcs.cross_layer import find_cross_layer_review
+from eidos.vcs.cross_layer import _filter_generated_boundary_records, find_cross_layer_review
 from eidos.vcs.diff import (
     POLYGLOT_TEST_PATTERNS,
     ChangedFilesClassification,
@@ -829,6 +830,8 @@ def _collect_drift_advisories(
         smap=code_stage.smap,
         symbol_diffs=code_stage.symbol_diffs,
         all_changed_files=changed_files,
+        git_repo_root=ctx.snap_git_root,
+        source_ref=ctx.snap_source_ref,
     )
     cross_layer_review = (
         []
@@ -990,6 +993,7 @@ def detect_drift(
         )
         if idx is not None:
             if base_ctx.snap_root is not None:
+                _bind_index_cochange_git_source(idx, git_repo_root=base_ctx.repo_root, head_ref=base_ctx.head_ref)
                 idx.sync()
             elif hasattr(idx, "_ensure_synced"):
                 idx._ensure_synced(bypass_debounce=True)
@@ -1022,6 +1026,7 @@ def detect_drift(
             classification,
             delta_stage,
             boundaries_only=boundaries_only,
+            filter_boundary_records_fn=_filter_generated_boundary_records,
         )
         boundary_check_sev = "error" if boundaries_only else ctx.eval_config.drift.checks.import_boundaries
         if boundary_check_sev != "off" and ctx.eval_eidos.exists() and not ctx.eidos_symlink_or_escape:

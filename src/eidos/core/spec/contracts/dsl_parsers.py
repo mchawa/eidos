@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 _SQL_CREATE_MODIFIERS: frozenset[str] = frozenset(
-    {"GLOBAL", "LOCAL", "TEMP", "TEMPORARY", "UNLOGGED", "MATERIALIZED", "FOREIGN", "RECURSIVE"}
+    {"GLOBAL", "LOCAL", "TEMP", "TEMPORARY", "UNLOGGED", "MATERIALIZED", "FOREIGN", "RECURSIVE", "VIRTUAL"}
 )
 _SQL_TARGET_KINDS: frozenset[str] = frozenset({"TABLE", "VIEW", "FUNCTION", "PROCEDURE", "PROC"})
 _GQL_ROOT_OPS: frozenset[str] = frozenset({"query", "mutation", "subscription"})
@@ -97,7 +97,7 @@ def _scan_doubled_quote(
         c = text[i]
         if allow_backslash and c == "\\" and i + 1 < n:
             nxt = text[i + 1]
-            if smart_sql_backslash and nxt == quote and (i + 2 >= n or text[i + 2] in (",", ")", ";", "\r", "\n")):
+            if smart_sql_backslash and nxt == quote and (i + 2 >= n or text[i + 2] in " \t\r\n\f\v,);]|+=:<>!/-*"):
                 buf.append(c)
                 i += 1
                 continue
@@ -720,15 +720,14 @@ def parse_sql_ddl_declarations(text: str) -> list[tuple[str, list[str]]]:
     )
     results: list[tuple[str, list[str]]] = []
     paren_depth = begin_depth = case_depth = 0
-    stmt_start, in_privilege_stmt, priv_saw_clause = True, False, False
+    stmt_start, in_privilege_stmt, priv_saw_clause, in_routine_stmt = True, False, False, False
     n, i = len(tokens), 0
 
     def _kw(idx: int, *names: str) -> bool:
         return idx < n and tokens[idx].kind == "ident" and tokens[idx].text.upper() in names
 
-    _tx_next = (
-        "TRANSACTION", "TRAN", "WORK", "DISTRIBUTED", "IMMEDIATE", "DEFERRED", "EXCLUSIVE", "ISOLATION", "READ", "NOT"
-    )  # fmt: skip
+    _tx_next = ("TRANSACTION", "TRAN", "WORK", "DISTRIBUTED", "IMMEDIATE", "DEFERRED", "EXCLUSIVE", "ISOLATION", "READ", "NOT", "DEFERRABLE")  # fmt: skip
+    _non_block_prev = ("COLUMN", "ADD", "DROP", "ALTER", "RENAME", "MODIFY", "CHANGE", "OF", "SET", "SELECT", "FROM", "WHERE", "ON", "TO", "INTO", "BY", "AND", "OR")  # fmt: skip
     while i < n:
         tok = tokens[i]
         if _is_punct(tok, "(") or _is_punct(tok, ")"):
@@ -736,7 +735,7 @@ def parse_sql_ddl_declarations(text: str) -> list[tuple[str, list[str]]]:
             stmt_start, i = False, i + 1
             continue
         if paren_depth == 0 and _is_punct(tok, ";"):
-            stmt_start, in_privilege_stmt, priv_saw_clause, i = True, False, False, i + 1
+            stmt_start, in_privilege_stmt, priv_saw_clause, in_routine_stmt, i = True, False, False, in_routine_stmt and begin_depth > 0, i + 1  # fmt: skip
             continue
         if (
             paren_depth == 0
@@ -744,14 +743,16 @@ def parse_sql_ddl_declarations(text: str) -> list[tuple[str, list[str]]]:
             and (i == 0 or tokens[i - 1].line != tok.line)
             and (i + 1 == n or tokens[i + 1].line != tok.line)
         ):
-            stmt_start, begin_depth, case_depth, in_privilege_stmt, priv_saw_clause, i = True, 0, 0, False, False, i + 1
+            stmt_start, begin_depth, case_depth, in_privilege_stmt, priv_saw_clause, in_routine_stmt, i = True, 0, 0, False, False, False, i + 1  # fmt: skip
             continue
         up = tok.text.upper() if tok.kind == "ident" else ""
         if paren_depth == 0 and up == "CASE":
             case_depth, stmt_start, i = case_depth + 1, False, i + 1
             continue
         if paren_depth == 0 and up == "BEGIN":
-            if not _kw(i + 1, *_tx_next) and not (i + 1 < n and _is_punct(tokens[i + 1], ";")):
+            prev_is_id = i > 0 and ((tokens[i - 1].kind == "punct" and tokens[i - 1].text in ".,=<>!+-*/|") or _kw(i - 1, *_non_block_prev))  # fmt: skip
+            next_stops = i + 1 >= n or (tokens[i + 1].kind == "punct" and tokens[i + 1].text in ";,.=<>!+-*/)]")
+            if (stmt_start or begin_depth > 0 or in_routine_stmt or (i > 0 and _is_punct(tokens[i - 1], ":"))) and not prev_is_id and not _kw(i + 1, *_tx_next) and not next_stops:  # fmt: skip
                 begin_depth += 1
             stmt_start, i = False, i + 1
             continue
@@ -766,6 +767,7 @@ def parse_sql_ddl_declarations(text: str) -> list[tuple[str, list[str]]]:
                 case_depth -= 1
             elif begin_depth > 0:
                 begin_depth -= 1
+                in_routine_stmt = in_routine_stmt and begin_depth > 0
             stmt_start, i = False, i + 1
             continue
         at_line_start = i == 0 or tokens[i - 1].line != tok.line
@@ -802,6 +804,8 @@ def parse_sql_ddl_declarations(text: str) -> list[tuple[str, list[str]]]:
                         j += 2
                 else:
                     break
+            if j < n and tokens[j].kind == "ident" and tokens[j].text.upper() in ("FUNCTION", "PROCEDURE", "PROC", "TRIGGER"):  # fmt: skip
+                in_routine_stmt = True
             if j < n and tokens[j].kind == "ident" and tokens[j].text.upper() in _SQL_TARGET_KINDS:
                 j += 1
                 if _kw(j, "IF") and _kw(j + 1, "NOT") and _kw(j + 2, "EXISTS"):

@@ -511,6 +511,35 @@ def _clean_markdown_table_cell(raw_cell: str) -> str:
     return cell
 
 
+def _escape_pipes_outside_backticks(cell: str) -> str:
+    """Escape literal ``|`` characters outside Markdown backtick code spans for lossless GFM row re-serialization."""
+    if "|" not in cell:
+        return cell
+    if "`" not in cell:
+        return cell.replace("|", r"\|")
+    out: list[str] = []
+    i = 0
+    n = len(cell)
+    while i < n:
+        ch = cell[i]
+        if ch == "`":
+            j = i
+            while j < n and cell[j] == "`":
+                j += 1
+            ticks = cell[i:j]
+            close_bt = cell.find(ticks, j)
+            if close_bt != -1:
+                out.append(cell[i : close_bt + len(ticks)])
+                i = close_bt + len(ticks)
+                continue
+            out.append(ticks)
+            i = j
+            continue
+        out.append(r"\|" if ch == "|" else ch)
+        i += 1
+    return "".join(out)
+
+
 def iter_markdown_section_rows(
     sec_chunk: str,
 ) -> Iterator[tuple[str, list[str] | None, bool, bool]]:
@@ -555,7 +584,7 @@ def iter_markdown_section_rows(
         if line_idx in table_by_start:
             end_ln, rows_cells = table_by_start[line_idx]
             for r_idx, raw_cells in enumerate(rows_cells):
-                raw_row = "| " + " | ".join(c.replace("|", r"\|") if "`" not in c else c for c in raw_cells) + " |"
+                raw_row = "| " + " | ".join(_escape_pipes_outside_backticks(c) for c in raw_cells) + " |"
                 clean_cells = [_clean_markdown_table_cell(c) for c in raw_cells]
                 yield raw_row, clean_cells, True, r_idx == 0
             line_idx = max(end_ln, line_idx + 1)

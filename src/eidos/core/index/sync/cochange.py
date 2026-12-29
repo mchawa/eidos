@@ -5,6 +5,8 @@ from __future__ import annotations
 import math
 import sqlite3
 import subprocess
+import threading
+import weakref
 from collections import defaultdict
 from collections.abc import Iterable, Sequence
 from pathlib import Path
@@ -19,6 +21,7 @@ from eidos.core.workspace.project import (
     is_excluded_by_config,
     is_generated_or_vendored,
     is_polyglot_test_file,
+    is_safe_git_ref,
     resolve_git_dirs,
     scope_git_paths_to_subproject,
 )
@@ -161,6 +164,69 @@ def _read_state_map(conn: sqlite3.Connection) -> dict[str, str]:
     return {str(r[0]): str(r[1]) for r in rows}
 
 
+_COCHANGE_GIT_SOURCE_LOCK = threading.Lock()
+_COCHANGE_GIT_SOURCES: weakref.WeakKeyDictionary[Any, tuple[Path | None, str | None]] = weakref.WeakKeyDictionary()
+
+
+def _bind_index_cochange_git_source(
+    index: Any,
+    *,
+    git_repo_root: Path | None = None,
+    head_ref: str | None = None,
+) -> None:
+    """Bind an explicit Git repository root and head ref to an ``ArchitecturalIndex`` (e.g. snapshot index)."""
+    with _COCHANGE_GIT_SOURCE_LOCK:
+        try:
+            if git_repo_root is None and head_ref is None:
+                _COCHANGE_GIT_SOURCES.pop(index, None)
+            else:
+                _COCHANGE_GIT_SOURCES[index] = (git_repo_root, head_ref)
+        except TypeError:
+            pass
+
+
+def _get_index_cochange_git_source(index: Any) -> tuple[Path | None, str | None]:
+    """Return any bound ``(git_repo_root, head_ref)`` override for ``index``."""
+    with _COCHANGE_GIT_SOURCE_LOCK:
+        try:
+            return _COCHANGE_GIT_SOURCES.get(index, (None, None))
+        except TypeError:
+            return (None, None)
+
+
+def _resolve_git_commit_sha(git_root: Path, head_ref: str) -> str | None:
+    """Resolve a validated Git ref to its full lowercase commit SHA inside ``git_root``."""
+    if not is_safe_git_ref(head_ref):
+        return None
+    target_rev = f"{head_ref}^{{commit}}"
+    try:
+        res = subprocess.run(
+            ["git", "rev-parse", "--verify", "--quiet", "--end-of-options", target_rev],
+            cwd=git_root,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+        if res.returncode == 129:
+            res = subprocess.run(
+                ["git", "rev-parse", "--verify", "--quiet", target_rev],
+                cwd=git_root,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                check=False,
+            )
+    except OSError:
+        return None
+    if res.returncode != 0:
+        return None
+    sha = res.stdout.strip()
+    return sha.lower() if _is_hex_sha(sha) else None
+
+
 def is_cochange_dirty(
     conn: sqlite3.Connection,
     repo_root: Path,
@@ -169,6 +235,8 @@ def is_cochange_dirty(
     window_commits: int = DEFAULT_COCHANGE_WINDOW_COMMITS,
     max_files_per_commit: int = DEFAULT_COCHANGE_MAX_FILES_PER_COMMIT,
     half_life_days: int = DEFAULT_COCHANGE_HALF_LIFE_DAYS,
+    git_repo_root: Path | None = None,
+    head_ref: str | None = None,
 ) -> bool:
     """Return True when Git ``HEAD`` or effective co-change settings differ from persisted SQLite state."""
     state = _read_state_map(conn)
@@ -182,7 +250,17 @@ def is_cochange_dirty(
         return True
     if not enabled:
         return state.get("status") != "disabled"
-    head_sha = read_git_head_sha(repo_root)
+    if git_repo_root is None and head_ref is None:
+        head_sha = read_git_head_sha(repo_root)
+    else:
+        git_source_root = Path(git_repo_root).resolve() if git_repo_root is not None else repo_root.resolve()
+        git_root = find_git_root(git_source_root)
+        if git_root is None:
+            head_sha = None
+        elif head_ref is not None:
+            head_sha = _resolve_git_commit_sha(git_root, head_ref)
+        else:
+            head_sha = read_git_head_sha(git_source_root)
     if head_sha is None:
         return state.get("status") != "non_git"
     return state.get("last_head_sha") != head_sha
@@ -342,6 +420,8 @@ def sync_git_cochange(
     ws_exclude: tuple[str, ...] = (),
     repo_config: Any = None,
     reproject_edges: bool = False,
+    git_repo_root: Path | None = None,
+    head_ref: str | None = None,
 ) -> dict[str, Any]:
     """Incrementally synchronize Git co-change statistics and component ``co_changed_with`` edges.
 
@@ -376,8 +456,14 @@ def sync_git_cochange(
         return {"mode": "disabled", "commits_scanned": 0, "projected_edges": 0}
 
     resolved_root = repo_root.resolve()
-    git_root = find_git_root(resolved_root)
-    head_sha = read_git_head_sha(resolved_root) if git_root is not None else None
+    git_source_root = Path(git_repo_root).resolve() if git_repo_root is not None else resolved_root
+    git_root = find_git_root(git_source_root)
+    if git_root is None:
+        head_sha = None
+    elif head_ref is not None:
+        head_sha = _resolve_git_commit_sha(git_root, head_ref)
+    else:
+        head_sha = read_git_head_sha(git_source_root)
     if git_root is None or head_sha is None:
         conn.execute("DELETE FROM git_file_commits;")
         conn.execute("DELETE FROM git_cochange_pairs;")
@@ -438,11 +524,13 @@ def sync_git_cochange(
         prev_ingested = 0
 
     try:
-        sub_rel = resolved_root.relative_to(git_root.resolve()).as_posix()
+        sub_rel = git_source_root.relative_to(git_root.resolve()).as_posix()
         subproject_prefix = "" if sub_rel == "." else sub_rel
     except ValueError:
         subproject_prefix = ""
 
+    log_cwd = git_source_root if git_source_root.is_dir() else git_root
+    log_pathspec = "." if log_cwd == git_source_root else (subproject_prefix or ".")
     git_range = f"{last_head}..{head_sha}" if incremental else head_sha
     cmd = [
         "git",
@@ -458,13 +546,13 @@ def sync_git_cochange(
         "--name-only",
         git_range,
         "--",
-        ".",
+        log_pathspec,
     ]
     git_failed = False
     try:
         res = subprocess.run(
             cmd,
-            cwd=resolved_root,
+            cwd=log_cwd,
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -570,7 +658,16 @@ def sync_git_cochange(
             eidos_rel_prefix=eidos_rel_prefix,
         )
     ]
-    generated_set = is_generated_or_vendored(resolved_root, non_ignored_candidates) if non_ignored_candidates else set()
+    generated_set = (
+        is_generated_or_vendored(
+            resolved_root,
+            non_ignored_candidates,
+            git_repo_root=git_source_root if git_repo_root is not None else None,
+            source_ref=head_ref,
+        )
+        if non_ignored_candidates
+        else set()
+    )
     allowed_files = {f for f in non_ignored_candidates if f not in generated_set}
 
     added_w = 0.0
