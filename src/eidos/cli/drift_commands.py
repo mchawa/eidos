@@ -1,5 +1,7 @@
 """Spec-to-code drift detection command (`eidos drift`)."""
 
+from collections import Counter
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -156,6 +158,103 @@ def _build_drift_json_payload(result: Any) -> dict[str, Any]:
         "affected_memories": result.affected_memories,
         "affected_tests": result.affected_tests,
         "unanalyzed_owned_files": list(getattr(result, "unanalyzed_owned_files", []) or []),
+        "analysis_coverage": dict(getattr(result, "analysis_coverage", None) or {}),
+    }
+
+
+def _merge_monorepo_analysis_coverage(
+    project_entries: list[dict[str, Any]], *, max_samples: int = 10
+) -> dict[str, Any]:
+    """Deterministically aggregate per-project ``analysis_coverage`` dicts across monorepo sub-projects."""
+    from eidos.core.index.languages.base import CapabilityTier
+    from eidos.core.index.sync.analysis_coverage import empty_analysis_coverage
+
+    if not project_entries:
+        return empty_analysis_coverage()
+    cap = max(1, int(max_samples))
+    langs: dict[str, dict[str, Any]] = {}
+    tcounts = Counter({CapabilityTier.TIER_1_SEMANTIC.value: 0, CapabilityTier.TIER_2_SYNTACTIC.value: 0})
+    unmapped_exts: Counter[str] = Counter()
+    unana_exts: Counter[str] = Counter()
+    unana_samples: set[str] = set()
+    total_f = covered_f = unmapped_f = unana_cnt = 0
+    unres: dict[str, dict[str, Any]] = {}
+
+    for entry in project_entries:
+        proj_root = str(entry.get("project_root") or "")
+        cov = entry.get("analysis_coverage")
+        if not isinstance(cov, Mapping):
+            continue
+        lct = cov.get("language_capability_tiers")
+        if isinstance(lct, Mapping):
+            total_f += int(lct.get("total_files") or 0)
+            covered_f += int(lct.get("covered_files") or 0)
+            unmapped_f += int(lct.get("unmapped_file_count") or 0)
+            tcounts.update({str(k): int(v or 0) for k, v in (lct.get("tier_counts") or {}).items()})
+            unmapped_exts.update({str(k): int(v or 0) for k, v in (lct.get("unmapped_extensions") or {}).items()})
+            for item in lct.get("languages") or []:
+                if isinstance(item, Mapping) and (name := str(item.get("name") or "")):
+                    slot = langs.setdefault(
+                        name,
+                        {
+                            "name": name,
+                            "display_name": str(item.get("display_name") or name),
+                            "tier": str(item.get("tier") or ""),
+                            "file_count": 0,
+                            "extensions": set(),
+                            "capabilities": dict(item.get("capabilities") or {}),
+                        },
+                    )
+                    slot["file_count"] += int(item.get("file_count") or 0)
+                    slot["extensions"].update(str(e) for e in (item.get("extensions") or []) if e)
+        uof = cov.get("unanalyzed_owned_files")
+        if isinstance(uof, Mapping):
+            unana_cnt += int(uof.get("count") or 0)
+            unana_exts.update({str(k): int(v or 0) for k, v in (uof.get("by_extension") or {}).items()})
+            unana_samples.update(prefix_project_path(proj_root, str(s)) for s in (uof.get("sample_files") or []) if s)
+        ulib = cov.get("unresolved_local_imports_by_lang")
+        if isinstance(ulib, Mapping):
+            for lang, lang_data in ulib.items():
+                if not isinstance(lang_data, Mapping):
+                    continue
+                slot = unres.setdefault(
+                    str(lang), {"total_imports": 0, "unresolved_count": 0, "prefixes": [], "locations": set()}
+                )
+                slot["total_imports"] += int(lang_data.get("total_imports") or 0)
+                slot["unresolved_count"] += int(lang_data.get("unresolved_count") or 0)
+                for pref in lang_data.get("sample_prefixes") or []:
+                    if (ps := str(pref)) and ps not in slot["prefixes"]:
+                        slot["prefixes"].append(ps)
+                slot["locations"].update(
+                    prefix_project_path(proj_root, str(loc)) for loc in (lang_data.get("sample_locations") or []) if loc
+                )
+
+    lpayload = [{**langs[n], "extensions": sorted(langs[n]["extensions"])} for n in sorted(langs)]
+    return {
+        "language_capability_tiers": {
+            "languages": lpayload,
+            "detected_tiers": {item["name"]: item["tier"] for item in lpayload},
+            "tier_counts": dict(tcounts),
+            "total_files": total_f,
+            "covered_files": covered_f,
+            "unmapped_file_count": unmapped_f,
+            "unmapped_extensions": dict(sorted(unmapped_exts.items())),
+        },
+        "unanalyzed_owned_files": {
+            "count": unana_cnt,
+            "by_extension": dict(sorted(unana_exts.items())),
+            "sample_files": sorted(unana_samples)[:cap],
+        },
+        "unresolved_local_imports_by_lang": {
+            lang: {
+                "total_imports": s["total_imports"],
+                "unresolved_count": s["unresolved_count"],
+                "sample_prefixes": s["prefixes"][:cap],
+                "sample_locations": sorted(s["locations"])[:cap],
+            }
+            for lang, s in sorted(unres.items())
+            if s["total_imports"] > 0
+        },
     }
 
 
@@ -1002,6 +1101,7 @@ def drift_cmd(
                         str(item.get("target") or ""),
                     ),
                 ),
+                "analysis_coverage": _merge_monorepo_analysis_coverage(project_entries),
             }
             echo_json(agg_data)
 

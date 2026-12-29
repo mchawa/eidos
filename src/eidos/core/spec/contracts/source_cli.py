@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import re
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -11,6 +12,16 @@ from eidos.core.index.ast.preprocess import parse_sg_root
 from eidos.core.spec.contracts.cli import (
     verify_cli_contract_commands,
     verify_cli_contract_commands_multi,
+)
+from eidos.core.spec.contracts.cli_python import _report_python_cli_parse_errors
+from eidos.core.spec.contracts.dsl_parsers import (
+    GraphqlDeclarations,
+    ProtoDeclarations,
+    parse_graphql_declarations,
+    parse_prisma_declarations,
+    parse_proto_declarations,
+    parse_sql_ddl_declarations,
+    tokenize_dsl,
 )
 from eidos.core.spec.contracts.schema import (
     CONTRAST_CUE_RE,
@@ -20,6 +31,7 @@ from eidos.core.spec.contracts.schema import (
     iter_contract_interface_sections,
     strip_markdown_comments,
 )
+from eidos.core.spec.contracts.sql_lexer import match_dollar_quote_delim, tokenize_sql
 from eidos.core.spec.models import SpecDocument, ValidationReport
 
 _CLI_EXTS = frozenset({".py", ".go", ".rs", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts", ".cs"})
@@ -481,8 +493,27 @@ def _extract_cs_cli_ast(raw_text: str) -> tuple[list[str], list[str]]:
     return commands, flags
 
 
+def _sg_cli_lang_for_suffix(suffix: str) -> str | None:
+    if suffix == ".go":
+        return "go"
+    if suffix == ".rs":
+        return "rust"
+    if suffix == ".cs":
+        return "csharp"
+    if suffix == ".tsx":
+        return "tsx"
+    if suffix in (".ts", ".mts", ".cts"):
+        return "typescript"
+    if suffix in (".js", ".jsx", ".mjs", ".cjs"):
+        return "javascript"
+    return None
+
+
 def verify_polyglot_cli_contract(doc: SpecDocument, spec_file: Path | list[Path], report: ValidationReport) -> None:
     """Verify cli_args contracts across Python and Go (cobra), Rust (clap), Node/TS (commander/yargs), and C# (System.CommandLine) via ``SgRoot``."""
+    from eidos.core.spec.contracts.source_rpc import _report_missing_spec_targets
+
+    _report_missing_spec_targets(doc, spec_file, "CLI", report)
     source_files = collect_protocol_source_files(spec_file, _CLI_EXTS)
     if not source_files:
         return
@@ -490,15 +521,17 @@ def verify_polyglot_cli_contract(doc: SpecDocument, spec_file: Path | list[Path]
     py_files = [p for p in source_files if p.suffix.lower() == ".py"]
     other_files = [p for p in source_files if p.suffix.lower() != ".py"]
 
-    if len(py_files) == 1:
-        verify_cli_contract_commands(doc, py_files[0], report)
-    elif len(py_files) > 1:
-        verify_cli_contract_commands_multi(
-            doc,
-            py_files,
-            report,
-            target_label=format_spec_target_label(spec_file),
-        )
+    if py_files:
+        _report_python_cli_parse_errors(doc, py_files, report)
+        if len(py_files) == 1:
+            verify_cli_contract_commands(doc, py_files[0], report)
+        else:
+            verify_cli_contract_commands_multi(
+                doc,
+                py_files,
+                report,
+                target_label=format_spec_target_label(spec_file),
+            )
 
     if not other_files:
         return
@@ -509,8 +542,11 @@ def verify_polyglot_cli_contract(doc: SpecDocument, spec_file: Path | list[Path]
     for path in other_files:
         suffix = path.suffix.lower()
         try:
-            raw_text = path.read_text(encoding="utf-8", errors="replace")
-        except OSError:
+            raw_text = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            report.broken_references.append(
+                f"Invalid CLI specification_file in {doc.file_path.name}: '{path.name}' failed to read ({exc})"
+            )
             continue
         if suffix == ".go":
             cmds, flgs = _extract_go_cobra_cli_ast(raw_text)
@@ -522,6 +558,13 @@ def verify_polyglot_cli_contract(doc: SpecDocument, spec_file: Path | list[Path]
             cmds, flgs = _extract_cs_cli_ast(raw_text)
         else:
             continue
+        if not cmds and not flgs:
+            sg_lang = _sg_cli_lang_for_suffix(suffix)
+            root = _sg_parse_cli_root(raw_text, sg_lang) if sg_lang else None
+            if root is not None and root.find(kind="ERROR") is not None:
+                report.broken_references.append(
+                    f"Invalid CLI specification_file in {doc.file_path.name}: '{path.name}' contains syntax errors and yielded no CLI commands or flags"
+                )
         commands.extend(cmds)
         flags.extend(flgs)
 
@@ -568,3 +611,205 @@ def verify_polyglot_cli_contract(doc: SpecDocument, spec_file: Path | list[Path]
                             f"Contract drift in {doc.file_path.name}: documented CLI flag '{cand_flg}' in contract '{doc.doc_id}' "
                             f"does not exist in '{target_label}'"
                         )
+
+
+def _read_dsl_contract_text(
+    doc: SpecDocument, spec_file: Path, protocol_label: str, report: ValidationReport
+) -> tuple[str | None, UnicodeDecodeError | None]:
+    """Read a contract DSL file fail-closed on OSError and binary non-UTF-8; preserve latin-1 comment recovery when valid declarations exist."""
+    try:
+        raw_bytes = spec_file.read_bytes()
+    except OSError as exc:
+        report.broken_references.append(
+            f"Invalid {protocol_label} specification_file in {doc.file_path.name}: '{spec_file.name}' failed to read ({exc})"
+        )
+        return None, None
+    try:
+        return raw_bytes.decode("utf-8"), None
+    except UnicodeDecodeError as exc:
+        if b"\x00" in raw_bytes:
+            report.broken_references.append(
+                f"Invalid {protocol_label} specification_file in {doc.file_path.name}: '{spec_file.name}' is not valid UTF-8 ({exc})"
+            )
+            return None, exc
+        return raw_bytes.decode("utf-8", errors="replace"), exc
+
+
+def _check_balanced_dsl_tokens(tokens: Sequence[Any], pairs: tuple[tuple[str, str], ...]) -> str | None:
+    """Verify balanced punctuation pairs across tokenized non-string/non-comment DSL tokens."""
+    for open_ch, close_ch in pairs:
+        depth = 0
+        for tok in tokens:
+            if tok.kind == "punct":
+                if tok.text == open_ch:
+                    depth += 1
+                elif tok.text == close_ch:
+                    depth -= 1
+                    if depth < 0:
+                        return f"unmatched '{close_ch}'"
+        if depth != 0:
+            return f"unclosed '{open_ch}'"
+    return None
+
+
+def _validate_mapping_fields(
+    doc: SpecDocument,
+    spec_file: Path,
+    protocol_label: str,
+    data: dict[str, Any],
+    field_types: Sequence[tuple[str, type | tuple[type, ...], str]],
+    report: ValidationReport,
+) -> bool:
+    """Fail closed when explicitly declared mapping/list contract fields have invalid types; return True if invalid."""
+    invalid = False
+    for key, expected_type, type_label in field_types:
+        val = data.get(key)
+        if val is not None and not isinstance(val, expected_type):
+            report.broken_references.append(
+                f"Invalid {protocol_label} specification_file in {doc.file_path.name}: '{spec_file.name}' field '{key}' must be a {type_label}"
+            )
+            invalid = True
+    return invalid
+
+
+def _ensure_spec_bytes_readable(
+    doc: SpecDocument, spec_file: Path, protocol_label: str, report: ValidationReport
+) -> bool:
+    """Verify ``spec_file`` is readable on disk; report OSError fail-closed and return False on failure."""
+    try:
+        spec_file.read_bytes()
+    except OSError as exc:
+        report.broken_references.append(
+            f"Invalid {protocol_label} specification_file in {doc.file_path.name}: '{spec_file.name}' failed to read ({exc})"
+        )
+        return False
+    return True
+
+
+def _parse_proto_file_checked(doc: SpecDocument, spec_file: Path, report: ValidationReport) -> ProtoDeclarations | None:
+    """Read, delimiter-check, and parse a ``.proto`` specification file fail-closed."""
+    text, decode_err = _read_dsl_contract_text(doc, spec_file, "Protobuf", report)
+    if text is None:
+        return None
+    tokens = tokenize_dsl(text, line_comments=("//",), block_comments=True, single_quotes=True)
+    bal_err = _check_balanced_dsl_tokens(tokens, (("{", "}"), ("(", ")")))
+    if bal_err:
+        report.broken_references.append(
+            f"Invalid Protobuf specification_file in {doc.file_path.name}: '{spec_file.name}' failed to parse ({bal_err})"
+        )
+        return None
+    proto = parse_proto_declarations(text)
+    if decode_err is not None and not (proto.services or proto.rpcs or proto.top_level_types):
+        report.broken_references.append(
+            f"Invalid Protobuf specification_file in {doc.file_path.name}: '{spec_file.name}' is not valid UTF-8 ({decode_err})"
+        )
+        return None
+    return proto
+
+
+def _parse_graphql_file_checked(
+    doc: SpecDocument, spec_file: Path, report: ValidationReport
+) -> GraphqlDeclarations | None:
+    """Read, delimiter-check, and parse a GraphQL SDL specification file fail-closed."""
+    text, decode_err = _read_dsl_contract_text(doc, spec_file, "GraphQL", report)
+    if text is None:
+        return None
+    tokens = tokenize_dsl(text, line_comments=("#",), block_strings=True)
+    bal_err = _check_balanced_dsl_tokens(tokens, (("{", "}"), ("(", ")"), ("[", "]")))
+    if bal_err:
+        report.broken_references.append(
+            f"Invalid GraphQL specification_file in {doc.file_path.name}: '{spec_file.name}' failed to parse ({bal_err})"
+        )
+        return None
+    gql = parse_graphql_declarations(text)
+    if decode_err is not None and not (gql.operations or gql.non_root_fields):
+        report.broken_references.append(
+            f"Invalid GraphQL specification_file in {doc.file_path.name}: '{spec_file.name}' is not valid UTF-8 ({decode_err})"
+        )
+        return None
+    return gql
+
+
+def _has_unclosed_block_comment(tail: str) -> bool:
+    """Return True if ``tail`` contains an unclosed ``/* ... */`` SQL block comment outside line comments."""
+    depth = 0
+    i = 0
+    n = len(tail)
+    while i < n:
+        pair = tail[i : i + 2]
+        if depth == 0 and (pair == "--" or tail[i] == "#"):
+            nl = tail.find("\n", i + 1)
+            i = n if nl == -1 else nl + 1
+            continue
+        if pair == "/*":
+            depth += 1
+            i += 2
+        elif pair == "*/" and depth > 0:
+            depth -= 1
+            i += 2
+        else:
+            i += 1
+    return depth > 0
+
+
+def _validate_sql_ddl_file(doc: SpecDocument, path: Path, report: ValidationReport) -> None:
+    """Fail closed on unreadable, non-UTF-8, or structurally corrupt SQL DDL / Prisma contract files."""
+    text, decode_err = _read_dsl_contract_text(doc, path, "SQL/DDL", report)
+    if text is None:
+        return
+    if path.suffix.lower() == ".prisma":
+        tokens = tokenize_dsl(
+            text, line_comments=("//",), block_comments=True, double_quote_mode="string", single_quotes=False
+        )
+        bal_err = _check_balanced_dsl_tokens(tokens, (("{", "}"),))
+        if bal_err:
+            report.broken_references.append(
+                f"Invalid SQL/DDL specification_file in {doc.file_path.name}: '{path.name}' failed to parse ({bal_err})"
+            )
+            return
+        if decode_err is not None and not parse_prisma_declarations(text):
+            report.broken_references.append(
+                f"Invalid SQL/DDL specification_file in {doc.file_path.name}: '{path.name}' is not valid UTF-8 ({decode_err})"
+            )
+        return
+
+    sql_tokens = tokenize_sql(text)
+    bal_err = _check_balanced_dsl_tokens(sql_tokens, (("(", ")"),))
+    if bal_err:
+        report.broken_references.append(
+            f"Invalid SQL/DDL specification_file in {doc.file_path.name}: '{path.name}' failed to parse ({bal_err})"
+        )
+        return
+    if sql_tokens:
+        last = sql_tokens[-1]
+        if last.end == len(text):
+            raw = text[last.start : last.end]
+            unterminated: str | None = None
+            if last.kind == "string":
+                if raw.startswith("'") and (len(raw) < 2 or not raw.endswith("'")):
+                    unterminated = "unterminated string literal"
+                elif raw[:2] in ("E'", "e'") and (len(raw) < 3 or not raw.endswith("'")):
+                    unterminated = "unterminated escape string literal"
+                elif raw.startswith("$"):
+                    delim = match_dollar_quote_delim(text, last.start)
+                    if delim is not None and (len(raw) < 2 * len(delim) or not raw.endswith(delim)):
+                        unterminated = "unterminated dollar-quoted string"
+            elif last.kind == "quoted_ident" and raw[:1] in ('"', "`") and (len(raw) < 2 or not raw.endswith(raw[0])):
+                unterminated = "unterminated quoted identifier"
+            if unterminated:
+                report.broken_references.append(
+                    f"Invalid SQL/DDL specification_file in {doc.file_path.name}: '{path.name}' failed to parse ({unterminated})"
+                )
+                return
+        tail = text[last.end :]
+    else:
+        tail = text
+    if _has_unclosed_block_comment(tail):
+        report.broken_references.append(
+            f"Invalid SQL/DDL specification_file in {doc.file_path.name}: '{path.name}' failed to parse (unclosed block comment)"
+        )
+        return
+    if decode_err is not None and not parse_sql_ddl_declarations(text):
+        report.broken_references.append(
+            f"Invalid SQL/DDL specification_file in {doc.file_path.name}: '{path.name}' is not valid UTF-8 ({decode_err})"
+        )

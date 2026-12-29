@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import ast
-import contextlib
 from pathlib import Path
 
 from eidos.core.index.ast.preprocess import _parse_python_ast
@@ -20,6 +19,7 @@ from eidos.core.spec.contracts.cli_lazy import (
     _is_typer_context_annotation,
     _is_typer_registrar_function,
 )
+from eidos.core.spec.models import SpecDocument, ValidationReport
 from eidos.core.workspace.project import resolve_spec_and_repo_roots
 
 _PythonCliModel = tuple[
@@ -118,6 +118,7 @@ class _PythonCliExtractor:
         self.sibling_trees: dict[tuple[Path, str], ast.Module] = {}
         self.tree_paths: dict[int, Path] = {id(tree): cli_file.resolve()}
         self.consumed_siblings: set[Path] = set()
+        self.parse_errors: list[str] = []
         self.root_app_vars: set[str] = set()
 
         self.commands: set[str] = set()
@@ -299,17 +300,21 @@ class _PythonCliExtractor:
                 continue
             try:
                 cand_res = cand_py.resolve()
-            except OSError:
+            except OSError as exc:
+                self.parse_errors.append(f"sibling '{cand_py.name}' could not be resolved ({exc})")
                 continue
             if cand_res == cli_file_res or not cand_res.is_relative_to(repo_res):
                 continue
-            with contextlib.suppress(OSError, SyntaxError, ValueError):
+            try:
                 parsed = _parse_python_ast(cand_res.read_text(encoding="utf-8"))
-                self._register_typer_aliases(parsed)
-                self.consumed_siblings.add(cand_res)
-                self.tree_paths[id(parsed)] = cand_res
-                self.sibling_trees[cache_key] = parsed
-                return parsed
+            except (OSError, UnicodeDecodeError, SyntaxError, ValueError) as exc:
+                self.parse_errors.append(f"sibling '{cand_res.name}' failed to read/parse ({exc})")
+                continue
+            self._register_typer_aliases(parsed)
+            self.consumed_siblings.add(cand_res)
+            self.tree_paths[id(parsed)] = cand_res
+            self.sibling_trees[cache_key] = parsed
+            return parsed
         return None
 
     def _resolve_reexported_typer_target(
@@ -1128,13 +1133,15 @@ class _PythonCliExtractor:
         )
 
 
-def _extract_python_cli_model(cli_file: Path, body: str) -> _PythonCliModel:
+def _extract_python_cli_model(cli_file: Path, body: str, *, errors: list[str] | None = None) -> _PythonCliModel:
     """Extract (commands, subcommands_by_group, nested_subcommands_by_group, cmd_pos_args, sub_pos_args, consumed_siblings, root_app_vars)."""
     empty_res: _PythonCliModel = (set(), {}, {}, {}, {}, set(), set())
     try:
         source = cli_file.read_text(encoding="utf-8")
         tree = _parse_python_ast(source)
-    except (OSError, SyntaxError, ValueError):
+    except (OSError, UnicodeDecodeError, SyntaxError, ValueError) as exc:
+        if errors is not None:
+            errors.append(f"'{cli_file.name}' failed to read/parse ({exc})")
         return empty_res
 
     source_lower = source.lower()
@@ -1145,4 +1152,19 @@ def _extract_python_cli_model(cli_file: Path, body: str) -> _PythonCliModel:
         return empty_res
 
     _, cli_repo_root = resolve_spec_and_repo_roots(None, cli_file)
-    return _PythonCliExtractor(cli_file, tree, cli_repo_root, has_argparse=has_argparse).extract(body)
+    extractor = _PythonCliExtractor(cli_file, tree, cli_repo_root, has_argparse=has_argparse)
+    model = extractor.extract(body)
+    if errors is not None and extractor.parse_errors:
+        errors.extend(dict.fromkeys(extractor.parse_errors))
+    return model
+
+
+def _report_python_cli_parse_errors(doc: SpecDocument, py_files: list[Path], report: ValidationReport) -> bool:
+    """Fail closed on unreadable, invalid-UTF-8, or syntax-broken Python CLI specification files and siblings."""
+    body = doc.body or ""
+    errs: list[str] = []
+    for pf in py_files:
+        _extract_python_cli_model(pf, body, errors=errs)
+    for detail in dict.fromkeys(errs):
+        report.broken_references.append(f"Invalid CLI specification_file in {doc.file_path.name}: {detail}")
+    return bool(errs)

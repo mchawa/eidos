@@ -321,7 +321,7 @@ def _evaluate_declarative_postcondition(
 
     Returns True if satisfied, False if unsatisfied, or None if no declarative post-condition is specified.
     """
-    if "expect" not in m or m["expect"] is None:
+    if "expect" not in m:
         return None
     expect = m["expect"]
     if not isinstance(expect, dict) or not expect:
@@ -337,8 +337,8 @@ def _evaluate_declarative_postcondition(
             )
         return False
 
-    body_block = expect.get("body")
-    if "body" in expect and body_block is not None:
+    if "body" in expect:
+        body_block = expect["body"]
         if not isinstance(body_block, dict):
             if diagnostics is not None:
                 diagnostics.append("expect.body must be a mapping")
@@ -354,9 +354,29 @@ def _evaluate_declarative_postcondition(
                     f"expect.body contains unsupported keys {unsupported_body} (expected 'contains' and/or 'not_contains')"
                 )
             return False
+        for body_key in ("contains", "not_contains"):
+            if body_key not in body_block:
+                continue
+            raw_body_val = body_block[body_key]
+            if isinstance(raw_body_val, str):
+                if not raw_body_val.strip():
+                    if diagnostics is not None:
+                        diagnostics.append(f"expect.body.{body_key} must be a non-empty string")
+                    return False
+            elif isinstance(raw_body_val, list):
+                if not raw_body_val or any(not isinstance(it, str) or not it.strip() for it in raw_body_val):
+                    if diagnostics is not None:
+                        diagnostics.append(f"expect.body.{body_key} must be a non-empty list of non-empty strings")
+                    return False
+            else:
+                if diagnostics is not None:
+                    diagnostics.append(
+                        f"expect.body.{body_key} must be a non-empty string or non-empty list of strings"
+                    )
+                return False
 
-    fm_block = expect.get("frontmatter")
-    if "frontmatter" in expect and fm_block is not None:
+    if "frontmatter" in expect:
+        fm_block = expect["frontmatter"]
         if not isinstance(fm_block, dict):
             if diagnostics is not None:
                 diagnostics.append("expect.frontmatter must be a mapping")
@@ -365,10 +385,20 @@ def _evaluate_declarative_postcondition(
             if diagnostics is not None:
                 diagnostics.append("expect.frontmatter must be a non-empty mapping")
             return False
-        if "custom" in fm_block and (not isinstance(fm_block["custom"], dict) or not fm_block["custom"]):
+        if any(not isinstance(fk, str) or not fk.strip() for fk in fm_block):
             if diagnostics is not None:
-                diagnostics.append("expect.frontmatter.custom must be a non-empty mapping")
+                diagnostics.append("expect.frontmatter keys must be non-empty strings")
             return False
+        if "custom" in fm_block:
+            custom_block = fm_block["custom"]
+            if not isinstance(custom_block, dict) or not custom_block:
+                if diagnostics is not None:
+                    diagnostics.append("expect.frontmatter.custom must be a non-empty mapping")
+                return False
+            if any(not isinstance(ck, str) or not ck.strip() for ck in custom_block):
+                if diagnostics is not None:
+                    diagnostics.append("expect.frontmatter.custom keys must be non-empty strings")
+                return False
 
     contains_items, not_contains_items, fm_expectations = _normalize_expect_spec(expect)
     contains_items = [item for item in contains_items if item]
@@ -380,26 +410,39 @@ def _evaluate_declarative_postcondition(
 
     target_dict: dict[str, Any] = {}
     raw_text = ""
+    read_path: Path | None = None
     if target in invariant_map:
         inv_path, inv_data = invariant_map[target]
         target_dict = inv_data
         if inv_path.exists():
-            raw_text = inv_path.read_text(encoding="utf-8")
+            read_path = inv_path
     elif target in specs_by_id:
         spec_path, _, spec_fm = specs_by_id[target]
         target_dict = spec_fm or {}
         if spec_path.exists():
-            raw_text = spec_path.read_text(encoding="utf-8")
+            read_path = spec_path
     elif target_file is not None and target_file.exists():
-        raw_text = target_file.read_text(encoding="utf-8")
-        parsed_fm, _, _ = extract_frontmatter(raw_text)
-        if isinstance(parsed_fm, dict):
-            target_dict = parsed_fm
+        read_path = target_file
+
+    if read_path is not None:
+        try:
+            raw_text = read_path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            if diagnostics is not None:
+                diagnostics.append(f"target '{target}' at '{read_path.name}' could not be read ({exc})")
+            return False
 
     uncommented_body = ""
     if raw_text:
         fm_dict, extracted_body, fm_err = extract_frontmatter(raw_text)
+        has_opening_delim = raw_text.lstrip("\ufeff").startswith("---")
+        if has_opening_delim and fm_err is not None:
+            if diagnostics is not None:
+                diagnostics.append(f"target '{target}' has malformed frontmatter ({fm_err})")
+            return False
         if fm_dict is not None and fm_err is None:
+            if target not in invariant_map and target not in specs_by_id:
+                target_dict = fm_dict
             uncommented_body = strip_markdown_comments(extracted_body) if extracted_body else ""
         else:
             uncommented_body = _strip_spec_comments(raw_text)

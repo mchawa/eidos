@@ -333,8 +333,16 @@ def compute_governance_health(
             else:
                 mem_fresh += 1
 
+    from eidos.core.index.sync.analysis_coverage import collect_analysis_coverage
+
     hotspots = compute_architectural_hotspots(conn, root_res, eidos_res, limit=hotspots_limit)
     shadow_boundary_violations = detect_shadow_boundary_violations(conn, repo_root=root_res)
+    analysis_coverage = collect_analysis_coverage(
+        root_res,
+        conn=conn,
+        eidos_dir=eidos_res,
+        repo_config=repo_cfg,
+    )
 
     return {
         "source_ownership": {
@@ -386,4 +394,5 @@ def compute_governance_health(
         },
         "hotspots": hotspots,
         "shadow_boundary_violations": shadow_boundary_violations,
+        "analysis_coverage": analysis_coverage,
     }

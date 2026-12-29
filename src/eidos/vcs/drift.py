@@ -153,6 +153,7 @@ class DriftCheckResult:
     affected_memories: list[dict[str, Any]] = field(default_factory=list)
     affected_tests: list[dict[str, Any]] = field(default_factory=list)
     unanalyzed_owned_files: list[dict[str, Any]] = field(default_factory=list)
+    analysis_coverage: dict[str, Any] = field(default_factory=dict)
     boundaries_only: bool = False
     remediation_suggestions: list[str] = field(default_factory=list)
     eval_config: EidosConfig | None = None
@@ -809,6 +810,22 @@ def _resolve_spec_coverage_verdict(
     return False, False, False, False, []
 
 
+def _collect_drift_analysis_coverage(ctx: DriftEvalContext) -> dict[str, Any]:
+    """Collect strictly non-blocking unified ``analysis_coverage`` telemetry for ``ctx``."""
+    from eidos.core.index.sync.analysis_coverage import collect_analysis_coverage, empty_analysis_coverage
+
+    if ctx.eidos_symlink_or_escape or ctx.idx is None:
+        return empty_analysis_coverage()
+    return collect_analysis_coverage(
+        ctx.eval_root,
+        conn=ctx.idx._get_connection(),
+        eidos_dir=ctx.eval_eidos,
+        repo_config=ctx.eval_config,
+        git_repo_root=ctx.snap_git_root,
+        source_ref=ctx.snap_source_ref,
+    )
+
+
 def _collect_drift_advisories(
     ctx: DriftEvalContext,
     classification: ChangedFilesClassification,
@@ -1072,6 +1089,7 @@ def detect_drift(
                 ctx, classification, code_stage, validation_stage.validation_report, changed_files
             )
         )
+        analysis_coverage = _collect_drift_analysis_coverage(ctx)
 
         remediation = build_drift_remediation(
             base_direct_drift=base_direct_drift,
@@ -1124,6 +1142,7 @@ def detect_drift(
             affected_memories=affected_memories,
             affected_tests=affected_tests,
             unanalyzed_owned_files=unanalyzed_owned_files,
+            analysis_coverage=analysis_coverage,
             boundaries_only=boundaries_only,
             remediation_suggestions=remediation,
             eval_config=ctx.eval_config,

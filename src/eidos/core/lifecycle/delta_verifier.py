@@ -128,12 +128,26 @@ def verify_delta_mutations(
         return False, f"SpecDelta '{delta_id_or_path}' not found.", None
 
     doc = parse_spec_file(file_path)
+    if doc.errors:
+        return False, f"Failed to parse SpecDelta '{file_path}': {'; '.join(doc.errors)}", None
     if doc.doc_type != "delta/mutation":
         return False, f"Document at '{file_path}' is not a SpecDelta (type: {doc.doc_type}).", None
 
     raw_mutations = doc.frontmatter.get("mutations", [])
     if not isinstance(raw_mutations, list):
-        raw_mutations = []
+        bad_report = DeltaVerificationReport(
+            delta_id=doc.doc_id,
+            delta_file=file_path,
+            total_mutations=0,
+            verified_count=0,
+            is_verified=False,
+            mutations=[],
+        )
+        return (
+            False,
+            f"SpecDelta '{doc.doc_id}' declares malformed 'mutations' (expected a list, got {type(raw_mutations).__name__}).",
+            bad_report,
+        )
     if not raw_mutations:
         empty_report = DeltaVerificationReport(
             delta_id=doc.doc_id,
@@ -163,10 +177,32 @@ def verify_delta_mutations(
 
     delta_decision_ids = _extract_decision_ids(doc.frontmatter.get("decisions"))
 
+    def _load_target_fm_and_errors(lookup_key: str, resolved_path: Path | None) -> tuple[dict[str, Any], list[str]]:
+        fm_out = specs_by_id[lookup_key][2] if lookup_key in specs_by_id else {}
+        if not fm_out and resolved_path and resolved_path.exists():
+            parsed_t = parse_spec_file(resolved_path)
+            return parsed_t.frontmatter or {}, parsed_t.errors
+        return fm_out, []
+
     items: list[MutationVerificationItem] = []
     for raw_m in raw_mutations:
-        m = normalize_delta_mutation(raw_m) if isinstance(raw_m, dict) else {}
-        op = str(m.get("operation", "")).strip().lower()
+        if not isinstance(raw_m, dict):
+            items.append(
+                MutationVerificationItem(
+                    action="",
+                    target="unspecified_target",
+                    verified=False,
+                    status="MALFORMED_MUTATION",
+                    details="",
+                    failure_reason=f"Malformed mutation entry (expected mapping, got {type(raw_m).__name__}).",
+                )
+            )
+            continue
+
+        m = normalize_delta_mutation(raw_m)
+        raw_op = raw_m.get("operation")
+        raw_target = raw_m.get("target")
+        op = raw_op.strip().lower() if isinstance(raw_op, str) else ""
         target = _extract_mutation_target(m)
         details = str(m.get("details", "")).strip()
 
@@ -180,8 +216,18 @@ def verify_delta_mutations(
         )
         t_meta = resolve_entity_prefix_meta(lookup_target) or resolve_entity_prefix_meta(target)
         entity_kind = t_meta[1] if t_meta else None
+        is_path_like_target = isinstance(raw_target, str) and (
+            "/" in target or "\\" in target or target.endswith(".md")
+        )
+        invalid_path_target = (
+            is_path_like_target
+            and not target_path_exists
+            and _lexical_eidos_rel_path(target, eidos_dir, delta_file=file_path) is None
+        )
 
         overlapping_decisions = sorted(delta_decision_ids & _extract_expected_decision_ids(m))
+
+        # 1. Removal / Deprecation Operations
         if overlapping_decisions:
             verified = False
             status = "DUPLICATE_DECISION"
@@ -191,17 +237,32 @@ def verify_delta_mutations(
                 "Record planned DEC-* decisions solely on the owning CNT-*/CMP-* specification."
             )
 
-        elif op not in SUPPORTED_MUTATION_OPERATIONS:
+        elif not isinstance(raw_op, str) or op not in SUPPORTED_MUTATION_OPERATIONS:
             verified = False
             status = "UNSUPPORTED_ACTION"
-            failure_reason = f"Unsupported mutation operation '{op}'."
+            failure_reason = (
+                f"Unsupported mutation operation '{op}'."
+                if isinstance(raw_op, str)
+                else f"Malformed or missing mutation operation ({raw_op!r})."
+            )
+
+        elif not isinstance(raw_target, str) or not raw_target.strip():
+            verified = False
+            status = "INVALID_TARGET"
+            failure_reason = f"Malformed mutation: missing or non-string target ({raw_target!r}) for operation '{op}'."
+
+        elif invalid_path_target:
+            verified = False
+            status = "INVALID_TARGET"
+            failure_reason = (
+                f"Malformed mutation target '{target}' escapes eidos directory or is not a valid contained path."
+            )
 
         elif op == "deprecate" and entity_kind == "invariant":
             verified = False
             status = "UNSUPPORTED_ACTION"
             failure_reason = f"Operation 'deprecate' is not supported for invariant targets (got '{target}')."
 
-        # 1. Removal / Deprecation Operations
         elif op == "remove" and entity_kind == "invariant":
             if lookup_target not in invariants:
                 decl_ok = _evaluate_declarative_postcondition(
@@ -228,10 +289,12 @@ def verify_delta_mutations(
                     "(operation 'deprecate' requires an existing specification with status 'deprecated' or 'retired')."
                 )
             else:
-                doc_fm = specs_by_id[lookup_target][2] if lookup_target in specs_by_id else {}
-                if not doc_fm and target_path_resolved and target_path_resolved.exists():
-                    doc_fm = parse_spec_file(target_path_resolved).frontmatter or {}
-                if str(doc_fm.get("status", "")).lower() in ("deprecated", "retired"):
+                doc_fm, target_parse_errors = _load_target_fm_and_errors(lookup_target, target_path_resolved)
+                if target_parse_errors:
+                    verified = False
+                    status = "UNMODIFIED"
+                    failure_reason = f"Target '{lookup_target}' could not be parsed: {'; '.join(target_parse_errors)}"
+                elif str(doc_fm.get("status", "")).lower() in ("deprecated", "retired"):
                     decl_ok = _evaluate_declarative_postcondition(
                         m,
                         lookup_target,
@@ -267,10 +330,12 @@ def verify_delta_mutations(
                     verified = True
                     status = "ABSENT_AS_EXPECTED"
             else:
-                doc_fm = specs_by_id[lookup_target][2] if lookup_target in specs_by_id else {}
-                if not doc_fm and target_path_resolved and target_path_resolved.exists():
-                    doc_fm = parse_spec_file(target_path_resolved).frontmatter or {}
-                if str(doc_fm.get("status", "")).lower() in ("deprecated", "retired"):
+                doc_fm, target_parse_errors = _load_target_fm_and_errors(lookup_target, target_path_resolved)
+                if target_parse_errors:
+                    verified = False
+                    status = "UNMODIFIED"
+                    failure_reason = f"Target '{lookup_target}' could not be parsed: {'; '.join(target_parse_errors)}"
+                elif str(doc_fm.get("status", "")).lower() in ("deprecated", "retired"):
                     decl_ok = _evaluate_declarative_postcondition(
                         m,
                         lookup_target,
@@ -396,34 +461,42 @@ def verify_delta_mutations(
                 status = "MISSING"
                 failure_reason = f"Target specification '{lookup_target}' not found."
             else:
-                decl_ok = _evaluate_declarative_postcondition(
-                    m,
-                    lookup_target,
-                    specs_by_id,
-                    invariant_map,
-                    target_file=target_file,
-                    diagnostics=diag,
-                )
-                verified, status, failure_reason = _verify_modify_target_digest(
-                    cur_sha=_digest_normalized_bytes(target_file.read_bytes()),
-                    decl_ok=decl_ok,
-                    diag=diag,
-                    delta_status=delta_status,
-                    shallow_committed=shallow_committed,
-                    target_label="Target",
-                    lookup_target=lookup_target,
-                    eidos_dir=eidos_dir,
-                    delta_file=file_path,
-                    target_file=target_file,
-                    rev_cache=rev_cache,
-                    blob_cache=blob_cache,
-                    creation_cache=creation_cache,
-                    git_repo_root=git_repo_root,
-                    snapshot_root=snapshot_root,
-                    git_sub_prefix=git_sub_prefix,
-                    head_ref=head_ref,
-                    base_ref=base_ref,
-                )
+                try:
+                    raw_target_bytes = target_file.read_bytes()
+                    raw_target_bytes.decode("utf-8")
+                except (OSError, UnicodeDecodeError) as exc:
+                    verified = False
+                    status = "UNMODIFIED"
+                    failure_reason = f"Target '{lookup_target}' at '{target_file.name}' could not be read ({exc})."
+                else:
+                    decl_ok = _evaluate_declarative_postcondition(
+                        m,
+                        lookup_target,
+                        specs_by_id,
+                        invariant_map,
+                        target_file=target_file,
+                        diagnostics=diag,
+                    )
+                    verified, status, failure_reason = _verify_modify_target_digest(
+                        cur_sha=_digest_normalized_bytes(raw_target_bytes),
+                        decl_ok=decl_ok,
+                        diag=diag,
+                        delta_status=delta_status,
+                        shallow_committed=shallow_committed,
+                        target_label="Target",
+                        lookup_target=lookup_target,
+                        eidos_dir=eidos_dir,
+                        delta_file=file_path,
+                        target_file=target_file,
+                        rev_cache=rev_cache,
+                        blob_cache=blob_cache,
+                        creation_cache=creation_cache,
+                        git_repo_root=git_repo_root,
+                        snapshot_root=snapshot_root,
+                        git_sub_prefix=git_sub_prefix,
+                        head_ref=head_ref,
+                        base_ref=base_ref,
+                    )
 
         items.append(
             MutationVerificationItem(
@@ -526,8 +599,10 @@ def is_delta_ready_to_apply(
         return None
 
     actual_doc = parse_spec_file(ver_rep.delta_file) if _safe_is_file(ver_rep.delta_file) else None
+    if actual_doc is None or actual_doc.errors:
+        return None
     effective_status = norm_status
-    if actual_doc is not None and isinstance(actual_doc.frontmatter, dict):
+    if isinstance(actual_doc.frontmatter, dict):
         raw_actual_status = actual_doc.frontmatter.get("status")
         if raw_actual_status is not None and str(raw_actual_status).strip():
             effective_status = str(raw_actual_status).strip().lower()
