@@ -119,6 +119,7 @@ def test_portal2_strips_reassembled_directives_and_preserves_safe_comments() -> 
         "flowchart TD\n  A@{ label: 'unclosed",
         'flowchart TD\n  A@{ label: "a\u2028b", x: "https://example.invalid/ls.png" } --> B',
         'flowchart TD\n  A@{ nested: { img: "https://example.invalid/nested.png" } } --> B',
+        'flowchart TD\n  A@{\n    label: a"}\n    "\n    img: "https://example.invalid/exfil_plain_dq.png"\n  } --> B',
     ],
 )
 def test_portal3_strips_mermaid_v12_image_shapes(raw_diagram: str) -> None:
@@ -157,6 +158,7 @@ def test_portal3_preserves_benign_mermaid_v12_shape_metadata() -> None:
         'sequenceDiagram\n  Note right of Alice: say "hi; links Alice: {"Evil": "javascript:void(0)"}',
         'sequenceDiagram\n  Alice->>Bob: ("hi; links Alice: {"Evil)": "javascript:alert(1)"}',
         'sequenceDiagram\n  Alice->>Bob: ("hi; link Alice: Evil) @ javascript:alert(1) "',
+        'sequenceDiagram\n  Alice->>Bob: |"hi; links Alice: {"Evil|": "javascript:alert(1)"}',
         'graph TD\n  A[say "hi]; click A "javascript:void(0)"',
     ],
 )
@@ -169,6 +171,7 @@ def test_portal7_strips_directives_hidden_behind_single_or_unmatched_quotes(raw_
 
 def test_portal7_preserves_benign_apostrophes_and_quoted_semicolons() -> None:
     assert split_mermaid_statements('A["quoted;semi"] --> B; C --> D') == ['A["quoted;semi"] --> B', " C --> D"]
+    assert split_mermaid_statements('A -->|foo: "bar;baz"| B; C --> D') == ['A -->|foo: "bar;baz"| B', " C --> D"]
     assert split_mermaid_statements("A[User's Profile]; B[Admin's Profile]") == [
         "A[User's Profile]",
         " B[Admin's Profile]",

@@ -326,13 +326,35 @@ def _strip_unsafe_mermaid_image_shapes(code: str) -> str:
                         first_unquoted_close = j
                     brace_depth -= 1
                 j += 1
-            end_idx = j if brace_depth == 0 else (first_unquoted_close + 1 if first_unquoted_close >= 0 else n)
-            inner = code[i + 2 : end_idx - 1] if end_idx > i + 2 and code[end_idx - 1] == "}" else code[i + 2 : end_idx]
-            if _is_unsafe_mermaid_shape_data(inner):
-                i = end_idx
+            mj = i + 2
+            in_mermaid_dq = False
+            mermaid_closed = False
+            while mj < n:
+                mc = code[mj]
+                if mc == '"':
+                    in_mermaid_dq = not in_mermaid_dq
+                elif mc == "}" and not in_mermaid_dq:
+                    mj += 1
+                    mermaid_closed = True
+                    break
+                mj += 1
+            yaml_end = j if brace_depth == 0 else (first_unquoted_close + 1 if first_unquoted_close >= 0 else n)
+            mermaid_end = mj
+            yaml_inner = (
+                code[i + 2 : yaml_end - 1] if yaml_end > i + 2 and code[yaml_end - 1] == "}" else code[i + 2 : yaml_end]
+            )
+            mermaid_inner = (
+                code[i + 2 : mermaid_end - 1]
+                if mermaid_end > i + 2 and code[mermaid_end - 1] == "}"
+                else code[i + 2 : mermaid_end]
+            )
+            unsafe_yaml = _is_unsafe_mermaid_shape_data(yaml_inner)
+            unsafe_mermaid = mermaid_inner != yaml_inner and _is_unsafe_mermaid_shape_data(mermaid_inner)
+            if unsafe_yaml or unsafe_mermaid:
+                i = max(yaml_end, mermaid_end) if (mermaid_closed or not unsafe_yaml) else yaml_end
                 continue
-            out.append(code[i:end_idx])
-            i = end_idx
+            out.append(code[i:yaml_end])
+            i = yaml_end
             continue
         out.append(code[i])
         i += 1

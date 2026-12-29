@@ -20,7 +20,7 @@ _MERMAID_NUM_ENTITY_TAIL_RE = re.compile(r"#[0-9]+$")
 _STYLE_STMT_HEAD_RE = re.compile(r"^\s*(?:style|classDef|linkStyle)\b", flags=re.IGNORECASE)
 _CSS_HEX_COLOR_TAIL_RE = re.compile(r"(?:fill|stroke|color|background)\s*:\s*#[0-9]+$", flags=re.IGNORECASE)
 _LABEL_QUOTE_PREFIX_RE = re.compile(r"^[\s\[(/\\>|`]*$")
-_SEQ_MSG_PREFIX_RE = re.compile(r"(?:<<?--?>>?|--?>>?|--?[x)]|->)\s*[^:\n]*:")
+_SEQ_MSG_PREFIX_RE = re.compile(r"(?:<<?--?>>?|--?>>?|--?[x)]|->)\s*[^:|\n]*:")
 
 
 def strip_mermaid_leading_bom_and_frontmatter(raw_code: str) -> str:
@@ -110,7 +110,7 @@ def split_mermaid_statements(line: str) -> list[str]:
             cur_s = "".join(cur)
             has_close_dq = line.find('"', i + 1) != -1
             is_style_stmt = bool(_STYLE_STMT_HEAD_RE.match(cur_s))
-            is_seq_msg = not in_pipe and bool(_SEQ_MSG_PREFIX_RE.search(cur_s))
+            is_seq_msg = bool(_SEQ_MSG_PREFIX_RE.search(cur_s))
             in_unquoted_label = bool(
                 bracket_stack
                 and bracket_stack[-1] in ("[", "(")

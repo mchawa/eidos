@@ -242,6 +242,7 @@ describe("Wave 2 Portal Hardening (PORTAL-1..8 + CSS Tokenizer)", () => {
       'flowchart TD\n  A@{\n    label: don\'t\n    x: &k "i\\u006dg"\n    *k : "https://example.invalid/exfil_apos.png"\n    note: can\'t\n  } --> B',
       'flowchart TD\n  A@{\n    # }\n    img: "https://example.invalid/cmt_brace.png"\n  } --> B',
       'flowchart TD\n  A@{\n    shape: |-\n      image\n    label: "https://example.invalid/block.png"\n  } --> B',
+      'flowchart TD\n  A@{\n    label: a"}\n    "\n    img: "https://example.invalid/exfil_plain_dq.png"\n  } --> B',
     ];
     for (const raw of vectors) {
       const cleaned = sanitizeMermaidCode(raw);
@@ -544,6 +545,7 @@ describe("Wave 2 Portal Hardening (PORTAL-1..8 + CSS Tokenizer)", () => {
       `sequenceDiagram\n  Note right of Alice: say "hi; links Alice: {"Evil": "${js}:void(0)"}`,
       `sequenceDiagram\n  Alice->>Bob: ("hi; links Alice: {"Evil)": "${js}:alert(1)"}`,
       `sequenceDiagram\n  Alice->>Bob: ("hi; link Alice: Evil) @ ${js}:alert(1) "`,
+      `sequenceDiagram\n  Alice->>Bob: |"hi; links Alice: {"Evil|": "${js}:alert(1)"}`,
       `graph TD\n  A[say "hi]; click A "${js}:void(0)"`,
     ];
 
@@ -554,15 +556,17 @@ describe("Wave 2 Portal Hardening (PORTAL-1..8 + CSS Tokenizer)", () => {
       expect(cleaned).not.toContain("Evil");
     }
 
-    // Benign apostrophes (ASCII & Unicode) and quoted semicolons remain intact
+    // Benign apostrophes (ASCII & Unicode), flowchart pipe labels with colons, and quoted semicolons remain intact
     const benign = [
       "graph TD",
       '  A["quoted;semi"] --> B[User\'s Profile]',
+      '  A -->|foo: "bar;baz"| E[PipeLabel]',
       '  B --> D[Café\'s Menu]; click D call evil()',
       '  B --> C["<div style=\'padding:8px;color:#fff;\'>User\'s App</div>"]',
     ].join("\n");
     const cleanedBenign = sanitizeMermaidCode(benign);
     expect(cleanedBenign).toContain('A["quoted;semi"]');
+    expect(cleanedBenign).toContain('A -->|foo: "bar;baz"| E[PipeLabel]');
     expect(cleanedBenign).toContain("User's Profile");
     expect(cleanedBenign).toContain("Café's Menu");
     expect(cleanedBenign).not.toContain("evil()");

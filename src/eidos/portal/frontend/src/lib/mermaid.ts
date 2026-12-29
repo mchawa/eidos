@@ -61,7 +61,7 @@ function hasClosingDelimiterAhead(after: string, bracketStack: string[], inPipe:
 }
 
 const LABEL_QUOTE_PREFIX_RE = /^[\s\[(/\\>|`]*$/;
-const SEQ_MSG_PREFIX_RE = /(?:<<?--?>>?|--?>>?|--?[x)]|->)\s*[^:\n]*:/;
+const SEQ_MSG_PREFIX_RE = /(?:<<?--?>>?|--?>>?|--?[x)]|->)\s*[^:|\n]*:/;
 const STYLE_STMT_HEAD_RE = /^\s*(?:style|classDef|linkStyle)\b/i;
 const NEXT_DIRECTIVE_RE = /^\s*(?:click|links?|callback)\b/i;
 
@@ -120,7 +120,7 @@ function splitMermaidStatements(line: string): string[] {
     } else if (ch === '"') {
       const hasCloseDq = line.indexOf('"', i + 1) !== -1;
       const isStyleStmt = STYLE_STMT_HEAD_RE.test(cur);
-      const isSeqMsg = !inPipe && SEQ_MSG_PREFIX_RE.test(cur);
+      const isSeqMsg = SEQ_MSG_PREFIX_RE.test(cur);
       const topBracket =
         bracketStack.length > 0 ? bracketStack[bracketStack.length - 1] : "";
       const inUnquotedLabel =
@@ -569,18 +569,40 @@ function stripUnsafeMermaidImageShapes(code: string): string {
         }
         j += 1;
       }
-      const endIdx =
+      let mj = i + 2;
+      let inMermaidDq = false;
+      let mermaidClosed = false;
+      while (mj < n) {
+        const mc = code[mj];
+        if (mc === '"') {
+          inMermaidDq = !inMermaidDq;
+        } else if (mc === "}" && !inMermaidDq) {
+          mj += 1;
+          mermaidClosed = true;
+          break;
+        }
+        mj += 1;
+      }
+      const yamlEnd =
         braceDepth === 0 ? j : firstUnquotedClose >= 0 ? firstUnquotedClose + 1 : n;
-      const inner =
-        endIdx > i + 2 && code[endIdx - 1] === "}"
-          ? code.slice(i + 2, endIdx - 1)
-          : code.slice(i + 2, endIdx);
-      if (isUnsafeMermaidShapeData(inner)) {
-        i = endIdx;
+      const mermaidEnd = mj;
+      const yamlInner =
+        yamlEnd > i + 2 && code[yamlEnd - 1] === "}"
+          ? code.slice(i + 2, yamlEnd - 1)
+          : code.slice(i + 2, yamlEnd);
+      const mermaidInner =
+        mermaidEnd > i + 2 && code[mermaidEnd - 1] === "}"
+          ? code.slice(i + 2, mermaidEnd - 1)
+          : code.slice(i + 2, mermaidEnd);
+      const unsafeYaml = isUnsafeMermaidShapeData(yamlInner);
+      const unsafeMermaid =
+        mermaidInner !== yamlInner && isUnsafeMermaidShapeData(mermaidInner);
+      if (unsafeYaml || unsafeMermaid) {
+        i = mermaidClosed || !unsafeYaml ? Math.max(yamlEnd, mermaidEnd) : yamlEnd;
         continue;
       }
-      out += code.slice(i, endIdx);
-      i = endIdx;
+      out += code.slice(i, yamlEnd);
+      i = yamlEnd;
       continue;
     }
     out += code[i];
