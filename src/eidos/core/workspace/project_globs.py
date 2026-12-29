@@ -366,6 +366,24 @@ def _escape_regex_char_class_body(cls_body: str, *, allow_leading_dash_range: bo
     return re.sub(r"(?<!\\)-{2,}", lambda m: r"\-" * len(m.group(0)), escaped)
 
 
+def _append_glob_regex_piece(out: list[str], piece: str) -> None:
+    """Append a compiled glob regex token while collapsing redundant adjacent unbounded wildcards."""
+    if not piece:
+        return
+    if out:
+        prev = out[-1]
+        if piece == prev and piece in (".*", "(?:.+/)?", "(?:/|/.+/)", "[^/]*"):
+            return
+        if prev == ".*" and piece in ("(?:.+/)?", "[^/]*"):
+            return
+        if piece == ".*" and prev in ("(?:.+/)?", "[^/]*"):
+            out[-1] = ".*"
+            return
+        if prev == "(?:/|/.+/)" and piece == "(?:.+/)?":
+            return
+    out.append(piece)
+
+
 def _glob_fragment_to_regex(glob_pat: str, *, literal_brackets: bool = False) -> str:
     """Convert a POSIX path glob fragment (supporting **, *, ?, [...], and {a,b}) into an unanchored regex."""
     i = 0
@@ -380,26 +398,26 @@ def _glob_fragment_to_regex(glob_pat: str, *, literal_brackets: bool = False) ->
                 out.append("/.*")
                 i = n
             else:
-                out.append("(?:/|/.+/)")
+                _append_glob_regex_piece(out, "(?:/|/.+/)")
         elif glob_pat[i : i + 3] == "**/" and (i == 0 or glob_pat[i - 1] == "/"):
             i += 3
             while glob_pat[i : i + 3] == "**/":
                 i += 3
             if glob_pat[i:] == "**":
-                out.append(".*")
+                _append_glob_regex_piece(out, ".*")
                 i = n
             else:
-                out.append("(?:.+/)?")
+                _append_glob_regex_piece(out, "(?:.+/)?")
         elif glob_pat[i : i + 3] == "/**" and i + 3 == n:
-            out.append("(?:/.*)?")
+            _append_glob_regex_piece(out, "(?:/.*)?")
             i += 3
         elif glob_pat[i : i + 2] == "**":
-            out.append(".*")
+            _append_glob_regex_piece(out, ".*")
             i += 2
             while i < n and glob_pat[i] == "*":
                 i += 1
         elif glob_pat[i] == "*":
-            out.append("[^/]*")
+            _append_glob_regex_piece(out, "[^/]*")
             i += 1
         elif glob_pat[i] == "?":
             out.append("[^/]")
@@ -408,8 +426,22 @@ def _glob_fragment_to_regex(glob_pat: str, *, literal_brackets: bool = False) ->
             brace = _parse_first_brace_group(glob_pat, i)
             if brace is not None and brace[0] == i:
                 _, close_idx, options = brace
-                alt_regexes = [_glob_fragment_to_regex(opt, literal_brackets=literal_brackets) for opt in options]
-                out.append(f"(?:{'|'.join(alt_regexes)})")
+                alt_pairs = [(opt, _glob_fragment_to_regex(opt, literal_brackets=literal_brackets)) for opt in options]
+                alt_regexes = list(dict.fromkeys(rx for _, rx in alt_pairs))
+                if ".*" in alt_regexes:
+                    _append_glob_regex_piece(out, ".*")
+                elif "(?:.+/)?" in alt_regexes:
+                    # `**/` (`(?:.+/)?`) strictly subsumes `""` and every slash-terminated prefix alternative.
+                    kept = list(
+                        dict.fromkeys(
+                            rx for opt, rx in alt_pairs if rx == "(?:.+/)?" or (opt != "" and not opt.endswith("/"))
+                        )
+                    )
+                    _append_glob_regex_piece(out, kept[0] if len(kept) == 1 else f"(?:{'|'.join(kept)})")
+                elif len(alt_regexes) == 1:
+                    _append_glob_regex_piece(out, alt_regexes[0])
+                else:
+                    out.append(f"(?:{'|'.join(alt_regexes)})")
                 i = close_idx + 1
             else:
                 out.append(re.escape("{"))

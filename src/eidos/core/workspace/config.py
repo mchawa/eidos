@@ -645,7 +645,9 @@ def init_config_file(eidos_dir: Path, *, force: bool = False) -> Path:
         raise FileExistsError(
             f"Specifications directory '{raw_dir}' is a symbolic link; refusing to write configuration through symlink."
         )
-    effective_repo_root = _find_enclosing_git_root_for_path(uncollapsed_dir, include_self=False)
+    effective_repo_root = _find_enclosing_git_root_for_path(
+        uncollapsed_dir, include_self=False, stop_at_hostile_symlink=True
+    )
     sym_parent = _find_symlink_parent_for_config(raw_dir / CONFIG_FILENAME, repo_root=effective_repo_root)
     if sym_parent is not None:
         raise FileExistsError(

@@ -3,16 +3,20 @@
 from __future__ import annotations
 
 import ast
+import contextlib
 import re
 import sqlite3
 import subprocess
+from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
 
 import orjson
+import pytest
 
 from eidos.core.index.context.models import TieredContextSlice
 from eidos.core.index.context.render import TIER_TOKEN_BUDGETS, project_source_path
+from eidos.core.index.graph import graph_index as _graph_index_mod
 from eidos.core.index.graph.fts_query import execute_fts_query, find_references_in_db
 from eidos.core.index.graph.graph_index import get_architectural_index
 from eidos.core.index.graph.storage import INACTIVE_ENTITY_STATUSES, ensure_cache_schema
@@ -38,6 +42,28 @@ from eidos.vcs.structural import (
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+
+
+@pytest.fixture(autouse=True)
+def _close_tmp_index_instances(tmp_path: Path) -> Iterator[None]:
+    """Close and evict any cached ArchitecturalIndex handles opened under tmp_path (Windows cleanup hygiene)."""
+    yield
+    res_tmp = tmp_path.resolve()
+    to_close: list[object] = []
+    with _graph_index_mod._INDEX_LOCK:
+        for key in list(_graph_index_mod._INDEX_INSTANCES):
+            inst = _graph_index_mod._INDEX_INSTANCES.get(key)
+            if inst is None:
+                continue
+            inst_root = getattr(inst, "eidos_dir", None) or getattr(inst, "db_path", None)
+            with contextlib.suppress(OSError, ValueError):
+                if inst_root is not None and Path(inst_root).resolve().is_relative_to(res_tmp):
+                    _graph_index_mod._INDEX_INSTANCES.pop(key, None)
+                    if _graph_index_mod._INDEX_INSTANCE is inst:
+                        _graph_index_mod._INDEX_INSTANCE = None
+                    to_close.append(inst)
+    for inst in to_close:
+        inst.close()  # type: ignore[attr-defined]
 
 
 def _git(cwd: Path, *args: str) -> None:

@@ -1051,11 +1051,8 @@ class RepoFileFilter:
                 (Path(os.path.normpath(str(raw_p))), Path(os.path.normpath(str(self.repo_root)))),
             )
             for cand_p, cand_r in pairs:
-                if cand_p is not None and cand_r is not None:
-                    if cand_p == cand_r:
-                        return ""
-                    if cand_p.is_relative_to(cand_r):
-                        return normalize_rel_path(cand_p.relative_to(cand_r).as_posix())
+                if cand_p is not None and cand_r is not None and cand_p.is_relative_to(cand_r):
+                    return "" if cand_p == cand_r else normalize_rel_path(cand_p.relative_to(cand_r).as_posix())
             if isinstance(raw_path, Path):
                 return ""
         return normalize_rel_path(raw_str)
@@ -1073,7 +1070,11 @@ class RepoFileFilter:
             return f":({body}){eff}/{rest}" if rest else f":({body}){eff}"
         if m := re.match(r"^:([!^/]+)(?::)?(.*)$", pathspec):
             sig, rest = m.group(1), m.group(2)
-            return f":{sig}{esc_prefix}/{rest}" if rest else f":{sig}{esc_prefix}"
+            tail = f"{esc_prefix}/{rest}" if rest else esc_prefix
+            if clean_prefix.startswith(":"):
+                kw = ",".join(k for cond, k in (("/" in sig, "top"), ("!" in sig or "^" in sig, "exclude")) if cond)
+                return f":({kw}){tail}"
+            return f":{sig}{tail}"
         if _has_glob_magic(pathspec):
             joined_glob = f"{esc_prefix}/{pathspec}"
             return f":(glob){joined_glob}" if clean_prefix.startswith(":") else joined_glob

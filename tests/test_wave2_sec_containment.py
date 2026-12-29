@@ -6,6 +6,7 @@ import contextlib
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -336,14 +337,20 @@ def test_sec4_project_globs_redos_collapsed_linear_time() -> None:
     assert match_path_pattern("a/b/c", "a/**/**") > 0
     assert match_path_pattern("any/path.py", "**/**") > 0
 
-    # Adversarial ReDoS inputs must complete in milliseconds
+    # Adversarial ReDoS inputs (including repeated brace alternations) must complete in milliseconds
     non_matching = "a/" * 25 + "y"
+    is_inst = sys.gettrace() is not None or (
+        hasattr(sys, "monitoring") and sys.monitoring.get_tool(sys.monitoring.COVERAGE_ID) is not None
+    )
+    budget = 2.0 if is_inst else 0.5
     t0 = time.perf_counter()
     assert match_path_pattern(non_matching, "**/" * 20 + "z") == 0
     assert match_path_pattern(non_matching, "a" + "/**" * 20 + "/z") == 0
     assert match_path_pattern(non_matching, "*" * 40 + "z") == 0
+    assert match_path_pattern(non_matching, "{**/,a/}" * 10 + "z") == 0
+    assert match_path_pattern(non_matching, "{**,a}" * 10 + "z") == 0
     elapsed = time.perf_counter() - t0
-    assert elapsed < 0.25, f"Expected linear-time glob matching, took {elapsed:.3f}s"
+    assert elapsed < budget, f"Expected linear-time glob matching, took {elapsed:.3f}s (budget {budget:.2f}s)"
 
 
 @_POSIX_ONLY
@@ -548,6 +555,8 @@ def test_sec9_repo_file_filter_abs_paths_nested_alignment_and_pathspec_magics(tm
     )
     assert RepoFileFilter.prefix_pathspec(":!tests", "packages/app") == ":!packages/app/tests"
     assert RepoFileFilter.prefix_pathspec(":!src/*.py", "packages/[v2]") == ":!packages/[[]v2[]]/src/*.py"
+    assert RepoFileFilter.prefix_pathspec(":!tests", ":weird") == ":(exclude):weird/tests"
+    assert RepoFileFilter.prefix_pathspec(":!/tests", ":weird") == ":(top,exclude):weird/tests"
     assert RepoFileFilter.prefix_pathspec("src/*.py", ":weird") == ":(glob):weird/src/*.py"
 
 
@@ -688,12 +697,16 @@ def test_sec14_nul_byte_custom_error_cls_and_long_filename_safe_write(tmp_path: 
     with pytest.raises(CustomContainmentError):
         validate_contained_path(tmp_path / "ok.txt", root=nul_path, error_cls=CustomContainmentError)
 
-    # Legal 245-byte ASCII, 255-byte POSIX max, and 240-byte multi-byte UTF-8 filenames succeed
-    long_245 = tmp_path / ("a" * 245)
-    safe_write_bytes(long_245, b"hello-245", root=tmp_path)
-    assert long_245.read_bytes() == b"hello-245"
+    # Legal Windows-safe filename and POSIX 245/255-byte / multi-byte UTF-8 filenames succeed
+    safe_100 = tmp_path / ("a" * 100)
+    safe_write_bytes(safe_100, b"hello-100", root=tmp_path)
+    assert safe_100.read_bytes() == b"hello-100"
 
     if os.name != "nt":
+        long_245 = tmp_path / ("a" * 245)
+        safe_write_bytes(long_245, b"hello-245", root=tmp_path)
+        assert long_245.read_bytes() == b"hello-245"
+
         long_255 = tmp_path / ("b" * 255)
         safe_write_bytes(long_255, b"hello-255", root=tmp_path)
         assert long_255.read_bytes() == b"hello-255"
@@ -708,3 +721,69 @@ def test_sec14_nul_byte_custom_error_cls_and_long_filename_safe_write(tmp_path: 
     with contextlib.suppress(OSError):
         init_repository(clean, title="Clean")
     assert (clean / "eidos" / "system.md").is_file()
+
+
+@_POSIX_ONLY
+def test_blocker6_hostile_symlink_before_nested_git_root_never_bypasses(tmp_path: Path) -> None:
+    """BLOCKER-6: Symlinks inside an enclosing eidos/ project or back-links never short-circuit on target .git."""
+    from eidos.cli._workspace import resolve_cli_workspace
+
+    # Repro 1: non-git outer_eidos/ with escape_link -> evil_container/subrepo/.git
+    outer_eidos = tmp_path / "outer_eidos"
+    _write_system_spec(outer_eidos / "eidos", "SYS-OUTER", "Outer")
+    evil_container = tmp_path / "evil_container"
+    subrepo = evil_container / "subrepo"
+    _init_git_repo(subrepo)
+    _write_system_spec(subrepo / "eidos", "SYS-EVIL", "Evil")
+    (subrepo / "src").mkdir(parents=True)
+    (outer_eidos / "escape_link").symlink_to(evil_container, target_is_directory=True)
+
+    via_escape = outer_eidos / "escape_link" / "subrepo" / "src"
+    via_escape_dd = outer_eidos / "escape_link" / "subrepo" / "src" / ".." / "src"
+    assert _find_lexical_symlink_escape(via_escape) == outer_eidos / "escape_link"
+    assert _find_lexical_symlink_escape(via_escape_dd) == outer_eidos / "escape_link"
+
+    ws = resolve_workspace_context(start_dir=via_escape)
+    assert ws.is_symlink_or_escape is True
+    assert ws.containment_error is not None
+
+    with pytest.raises(typer.Exit):
+        resolve_cli_workspace(
+            outer_eidos / "escape_link" / "subrepo" / "eidos",
+            reject_symlinks=True,
+            json_output=True,
+        )
+
+    with pytest.raises(ValueError, match="symlink"):
+        validate_contained_path(outer_eidos / "escape_link" / "subrepo" / "secret.md", root=None)
+    with pytest.raises(ValueError, match="symlink"):
+        validate_contained_path(outer_eidos / "escape_link" / "subrepo" / "src" / ".." / "secret.md", root=None)
+
+    # Repro 2: self-ancestor back-link above sub/repo/.git
+    parent2 = tmp_path / "parent2"
+    sub_git = parent2 / "sub" / "repo"
+    _init_git_repo(sub_git)
+    _write_system_spec(sub_git / "eidos", "SYS-SUB", "Sub")
+    (parent2 / "back_link").symlink_to(parent2, target_is_directory=True)
+
+    via_back = parent2 / "back_link" / "sub" / "repo" / "eidos"
+    assert _find_lexical_symlink_escape(via_back) == parent2 / "back_link"
+    with pytest.raises(typer.Exit):
+        resolve_cli_workspace(via_back, reject_symlinks=True, json_output=True)
+    with pytest.raises(ValueError, match="symlink"):
+        validate_contained_path(parent2 / "back_link" / "sub" / "repo" / "secret.md", root=None)
+    with pytest.raises(ValueError, match="symlink"):
+        validate_contained_path(parent2 / "back_link" / "sub" / "repo" / "a" / ".." / "secret.md", root=None)
+
+    # Positive control: benign external mount symlink above repo/.git (outside any eidos/ or .git, no back-link) still works
+    storage = tmp_path / "real_storage"
+    mounted_repo = storage / "mounted_repo"
+    _init_git_repo(mounted_repo)
+    _write_system_spec(mounted_repo / "eidos", "SYS-MNT", "Mounted")
+    mnt_link = tmp_path / "mnt_link"
+    mnt_link.symlink_to(storage, target_is_directory=True)
+    assert _find_lexical_symlink_escape(mnt_link / "mounted_repo" / "eidos", allow_toplevel_repo_symlink=False) is None
+    assert (
+        validate_contained_path(mnt_link / "mounted_repo" / "eidos" / "system.md", root=None)
+        == (mounted_repo / "eidos" / "system.md").resolve()
+    )

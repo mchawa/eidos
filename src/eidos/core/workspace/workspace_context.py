@@ -172,7 +172,9 @@ def validate_contained_path(
         has_explicit_stop = bool(stop_raw or stop_resolved)
         ambient_stops = set() if has_explicit_stop else _ambient_stop_ancestors()
         enclosing_git = (
-            None if has_explicit_stop else _find_enclosing_git_root_for_path(uncollapsed, include_self=False)
+            None
+            if has_explicit_stop
+            else _find_enclosing_git_root_for_path(uncollapsed, include_self=False, stop_at_hostile_symlink=True)
         )
         git_stop = enclosing_git if (enclosing_git is not None and norm_path.is_relative_to(enclosing_git)) else None
         # 1. Check uncollapsed lexical segments when path contains '..' so sub/symlink/../file cannot hide a symlink.
@@ -209,7 +211,7 @@ def validate_contained_path(
                 elif not found_git_prefix and (scan_cur in ambient_stops or _is_root_mount_exemption(scan_cur)):
                     bound_prefix_idx = idx
                     cur = scan_cur
-                elif not found_git_prefix and not _is_symlink_or_junction(scan_cur) and _safe_has_git_marker(scan_cur):
+                elif not found_git_prefix and git_stop is not None and scan_cur == git_stop:
                     bound_prefix_idx = idx
                     cur = scan_cur
                     found_git_prefix = True
@@ -246,11 +248,18 @@ def validate_contained_path(
                     if cur_res is not None and (cur_res == root_res_bound or cur_res.is_relative_to(root_res_bound)):
                         entered_root_bound = True
 
-        # 2. Walk normalized parents up to explicit stop bounds (or enclosing .git / ambient / OS root-mount exemptions).
+        # 2. Walk normalized parents up to explicit stop bounds (or verified enclosing .git / ambient / OS root mounts).
+        norm_git_stop = git_stop
+        if not has_explicit_stop and norm_git_stop is None and norm_path != uncollapsed:
+            cand_norm_git = _find_enclosing_git_root_for_path(
+                norm_path, include_self=False, stop_at_hostile_symlink=True
+            )
+            if cand_norm_git is not None and norm_path.is_relative_to(cand_norm_git):
+                norm_git_stop = cand_norm_git
         for parent in norm_path.parents:
             if not has_explicit_stop:
-                if git_stop is not None:
-                    if parent == git_stop:
+                if norm_git_stop is not None:
+                    if parent == norm_git_stop:
                         break
                 elif parent in ambient_stops or _is_root_mount_exemption(parent):
                     break
@@ -258,8 +267,6 @@ def validate_contained_path(
                 raise error_cls(
                     f"Parent directory '{parent}' of '{path}' is a symlink; refusing to operate through symlink."
                 )
-            if not has_explicit_stop and git_stop is None and _safe_has_git_marker(parent):
-                break
             if has_explicit_stop:
                 if parent in stop_raw:
                     break
@@ -414,16 +421,20 @@ def _find_lexical_symlink_escape(
     if tainted_pwd is not None:
         return tainted_pwd
 
-    enclosing_git = _find_enclosing_git_root_for_path(uncollapsed, include_self=True)
-    if enclosing_git is not None and (norm_p == enclosing_git or norm_p.is_relative_to(enclosing_git)):
-        return None
-
+    enclosing_git = _find_enclosing_git_root_for_path(uncollapsed, include_self=True, stop_at_hostile_symlink=True)
     stop_ancestors = _ambient_stop_ancestors()
 
     def _is_ambient_stop(anc: Path) -> bool:
         return anc in stop_ancestors or _is_root_mount_exemption(anc)
 
     def _is_benign_mount_above_target(sym: Path) -> bool:
+        if (
+            enclosing_git is not None
+            and enclosing_git != sym
+            and enclosing_git.is_relative_to(sym)
+            and (norm_p == enclosing_git or norm_p.is_relative_to(enclosing_git))
+        ):
+            return True
         if _infer_ambient_mount_repo_root(uncollapsed, sym) is not None:
             return True
         if (

@@ -110,7 +110,7 @@ def split_mermaid_statements(line: str) -> list[str]:
             cur_s = "".join(cur)
             has_close_dq = line.find('"', i + 1) != -1
             is_style_stmt = bool(_STYLE_STMT_HEAD_RE.match(cur_s))
-            is_seq_msg = not bracket_stack and not in_pipe and bool(_SEQ_MSG_PREFIX_RE.search(cur_s))
+            is_seq_msg = not in_pipe and bool(_SEQ_MSG_PREFIX_RE.search(cur_s))
             in_unquoted_label = bool(
                 bracket_stack
                 and bracket_stack[-1] in ("[", "(")

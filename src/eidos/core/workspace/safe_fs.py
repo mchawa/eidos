@@ -56,7 +56,7 @@ def _create_missing_chain(
     Assumes ``validate_contained_path`` has already verified every ancestor above ``target`` against
     unauthorized symlinks while honoring explicit roots, ambient stops, and OS root-mount exemptions.
     """
-    enclosing_git = _find_enclosing_git_root_for_path(target, include_self=False)
+    enclosing_git = _find_enclosing_git_root_for_path(target, include_self=False, stop_at_hostile_symlink=True)
     git_stop = enclosing_git if (enclosing_git is not None and target.is_relative_to(enclosing_git)) else None
     ambient_stops = set() if (allow_existing_mount_ancestors or git_stop is not None) else _ambient_stop_ancestors()
     missing: list[Path] = []

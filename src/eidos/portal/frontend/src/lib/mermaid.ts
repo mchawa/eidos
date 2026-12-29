@@ -110,7 +110,7 @@ function splitMermaidStatements(line: string): string[] {
       const nextSq = line.indexOf("'", i + 1);
       const nextSemi = line.indexOf(";", i + 1);
       if (
-        !/[A-Za-z0-9]/.test(prevCh) &&
+        !/[\p{L}\p{N}]/u.test(prevCh) &&
         nextSq !== -1 &&
         (nextSemi === -1 || nextSq < nextSemi)
       ) {
@@ -120,8 +120,7 @@ function splitMermaidStatements(line: string): string[] {
     } else if (ch === '"') {
       const hasCloseDq = line.indexOf('"', i + 1) !== -1;
       const isStyleStmt = STYLE_STMT_HEAD_RE.test(cur);
-      const isSeqMsg =
-        bracketStack.length === 0 && !inPipe && SEQ_MSG_PREFIX_RE.test(cur);
+      const isSeqMsg = !inPipe && SEQ_MSG_PREFIX_RE.test(cur);
       const topBracket =
         bracketStack.length > 0 ? bracketStack[bracketStack.length - 1] : "";
       const inUnquotedLabel =
@@ -343,28 +342,179 @@ export function isUnsafeMermaidClickStatement(stmt: string): boolean {
   return false;
 }
 
+const MERMAID_SHAPE_YAML_QUOTE_PRECEDERS = new Set([
+  "",
+  " ",
+  "\t",
+  "\r",
+  "\n",
+  ":",
+  ",",
+  "{",
+  "[",
+  "?",
+  "-",
+]);
 const MERMAID_SHAPE_IMG_KEY_RE = /(?:^|[\s,{;?])['"]?img['"]?\s*(?::|\n|\r|$)/i;
 const MERMAID_SHAPE_IMG_TYPE_RE = /(?:^|[\s,{;?])['"]?shape['"]?\s*:\s*['"]?image/i;
-const MERMAID_SHAPE_ESCAPED_KEY_RE = /(?:^|[\s,{;?])"[^"\\]*\\[\s\S](?:[^"\\]|\\[\s\S])*"\s*:/;
-const MERMAID_SHAPE_YAML_EXPLICIT_KEY_RE = /(?:^|[\n,{])\s*\?(?:\s|$)/;
-const MERMAID_SHAPE_YAML_ANCHOR_OR_TAG_RE = /(?:^|[\s,{:])(?:[&*][^\s,{}[\]]+|!![^\s,{}[\]]+|<<\s*:)/;
+const MERMAID_SHAPE_YAML_EXPLICIT_KEY_RE = /(?:^|[\n,{[])\s*\?(?:\s|$)/;
+const MERMAID_SHAPE_YAML_INDIRECTION_RE =
+  /(?:^|[\s,{:[?-])(?:[&*][^\s,{}[\]]|!(?:\s|[^\s,{}[\]])|<<\s*:)|:\s*[|>]|(?:^|\n)%/;
 
-function stripQuotedStringsForYamlScan(text: string): string {
-  return text.replace(/"(?:[^"\\]|\\.)*"|'(?:[^']|'')*'/g, " ");
+const MERMAID_SHAPE_SAFE_ESCAPES: Record<string, string> = {
+  '"': '"',
+  "\\": "\\",
+  "/": "/",
+  n: "\n",
+  t: "\t",
+  r: "\r",
+  " ": " ",
+};
+
+function scanMermaidShapeYaml(inner: string): {
+  unsafe: boolean;
+  structural: string;
+  normalized: string;
+} {
+  let structural = "";
+  let normalized = "";
+  let i = 0;
+  const n = inner.length;
+  while (i < n) {
+    const ch = inner[i];
+    const prev = i > 0 ? inner[i - 1] : "";
+    if (ch === "\u2028" || ch === "\u2029") {
+      return { unsafe: true, structural: "", normalized: "" };
+    }
+    if (ch === "#" && (i === 0 || /\s/.test(prev))) {
+      while (i < n && inner[i] !== "\n") {
+        i += 1;
+      }
+      if (i < n) {
+        structural += "\n";
+        normalized += "\n";
+        i += 1;
+      } else {
+        structural += " ";
+        normalized += " ";
+      }
+      continue;
+    }
+    if (ch === '"' && MERMAID_SHAPE_YAML_QUOTE_PRECEDERS.has(prev)) {
+      let j = i + 1;
+      let decoded = "";
+      let closed = false;
+      while (j < n) {
+        const c = inner[j];
+        if (c === "\\") {
+          if (j + 1 >= n) {
+            return { unsafe: true, structural: "", normalized: "" };
+          }
+          const nxt = inner[j + 1];
+          const mapped = MERMAID_SHAPE_SAFE_ESCAPES[nxt];
+          if (mapped === undefined) {
+            // Fail closed on \u, \U, \x, \0, line-continuation, or any non-trivial YAML escape.
+            return { unsafe: true, structural: "", normalized: "" };
+          }
+          decoded += mapped;
+          j += 2;
+          continue;
+        }
+        if (c === '"') {
+          closed = true;
+          j += 1;
+          break;
+        }
+        decoded += c;
+        j += 1;
+      }
+      if (!closed) {
+        return { unsafe: true, structural: "", normalized: "" };
+      }
+      const trimmedLower = decoded.trim().toLowerCase();
+      if (trimmedLower === "img") {
+        let k = j;
+        while (k < n) {
+          if (inner[k] === " " || inner[k] === "\t" || inner[k] === "\r") {
+            k += 1;
+          } else if (inner[k] === "#") {
+            while (k < n && inner[k] !== "\n") k += 1;
+          } else {
+            break;
+          }
+        }
+        if (k >= n || inner[k] === ":" || inner[k] === "\n") {
+          return { unsafe: true, structural: "", normalized: "" };
+        }
+      }
+      structural += " ";
+      normalized += `"${decoded.replace(/"/g, " ")}"`;
+      i = j;
+      continue;
+    }
+    if (ch === "'" && MERMAID_SHAPE_YAML_QUOTE_PRECEDERS.has(prev)) {
+      let j = i + 1;
+      let decoded = "";
+      let closed = false;
+      while (j < n) {
+        const c = inner[j];
+        if (c === "'") {
+          if (j + 1 < n && inner[j + 1] === "'") {
+            decoded += "'";
+            j += 2;
+            continue;
+          }
+          closed = true;
+          j += 1;
+          break;
+        }
+        decoded += c;
+        j += 1;
+      }
+      if (!closed) {
+        return { unsafe: true, structural: "", normalized: "" };
+      }
+      const trimmedLower = decoded.trim().toLowerCase();
+      if (trimmedLower === "img") {
+        let k = j;
+        while (k < n) {
+          if (inner[k] === " " || inner[k] === "\t" || inner[k] === "\r") {
+            k += 1;
+          } else if (inner[k] === "#") {
+            while (k < n && inner[k] !== "\n") k += 1;
+          } else {
+            break;
+          }
+        }
+        if (k >= n || inner[k] === ":" || inner[k] === "\n") {
+          return { unsafe: true, structural: "", normalized: "" };
+        }
+      }
+      structural += " ";
+      normalized += `"${decoded.replace(/"/g, " ")}"`;
+      i = j;
+      continue;
+    }
+    structural += ch;
+    normalized += ch;
+    i += 1;
+  }
+  return { unsafe: false, structural, normalized };
 }
 
 function isUnsafeMermaidShapeData(inner: string): boolean {
-  if (
-    MERMAID_SHAPE_IMG_KEY_RE.test(inner) ||
-    MERMAID_SHAPE_IMG_TYPE_RE.test(inner) ||
-    MERMAID_SHAPE_ESCAPED_KEY_RE.test(inner)
-  ) {
+  if (MERMAID_SHAPE_IMG_KEY_RE.test(inner) || MERMAID_SHAPE_IMG_TYPE_RE.test(inner)) {
     return true;
   }
-  const unquoted = stripQuotedStringsForYamlScan(inner);
+  const scanned = scanMermaidShapeYaml(inner);
+  if (scanned.unsafe) {
+    return true;
+  }
   return (
-    MERMAID_SHAPE_YAML_EXPLICIT_KEY_RE.test(unquoted) ||
-    MERMAID_SHAPE_YAML_ANCHOR_OR_TAG_RE.test(unquoted)
+    MERMAID_SHAPE_IMG_KEY_RE.test(scanned.normalized) ||
+    MERMAID_SHAPE_IMG_TYPE_RE.test(scanned.normalized) ||
+    MERMAID_SHAPE_YAML_EXPLICIT_KEY_RE.test(scanned.structural) ||
+    MERMAID_SHAPE_YAML_INDIRECTION_RE.test(scanned.structural)
   );
 }
 
@@ -379,14 +529,38 @@ function stripUnsafeMermaidImageShapes(code: string): string {
     if (code[i] === "@" && i + 1 < n && code[i + 1] === "{") {
       let j = i + 2;
       let inDoubleQuote = false;
+      let inSingleQuote = false;
       let braceDepth = 1;
       let firstUnquotedClose = -1;
       while (j < n && braceDepth > 0) {
         const ch = code[j];
+        const prev = j === i + 2 ? "" : code[j - 1];
         if (inDoubleQuote) {
+          if (ch === "\\" && j + 1 < n) {
+            j += 2;
+            continue;
+          }
           if (ch === '"') inDoubleQuote = false;
-        } else if (ch === '"') {
+        } else if (inSingleQuote) {
+          if (ch === "'") {
+            if (j + 1 < n && code[j + 1] === "'") {
+              j += 2;
+              continue;
+            }
+            inSingleQuote = false;
+          }
+        } else if (ch === "#" && (j === i + 2 || /\s/.test(prev))) {
+          while (j < n && code[j] !== "\n") {
+            if (code[j] === "}" && firstUnquotedClose < 0) {
+              firstUnquotedClose = j;
+            }
+            j += 1;
+          }
+          continue;
+        } else if (ch === '"' && MERMAID_SHAPE_YAML_QUOTE_PRECEDERS.has(prev)) {
           inDoubleQuote = true;
+        } else if (ch === "'" && MERMAID_SHAPE_YAML_QUOTE_PRECEDERS.has(prev)) {
+          inSingleQuote = true;
         } else if (ch === "{") {
           braceDepth += 1;
         } else if (ch === "}") {

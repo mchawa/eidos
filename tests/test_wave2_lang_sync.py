@@ -568,12 +568,12 @@ def test_lang4_spec_only_parametrized_test_binding_edit_prunes_stale_edge(tmp_pa
     idx_inc = ArchitecturalIndex(db_path=tmp_path / "inc.db", repo_root=repo, eidos_dir=ed)
     try:
         idx_inc.sync(force=True)
-        for next_binding in ("tests/test_app.py::test_baz", "tests/test_app.py::test_missing", None):
+        for idx_i, next_binding in enumerate(("tests/test_app.py::test_baz", "tests/test_app.py::test_missing", None)):
             _write_spec(next_binding)
             idx_inc.sync(force=False)
             inc_snap = _snapshot_index_tables(idx_inc._get_connection())
 
-            idx_force = ArchitecturalIndex(db_path=tmp_path / f"force_{next_binding}.db", repo_root=repo, eidos_dir=ed)
+            idx_force = ArchitecturalIndex(db_path=tmp_path / f"force_{idx_i}.db", repo_root=repo, eidos_dir=ed)
             try:
                 idx_force.sync(force=True)
                 force_snap = _snapshot_index_tables(idx_force._get_connection())

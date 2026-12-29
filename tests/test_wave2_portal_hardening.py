@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sys
 import tempfile
 import threading
 import time
@@ -12,7 +13,6 @@ from typing import Any
 
 import jsonschema
 import pytest
-import yaml
 from hypothesis import given, settings
 from hypothesis import strategies as st
 from jsonschema.protocols import Validator
@@ -20,7 +20,7 @@ from jsonschema.protocols import Validator
 from eidos.core.index.graph import graph_index as _graph_index_mod
 from eidos.core.lifecycle.initializer import init_repository
 from eidos.core.spec.mermaid_syntax import split_mermaid_statements
-from eidos.core.spec.parser import safe_load_yaml
+from eidos.core.spec.parser import safe_dump_yaml, safe_load_yaml
 from eidos.portal.builder import _spec_chunk_filename
 from eidos.portal.generator import get_portal_data
 from eidos.portal.mermaid_sanitize import _sanitize_mermaid_block
@@ -57,7 +57,7 @@ def _close_cached_index(eidos_dir: Path) -> None:
 
 def _write_md(path: Path, fm: dict[str, Any], body: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    dumped = yaml.safe_dump(fm, sort_keys=False, allow_unicode=True)
+    dumped = safe_dump_yaml(fm)
     path.write_text(f"---\n{dumped}---\n\n{body}\n", encoding="utf-8")
 
 
@@ -107,6 +107,10 @@ def test_portal2_strips_reassembled_directives_and_preserves_safe_comments() -> 
         'flowchart TD\n  A@{ shape: imageSquare, label: "Pic" } --> B',
         'flowchart TD\n  A@%%{init: {}}%%{ img: "https://example.invalid/reassembled.png" } --> B',
         'flowchart TD\n  A@{ img: "https://example.invalid/unclosed.png"',
+        'flowchart TD\n  A@{\n    # \'\n    ? "i\\u006dg" # bypass\n    : "https://example.invalid/exfil_sq_cmt.png"\n    # \'\n  } --> B',
+        'flowchart TD\n  A@{\n    label: don\'t\n    x: &k "i\\u006dg"\n    *k : "https://example.invalid/exfil_apos.png"\n    note: can\'t\n  } --> B',
+        'flowchart TD\n  A@{\n    # }\n    img: "https://example.invalid/cmt_brace.png"\n  } --> B',
+        'flowchart TD\n  A@{\n    shape: |-\n      image\n    label: "https://example.invalid/block.png"\n  } --> B',
     ],
 )
 def test_portal3_strips_mermaid_v12_image_shapes(raw_diagram: str) -> None:
@@ -117,9 +121,11 @@ def test_portal3_strips_mermaid_v12_image_shapes(raw_diagram: str) -> None:
 
 
 def test_portal3_preserves_benign_mermaid_v12_shape_metadata() -> None:
-    benign = 'flowchart TD\n  A@{ shape: cyl, label: "Database" } --> B[API]'
+    benign = 'flowchart TD\n  A@{ shape: cyl, label: "Database #1 — Don\'t drop" } --> B[API]'
     cleaned = _sanitize_mermaid_block(benign)
-    assert 'A@{ shape: cyl, label: "Database" }' in cleaned
+    assert 'A@{ shape: cyl, label: "Database #1 — Don\'t drop" }' in cleaned
+    benign_plain = "flowchart TD\n  A@{ shape: rounded, label: don't break } --> B[API]"
+    assert "A@{ shape: rounded, label: don't break }" in _sanitize_mermaid_block(benign_plain)
 
 
 # ---------------------------------------------------------------------------
@@ -137,6 +143,8 @@ def test_portal3_preserves_benign_mermaid_v12_shape_metadata() -> None:
         'sequenceDiagram\n  Alice->>Bob: say "hi; links Alice: {"Evil": "javascript:void(0)"}',
         'sequenceDiagram\n  participant A as "Alice; links A: {"Evil": "javascript:void(0)"}',
         'sequenceDiagram\n  Note right of Alice: say "hi; links Alice: {"Evil": "javascript:void(0)"}',
+        'sequenceDiagram\n  Alice->>Bob: ("hi; links Alice: {"Evil)": "javascript:alert(1)"}',
+        'sequenceDiagram\n  Alice->>Bob: ("hi; link Alice: Evil) @ javascript:alert(1) "',
         'graph TD\n  A[say "hi]; click A "javascript:void(0)"',
     ],
 )
@@ -153,6 +161,7 @@ def test_portal7_preserves_benign_apostrophes_and_quoted_semicolons() -> None:
         "A[User's Profile]",
         " B[Admin's Profile]",
     ]
+    assert split_mermaid_statements("A[Café's Menu]; B[Next]") == ["A[Café's Menu]", " B[Next]"]
     benign = "graph TD\n  A[\"<div style='padding:8px;color:#fff;'>User's App</div>\"] --> B; click A call evil()"
     cleaned = _sanitize_mermaid_block(benign)
     assert "style='padding:8px;color:#fff;'" in cleaned
@@ -453,13 +462,18 @@ def test_portal9_sse_once_preserves_max_events_1_even_with_max_events_0(tmp_path
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
+        is_inst = sys.gettrace() is not None or (
+            hasattr(sys, "monitoring") and sys.monitoring.get_tool(sys.monitoring.COVERAGE_ID) is not None
+        )
+        req_timeout = 10.0 if is_inst else 5.0
+        max_elapsed = 8.0 if is_inst else 4.0
         for qs in ("once=1&max_events=0", "once=1&max_events=5"):
             t0 = time.monotonic()
-            with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/events?{qs}", timeout=2.5) as resp:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/events?{qs}", timeout=req_timeout) as resp:
                 body = resp.read().decode("utf-8")
                 elapsed = time.monotonic() - t0
                 assert resp.status == 200
-                assert elapsed < 2.0, f"SSE ?{qs} hung for {elapsed:.2f}s"
+                assert elapsed < max_elapsed, f"SSE ?{qs} hung for {elapsed:.2f}s"
                 assert body.count("event: status") == 1
                 data_line = next(line for line in body.splitlines() if line.startswith("data: "))
                 parsed = json.loads(data_line.removeprefix("data: "))

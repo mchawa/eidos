@@ -6,6 +6,7 @@ import contextlib
 import http.client
 import os
 import re
+import stat
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -287,11 +288,22 @@ _resolve_plugin_root = resolve_plugin_root
 
 
 def _is_symlink_or_inaccessible(path: Path) -> bool:
-    """Return True when ``path`` is a symlink or cannot be stat'd (fail-closed on PermissionError/OSError)."""
+    """Return True when ``path`` is a symlink/junction or cannot be lstat'd (fail-closed across Python 3.11-3.15)."""
     try:
-        return path.is_symlink()
+        st = os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
     except (OSError, ValueError):
         return True
+    if stat.S_ISLNK(st.st_mode):
+        return True
+    is_junc = getattr(path, "is_junction", None)
+    if callable(is_junc):
+        try:
+            return bool(is_junc())
+        except (OSError, ValueError):
+            return True
+    return False
 
 
 def _safe_is_dir(path: Path) -> bool:

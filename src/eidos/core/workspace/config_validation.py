@@ -72,7 +72,27 @@ def _safe_has_git_marker(directory: Path) -> bool:
     return False
 
 
-def _find_enclosing_git_root_for_path(path: Path, *, include_self: bool = False) -> Path | None:
+def _has_eidos_project_marker_local(directory: Path) -> bool:
+    """Return True if ``directory / 'eidos'`` contains canonical Eidos living-spec or config markers."""
+    cand = directory / "eidos"
+    with contextlib.suppress(OSError, ValueError):
+        if not cand.is_dir():
+            return False
+        if (cand / "system.md").is_file() or (cand / CONFIG_FILENAME).is_file():
+            return True
+        return any(
+            (cand / sub).is_dir()
+            for sub in ("architecture", "domains", "policies", "personas", "design", "deltas", "explorations")
+        )
+    return False
+
+
+def _find_enclosing_git_root_for_path(
+    path: Path,
+    *,
+    include_self: bool = False,
+    stop_at_hostile_symlink: bool = False,
+) -> Path | None:
     """Return the outermost non-symlink ``.git`` repo root enclosing ``path`` (walking top-down before ``..``)."""
     raw = Path(path)
     uncollapsed = raw if raw.is_absolute() else (Path.cwd() / raw)
@@ -83,6 +103,7 @@ def _find_enclosing_git_root_for_path(path: Path, *, include_self: bool = False)
     anchor = uncollapsed.anchor
     cur = Path(anchor) if anchor else Path(".")
     start_idx = 1 if anchor else 0
+    seen_eidos_project = False
     for idx in range(start_idx, limit):
         part = parts[idx]
         if part == "..":
@@ -90,8 +111,26 @@ def _find_enclosing_git_root_for_path(path: Path, *, include_self: bool = False)
         if part in ("", "."):
             continue
         cur = cur / part
-        if not _is_symlink_or_junction(cur) and _safe_has_git_marker(cur):
+        is_sym = _is_symlink_or_junction(cur)
+        if is_sym:
+            if not stop_at_hostile_symlink or _is_root_mount_exemption(cur):
+                continue
+            if seen_eidos_project or cur.name in ("eidos", ".spec", "specs", "spec"):
+                return None
+            sym_res = _safe_resolve_path(cur)
+            par_res = _safe_resolve_path(cur.parent)
+            is_dir = False
+            with contextlib.suppress(OSError, ValueError):
+                is_dir = cur.is_dir()
+            if sym_res is None or not is_dir:
+                return None
+            if par_res is not None and (par_res == sym_res or par_res.is_relative_to(sym_res)):
+                return None
+            continue
+        if _safe_has_git_marker(cur):
             return cur
+        if stop_at_hostile_symlink and not _is_root_mount_exemption(cur) and _has_eidos_project_marker_local(cur):
+            seen_eidos_project = True
     return None
 
 

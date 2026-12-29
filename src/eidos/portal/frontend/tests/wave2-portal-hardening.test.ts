@@ -238,6 +238,10 @@ describe("Wave 2 Portal Hardening (PORTAL-1..8 + CSS Tokenizer)", () => {
       'flowchart TD\n  A@{ k: &a img, *a: "https://example.invalid/anchor.png" } --> B',
       'flowchart TD\n  A@{ shape: imageSquare, label: "Pic" } --> B',
       'flowchart TD\n  A@%%{init: {}}%%{ img: "https://example.invalid/reassembled.png" } --> B',
+      'flowchart TD\n  A@{\n    # \'\n    ? "i\\u006dg" # bypass\n    : "https://example.invalid/exfil_sq_cmt.png"\n    # \'\n  } --> B',
+      'flowchart TD\n  A@{\n    label: don\'t\n    x: &k "i\\u006dg"\n    *k : "https://example.invalid/exfil_apos.png"\n    note: can\'t\n  } --> B',
+      'flowchart TD\n  A@{\n    # }\n    img: "https://example.invalid/cmt_brace.png"\n  } --> B',
+      'flowchart TD\n  A@{\n    shape: |-\n      image\n    label: "https://example.invalid/block.png"\n  } --> B',
     ];
     for (const raw of vectors) {
       const cleaned = sanitizeMermaidCode(raw);
@@ -247,9 +251,11 @@ describe("Wave 2 Portal Hardening (PORTAL-1..8 + CSS Tokenizer)", () => {
       expect(cleaned).toContain("--> B");
     }
 
-    // Benign Mermaid v12 shape syntax remains intact
-    const benign = 'flowchart TD\n  A@{ shape: cyl, label: "Database" } --> B[API]';
-    expect(sanitizeMermaidCode(benign)).toContain('A@{ shape: cyl, label: "Database" }');
+    // Benign Mermaid v12 shape syntax (including apostrophes, hash-in-label, and newlines) remains intact
+    const benign = 'flowchart TD\n  A@{ shape: cyl, label: "Database #1 — Don\'t drop" } --> B[API]';
+    expect(sanitizeMermaidCode(benign)).toContain('A@{ shape: cyl, label: "Database #1 — Don\'t drop" }');
+    const benignPlainApos = "flowchart TD\n  A@{ shape: rounded, label: don't break } --> B[API]";
+    expect(sanitizeMermaidCode(benignPlainApos)).toContain("A@{ shape: rounded, label: don't break }");
 
     // Spy on Image constructor to prove renderMermaidSvg NEVER touches Image.src
     const imageSrcSetter = vi.fn();
@@ -536,6 +542,8 @@ describe("Wave 2 Portal Hardening (PORTAL-1..8 + CSS Tokenizer)", () => {
       `sequenceDiagram\n  Alice->>Bob: say "hi; links Alice: {"Evil": "${js}:void(0)"}`,
       `sequenceDiagram\n  participant A as "Alice; links A: {"Evil": "${js}:void(0)"}`,
       `sequenceDiagram\n  Note right of Alice: say "hi; links Alice: {"Evil": "${js}:void(0)"}`,
+      `sequenceDiagram\n  Alice->>Bob: ("hi; links Alice: {"Evil)": "${js}:alert(1)"}`,
+      `sequenceDiagram\n  Alice->>Bob: ("hi; link Alice: Evil) @ ${js}:alert(1) "`,
       `graph TD\n  A[say "hi]; click A "${js}:void(0)"`,
     ];
 
@@ -546,15 +554,18 @@ describe("Wave 2 Portal Hardening (PORTAL-1..8 + CSS Tokenizer)", () => {
       expect(cleaned).not.toContain("Evil");
     }
 
-    // Benign apostrophes and quoted semicolons remain intact
+    // Benign apostrophes (ASCII & Unicode) and quoted semicolons remain intact
     const benign = [
       "graph TD",
       '  A["quoted;semi"] --> B[User\'s Profile]',
+      '  B --> D[Café\'s Menu]; click D call evil()',
       '  B --> C["<div style=\'padding:8px;color:#fff;\'>User\'s App</div>"]',
     ].join("\n");
     const cleanedBenign = sanitizeMermaidCode(benign);
     expect(cleanedBenign).toContain('A["quoted;semi"]');
     expect(cleanedBenign).toContain("User's Profile");
+    expect(cleanedBenign).toContain("Café's Menu");
+    expect(cleanedBenign).not.toContain("evil()");
     expect(cleanedBenign).toContain("style='padding:8px;color:#fff;'");
   });
 

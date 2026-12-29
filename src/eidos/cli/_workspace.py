@@ -565,9 +565,13 @@ def _detect_cli_eidos_symlink_error(eidos_dir: Path, raw_eidos: Path, config_rep
     """Return a containment diagnostic when ``eidos_dir`` is a symlink, traverses a symlink, or loops."""
     from eidos.core.workspace.config import CONFIG_FILENAME, _find_symlink_parent_for_config
     from eidos.core.workspace.project import _has_symlink_loop
+    from eidos.core.workspace.workspace_context import _find_lexical_symlink_escape
 
     if _has_symlink_loop(eidos_dir) or _has_symlink_loop(raw_eidos):
         return f"Specifications directory '{eidos_dir}' traverses a symbolic link (symlink loop)."
+    lex_sym = _find_lexical_symlink_escape(raw_eidos, allow_toplevel_repo_symlink=False)
+    if lex_sym is not None:
+        return f"Specifications directory '{eidos_dir}' traverses a symbolic link (symlink: '{lex_sym}')."
     sym_parent = _find_symlink_parent_for_config(raw_eidos / CONFIG_FILENAME, repo_root=config_repo_root)
     if sym_parent is not None:
         return f"Specifications directory '{eidos_dir}' traverses a symbolic link (symlink: '{sym_parent}')."

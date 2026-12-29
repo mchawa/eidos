@@ -108,14 +108,17 @@ def test_cli1_echo_json_and_fail_cli_sanitize_lone_surrogates(
     assert exc_rich.value.exit_code == 1
     capsys.readouterr()
 
-    if os.name == "nt":
+    if sys.platform != "linux":
         return
 
     # Real subprocess repro: non-UTF-8 directory name inside normal UTF-8 repo + spec discover --json
     repo = tmp_path / "utf8_repo"
     _init_git_repo(repo, with_eidos=True, commit=False)
     bad_dir_bytes = os.fsencode(str(repo)) + b"/pkg_\xff"
-    os.mkdir(bad_dir_bytes)
+    try:
+        os.mkdir(bad_dir_bytes)
+    except OSError:
+        pytest.skip("Filesystem rejects raw non-UTF-8 byte directory names")
     with open(bad_dir_bytes + b"/package.json", "wb") as fh:
         fh.write(b'{"name": "bad-utf8-pkg"}\n')
 
@@ -601,7 +604,7 @@ def test_cli12_delta_changelog_rejects_whitespace_empty_or_nul_output(
         res = runner.invoke(app, ["delta", "changelog", "-o", bad_out, "--no-docs"])
         assert res.exit_code == 1, f"Expected exit 1 for -o {bad_out!r}: {res.output}"
         assert "Invalid --output" in res.output
-    assert not (repo / "   ").exists()
+    assert "   " not in {p.name for p in repo.iterdir()}
 
     with pytest.raises(typer.Exit) as exc_nul:
         _parse_changelog_output("bad\x00.md")
