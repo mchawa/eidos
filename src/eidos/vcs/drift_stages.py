@@ -25,6 +25,7 @@ from eidos.vcs.invariants import (
     detect_orphan_invariants,
     extract_invariants_and_verify,
 )
+from eidos.vcs.report import _record_historical_replay_delta_warning, _record_unfulfilled_delta_errors
 from eidos.vcs.snapshot import (
     DriftEvalContext,
     _canonicalize_delta_target,
@@ -884,6 +885,7 @@ def _verify_newly_applied_deltas(
                     for m_idx, fm_item, _reason in unres
                     if _target_superseded(str(fm_item.target), eff_df_rel, apply_sha)
                 }
+                head_unres = list(unres)
                 unres, snap_canon, snap_child = _verify_delta_at_apply_commit(
                     ctx,
                     apply_sha=apply_sha,
@@ -900,6 +902,9 @@ def _verify_newly_applied_deltas(
                     snap_alias_cache=snap_alias_cache,
                 )
                 if not unres:
+                    _record_historical_replay_delta_warning(
+                        validation_report, df_rel, ver_rep.delta_id, apply_sha, head_unres, remap_path=ctx.remap_path
+                    )
                     _record_verified_targets(
                         ver_rep,
                         decl_muts,
@@ -911,14 +916,9 @@ def _verify_newly_applied_deltas(
                     )
                     continue
 
-            err_bucket = validation_report.schema_errors.setdefault(df_rel, [])
-            if ver_rep is not None and unres:
-                for _m_idx, fm_item, reason in unres:
-                    err_bucket.append(
-                        f"Unfulfilled SpecDelta mutation [{fm_item.action} {fm_item.target}] in '{ver_rep.delta_id}': {ctx.remap_path(reason)}"
-                    )
-            else:
-                err_bucket.append(ctx.remap_path(ver_msg))
+            _record_unfulfilled_delta_errors(
+                validation_report, df_rel, ver_rep, unres, ver_msg, remap_path=ctx.remap_path
+            )
             applied_delta_drift = True
     finally:
         for snap_obj in commit_snap_cache.values():
