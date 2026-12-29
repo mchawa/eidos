@@ -718,6 +718,7 @@ def test_b4_bool_vs_int_strict_equality_and_empty_expect_schema(tmp_path: Path) 
         {"expect": {"body": {}}},
         {"expect": {"frontmatter": {}}},
         {"expect": {"frontmatter": {"custom": {}}}},
+        {"expect": {"frontmatter": {"custom": None}}},
         {"expect": {"body": {"contains": []}}},
     ):
         diag_empty: list[str] = []

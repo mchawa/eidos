@@ -609,6 +609,14 @@ def test_c5_memory_markdown_sanitization_generics_multiline_html_tildes_and_titl
     assert rep_out.endswith("<a!")
     assert rep_out.startswith(r"\<a!")
 
+    # Backtick-run ReDoS (previously O(N^3) in _INLINE_CODE_SPAN_RE) stays strictly O(N)
+    bt_payload = "`" * 20_000 + "<a!>"
+    t0 = time.perf_counter()
+    bt_out = _escape_raw_html_outside_code(bt_payload)
+    assert time.perf_counter() - t0 < 0.25
+    assert bt_out == "`" * 20_000 + r"\<a!>"
+    assert _escape_raw_html_outside_code("`` `<div>` `` and <span>") == r"`` `<div>` `` and \<span>"
+
 
 # ---------------------------------------------------------------------------
 # C23 (#45 #7): Stale embedding rejection in overlaps & model integrity checks

@@ -51,7 +51,6 @@ _NON_COMMENT_HTML_RE = re.compile(
     r"<(?!!--)(?!(?:https?|mailto):)(?![A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+>)"
     r"(?:(?P<special>[/?!][A-Za-z0-9_?!-])|(?P<tag>[A-Za-z0-9][A-Za-z0-9_.:-]*))"
 )
-_INLINE_CODE_SPAN_RE = re.compile(r"(`+)(?:(?!\1).)*?\1")
 
 _SUMMARY_MAX_LEN = 220
 _ABBREV_END_RE = re.compile(r"(?:^|[\s(\[])(?:e\.g|i\.e|vs|etc|cf|fig|no|dr|mr|ms|v)\.$", re.IGNORECASE)
@@ -231,22 +230,62 @@ def _escape_html_segment(seg: str) -> str:
     return _NON_COMMENT_HTML_RE.sub(_sub_tag, seg)
 
 
+def _iter_inline_code_spans(line: str) -> list[tuple[int, int]]:
+    """Find CommonMark inline backtick code spans ``(start, end)`` in strictly O(N) time."""
+    if "`" not in line:
+        return []
+    n = len(line)
+    runs: list[tuple[int, int, int]] = []
+    runs_by_len: dict[int, list[tuple[int, int]]] = {}
+    i = 0
+    while i < n:
+        if line[i] == "`":
+            j = i + 1
+            while j < n and line[j] == "`":
+                j += 1
+            k = j - i
+            runs.append((i, j, k))
+            runs_by_len.setdefault(k, []).append((i, j))
+            i = j
+        else:
+            i += 1
+
+    spans: list[tuple[int, int]] = []
+    cursor_by_len: dict[int, int] = {}
+    pos = 0
+    for r_start, _r_end, k in runs:
+        if r_start < pos:
+            continue
+        bucket = runs_by_len[k]
+        c = cursor_by_len.get(k, 0)
+        b_len = len(bucket)
+        while c < b_len and bucket[c][0] <= r_start:
+            c += 1
+        cursor_by_len[k] = c
+        if c < b_len:
+            c_end = bucket[c][1]
+            spans.append((r_start, c_end))
+            cursor_by_len[k] = c + 1
+            pos = c_end
+    return spans
+
+
 def _escape_raw_html_outside_code(line: str) -> str:
-    """Backslash-escape raw non-comment HTML-like tags outside inline backtick spans."""
+    """Backslash-escape raw non-comment HTML-like tags outside inline backtick spans in strictly O(N) time."""
     if "<" not in line:
         return line
+    if "`" not in line:
+        return _escape_html_segment(line)
 
     parts: list[str] = []
     pos = 0
-    for m in _INLINE_CODE_SPAN_RE.finditer(line):
-        seg = line[pos : m.start()]
-        if seg:
-            parts.append(_escape_html_segment(seg))
-        parts.append(m.group(0))
-        pos = m.end()
-    tail = line[pos:]
-    if tail:
-        parts.append(_escape_html_segment(tail))
+    for span_start, span_end in _iter_inline_code_spans(line):
+        if span_start > pos:
+            parts.append(_escape_html_segment(line[pos:span_start]))
+        parts.append(line[span_start:span_end])
+        pos = span_end
+    if pos < len(line):
+        parts.append(_escape_html_segment(line[pos:]))
     return "".join(parts)
 
 

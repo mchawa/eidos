@@ -365,6 +365,10 @@ def _evaluate_declarative_postcondition(
             if diagnostics is not None:
                 diagnostics.append("expect.frontmatter must be a non-empty mapping")
             return False
+        if "custom" in fm_block and (not isinstance(fm_block["custom"], dict) or not fm_block["custom"]):
+            if diagnostics is not None:
+                diagnostics.append("expect.frontmatter.custom must be a non-empty mapping")
+            return False
 
     contains_items, not_contains_items, fm_expectations = _normalize_expect_spec(expect)
     contains_items = [item for item in contains_items if item]

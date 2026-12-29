@@ -639,10 +639,30 @@ def test_a1_tainted_pwd_with_explicit_root_init_and_index(tmp_path: Path, monkey
         ArchitecturalIndex()
     assert not (outside_eidos / ".cache").exists()
 
+    # 4. Nested subdirectory under tainted $PWD (cd -L repo/sub_link/sub) must ALSO fail closed for
+    #    both ArchitecturalIndex() and `eidos index sync --json`, without creating outside/eidos/.cache
+    from typer.testing import CliRunner
+
+    from eidos.cli.main import app as cli_app
+
+    _write_minimal_system_spec(outside_eidos, sys_id="SYS-OUT", title="Out")
+    nested_sub = outside / "sub"
+    nested_sub.mkdir()
+    monkeypatch.chdir(nested_sub)
+    monkeypatch.setenv("PWD", str(sub_link / "sub"))
+
+    with pytest.raises(ValueError, match="symlink"):
+        ArchitecturalIndex()
+    assert not (outside_eidos / ".cache").exists()
+
+    res_sync = CliRunner().invoke(cli_app, ["index", "sync", "--json"])
+    assert res_sync.exit_code != 0, res_sync.output
+    assert not (outside_eidos / ".cache").exists()
+
 
 @_POSIX_ONLY
 def test_a2_symlinked_repo_eidos_and_snapshot_cache_seeding_blocked(tmp_path: Path) -> None:
-    """Wave F A2: Symlinked repo/eidos, repo/eidos_link, and eidos/.cache -> outside fail closed before mkdir or sqlite3.connect."""
+    """Wave F A2: Symlinked repo/eidos, repo/eidos_link, non-Git eidos_link, and eidos/.cache -> outside fail closed before mkdir or sqlite3.connect."""
     from eidos.vcs.snapshot import _materialize_head_snapshot
 
     repo = tmp_path / "repo_a2_wf"
@@ -668,6 +688,14 @@ def test_a2_symlinked_repo_eidos_and_snapshot_cache_seeding_blocked(tmp_path: Pa
     with pytest.raises(ValueError, match="symlink"):
         ArchitecturalIndex(eidos_dir=repo)
     assert not (outside_eidos / ".cache").exists()
+
+    # Non-Git explicit symlinked eidos_dir also fails closed before creating ext/.cache
+    nongit = tmp_path / "nongit_a2"
+    nongit.mkdir()
+    (nongit / "eidos_link").symlink_to(outside_eidos2, target_is_directory=True)
+    with pytest.raises(ValueError, match="symlink"):
+        ArchitecturalIndex(eidos_dir=nongit / "eidos_link")
+    assert not (outside_eidos2 / ".cache").exists()
 
     # Snapshot seeding skips symlinked .cache directory instead of opening external SQLite DB
     snap_repo = tmp_path / "snap_repo_a2"

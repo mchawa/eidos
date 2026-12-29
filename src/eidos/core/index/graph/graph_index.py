@@ -132,6 +132,10 @@ def _resolve_index_paths(
         raw_eidos = Path(eidos_dir)
         anchored_eidos = raw_eidos if raw_eidos.is_absolute() else (Path.cwd() / raw_eidos)
         if db_path is None:
+            if _is_symlink_or_junction(raw_eidos) or _is_symlink_or_junction(anchored_eidos):
+                raise ValueError(
+                    f"Specifications directory '{eidos_dir}' is a symbolic link; refusing to operate through symlink."
+                )
             _validate_cache_db_path(anchored_eidos / ".cache" / "index.db", containment_root=None)
         resolved_eidos_arg = anchored_eidos.resolve()
         spec_root, target_root = resolve_spec_and_repo_roots(resolved_eidos_arg)
@@ -145,7 +149,16 @@ def _resolve_index_paths(
                     _validate_cache_db_path(cand_child / ".cache" / "index.db", containment_root=anchored_eidos)
                     break
     else:
+        from eidos.core.workspace.config_validation import _find_tainted_pwd_symlink_for_path
+
         raw_cwd = Path.cwd()
+        if db_path is None:
+            tainted_cwd = _find_tainted_pwd_symlink_for_path(Path("."), raw_cwd)
+            if tainted_cwd is not None:
+                raise ValueError(
+                    f"Working directory '{tainted_cwd}' traverses a symbolic link inside a Git repository; "
+                    "refusing to operate through symlink."
+                )
         target_root = find_repo_root(None)
         if db_path is None:
             raw_root_eidos = (

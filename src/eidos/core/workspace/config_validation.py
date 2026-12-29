@@ -141,13 +141,19 @@ def _find_tainted_pwd_symlink_for_path(raw_path: Path, norm_abs: Path) -> Path |
         return None
     if not Path(raw_path).is_absolute():
         return tainted_sym
-    if norm_abs == cwd_res or norm_abs.is_relative_to(cwd_res):
+    tainted_roots: tuple[Path, ...] = (cwd_res,)
+    tainted_target = _safe_resolve_path(tainted_sym)
+    if tainted_target is not None and tainted_target != cwd_res:
+        tainted_roots = (cwd_res, tainted_target)
+
+    def _under_tainted(cand: Path | None) -> bool:
+        return cand is not None and any(cand == base or cand.is_relative_to(base) for base in tainted_roots)
+
+    if _under_tainted(norm_abs):
         return tainted_sym
-    norm_res = _safe_resolve_path(norm_abs)
-    if norm_res is not None and (norm_res == cwd_res or norm_res.is_relative_to(cwd_res)):
+    if _under_tainted(_safe_resolve_path(norm_abs)):
         return tainted_sym
-    parent_res = _safe_resolve_path(norm_abs.parent)
-    if parent_res is not None and (parent_res == cwd_res or parent_res.is_relative_to(cwd_res)):
+    if _under_tainted(_safe_resolve_path(norm_abs.parent)):
         return tainted_sym
     return None
 
