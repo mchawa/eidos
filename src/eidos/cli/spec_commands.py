@@ -11,6 +11,11 @@ from rich.table import Table
 from eidos.cli._shared import (
     PANEL_GOVERNANCE,
     _safe_exists,
+    _safe_is_dir,
+    _safe_is_file,
+    _safe_is_symlink,
+    _safe_resolve,
+    _safe_resolve_or_none,
     cli_error_boundary,
     console,
     echo_json,
@@ -20,6 +25,7 @@ from eidos.cli._shared import (
     prefix_project_item,
     prefix_project_path,
     resolve_param_from_config,
+    workspace_path_option,
 )
 from eidos.cli._workspace import (
     _is_repo_named_eidos,
@@ -38,10 +44,7 @@ from eidos.core.lifecycle.scaffolder import (
 )
 from eidos.core.spec.parser import parse_spec_file
 from eidos.core.spec.validator import SpecValidator
-from eidos.core.workspace.project import (
-    _has_symlink_loop,
-    _safe_resolve_or_none,
-)
+from eidos.core.workspace.project import _has_symlink_loop
 
 spec_app = typer.Typer(
     name="spec",
@@ -52,7 +55,7 @@ spec_app = typer.Typer(
 
 def _display_doc_path(file_path: Path, cwd_res: Path) -> str:
     """Format a validated specification document path relative to ``cwd_res`` when contained inside it."""
-    res = file_path.resolve() if file_path.is_absolute() else (cwd_res / file_path).resolve()
+    res = _safe_resolve(file_path if file_path.is_absolute() else (cwd_res / file_path))
     return str(res.relative_to(cwd_res)) if res.is_relative_to(cwd_res) else str(file_path)
 
 
@@ -90,7 +93,7 @@ def _render_validation_report(
     """Render Rich validation table, advisory warnings, schema/ref errors, and optional pass banner."""
     display_target = (
         target_path
-        if target_path.is_symlink() or _has_symlink_loop(target_path)
+        if _safe_is_symlink(target_path) or _has_symlink_loop(target_path)
         else (_safe_resolve_or_none(target_path) or target_path)
     )
     console.print(
@@ -170,7 +173,9 @@ def validate(
     target_path: Path | None = typer.Argument(
         None,
         help="Path to the directory containing .md specifications (defaults to ./eidos).",
+        readable=False,
     ),
+    path: Path | None = workspace_path_option("Path to the eidos specifications directory or workspace."),
     fail_on_warnings: bool = typer.Option(
         False,
         "--fail-on-warnings/--no-fail-on-warnings",
@@ -183,8 +188,19 @@ def validate(
     ),
 ):
     """Validate all specification documents against their schemas and verify cross-references."""
-    cwd_res = Path.cwd().resolve()
-    if not is_explicit_cli_path(target_path, param_name="target_path"):
+    if target_path is not None and path is not None:
+        fail_cli(
+            "Cannot combine positional TARGET_PATH with --path/-p; pass either a positional path or --path/-p.",
+            json_output=json_output,
+            extra_json={"is_clean": False},
+        )
+    active_param = "path" if path is not None else "target_path"
+    effective_target = path if path is not None else target_path
+    explicit_sub = effective_target is not None
+    explicit_any = explicit_sub or is_explicit_cli_path(effective_target, param_name=active_param)
+
+    cwd_res = _safe_resolve(Path.cwd())
+    if not explicit_any:
         all_projects = discover_workspace_eidos_dirs(cwd_res)
         root_eidos = cwd_res / "eidos"
         nested_projects = [p for p in all_projects if p != root_eidos]
@@ -213,7 +229,7 @@ def validate(
                         from eidos.core.spec.models import ValidationReport
 
                         report = ValidationReport()
-                        proj_root_res = _safe_resolve_or_none(repo_root) or repo_root
+                        proj_root_res = _safe_resolve(repo_root)
                         if raw_proj_ed.is_relative_to(proj_root_res):
                             rel_ed_key = raw_proj_ed.relative_to(proj_root_res).as_posix()
                         elif proj_eidos.is_relative_to(proj_root_res):
@@ -224,19 +240,21 @@ def validate(
                     else:
                         from eidos.core.workspace.project import resolve_workspace_context
 
-                        proj_ws = resolve_workspace_context(
-                            eidos_dir=raw_proj_ed,
-                            repo_root=cfg_proj_root,
-                            repo_config=repo_cfg,
-                            config_errors=proj_cfg_errors,
-                            compute_nested_prefixes=False,
-                        )
-                        report = validator.validate_directory(display_proj_ed, workspace=proj_ws)
+                        with cli_error_boundary(json_output=json_output, extra_json={"is_clean": False}):
+                            proj_ws = resolve_workspace_context(
+                                eidos_dir=raw_proj_ed,
+                                repo_root=cfg_proj_root,
+                                repo_config=repo_cfg,
+                                config_errors=proj_cfg_errors,
+                                compute_nested_prefixes=False,
+                            )
+                            report = validator.validate_directory(display_proj_ed, workspace=proj_ws)
                     rel_ed = format_rel_eidos_paths([proj_eidos], cwd_res)[0]
+                    repo_root_res = _safe_resolve(repo_root)
                     try:
-                        proj_rel = repo_root.resolve().relative_to(cwd_res).as_posix()
+                        proj_rel = repo_root_res.relative_to(cwd_res).as_posix()
                     except ValueError:
-                        proj_rel = str(repo_root.resolve())
+                        proj_rel = str(repo_root_res)
                     if not report.is_clean or (eff_fail_warn and report.warnings):
                         any_failed = True
                     proj_payload = {
@@ -297,16 +315,17 @@ def validate(
                 if any_failed:
                     raise typer.Exit(code=1)
                 return
-            target_path = all_projects[0]
+            effective_target = all_projects[0]
 
     cli_ws = resolve_cli_workspace(
-        target_path,
+        effective_target,
         require_eidos=False,
         strict_config=False,
         reject_symlinks=True,
         require_exists=True,
         json_output=json_output,
-        param_name="target_path",
+        param_name=active_param,
+        explicit_target=explicit_sub,
         extra_error_json={"is_clean": False},
     )
     raw_eidos = cli_ws.raw_eidos_dir
@@ -320,15 +339,16 @@ def validate(
 
     from eidos.core.workspace.project import resolve_workspace_context
 
-    val_ws = resolve_workspace_context(
-        eidos_dir=raw_eidos,
-        repo_root=config_repo_root,
-        repo_config=repo_cfg,
-        config_errors=val_cfg_errors,
-        compute_nested_prefixes=False,
-    )
     validator = SpecValidator()
-    report = validator.validate_directory(display_eidos, workspace=val_ws)
+    with cli_error_boundary(json_output=json_output, extra_json={"is_clean": False}):
+        val_ws = resolve_workspace_context(
+            eidos_dir=raw_eidos,
+            repo_root=config_repo_root,
+            repo_config=repo_cfg,
+            config_errors=val_cfg_errors,
+            compute_nested_prefixes=False,
+        )
+        report = validator.validate_directory(display_eidos, workspace=val_ws)
 
     if json_output:
         echo_json(_build_validation_json_payload(report, cwd_res))
@@ -349,12 +369,7 @@ def validate(
 
 @spec_app.command("list")
 def spec_list_cmd(
-    path: Path = typer.Option(
-        Path("eidos"),
-        "--path",
-        "-p",
-        help="Path to eidos specifications directory.",
-    ),
+    path: Path | None = workspace_path_option("Path to eidos specifications directory."),
     type_filter: str | None = typer.Option(
         None,
         "--type",
@@ -384,15 +399,13 @@ def spec_list_cmd(
     """List living specifications in the repository (excludes SpecDeltas; use `eidos delta list`)."""
     ws = resolve_cli_workspace(path, strict_config=False, require_exists=True, json_output=json_output)
     eidos_dir = ws.eidos_dir
-    try:
+    with cli_error_boundary(json_output=json_output):
         specs = list_specs(
             eidos_dir,
             type_filter=type_filter,
             status_filter=status_filter,
             include_archived=include_archived,
         )
-    except (ValueError, OSError) as e:
-        fail_cli(str(e), json_output=json_output)
 
     if json_output:
         echo_json({"count": len(specs), "specs": specs})
@@ -426,12 +439,7 @@ def spec_show_cmd(
         ...,
         help="Document ID, relative path, or filename of the living specification.",
     ),
-    path: Path = typer.Option(
-        Path("eidos"),
-        "--path",
-        "-p",
-        help="Path to eidos specifications directory.",
-    ),
+    path: Path | None = workspace_path_option("Path to eidos specifications directory."),
 ):
     """Display frontmatter metadata and preview of a living specification document."""
     ws = resolve_cli_workspace(path, spec_target=target, strict_config=False, require_exists=True)
@@ -445,6 +453,8 @@ def spec_show_cmd(
             )
         except ValueError as exc:
             fail_cli(f"{exc} Use `eidos delta show <ID>` with a specific SpecDelta ID.")
+        except OSError:
+            dlt_path = None
         resolved_id = (parse_spec_file(dlt_path).doc_id if dlt_path else None) or target_clean
         _fail_is_spec_delta(resolved_id)
 
@@ -456,6 +466,8 @@ def spec_show_cmd(
         doc = parse_spec_file(file_path)
     if doc.doc_type == "delta/mutation":
         _fail_is_spec_delta(doc.doc_id or target_clean)
+    if doc.doc_type == "unknown" and doc.errors:
+        fail_cli(f"Failed to read or parse specification '{file_path}': {'; '.join(doc.errors)}")
 
     grid = Table.grid(padding=(0, 2))
     grid.add_column(style="bold cyan", justify="right")
@@ -501,25 +513,24 @@ def spec_create_cmd(
         "-d",
         help="Owning design system ID (DS-*), path, or slug (optional for 'ui-component' and 'client'; auto-resolves first DS-* when omitted).",
     ),
-    path: Path = typer.Option(
-        Path("eidos"),
-        "--path",
-        "-p",
-        help="Path to eidos specifications directory.",
-    ),
+    path: Path | None = workspace_path_option("Path to eidos specifications directory."),
 ):
     """Scaffold a minimal, schema-valid draft blueprint (`status: draft`) for any living specification type."""
     ws = resolve_cli_workspace(path, strict_config=False)
     eidos_dir = ws.eidos_dir
     try:
-        dest_file = create_spec(
-            eidos_dir=eidos_dir,
-            doc_type_key=doc_type,
-            raw_id=doc_id,
-            title=title,
-            client=client,
-            design_system=design_system,
-        )
+        import warnings
+
+        with warnings.catch_warnings(record=True) as caught_warnings:
+            warnings.simplefilter("always", UserWarning)
+            dest_file = create_spec(
+                eidos_dir=eidos_dir,
+                doc_type_key=doc_type,
+                raw_id=doc_id,
+                title=title,
+                client=client,
+                design_system=design_system,
+            )
         rel = dest_file.relative_to(eidos_dir) if dest_file.is_relative_to(eidos_dir) else dest_file
         parsed_doc = parse_spec_file(dest_file)
         display_id = parsed_doc.doc_id or doc_id
@@ -527,6 +538,8 @@ def spec_create_cmd(
             f"[bold green]✓ Created and validated specification ({escape(str(display_id))}):[/bold green] [bold]{escape(dest_file.name)}[/bold]"
         )
         console.print(f"  [dim]Location: {escape(str(rel))}[/dim]")
+        for warn_rec in caught_warnings:
+            console.print(f"  [yellow]⚠ Warning: {escape(str(warn_rec.message))}[/yellow]", soft_wrap=True)
     except Exception as e:
         fail_cli(str(e), label="Failed to create specification")
 
@@ -537,12 +550,7 @@ def spec_delete_cmd(
         ...,
         help="Document ID, path, or filename of the specification to delete.",
     ),
-    path: Path = typer.Option(
-        Path("eidos"),
-        "--path",
-        "-p",
-        help="Path to eidos specifications directory.",
-    ),
+    path: Path | None = workspace_path_option("Path to eidos specifications directory."),
     force: bool = typer.Option(
         False,
         "--force",
@@ -586,10 +594,8 @@ def spec_schema_cmd(
     ),
 ):
     """Inspect bundled v1 YAML frontmatter schema constraints, required/optional keys, and valid templates."""
-    try:
+    with cli_error_boundary(json_output=json_output):
         info = get_spec_schema_info(doc_type)
-    except ValueError as e:
-        fail_cli(str(e), json_output=json_output)
 
     if isinstance(info, list):
         if json_output:
@@ -687,11 +693,8 @@ def spec_schema_cmd(
 
 @spec_app.command("discover")
 def spec_discover_cmd(
-    path: Path | None = typer.Option(
-        None,
-        "--path",
-        "-p",
-        help="Path to the repository root or eidos specifications directory (defaults to current repository).",
+    path: Path | None = workspace_path_option(
+        "Path to the repository root or eidos specifications directory (defaults to current repository)."
     ),
     json_output: bool = typer.Option(
         False,
@@ -705,22 +708,22 @@ def spec_discover_cmd(
     if effective_path is not None:
         if _has_symlink_loop(effective_path):
             fail_cli(f"Path '{effective_path}' traverses a symbolic link loop.", json_output=json_output)
-        if not effective_path.is_symlink() and _safe_exists(effective_path) and not effective_path.is_dir():
+        if not _safe_is_symlink(effective_path) and _safe_exists(effective_path) and not _safe_is_dir(effective_path):
             fail_cli(f"Repository path '{effective_path}' is not a directory.", json_output=json_output)
         dot_spec_child = effective_path / ".spec"
-        has_dot_spec = dot_spec_child.is_dir() and (
-            has_eidos_markers(dot_spec_child) or (dot_spec_child / "eidos.yaml").is_file()
+        has_dot_spec = _safe_is_dir(dot_spec_child) and (
+            has_eidos_markers(dot_spec_child) or _safe_is_file(dot_spec_child / "eidos.yaml")
         )
         specs_child = effective_path / "specs"
-        has_specs = specs_child.is_dir() and has_eidos_markers(specs_child)
+        has_specs = _safe_is_dir(specs_child) and has_eidos_markers(specs_child)
         if (
-            not effective_path.is_symlink()
+            not _safe_is_symlink(effective_path)
             and _safe_exists(effective_path)
-            and effective_path.is_dir()
+            and _safe_is_dir(effective_path)
             and not has_eidos_markers(effective_path)
             and (effective_path.name not in ("eidos", ".spec", "specs") or _is_repo_named_eidos(effective_path))
-            and not (effective_path / "eidos").exists()
-            and not (effective_path / "eidos").is_symlink()
+            and not _safe_exists(effective_path / "eidos")
+            and not _safe_is_symlink(effective_path / "eidos")
             and not has_dot_spec
             and not has_specs
         ):

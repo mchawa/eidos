@@ -42,9 +42,88 @@ _SNAPSHOT_SKIP_SUFFIXES: frozenset[str] = frozenset(
     {".pyc", ".pyo", ".pyd", ".swp", ".sqlite", ".sqlite3", ".db", ".lock", ".dll", ".pdb", ".exe", ".cache"}
 )
 _LOOPBACK_HOSTS: frozenset[str] = frozenset({"127.0.0.1", "localhost", "::1", "[::1]"})
+_ALLOWED_SEC_FETCH_SITES: frozenset[str] = frozenset({"same-origin", "none"})
+_DEFAULT_SCHEME_PORTS: dict[str, int] = {"http": 80, "https": 443}
 
 _GOVERNED_ROOTS_LOCK = threading.Lock()
 _GOVERNED_ROOTS_CACHE: dict[Path, tuple[tuple[int, int, int, int], list[Path]]] = {}
+
+
+def _parse_host_port(raw_host_header: str | None) -> tuple[str, int | None] | None:
+    """Parse an HTTP Host or Origin authority into ``(normalized_host, optional_port)``, or ``None`` if invalid."""
+    if not raw_host_header:
+        return None
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw_host_header):
+        return None
+    raw = raw_host_header.strip(" \t").lower()
+    if not raw or any(ch in raw for ch in ("/", "\\", "@", "?", "#", " ", "\t")):
+        return None
+
+    req_host: str
+    req_port: int | None
+    if raw.startswith("["):
+        end_bracket = raw.find("]")
+        if end_bracket <= 1:
+            return None
+        req_host = raw[: end_bracket + 1]
+        rest = raw[end_bracket + 1 :]
+        if rest == "":
+            req_port = None
+        elif rest.startswith(":"):
+            port_str = rest[1:]
+            if not (port_str.isascii() and port_str.isdigit() and 1 <= len(port_str) <= 5):
+                return None
+            req_port = int(port_str)
+            if not (1 <= req_port <= 65535):
+                return None
+        else:
+            return None
+    elif ":" in raw:
+        host_part, port_part = raw.rsplit(":", 1)
+        if (
+            not host_part
+            or ":" in host_part
+            or not (port_part.isascii() and port_part.isdigit() and 1 <= len(port_part) <= 5)
+        ):
+            return None
+        req_port = int(port_part)
+        if not (1 <= req_port <= 65535):
+            return None
+        req_host = host_part
+    else:
+        req_host = raw
+        req_port = None
+    return (req_host, req_port)
+
+
+def _origin_matches_host(
+    raw_origin: str | None,
+    req_host: str,
+    req_port: int | None,
+    *,
+    bound_port: int | None = None,
+) -> bool:
+    """Return True iff ``raw_origin`` is a valid http(s) origin whose host[:port] matches ``(req_host, req_port)``."""
+    if not raw_origin:
+        return False
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw_origin):
+        return False
+    origin = raw_origin.strip(" \t")
+    if not origin or origin.lower() == "null" or any(ch in origin for ch in (" ", "\t")):
+        return False
+    if "://" not in origin:
+        return False
+    scheme_raw, authority = origin.split("://", 1)
+    default_port = _DEFAULT_SCHEME_PORTS.get(scheme_raw.lower())
+    if default_port is None or not authority:
+        return False
+    parsed_authority = _parse_host_port(authority)
+    if parsed_authority is None:
+        return False
+    orig_host, orig_port = parsed_authority
+    eff_orig_port = orig_port if orig_port is not None else default_port
+    eff_req_port = req_port if req_port is not None else (bound_port if bound_port else default_port)
+    return orig_host.strip("[]") == req_host.strip("[]") and eff_orig_port == eff_req_port
 
 
 def _is_client_disconnect_error(exc: BaseException) -> bool:
@@ -323,50 +402,12 @@ class EidosPortalHandler(BaseHTTPRequestHandler):
             self.send_header("Content-Security-Policy", "frame-ancestors 'none'")
         super().end_headers()
 
-    def _is_allowed_host(self, raw_host_header: str | None) -> bool:
-        """Validate HTTP Host header against bound host:port to prevent DNS rebinding."""
-        if not raw_host_header or not raw_host_header.strip():
-            return False
-        raw = raw_host_header.strip().lower()
-        if any(ch in raw for ch in ("/", "\\", "@", " ", "\t")) or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw):
-            return False
-
-        req_host: str
-        req_port: int | None
-        if raw.startswith("["):
-            end_bracket = raw.find("]")
-            if end_bracket == -1:
-                return False
-            req_host = raw[: end_bracket + 1]
-            rest = raw[end_bracket + 1 :]
-            if rest == "":
-                req_port = None
-            elif rest.startswith(":"):
-                port_str = rest[1:]
-                if not (port_str.isascii() and port_str.isdigit() and 1 <= len(port_str) <= 5):
-                    return False
-                try:
-                    req_port = int(port_str)
-                except ValueError:
-                    return False
-                if not (1 <= req_port <= 65535):
-                    return False
-            else:
-                return False
-        elif ":" in raw:
-            host_part, port_part = raw.rsplit(":", 1)
-            if not host_part or not (port_part.isascii() and port_part.isdigit() and 1 <= len(port_part) <= 5):
-                return False
-            try:
-                req_port = int(port_part)
-            except ValueError:
-                return False
-            if not (1 <= req_port <= 65535):
-                return False
-            req_host = host_part
-        else:
-            req_host = raw
-            req_port = None
+    def _validate_allowed_host(self, raw_host_header: str | None) -> tuple[str, int | None] | None:
+        """Validate HTTP Host header against bound host:port and return ``(host, port)`` if allowed."""
+        parsed = _parse_host_port(raw_host_header)
+        if parsed is None:
+            return None
+        req_host, req_port = parsed
 
         srv_addr = getattr(self.server, "server_address", ("127.0.0.1", 0))
         bound_host = str(srv_addr[0]).strip().lower() if srv_addr else "127.0.0.1"
@@ -388,8 +429,14 @@ class EidosPortalHandler(BaseHTTPRequestHandler):
                 allowed_hosts.update({exp_bare, f"[{exp_bare}]"})
 
         if req_host not in allowed_hosts:
-            return False
-        return not (req_port is not None and bool(bound_port) and req_port != bound_port)
+            return None
+        if req_port is not None and bool(bound_port) and req_port != bound_port:
+            return None
+        return (req_host, req_port)
+
+    def _is_allowed_host(self, raw_host_header: str | None) -> bool:
+        """Validate HTTP Host header against bound host:port to prevent DNS rebinding."""
+        return self._validate_allowed_host(raw_host_header) is not None
 
     def _safe_send_error(self, code: int, message: str | None = None) -> None:
         safe_message: str | None = None
@@ -405,21 +452,42 @@ class EidosPortalHandler(BaseHTTPRequestHandler):
                 return
             raise
 
-    def _check_request_isolation(self, path: str) -> bool:
-        """Enforce single allowed Host header on all routes and Sec-Fetch-Site isolation on /api/*."""
+    def _get_header_values(self, name: str) -> list[str]:
+        """Return all values for ``name`` across duplicate headers, supporting plain dict test doubles."""
         get_all = getattr(self.headers, "get_all", None)
         if callable(get_all):
-            host_headers = list(get_all("Host") or [])
-            if len(host_headers) != 1 or not self._is_allowed_host(host_headers[0]):
-                self._safe_send_error(HTTPStatus.FORBIDDEN, "Forbidden Host header.")
-                return False
-        elif not self._is_allowed_host(self.headers.get("Host")):
+            return [str(v) for v in (get_all(name) or [])]
+        val = self.headers.get(name)
+        return [str(val)] if val is not None else []
+
+    def _check_request_isolation(self, path: str) -> bool:
+        """Enforce single allowed Host header on all routes and Sec-Fetch-Site/Origin isolation on /api/* and POST."""
+        host_headers = self._get_header_values("Host")
+        validated_host = self._validate_allowed_host(host_headers[0]) if len(host_headers) == 1 else None
+        if validated_host is None:
             self._safe_send_error(HTTPStatus.FORBIDDEN, "Forbidden Host header.")
             return False
-        if path == "/api" or path.startswith("/api/"):
-            sec_fetch_site = (self.headers.get("Sec-Fetch-Site") or "").strip().lower()
-            if sec_fetch_site == "cross-site":
-                self._safe_send_error(HTTPStatus.FORBIDDEN, "Cross-site API requests are forbidden.")
+        req_host, req_port = validated_host
+
+        is_api = path == "/api" or path.startswith("/api/")
+        is_post = str(getattr(self, "command", "") or "").upper() == "POST"
+        if is_api or is_post:
+            for raw_sfs in self._get_header_values("Sec-Fetch-Site"):
+                if raw_sfs.strip().lower() not in _ALLOWED_SEC_FETCH_SITES:
+                    self._safe_send_error(HTTPStatus.FORBIDDEN, "Cross-origin API requests are forbidden.")
+                    return False
+            origin_headers = self._get_header_values("Origin")
+            srv_addr = getattr(getattr(self, "server", None), "server_address", None)
+            bound_port = (
+                int(srv_addr[1])
+                if isinstance(srv_addr, tuple) and len(srv_addr) >= 2 and isinstance(srv_addr[1], int)
+                else None
+            )
+            if origin_headers and (
+                len(origin_headers) != 1
+                or not _origin_matches_host(origin_headers[0], req_host, req_port, bound_port=bound_port)
+            ):
+                self._safe_send_error(HTTPStatus.FORBIDDEN, "Cross-origin API requests are forbidden.")
                 return False
         return True
 

@@ -198,15 +198,16 @@ export function BusinessView({
     if (!query) return policies;
     return policies.filter(
       (p) =>
-        (p.id || "").toLowerCase().includes(query) ||
-        (p.title || "").toLowerCase().includes(query) ||
-        (p.category || "").toLowerCase().includes(query) ||
-        (p.severity || "").toLowerCase().includes(query) ||
-        p.invariants?.some(
-          (inv) =>
-            (inv.id || "").toLowerCase().includes(query) ||
-            (inv.rule || "").toLowerCase().includes(query)
-        )
+        String(p.id ?? "").toLowerCase().includes(query) ||
+        String(p.title ?? "").toLowerCase().includes(query) ||
+        String(p.category ?? "").toLowerCase().includes(query) ||
+        String(p.severity ?? "").toLowerCase().includes(query) ||
+        (Array.isArray(p.invariants) &&
+          p.invariants.some(
+            (inv) =>
+              String(inv?.id ?? "").toLowerCase().includes(query) ||
+              String(inv?.rule ?? "").toLowerCase().includes(query)
+          ))
     );
   }, [policies, query]);
 
@@ -242,11 +243,12 @@ export function BusinessView({
     if (!query) return personas;
     return personas.filter(
       (p) =>
-        (p.id || "").toLowerCase().includes(query) ||
-        (p.title || "").toLowerCase().includes(query) ||
-        (p.role || "").toLowerCase().includes(query) ||
-        (p.archetype || "").toLowerCase().includes(query) ||
-        p.goals?.some((g) => (g || "").toLowerCase().includes(query))
+        String(p.id ?? "").toLowerCase().includes(query) ||
+        String(p.title ?? "").toLowerCase().includes(query) ||
+        String(p.role ?? "").toLowerCase().includes(query) ||
+        String(p.archetype ?? "").toLowerCase().includes(query) ||
+        (Array.isArray(p.goals) &&
+          p.goals.some((g) => String(g ?? "").toLowerCase().includes(query)))
     );
   }, [personas, query]);
 
@@ -255,11 +257,11 @@ export function BusinessView({
     if (!query) return list;
     return list.filter(
       (inv) =>
-        (inv.id || "").toLowerCase().includes(query) ||
+        String(inv.id ?? "").toLowerCase().includes(query) ||
         humanizeInvariantTitle(inv).toLowerCase().includes(query) ||
-        (inv.rule || "").toLowerCase().includes(query) ||
-        (inv.category || "").toLowerCase().includes(query) ||
-        (inv.test_binding || "").toLowerCase().includes(query)
+        String(inv.rule ?? "").toLowerCase().includes(query) ||
+        String(inv.category ?? "").toLowerCase().includes(query) ||
+        String(inv.test_binding ?? "").toLowerCase().includes(query)
     );
   }, [invariants, query]);
 
@@ -653,9 +655,12 @@ export function BusinessView({
                       <span className="text-xs text-muted-foreground">• {per.role}</span>
                     )}
                   </div>
-                  {per.goals && per.goals.length > 0 && (
+                  {Array.isArray(per.goals) && per.goals.length > 0 && (
                     <p className="text-xs text-muted-foreground line-clamp-1">
-                      {per.goals.slice(0, 2).join(" • ")}
+                      {per.goals
+                        .slice(0, 2)
+                        .map((g) => String(g ?? ""))
+                        .join(" • ")}
                     </p>
                   )}
                 </div>

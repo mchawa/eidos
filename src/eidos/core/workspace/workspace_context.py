@@ -12,8 +12,12 @@ from typing import TYPE_CHECKING
 from eidos.core.spec.parser import is_root_system_spec_file
 from eidos.core.workspace.config import (
     _ambient_stop_ancestors,
+    _find_enclosing_git_root_for_path,
+    _find_symlink_below_git_root,
     _find_symlink_parent_for_config,
+    _find_tainted_pwd_symlink_for_path,
     _is_root_mount_exemption,
+    _safe_has_git_marker,
 )
 from eidos.core.workspace.project_git import (
     _has_eidos_markers,
@@ -68,6 +72,12 @@ def validate_contained_path(
     if _has_symlink_loop(uncollapsed):
         raise error_cls(f"Destination path '{path}' contains a symlink loop; refusing to operate through symlink.")
 
+    tainted_pwd = _find_tainted_pwd_symlink_for_path(raw_p, norm_path)
+    if tainted_pwd is not None:
+        raise error_cls(
+            f"Parent directory '{tainted_pwd}' of '{path}' is a symlink; refusing to operate through symlink."
+        )
+
     stop_raw: set[Path] = set()
     stop_resolved: set[Path] = set()
     for bound, label in ((root, "root"), (stop_at, "boundary")):
@@ -78,6 +88,14 @@ def validate_contained_path(
             for b_cand in (raw_b, anchored_b, norm_b):
                 if _is_symlink_or_junction(b_cand):
                     raise error_cls(f"Destination {label} '{bound}' is a symlink; refusing to operate through symlink.")
+            tainted_bound = _find_symlink_below_git_root(anchored_b) or _find_tainted_pwd_symlink_for_path(
+                raw_b, norm_b
+            )
+            if tainted_bound is not None:
+                raise error_cls(
+                    f"Destination {label} '{bound}' traverses a symlink ('{tainted_bound}'); "
+                    "refusing to operate through symlink."
+                )
             if _has_symlink_loop(anchored_b):
                 raise error_cls(
                     f"Destination {label} '{bound}' contains a symlink loop; refusing to operate through symlink."
@@ -114,7 +132,12 @@ def validate_contained_path(
                 at_boundary = True
 
     if not at_boundary:
-        ambient_stops = _ambient_stop_ancestors() if (not stop_raw and not stop_resolved) else set()
+        has_explicit_stop = bool(stop_raw or stop_resolved)
+        ambient_stops = set() if has_explicit_stop else _ambient_stop_ancestors()
+        enclosing_git = (
+            None if has_explicit_stop else _find_enclosing_git_root_for_path(uncollapsed, include_self=False)
+        )
+        git_stop = enclosing_git if (enclosing_git is not None and norm_path.is_relative_to(enclosing_git)) else None
         # 1. Check uncollapsed lexical segments when path contains '..' so sub/symlink/../file cannot hide a symlink.
         if has_dotdot:
             bound_ancestors: set[Path] = set()
@@ -131,6 +154,7 @@ def validate_contained_path(
             # Start checking strictly below the deepest explicit/ambient boundary to respect benign mount parents.
             bound_prefix_idx = start_idx - 1
             entered_root_bound = False
+            found_git_prefix = False
             scan_cur = cur
             for idx in range(start_idx, len(uncollapsed.parts)):
                 part = uncollapsed.parts[idx]
@@ -139,16 +163,20 @@ def validate_contained_path(
                 if part in ("", "."):
                     continue
                 scan_cur = scan_cur / part
-                if stop_raw or stop_resolved:
+                if has_explicit_stop:
                     scan_res = _safe_resolve_or_none(scan_cur)
                     if root_res_bound is not None and scan_res == root_res_bound:
                         entered_root_bound = True
                     if scan_cur in stop_raw or (not _is_strictly_below_stop(scan_cur) and (scan_res in stop_resolved)):
                         bound_prefix_idx = idx
                         cur = scan_cur
-                elif scan_cur in ambient_stops or _is_root_mount_exemption(scan_cur):
+                elif not found_git_prefix and (scan_cur in ambient_stops or _is_root_mount_exemption(scan_cur)):
                     bound_prefix_idx = idx
                     cur = scan_cur
+                elif not found_git_prefix and not _is_symlink_or_junction(scan_cur) and _safe_has_git_marker(scan_cur):
+                    bound_prefix_idx = idx
+                    cur = scan_cur
+                    found_git_prefix = True
             for idx in range(bound_prefix_idx + 1, len(uncollapsed.parts)):
                 part = uncollapsed.parts[idx]
                 if part in ("", "."):
@@ -167,7 +195,11 @@ def validate_contained_path(
                     if root_res_bound is not None and _safe_resolve_or_none(cur) == root_res_bound:
                         entered_root_bound = True
                     continue
-                if not stop_raw and not stop_resolved and (cur in ambient_stops or _is_root_mount_exemption(cur)):
+                if (
+                    not has_explicit_stop
+                    and not found_git_prefix
+                    and (cur in ambient_stops or _is_root_mount_exemption(cur))
+                ):
                     continue
                 if _is_symlink_or_junction(cur):
                     raise error_cls(
@@ -178,15 +210,21 @@ def validate_contained_path(
                     if cur_res is not None and (cur_res == root_res_bound or cur_res.is_relative_to(root_res_bound)):
                         entered_root_bound = True
 
-        # 2. Walk normalized parents up to explicit stop bounds (or ambient/OS root-mount exemptions).
+        # 2. Walk normalized parents up to explicit stop bounds (or enclosing .git / ambient / OS root-mount exemptions).
         for parent in norm_path.parents:
-            if not stop_raw and not stop_resolved and (parent in ambient_stops or _is_root_mount_exemption(parent)):
-                break
+            if not has_explicit_stop:
+                if git_stop is not None:
+                    if parent == git_stop:
+                        break
+                elif parent in ambient_stops or _is_root_mount_exemption(parent):
+                    break
             if _is_symlink_or_junction(parent):
                 raise error_cls(
                     f"Parent directory '{parent}' of '{path}' is a symlink; refusing to operate through symlink."
                 )
-            if stop_raw or stop_resolved:
+            if not has_explicit_stop and git_stop is None and _safe_has_git_marker(parent):
+                break
+            if has_explicit_stop:
                 if parent in stop_raw:
                     break
                 if not norm_under_stop_raw and not _is_strictly_below_stop(parent):
@@ -208,6 +246,52 @@ def validate_contained_path(
     return resolved_path if resolved_path is not None else norm_path
 
 
+@dataclass(frozen=True)
+class ContainedPath:
+    """Immutable capability token representing a symlink-validated, root-contained filesystem path."""
+
+    raw: Path
+    resolved: Path
+    root: Path | None = None
+
+
+def resolve_contained_path(
+    path: Path,
+    *,
+    root: Path | None = None,
+    stop_at: Path | None = None,
+    allow_missing: bool = False,
+    error_cls: type[Exception] = ValueError,
+) -> ContainedPath:
+    """Validate ``path`` against symlinks, loops, and containment, returning an immutable ``ContainedPath``.
+
+    Always validates symlink and containment invariants before checking existence so dangling symlinks and
+    containment escapes fail closed with ``error_cls``. When ``allow_missing=False`` (default), raises
+    ``FileNotFoundError`` if the validated target does not exist on disk.
+    """
+    raw_path = Path(path)
+    resolved_path = validate_contained_path(
+        raw_path,
+        root=root,
+        stop_at=stop_at,
+        require_contained=root is not None,
+        error_cls=error_cls,
+    )
+    resolved_root: Path | None = None
+    if root is not None:
+        raw_root = Path(root)
+        anchored_root = raw_root if raw_root.is_absolute() else (Path.cwd() / raw_root)
+        resolved_root = _safe_resolve_or_none(anchored_root) or Path(os.path.normpath(str(anchored_root)))
+    if not allow_missing:
+        try:
+            os.stat(resolved_path)
+        except (FileNotFoundError, NotADirectoryError) as exc:
+            raise FileNotFoundError(f"Contained path does not exist: '{path}'") from exc
+        except OSError as exc:
+            raise error_cls(f"Path '{path}' could not be inspected safely: {exc}") from exc
+    return ContainedPath(raw=raw_path, resolved=resolved_path, root=resolved_root)
+
+
 def check_not_symlink(
     path: Path,
     *,
@@ -223,7 +307,7 @@ def _is_repo_named_eidos_path(path: Path) -> bool:
     """Return True when ``path`` is named ``eidos`` but is a repository root rather than a spec directory."""
     if path.name != "eidos":
         return False
-    return _safe_is_dir(path / "eidos") or (path / ".git").exists()
+    return _safe_is_dir(path / "eidos") or _safe_has_git_marker(path)
 
 
 def _infer_ambient_mount_repo_root(raw_eidos: Path, sym_parent: Path) -> Path | None:
@@ -249,7 +333,7 @@ def _infer_ambient_mount_repo_root(raw_eidos: Path, sym_parent: Path) -> Path | 
             return None
     stop_ancestors = _ambient_stop_ancestors()
     for anc in sym_parent.parents:
-        if (anc / ".git").exists() or _has_eidos_markers(anc / "eidos"):
+        if _safe_has_git_marker(anc) or _has_eidos_markers(anc / "eidos"):
             return None
         if anc in stop_ancestors or _is_root_mount_exemption(anc):
             break
@@ -275,14 +359,14 @@ def find_repo_root(start_dir: Path | None = None) -> Path:
     cwd = _safe_resolve_or_none(raw_cwd) or Path(
         os.path.normpath(str(raw_cwd if raw_cwd.is_absolute() else (Path.cwd() / raw_cwd)))
     )
-    if cwd.is_file():
+    if _safe_is_file(cwd):
         cwd = cwd.parent
 
     for parent in (cwd, *cwd.parents):
         eidos_cand = parent / "eidos"
-        if eidos_cand.is_dir() and not _is_inside_plugin_or_assets(eidos_cand) and _has_eidos_markers(eidos_cand):
+        if _safe_is_dir(eidos_cand) and not _is_inside_plugin_or_assets(eidos_cand) and _has_eidos_markers(eidos_cand):
             return parent
-        if (parent / ".git").exists():
+        if _safe_has_git_marker(parent):
             return parent
         if (
             parent.name == "eidos"
@@ -314,6 +398,11 @@ def resolve_spec_and_repo_roots(
     """Resolve (spec_root, repo_root) for standard ('eidos/', '.spec/'), custom ('specs/'), or subdirectory paths."""
     from eidos.core.workspace.config import CONFIG_FILENAME
 
+    def _safe_exists_local(p: Path) -> bool:
+        with contextlib.suppress(OSError):
+            return p.exists()
+        return False
+
     if root_dir is None and doc_path is None:
         repo = find_repo_root(None)
         return (_safe_resolve_or_none(repo / "eidos") or (repo / "eidos")), repo
@@ -331,12 +420,12 @@ def resolve_spec_and_repo_roots(
 
     for child_name in ("eidos", ".spec", "specs"):
         child = base / child_name
-        if child.is_dir() and (
+        if _safe_is_dir(child) and (
             _has_eidos_markers(child) or (child_name == ".spec" and _safe_is_file(child / CONFIG_FILENAME))
         ):
             return (_safe_resolve_or_none(child) or child), base
 
-    is_named_repo_root = (base / ".git").exists() or (base / "eidos").is_dir()
+    is_named_repo_root = _safe_has_git_marker(base) or _safe_is_dir(base / "eidos")
     if (
         base.name in ("eidos", ".spec", "specs", "spec")
         and not is_named_repo_root
@@ -348,7 +437,7 @@ def resolve_spec_and_repo_roots(
         if _is_inside_plugin_or_assets(cand):
             return False
         if any(
-            (cand / sub_name).is_dir()
+            _safe_is_dir(cand / sub_name)
             and (
                 _has_eidos_markers(cand / sub_name)
                 or (sub_name == ".spec" and _safe_is_file(cand / sub_name / CONFIG_FILENAME))
@@ -360,26 +449,31 @@ def resolve_spec_and_repo_roots(
             return True
         if cand.name == "eidos":
             return _has_eidos_markers(cand)
-        if (cand / "system.md").is_file() and is_root_system_spec_file(cand / "system.md"):
+        if _safe_is_file(cand / "system.md") and is_root_system_spec_file(cand / "system.md"):
             return True
-        if (cand / "architecture").is_dir():
+        if _safe_is_dir(cand / "architecture"):
             from eidos.core.workspace.project_paths import _has_eidos_spec_frontmatter
 
             arch = cand / "architecture"
+            arch_md_match = False
+            with contextlib.suppress(OSError):
+                arch_md_match = any(
+                    p.name.lower() != "readme.md" and _has_eidos_spec_frontmatter(p) for p in arch.glob("*.md")
+                )
             if (
-                any((arch / sub).is_dir() for sub in ("containers", "components", "contracts"))
-                or any(p.name.lower() != "readme.md" and _has_eidos_spec_frontmatter(p) for p in arch.glob("*.md"))
-                or any((cand / sub).is_dir() for sub in _SPEC_SUBDIRS - {"architecture"})
+                any(_safe_is_dir(arch / sub) for sub in ("containers", "components", "contracts"))
+                or arch_md_match
+                or any(_safe_is_dir(cand / sub) for sub in _SPEC_SUBDIRS - {"architecture"})
             ):
                 return True
-        return bool(cand.name in ("specs", "spec") and any((cand / sub).is_dir() for sub in _SPEC_SUBDIRS))
+        return bool(cand.name in ("specs", "spec") and any(_safe_is_dir(cand / sub) for sub in _SPEC_SUBDIRS))
 
     def _repo_root_for_spec_root(spec_cand: Path) -> Path:
-        if (spec_cand / ".git").exists():
+        if _safe_has_git_marker(spec_cand):
             return spec_cand
-        if spec_cand.name in ("eidos", ".spec", "specs", "spec") and not (spec_cand / "eidos").is_dir():
+        if spec_cand.name in ("eidos", ".spec", "specs", "spec") and not _safe_is_dir(spec_cand / "eidos"):
             return spec_cand.parent
-        if (spec_cand / "src").is_dir() or any((spec_cand / m).exists() for m in _REPO_MARKERS):
+        if _safe_is_dir(spec_cand / "src") or any(_safe_exists_local(spec_cand / m) for m in _REPO_MARKERS):
             return spec_cand
         if spec_cand.parent.name.startswith("pytest-"):
             return spec_cand
@@ -408,7 +502,7 @@ def resolve_spec_and_repo_roots(
                     "eidos" not in start.name.lower()
                     and "spec" not in start.name.lower()
                     and rel_first not in _SPEC_SUBDIRS
-                    and eidos_child.is_dir()
+                    and _safe_is_dir(eidos_child)
                     and not _is_inside_plugin_or_assets(eidos_child)
                     and _has_eidos_markers(eidos_child)
                     and (
@@ -419,7 +513,7 @@ def resolve_spec_and_repo_roots(
                     return (_safe_resolve_or_none(eidos_child) or eidos_child), cand
             elif _is_spec_root(cand):
                 return cand, _repo_root_for_spec_root(cand)
-            if (cand / ".git").exists():
+            if _safe_has_git_marker(cand):
                 break
 
     if base.name in ("eidos", ".spec", "specs", "spec") and not is_named_repo_root:
@@ -436,7 +530,7 @@ def resolve_spec_and_repo_roots(
     for depth, cand in enumerate((base.parent, *base.parents)):
         if depth > 5:
             break
-        if any((cand / m).exists() for m in _REPO_MARKERS):
+        if any(_safe_exists_local(cand / m) for m in _REPO_MARKERS):
             try:
                 rel_parts = base.relative_to(cand).parts
             except ValueError:
@@ -446,7 +540,7 @@ def resolve_spec_and_repo_roots(
                 return spec_root, cand
             break
 
-    if (base.parent / "src").is_dir() or (base.parent / ".git").exists():
+    if _safe_is_dir(base.parent / "src") or _safe_has_git_marker(base.parent):
         return base, base.parent
     return base, base
 
@@ -502,6 +596,21 @@ class WorkspaceContext:
             target,
             root=self.raw_repo_root,
             require_contained=require_contained,
+            error_cls=error_cls,
+        )
+
+    def resolve_contained_path(
+        self,
+        target: Path,
+        *,
+        allow_missing: bool = False,
+        error_cls: type[Exception] = ValueError,
+    ) -> ContainedPath:
+        """Validate ``target`` against ``raw_repo_root`` and return an immutable ``ContainedPath`` capability."""
+        return resolve_contained_path(
+            target,
+            root=self.raw_repo_root,
+            allow_missing=allow_missing,
             error_cls=error_cls,
         )
 

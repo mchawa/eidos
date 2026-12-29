@@ -10,10 +10,17 @@ from pathlib import Path
 from typing import Any
 
 from eidos.core.index.graph.graph_index import get_architectural_index
+from eidos.core.spec.markdown_blocks import (
+    escape_outside_inline_code,
+    is_matching_fence_close,
+    iter_inline_code_spans,
+    match_fence_open,
+    neutralize_inline_tilde_spans,
+    normalize_commonmark_newlines,
+)
 from eidos.core.spec.models import SpecDocument
 from eidos.core.spec.parser import (
     dump_spec_document,
-    match_markdown_fence_open,
     scan_markdown_h2_sections,
     strip_markdown_comments,
     strip_markdown_fenced_blocks,
@@ -47,9 +54,9 @@ _ORDERED_LIST_RE = re.compile(r"^(\s*)\d{1,9}[.)]\s+(.+)$")
 _VALID_LANG_RE = re.compile(r"^[A-Za-z0-9_+-]+$")
 _HR_OR_SETEXT_RE = re.compile(r"^(?:={3,}|-{3,}|'{3,})$")
 _NON_COMMENT_HTML_RE = re.compile(
-    r"<(?!!--)(?!(?:https?|mailto):)([/?!][A-Za-z0-9_?!-]|[A-Za-z0-9][A-Za-z0-9_.:-]*\b[^>]*>)"
+    r"<(?!!--)(?!(?:https?|mailto):)(?![A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+>)"
+    r"(?:(?P<special>[/?!][A-Za-z0-9_?!-])|(?P<tag>[A-Za-z0-9][A-Za-z0-9_.:-]*))"
 )
-_INLINE_CODE_SPAN_RE = re.compile(r"(`+)(?:(?!\1).)*?\1")
 
 _SUMMARY_MAX_LEN = 220
 _ABBREV_END_RE = re.compile(r"(?:^|[\s(\[])(?:e\.g|i\.e|vs|etc|cf|fig|no|dr|mr|ms|v)\.$", re.IGNORECASE)
@@ -171,7 +178,7 @@ def _normalize_code_lang(raw_lang: str) -> str:
 
 def _match_md_fence_open(stripped: str) -> tuple[str, int, str] | None:
     """Return ``(fence_char, fence_len, raw_lang)`` when ``stripped`` opens a CommonMark fenced code block."""
-    opened = match_markdown_fence_open(stripped)
+    opened = match_fence_open(stripped)
     if opened is None:
         return None
     fence_char, fence_len, info = opened
@@ -193,27 +200,55 @@ def _emit_fenced_block(out: list[str], buf: list[str], lang: str) -> None:
     out.append("")
 
 
+def _escape_html_segment(seg: str) -> str:
+    """Escape raw non-comment HTML-like tags in ``seg`` in strictly O(N) time."""
+    if "<" not in seg:
+        return seg
+    seg_len = len(seg)
+    next_gt = -1
+    next_lt = -1
+
+    def _sub_tag(match: re.Match[str]) -> str:
+        nonlocal next_gt, next_lt
+        start = match.start()
+        bs = 0
+        idx = start - 1
+        while idx >= 0 and seg[idx] == "\\":
+            bs += 1
+            idx -= 1
+        if bs % 2 == 1:
+            return match.group(0)
+        if match.group("special") is not None:
+            return f"\\{match.group(0)}"
+        after = match.end()
+        if after >= seg_len or seg[after].isspace():
+            return f"\\{match.group(0)}"
+        if next_gt < after and next_gt != seg_len:
+            found_gt = seg.find(">", after)
+            next_gt = found_gt if found_gt != -1 else seg_len
+        if next_lt < after and next_lt != seg_len:
+            found_lt = seg.find("<", after)
+            next_lt = found_lt if found_lt != -1 else seg_len
+        if next_gt < seg_len or next_lt < seg_len:
+            return f"\\{match.group(0)}"
+        return match.group(0)
+
+    return _NON_COMMENT_HTML_RE.sub(_sub_tag, seg)
+
+
+_iter_inline_code_spans = iter_inline_code_spans
+
+
 def _escape_raw_html_outside_code(line: str) -> str:
-    """Backslash-escape raw non-comment HTML-like tags outside inline backtick spans."""
+    """Backslash-escape raw non-comment HTML-like tags outside inline backtick spans in strictly O(N) time."""
     if "<" not in line:
         return line
-    parts: list[str] = []
-    pos = 0
-    for m in _INLINE_CODE_SPAN_RE.finditer(line):
-        seg = line[pos : m.start()]
-        if seg:
-            parts.append(_NON_COMMENT_HTML_RE.sub(r"\\<\1", seg))
-        parts.append(m.group(0))
-        pos = m.end()
-    tail = line[pos:]
-    if tail:
-        parts.append(_NON_COMMENT_HTML_RE.sub(r"\\<\1", tail))
-    return "".join(parts)
+    return escape_outside_inline_code(line, _escape_html_segment)
 
 
 def sanitize_memory_markdown_body(raw_text: str) -> str:
     """Normalize agent-supplied prose into strict Eidos Markdown (INV-MARKDOWN-DIALECT-ENFORCEMENT)."""
-    lines = (raw_text or "").replace("\r\n", "\n").replace("\r", "\n").splitlines()
+    lines = normalize_commonmark_newlines(raw_text or "").splitlines()
     out: list[str] = []
     in_list = False
     idx = 0
@@ -229,12 +264,11 @@ def sanitize_memory_markdown_body(raw_text: str) -> str:
             in_list = False
             fence_char, fence_len, raw_lang = fence_open
             lang = _normalize_code_lang(raw_lang)
-            close_re = re.compile(rf"^{re.escape(fence_char)}{{{fence_len},}}\s*$")
             buf: list[str] = []
             idx += 1
             while idx < total:
                 inner = lines[idx]
-                if close_re.match(inner.strip()):
+                if is_matching_fence_close(inner, fence_char, fence_len):
                     idx += 1
                     break
                 buf.append(inner)
@@ -299,7 +333,7 @@ def sanitize_memory_markdown_body(raw_text: str) -> str:
         out.append(_escape_raw_html_outside_code(clean_line))
         idx += 1
 
-    return "\n".join(out).strip()
+    return neutralize_inline_tilde_spans("\n".join(out).strip())
 
 
 def _truncate_word_boundary(text: str, max_len: int = _SUMMARY_MAX_LEN) -> str:
@@ -332,9 +366,7 @@ def _first_sentence(text: str) -> str:
 
 def _derive_memory_summary(title: str, guidance: str) -> str:
     """Deterministically derive a concise single-line summary (<= 220 chars) from guidance or title."""
-    cleaned = strip_markdown_fenced_blocks(
-        strip_markdown_comments((guidance or "").replace("\r\n", "\n").replace("\r", "\n"))
-    )
+    cleaned = strip_markdown_fenced_blocks(strip_markdown_comments(normalize_commonmark_newlines(guidance or "")))
     for raw_line in cleaned.splitlines():
         stripped = raw_line.strip()
         if _match_md_fence_open(stripped) is not None:
@@ -398,7 +430,7 @@ def _render_memory_body_from_sections(
     preamble: str = "",
     why_heading: str = "Why",
 ) -> str:
-    safe_title = " ".join((title or "").split()).strip()
+    safe_title = _escape_raw_html_outside_code(" ".join((title or "").split()).strip())
     parts = [f"# Memory: {safe_title}"]
     clean_preamble = (preamble or "").strip()
     clean_guidance = (guidance or "").strip()
@@ -408,10 +440,12 @@ def _render_memory_body_from_sections(
     if clean_guidance:
         parts.append(f"\n## Guidance\n\n{clean_guidance}")
     if clean_why:
-        parts.append(f"\n## {why_heading.strip() or 'Why'}\n\n{clean_why}")
+        safe_why_heading = _escape_raw_html_outside_code(why_heading.strip() or "Why")
+        parts.append(f"\n## {safe_why_heading}\n\n{clean_why}")
     for heading, content in extra_sections or ():
         if heading.strip() and content.strip():
-            parts.append(f"\n## {heading.strip()}\n\n{content.strip()}")
+            safe_heading = _escape_raw_html_outside_code(heading.strip())
+            parts.append(f"\n## {safe_heading}\n\n{content.strip()}")
     return "\n".join(parts).rstrip() + "\n"
 
 

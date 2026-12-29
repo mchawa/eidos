@@ -76,6 +76,7 @@ from eidos.core.workspace.project import (
     is_polyglot_test_file,
     match_path_pattern,
 )
+from eidos.core.workspace.project_paths import _iter_root_glob_files
 
 _GOVERNED_TEXT_EXTS = _CODE_EXTS | frozenset({".md", ".toml", ".json", ".yaml", ".yml", ".tf", ".tofu", ".hcl"})
 
@@ -169,6 +170,17 @@ def _evict_spec_entity_cascade(
     return False
 
 
+def _glob_static_prefix(pat: str, magic: str = "*?[") -> str:
+    """Return the static POSIX directory prefix of ``pat`` before the first segment containing any char in ``magic``."""
+    parts: list[str] = []
+    for part in pat.split("/"):
+        if any(ch in part for ch in magic):
+            break
+        if part:
+            parts.append(part)
+    return "/".join(parts)
+
+
 def _extract_test_include_targets(
     root: Path,
     patterns: tuple[str, ...],
@@ -220,13 +232,7 @@ def _extract_test_include_targets(
                     continue
             if has_star_q or has_bracket:
                 if has_star_q and has_bracket:
-                    lit_parts = []
-                    for part in pat.split("/"):
-                        if any(ch in part for ch in "*?"):
-                            break
-                        if part:
-                            lit_parts.append(part)
-                    lit_prefix = "/".join(lit_parts)
+                    lit_prefix = _glob_static_prefix(pat, "*?")
                     if lit_prefix and "[" in lit_prefix and os.path.lexists(os.path.join(root_str, lit_prefix)):
                         target = _resolve_test_include_target(
                             lit_prefix, root_res, nested_dir_strs, eff_nested_prefixes, ws_exclude, allow_file=False
@@ -234,13 +240,7 @@ def _extract_test_include_targets(
                         if target is not None:
                             _record_target(*target)
                         continue
-                prefix_parts = []
-                for part in pat.split("/"):
-                    if any(ch in part for ch in "*?["):
-                        break
-                    if part:
-                        prefix_parts.append(part)
-                prefix = "/".join(prefix_parts)
+                prefix = _glob_static_prefix(pat)
                 if not prefix:
                     leading_wildcard_pats.append(f"{pat}/" if has_trailing_slash else pat)
                     continue
@@ -366,20 +366,18 @@ def reconcile_code_ownership(
     allowed_dot_dirs = _extract_explicit_dot_dirs((*pkg_dirs, *resolver.declared_files(), *structural_globs))
     extra_scan_dirs: set[str] = set(pkg_dirs)
     extra_declared_files: set[str] = set()
+    root_globs: set[str] = set(resolver.root_globs())
     for raw_sg in structural_globs:
         for exp_sg in expand_brace_globs(raw_sg.replace("\\", "/")):
-            clean_sg = exp_sg.strip()
+            clean_sg = _normalize_rel_path(exp_sg)
             if not clean_sg or _is_absolute_or_drive_path(clean_sg):
                 continue
             if any(ch in clean_sg for ch in "*?["):
-                pref_parts = [pt for pt in clean_sg.split("/") if pt]
-                lit = []
-                for pt in pref_parts:
-                    if any(ch in pt for ch in "*?["):
-                        break
-                    lit.append(pt)
+                lit = _glob_static_prefix(clean_sg)
                 if lit:
-                    extra_scan_dirs.add("/".join(lit))
+                    extra_scan_dirs.add(lit)
+                else:
+                    root_globs.add(clean_sg)
             else:
                 extra_declared_files.add(clean_sg)
     for pkg in sorted(extra_scan_dirs):
@@ -429,6 +427,23 @@ def reconcile_code_ownership(
                     continue
                 with contextlib.suppress(ValueError):
                     candidates.setdefault(p_file.relative_to(root_res).as_posix(), p_file)
+
+    if root_globs:
+        eidos_res = _safe_resolve_or_none(index.eidos_dir)
+        for rel_rg, p_rg in _iter_root_glob_files(
+            root_res,
+            root_globs,
+            eidos_res=eidos_res,
+            nested_roots=nested_roots,
+            nested_prefixes=nested_prefixes,
+            ws_exclude=ws_exclude,
+            allowed_dot_dirs=allowed_dot_dirs,
+        ):
+            if _is_governed_source_file(p_rg.name, allow_dotfile=True) and (
+                _resolve_contained_code_file(p_rg, root_res, ws_exclude=ws_exclude, nested_prefixes=nested_prefixes)
+                is not None
+            ):
+                candidates.setdefault(rel_rg, p_rg)
 
     manifest = {
         r["rel_path"]: r["doc_id"]
@@ -695,13 +710,7 @@ def check_index_dirty(index: Any) -> tuple[bool, list[Path], list[Path]]:
     root_len = len(root_prefix)
     nested_roots = set(discover_nested_subproject_roots(index.root, repo_config=cfg))
     nested_dir_strs = {os.path.normpath(str(nr)) for nr in nested_roots}
-    nested_prefixes = tuple(
-        sorted(
-            f"{str(nr)[root_len:].replace(chr(92), '/').rstrip('/')}/"
-            for nr in nested_roots
-            if os.path.normcase(str(nr)).startswith(root_prefix_cmp) and nr != root_res
-        )
-    )
+    nested_prefixes = _nested_prefixes_from_dir_strs(nested_dir_strs, root_res)
 
     def _rel_path(full_str: str) -> str:
         if os.path.normcase(full_str).startswith(root_prefix_cmp):
@@ -788,9 +797,10 @@ def check_index_dirty(index: Any) -> tuple[bool, list[Path], list[Path]]:
             source_mapping_paths.add(cleaned_sg)
     allowed_dot_dirs = _extract_explicit_dot_dirs(source_mapping_paths)
 
+    root_glob_patterns: list[str] = []
     for raw_pp in sorted(source_mapping_paths):
         for exp_pp in expand_brace_globs(raw_pp.replace("\\", "/")):
-            pp = exp_pp.strip()
+            pp = _normalize_rel_path(exp_pp)
             if not pp or pp.upper() in _PLACEHOLDER_PATHS or _is_absolute_or_drive_path(pp):
                 continue
             if any(ch in pp for ch in "*?["):
@@ -800,30 +810,20 @@ def check_index_dirty(index: Any) -> tuple[bool, list[Path], list[Path]]:
                     if not any(seg == ".." for seg in pp.split("/")) and os.path.exists(lit_full):
                         candidates_pp.append(pp)
                 else:
-                    lit_parts = []
-                    for part in pp.split("/"):
-                        if any(ch in part for ch in "*?"):
-                            break
-                        if part:
-                            lit_parts.append(part)
-                    lit_pp = "/".join(lit_parts)
+                    lit_pp = _glob_static_prefix(pp, "*?")
                     if (
                         lit_pp
                         and "[" in lit_pp
-                        and not any(seg == ".." for seg in lit_parts)
+                        and not any(seg == ".." for seg in lit_pp.split("/"))
                         and os.path.isdir(os.path.normpath(os.path.join(root_str, lit_pp)))
                     ):
                         candidates_pp.append(lit_pp)
                 if not candidates_pp:
-                    prefix_parts = []
-                    for part in pp.split("/"):
-                        if any(ch in part for ch in "*?["):
-                            break
-                        if part:
-                            prefix_parts.append(part)
-                    pref = "/".join(prefix_parts)
+                    pref = _glob_static_prefix(pp)
                     if pref:
                         candidates_pp.append(pref)
+                    else:
+                        root_glob_patterns.append(pp)
             else:
                 candidates_pp = [pp]
             for cand_pp in candidates_pp:
@@ -1035,6 +1035,19 @@ def check_index_dirty(index: Any) -> tuple[bool, list[Path], list[Path]]:
         ):
             explicit_code_files.append(os.path.normpath(str(res_inc)))
 
+    if root_glob_patterns:
+        eidos_res = _safe_resolve_or_none(index.eidos_dir)
+        for _rel_rg, p_rg in _iter_root_glob_files(
+            root_res,
+            root_glob_patterns,
+            eidos_res=eidos_res,
+            nested_roots=nested_roots,
+            nested_prefixes=nested_prefixes,
+            ws_exclude=ws_exclude,
+            allowed_dot_dirs=allowed_dot_dirs,
+        ):
+            explicit_code_files.append(os.path.normpath(str(p_rg)))
+
     for full_pp in explicit_code_files:
         quick_rel = _rel_path(full_pp)
         if quick_rel in disk_files:
@@ -1063,13 +1076,6 @@ def check_index_dirty(index: Any) -> tuple[bool, list[Path], list[Path]]:
             disk_files.add(rel_code)
             _check_file_str(norm_full, rel_code, stat.st_mtime)
 
-    root_glob_patterns = [
-        exp_pp.strip()
-        for raw_pp in source_mapping_paths
-        for exp_pp in expand_brace_globs(raw_pp.replace("\\", "/"))
-        if any(ch in exp_pp for ch in "*?[")
-        and "/" not in exp_pp.strip().split("*", 1)[0].split("?", 1)[0].split("[", 1)[0]
-    ]
     for rel_tracked in db_files:
         if nested_prefixes and rel_tracked.startswith(nested_prefixes):
             continue

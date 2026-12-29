@@ -81,6 +81,9 @@ _SG_COMMENT_LANG_MAP: dict[str, str] = {
     ".swift": "swift",
     ".vue": "vue",
     ".svelte": "svelte",
+    ".hcl": "hcl",
+    ".tf": "hcl",
+    ".tofu": "hcl",
 }
 _SUPPORTED_SG_LANGS = frozenset(
     {
@@ -192,23 +195,206 @@ def _blank_cpp_export_macros(content: str) -> str:
     return _CPP_TYPE_MACRO_HEADER_RE.sub(_replace_type_hdr, res)
 
 
-_SFC_COMMENT_OR_SCRIPT_RE = re.compile(
-    r"""<!--.*?-->|<script\b(?:[^>"']|"[^"]*"|'[^']*')*>(.*?)</script>""",
+_SFC_OPEN_OR_COMMENT_RE = re.compile(
+    r"""<!--.*?-->|<script\b(?:[^>"']|"[^"]*"|'[^']*')*>""",
     re.DOTALL | re.IGNORECASE,
 )
+_JS_REGEX_PREFIX_KEYWORDS = frozenset(
+    {
+        "return",
+        "throw",
+        "case",
+        "in",
+        "of",
+        "typeof",
+        "void",
+        "delete",
+        "new",
+        "await",
+        "yield",
+        "else",
+        "do",
+        "instanceof",
+    }
+)
+
+
+def _find_sfc_script_close(content: str, start: int) -> tuple[int, int] | None:
+    """Scan a Vue/Svelte ``<script>`` body from ``start`` and return ``(close_start, close_end)`` of the matching ``</script>``.
+
+    Respects JS/TS single/double strings, nested template literals (`` `...${...}...` ``),
+    regex literals (with ``[...]`` char classes and newline fail-safe rewind), and ``//`` / ``/* */`` comments.
+    """
+    n = len(content)
+    i = start
+    in_tmpl = False
+    tmpl_brace_depths: list[int] = []
+    can_start_regex = True
+
+    while i < n:
+        ch = content[i]
+        if in_tmpl:
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == "`":
+                in_tmpl = False
+                can_start_regex = False
+                i += 1
+                continue
+            if ch == "$" and i + 1 < n and content[i + 1] == "{":
+                tmpl_brace_depths.append(0)
+                in_tmpl = False
+                can_start_regex = True
+                i += 2
+                continue
+            i += 1
+            continue
+
+        if ch == "<" and not tmpl_brace_depths and content[i : i + 8].lower() == "</script":
+            j = i + 8
+            while j < n and content[j] in " \t\r\n":
+                j += 1
+            if j < n and content[j] == ">":
+                return i, j + 1
+
+        if ch in " \t\r\n":
+            i += 1
+            continue
+
+        if ch == "/" and i + 1 < n:
+            nxt = content[i + 1]
+            if nxt == "/":
+                nl = content.find("\n", i + 2)
+                i = n if nl == -1 else nl + 1
+                continue
+            if nxt == "*":
+                end_blk = content.find("*/", i + 2)
+                i = n if end_blk == -1 else end_blk + 2
+                continue
+            if can_start_regex:
+                j = i + 1
+                in_class = False
+                closed = False
+                while j < n:
+                    rc = content[j]
+                    if rc == "\\" and j + 1 < n:
+                        j += 2
+                        continue
+                    if rc in ("\n", "\r"):
+                        break
+                    if rc == "[":
+                        in_class = True
+                    elif rc == "]" and in_class:
+                        in_class = False
+                    elif rc == "/" and not in_class:
+                        closed = True
+                        j += 1
+                        while j < n and content[j].isalpha():
+                            j += 1
+                        break
+                    j += 1
+                if closed:
+                    i = j
+                    can_start_regex = False
+                    continue
+
+        if ch in ('"', "'"):
+            q = ch
+            i += 1
+            while i < n:
+                sc = content[i]
+                if sc == "\\" and i + 1 < n:
+                    i += 3 if content[i + 1 : i + 3] == "\r\n" else 2
+                    continue
+                if sc == q:
+                    i += 1
+                    break
+                if sc in ("\n", "\r"):
+                    break
+                i += 1
+            can_start_regex = False
+            continue
+
+        if ch == "`":
+            in_tmpl = True
+            i += 1
+            continue
+
+        if ch == "{":
+            if tmpl_brace_depths:
+                tmpl_brace_depths[-1] += 1
+            can_start_regex = True
+            i += 1
+            continue
+
+        if ch == "}":
+            if tmpl_brace_depths:
+                if tmpl_brace_depths[-1] == 0:
+                    tmpl_brace_depths.pop()
+                    in_tmpl = True
+                    i += 1
+                    continue
+                tmpl_brace_depths[-1] -= 1
+            can_start_regex = True
+            i += 1
+            continue
+
+        if ch.isalpha() or ch in ("_", "$"):
+            j = i + 1
+            while j < n and (content[j].isalnum() or content[j] in ("_", "$")):
+                j += 1
+            can_start_regex = content[i:j] in _JS_REGEX_PREFIX_KEYWORDS
+            i = j
+            continue
+
+        if ch.isdigit():
+            j = i + 1
+            while j < n and (content[j].isalnum() or content[j] in ("_", ".")):
+                j += 1
+            can_start_regex = False
+            i = j
+            continue
+
+        if ch in (")", "]"):
+            can_start_regex = False
+        elif ch in ("+", "-") and i + 1 < n and content[i + 1] == ch:
+            can_start_regex = False
+            i += 2
+            continue
+        else:
+            can_start_regex = True
+        i += 1
+    return None
 
 
 def _extract_sfc_script_blocks_with_offsets(content: str) -> list[tuple[str, int, int]]:
     """Extract ``(script_body, line_offset_0based, char_offset_0based)`` blocks from ``.vue`` / ``.svelte`` SFCs, skipping HTML-commented ``<!-- <script>...</script> -->`` blocks."""
     blocks: list[tuple[str, int, int]] = []
     saw_commented_script = False
-    for m in _SFC_COMMENT_OR_SCRIPT_RE.finditer(content):
-        body = m.group(1)
-        if body is None:
-            if "<script" in m.group(0).lower():
+    pos = 0
+    n = len(content)
+    while pos < n:
+        m = _SFC_OPEN_OR_COMMENT_RE.search(content, pos)
+        if m is None:
+            break
+        raw = m.group(0)
+        if raw.startswith("<!--"):
+            if "<script" in raw.lower():
                 saw_commented_script = True
+            pos = m.end()
             continue
-        blocks.append((body, content[: m.start(1)].count("\n"), m.start(1)))
+        if raw[:-1].rstrip().endswith("/"):
+            pos = m.end()
+            continue
+        body_start = m.end()
+        close_span = _find_sfc_script_close(content, body_start)
+        if close_span is None:
+            pos = body_start
+            continue
+        close_start, close_end = close_span
+        blocks.append((content[body_start:close_start], content[:body_start].count("\n"), body_start))
+        pos = close_end
     if blocks:
         return blocks
     if saw_commented_script:
@@ -407,6 +593,9 @@ def _sg_parse_root_safe(text: str, sg_lang: str) -> Any | None:
         return None
 
 
+_MAX_SG_COMMENT_WALK_NODES = 500_000
+
+
 def _collect_sg_comment_spans(text: str, sg_lang: str) -> list[tuple[int, int]]:
     """Collect sorted non-overlapping ``(start, end)`` char spans of all comment AST nodes across 17 languages via ``SgRoot``."""
     if not text:
@@ -426,24 +615,30 @@ def _collect_sg_comment_spans(text: str, sg_lang: str) -> list[tuple[int, int]]:
     allow_c_block = sg_lang not in ("python", "ruby")
     n = len(text)
 
-    def _walk(node: Any) -> None:
+    stack: list[Any] = [root]
+    visited = 0
+    while stack:
+        visited += 1
+        if visited > _MAX_SG_COMMENT_WALK_NODES:
+            break
+        node = stack.pop()
         kind = node.kind()
         if "comment" in kind:
             rng = node.range()
             s, e = rng.start.index, rng.end.index
             if 0 <= s < e <= n:
                 spans.append((s, e))
-            return
+            continue
         if allow_c_block and kind == "ERROR":
             rng = node.range()
             s = rng.start.index
             if 0 <= s < n and text.startswith("/*", s) and text.find("*/", s + 2) == -1:
                 spans.append((s, n))
-                return
-        for ch in node.children():
-            _walk(ch)
+                continue
+        children = node.children()
+        if children:
+            stack.extend(reversed(children))
 
-    _walk(root)
     if len(spans) <= 1:
         return spans
     spans.sort()
@@ -584,7 +779,7 @@ def blank_comments_outside_strings(
         is_hash_lang = sg_lang in ("python", "ruby")
         hash_ok = (
             hash_comments is None
-            or (hash_comments is True and sg_lang in ("python", "ruby", "php"))
+            or (hash_comments is True and sg_lang in ("python", "ruby", "php", "hcl"))
             or (hash_comments is False and not is_hash_lang)
         )
         rust_ok = rust_lifetimes is None or sg_lang == "rust" or rust_lifetimes is False

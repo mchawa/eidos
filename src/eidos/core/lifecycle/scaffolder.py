@@ -3,6 +3,7 @@
 import contextlib
 import os
 import re
+import warnings
 from pathlib import Path
 from typing import Any
 
@@ -122,6 +123,7 @@ def create_spec(
     *,
     client: str | None = None,
     design_system: str | None = None,
+    require_existing_parent: bool = False,
 ) -> Path:
     """Scaffold a minimal, schema-valid living specification blueprint across the 15 living specification types.
 
@@ -193,9 +195,15 @@ def create_spec(
     eidos_resolved = validate_contained_path(eidos_dir, root=None, stop_at=git_stop, error_cls=ValueError)
 
     specs_by_id = _scan_live_specs_by_id(eidos_dir)
+    active_specs_by_id = {
+        sid: info
+        for sid, info in specs_by_id.items()
+        if str(info[2].get("status", "active")).strip().lower() not in ("deprecated", "retired")
+    }
+    required_parent: tuple[str, str, str] | None = None
 
     def _first_of_type(dtype: str, fallback: str) -> str:
-        ids = sorted(i for i, (_, dt, _) in specs_by_id.items() if dt == dtype)
+        ids = sorted(i for i, (_, dt, _) in active_specs_by_id.items() if dt == dtype)
         return ids[0] if ids else fallback
 
     def _derive_project_stem() -> str:
@@ -205,7 +213,7 @@ def create_spec(
             ("tech/container", "CNT-"),
             ("design/system", "DS-"),
         ):
-            ids = sorted(i for i, (_, dt, _) in specs_by_id.items() if dt == dtype)
+            ids = sorted(i for i, (_, dt, _) in active_specs_by_id.items() if dt == dtype)
             if ids:
                 raw_stem = ids[0].upper().removeprefix(pfx)
                 trimmed = re.sub(r"-\d+$", "", raw_stem) if dtype == "product/system" else raw_stem
@@ -233,7 +241,7 @@ def create_spec(
     elif canonical_key == "architecture":
         dest_dir = eidos_dir / "architecture"
         dest_file = dest_dir / "system-architecture.md"
-        existing_personas = sorted(pid for pid, (_, dt, _) in specs_by_id.items() if dt == "product/persona")
+        existing_personas = sorted(pid for pid, (_, dt, _) in active_specs_by_id.items() if dt == "product/persona")
         fm = {
             "type": "tech/architecture",
             "id": doc_id,
@@ -246,15 +254,16 @@ def create_spec(
         body = render_spec_template("tech/architecture", heading=heading)
 
     elif canonical_key == "capability":
-        existing_domains = sorted(did for did, (_, dt, _) in specs_by_id.items() if dt == "product/domain")
+        existing_domains = sorted(did for did, (_, dt, _) in active_specs_by_id.items() if dt == "product/domain")
         resolved_domain = existing_domains[0] if existing_domains else f"DOM-{project_stem}"
+        required_parent = (resolved_domain, "product/domain", "domain")
         domain_slug = resolved_domain.lower().removeprefix("dom-").replace("_", "-")
 
-        existing_cnts = sorted(cid for cid, (_, dt, _) in specs_by_id.items() if dt == "tech/container")
-        existing_personas = sorted(pid for pid, (_, dt, _) in specs_by_id.items() if dt == "product/persona")
+        existing_cnts = sorted(cid for cid, (_, dt, _) in active_specs_by_id.items() if dt == "tech/container")
+        existing_personas = sorted(pid for pid, (_, dt, _) in active_specs_by_id.items() if dt == "product/persona")
 
-        if resolved_domain in specs_by_id:
-            dest_dir = specs_by_id[resolved_domain][0].parent / "capabilities"
+        if resolved_domain in active_specs_by_id:
+            dest_dir = active_specs_by_id[resolved_domain][0].parent / "capabilities"
         else:
             exact_dom_dir = eidos_dir / "domains" / domain_slug
             if exact_dom_dir.is_dir():
@@ -313,6 +322,7 @@ def create_spec(
         dest_dir = eidos_dir / "architecture" / "contracts"
         dest_file = dest_dir / f"{_strip_type_prefix(slug, 'ctr-')}.md"
         cnt_owner = _first_of_type("tech/container", f"CNT-{project_stem}")
+        required_parent = (cnt_owner, "tech/container", "container")
         fm = {
             "type": "tech/contract",
             "id": doc_id,
@@ -342,6 +352,7 @@ def create_spec(
         dest_dir = eidos_dir / "architecture" / "components"
         dest_file = dest_dir / f"{_strip_type_prefix(slug, 'cmp-')}.md"
         parent_cnt = _first_of_type("tech/container", f"CNT-{project_stem}")
+        required_parent = (parent_cnt, "tech/container", "container")
         fm = {
             "type": "tech/component",
             "id": doc_id,
@@ -407,6 +418,8 @@ def create_spec(
             client=client,
             write_tokens=False,
         )
+        if canonical_key in ("ui-component", "client"):
+            required_parent = (str(fm["design_system"]), "design/system", "design-system")
 
     else:
         raise ValueError(f"Unsupported canonical key '{canonical_key}'")
@@ -453,6 +466,26 @@ def create_spec(
     if errors:
         err_msg = "; ".join(errors)
         raise ValueError(f"Generated specification failed validation: {err_msg}")
+
+    if required_parent is not None:
+        parent_id, expected_parent_type, parent_type_key = required_parent
+        parent_entry = existing_by_id.get(parent_id.upper())
+        parent_status = str(parent_entry[2].get("status", "active")).strip().lower() if parent_entry is not None else ""
+        parent_msg: str | None = None
+        if parent_entry is None or parent_entry[1] != expected_parent_type:
+            parent_msg = (
+                f"Parent {parent_type_key} '{parent_id}' referenced by '{doc_id}' does not exist under '{eidos_dir}'. "
+                f"Create it first via 'eidos spec create {parent_type_key} {parent_id} --title \"...\"' so 'eidos validate' passes."
+            )
+        elif parent_status in ("deprecated", "retired"):
+            parent_msg = (
+                f"Parent {parent_type_key} '{parent_id}' referenced by '{doc_id}' is {parent_status} under '{eidos_dir}'. "
+                f"Create or reference an active {parent_type_key} instead."
+            )
+        if parent_msg is not None:
+            if require_existing_parent:
+                raise ValueError(parent_msg)
+            warnings.warn(parent_msg, UserWarning, stacklevel=2)
 
     created_dirs: list[Path] = []
     cur_d = dest_dir

@@ -20,6 +20,7 @@ from eidos.core.index.context.memories import (
 )
 from eidos.core.index.graph.graph_index import get_architectural_index
 from eidos.core.index.graph.storage import iter_sqlite_chunks
+from eidos.core.index.sync.cochange import _bind_index_cochange_git_source
 from eidos.core.index.sync.code_graph import resolve_unindexed_file_owners
 from eidos.core.spec.parser import parse_spec_file
 from eidos.core.spec.validator import ValidationReport
@@ -152,6 +153,7 @@ class DriftCheckResult:
     affected_memories: list[dict[str, Any]] = field(default_factory=list)
     affected_tests: list[dict[str, Any]] = field(default_factory=list)
     unanalyzed_owned_files: list[dict[str, Any]] = field(default_factory=list)
+    analysis_coverage: dict[str, Any] = field(default_factory=dict)
     boundaries_only: bool = False
     remediation_suggestions: list[str] = field(default_factory=list)
     eval_config: EidosConfig | None = None
@@ -808,6 +810,22 @@ def _resolve_spec_coverage_verdict(
     return False, False, False, False, []
 
 
+def _collect_drift_analysis_coverage(ctx: DriftEvalContext) -> dict[str, Any]:
+    """Collect strictly non-blocking unified ``analysis_coverage`` telemetry for ``ctx``."""
+    from eidos.core.index.sync.analysis_coverage import collect_analysis_coverage, empty_analysis_coverage
+
+    if ctx.eidos_symlink_or_escape or ctx.idx is None:
+        return empty_analysis_coverage()
+    return collect_analysis_coverage(
+        ctx.eval_root,
+        conn=ctx.idx._get_connection(),
+        eidos_dir=ctx.eval_eidos,
+        repo_config=ctx.eval_config,
+        git_repo_root=ctx.snap_git_root,
+        source_ref=ctx.snap_source_ref,
+    )
+
+
 def _collect_drift_advisories(
     ctx: DriftEvalContext,
     classification: ChangedFilesClassification,
@@ -829,6 +847,8 @@ def _collect_drift_advisories(
         smap=code_stage.smap,
         symbol_diffs=code_stage.symbol_diffs,
         all_changed_files=changed_files,
+        git_repo_root=ctx.snap_git_root,
+        source_ref=ctx.snap_source_ref,
     )
     cross_layer_review = (
         []
@@ -990,6 +1010,7 @@ def detect_drift(
         )
         if idx is not None:
             if base_ctx.snap_root is not None:
+                _bind_index_cochange_git_source(idx, git_repo_root=base_ctx.repo_root, head_ref=base_ctx.head_ref)
                 idx.sync()
             elif hasattr(idx, "_ensure_synced"):
                 idx._ensure_synced(bypass_debounce=True)
@@ -1068,6 +1089,7 @@ def detect_drift(
                 ctx, classification, code_stage, validation_stage.validation_report, changed_files
             )
         )
+        analysis_coverage = _collect_drift_analysis_coverage(ctx)
 
         remediation = build_drift_remediation(
             base_direct_drift=base_direct_drift,
@@ -1120,6 +1142,7 @@ def detect_drift(
             affected_memories=affected_memories,
             affected_tests=affected_tests,
             unanalyzed_owned_files=unanalyzed_owned_files,
+            analysis_coverage=analysis_coverage,
             boundaries_only=boundaries_only,
             remediation_suggestions=remediation,
             eval_config=ctx.eval_config,

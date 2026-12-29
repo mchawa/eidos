@@ -103,6 +103,235 @@ def _ts_export_spec_text(node: Any, *, allow_string: bool = False, allow_default
     return ""
 
 
+def _ts_enclosing_namespace_nodes(node: Any) -> list[Any]:
+    """Return enclosing TypeScript ``internal_module`` ancestors from outermost to innermost."""
+    chain: list[Any] = []
+    anc = node.parent() if node is not None else None
+    while anc is not None:
+        if anc.kind() == "internal_module":
+            chain.append(anc)
+        anc = anc.parent()
+    chain.reverse()
+    return chain
+
+
+def _ts_enclosing_namespace_name(node: Any) -> str | None:
+    """Return dotted enclosing TS ``internal_module`` name (e.g. ``'AuthKit'`` or ``'Outer.Inner'``), or ``None``."""
+    chain = _ts_enclosing_namespace_nodes(node)
+    if not chain:
+        return None
+    parts = [nm for ns in chain if (nm := _extract_ts_decl_name(ns))]
+    return ".".join(parts) if parts else None
+
+
+def _is_ts_node_in_namespace_or_module(node: Any) -> bool:
+    """Return True if ``node`` lies strictly inside a TS ``internal_module`` or ambient ``module`` block."""
+    anc = node.parent() if node is not None else None
+    while anc is not None:
+        if anc.kind() in ("internal_module", "module"):
+            return True
+        anc = anc.parent()
+    return False
+
+
+def _ts_exported_class_expr_name(cls_node: Any) -> str | None:
+    """Return the exported symbol name if a JS/TS ``class`` expression is directly exported (ESM default or CommonJS)."""
+    if cls_node is None or cls_node.kind() != "class":
+        return None
+    cur = cls_node
+    parent = cur.parent()
+    while parent is not None and parent.kind() == "parenthesized_expression":
+        cur = parent
+        parent = cur.parent()
+    if parent is None:
+        return None
+    pk = parent.kind()
+    if pk == "export_statement":
+        if any(c.kind() == "default" or c.text() == "default" for c in parent.children()):
+            return _extract_ts_decl_name(cls_node) or "default"
+        return None
+    if pk == "assignment_expression":
+        right = parent.field("right")
+        left = parent.field("left")
+        if right is None or left is None or left.kind() != "member_expression":
+            return None
+        if right.range() != cur.range():
+            return None
+        left_text = left.text().strip()
+        if left_text == "module.exports":
+            return _extract_ts_decl_name(cls_node) or "default"
+        obj = left.field("object")
+        prop = left.field("property")
+        if (
+            obj is not None
+            and prop is not None
+            and obj.text().strip() in ("exports", "module.exports")
+            and prop.kind() == "property_identifier"
+        ):
+            return prop.text().strip()
+        return None
+    if pk == "pair":
+        key = parent.field("key")
+        val = parent.field("value")
+        if (
+            key is None
+            or val is None
+            or val.range() != cur.range()
+            or key.kind() not in ("property_identifier", "identifier")
+        ):
+            return None
+        obj_lit = parent.parent()
+        if obj_lit is None or obj_lit.kind() != "object":
+            return None
+        anc = obj_lit.parent()
+        while anc is not None and anc.kind() == "parenthesized_expression":
+            anc = anc.parent()
+        if anc is not None and anc.kind() == "assignment_expression":
+            left = anc.field("left")
+            if left is not None and left.kind() == "member_expression" and left.text().strip() == "module.exports":
+                return key.text().strip()
+    return None
+
+
+def _evaluate_ts_namespace_visibility(
+    ast_node: Any,
+    sym_name: str,
+    ts_exports: set[str] | None,
+    mods: set[str],
+    *,
+    is_class_member: bool = False,
+) -> bool | None:
+    """Evaluate visibility of a JS/TS symbol nested inside one or more TypeScript ``internal_module`` namespaces."""
+    chain = _ts_enclosing_namespace_nodes(ast_node)
+    if not chain:
+        return None
+    chain_ambient = False
+    for idx, ns in enumerate(chain):
+        p = ns.parent()
+        is_amb = p is not None and p.kind() == "ambient_declaration"
+        if is_amb:
+            p = p.parent()
+        is_direct_exp = p is not None and p.kind() == "export_statement"
+        if idx == 0:
+            ns_name = (_extract_ts_decl_name(ns) or "").strip()
+            ns_top = ns_name.split(".", 1)[0]
+            is_exp = is_direct_exp or (ts_exports is not None and (ns_name in ts_exports or ns_top in ts_exports))
+        else:
+            is_exp = is_direct_exp or chain_ambient
+        if not is_exp:
+            return False
+        chain_ambient = chain_ambient or is_amb
+    if is_class_member:
+        return None
+    if chain_ambient:
+        return True
+    if "export" in mods or ast_node.kind() == "export_statement":
+        return True
+    inner_body = chain[-1].field("body")
+    if inner_body is not None and sym_name:
+        for stmt in inner_body.children():
+            if stmt.kind() != "export_statement":
+                continue
+            for ch in stmt.children():
+                if ch.kind() == "export_clause":
+                    for spec in ch.find_all(kind="export_specifier"):
+                        n_node = spec.field("name")
+                        if n_node is not None and _ts_export_spec_text(n_node) == sym_name:
+                            return True
+    return False
+
+
+def _ruby_scope_span(node: Any) -> tuple[int, int] | None:
+    anc = node.parent() if node is not None else None
+    while anc is not None:
+        if anc.kind() in ("body_statement", "program"):
+            rng = anc.range()
+            return (rng.start.index, rng.end.index)
+        anc = anc.parent()
+    return None
+
+
+def _collect_ruby_explicit_method_vis(
+    root_node: Any,
+) -> dict[tuple[tuple[int, int] | None, str, bool], list[tuple[int, str]]]:
+    """Collect Ruby ``private :sym`` / ``protected :sym`` / ``public :sym`` / ``private_class_method :sym`` calls per scope."""
+    vis_map: dict[tuple[tuple[int, int] | None, str, bool], list[tuple[int, str]]] = {}
+    for call in root_node.find_all(kind="call"):
+        m_field = call.field("method")
+        if m_field is None:
+            continue
+        m_txt = m_field.text().strip()
+        if m_txt in ("private", "protected", "public"):
+            vis, is_singleton = m_txt, False
+        elif m_txt == "private_class_method":
+            vis, is_singleton = "private", True
+        elif m_txt == "public_class_method":
+            vis, is_singleton = "public", True
+        else:
+            continue
+        args = call.field("arguments")
+        if args is None:
+            continue
+        arg_items = list(args.children())
+        if any(ch.kind() in ("method", "singleton_method") for ch in arg_items):
+            continue
+        scope = _ruby_scope_span(call)
+        pos = call.range().start.index
+        cand_nodes: list[Any] = []
+        for ch in arg_items:
+            if ch.kind() == "array":
+                cand_nodes.extend(ch.children())
+            else:
+                cand_nodes.append(ch)
+        for item in cand_nodes:
+            ik = item.kind()
+            nm = ""
+            if ik == "simple_symbol":
+                nm = item.text().lstrip(":").strip()
+            elif ik in ("delimited_symbol", "string"):
+                nm = "".join(c.text() for c in item.children() if c.kind() == "string_content").strip()
+            elif ik == "bare_symbol":
+                nm = item.text().strip()
+            if nm:
+                vis_map.setdefault((scope, nm, is_singleton), []).append((pos, vis))
+    return vis_map
+
+
+def _resolve_ruby_method_visibility(
+    m_node: Any,
+    fk: str,
+    fname: str,
+    explicit_vis: dict[tuple[tuple[int, int] | None, str, bool], list[tuple[int, str]]],
+) -> str:
+    """Resolve effective Ruby method visibility combining inline modifiers, section switches, and ``private :sym`` calls."""
+    rb_vis = "public"
+    p_node = m_node.parent()
+    if p_node is not None and p_node.kind() == "argument_list":
+        p_node = p_node.parent()
+    if p_node is not None and p_node.kind() == "call":
+        m_field = p_node.field("method")
+        if m_field is not None:
+            m_txt = m_field.text().strip()
+            if m_txt in ("private", "protected", "public"):
+                rb_vis = m_txt
+            elif m_txt == "private_class_method":
+                rb_vis = "private"
+    elif fk == "method":
+        prev_sib = m_node.prev()
+        while prev_sib is not None:
+            if prev_sib.kind() == "identifier" and prev_sib.text().strip() in ("private", "protected", "public"):
+                rb_vis = prev_sib.text().strip()
+                break
+            prev_sib = prev_sib.prev()
+    entries = explicit_vis.get((_ruby_scope_span(m_node), fname, fk == "singleton_method"))
+    if entries:
+        m_pos = m_node.range().start.index
+        later = [(pos, v) for pos, v in entries if pos > m_pos]
+        if later:
+            rb_vis = max(later, key=lambda item: item[0])[1]
+    return rb_vis
+
+
 def _extract_ts_exported_names(
     content: str,
     ts_root: Any = None,
@@ -127,15 +356,22 @@ def _extract_ts_exported_names(
         "interface_declaration",
         "type_alias_declaration",
         "enum_declaration",
+        "internal_module",
     )
+    anon_default_expr_kinds = ("function_expression", "function", "generator_function", "arrow_function", "class")
     for exp in ts_root.find_all(kind="export_statement"):
+        if _is_ts_node_in_namespace_or_module(exp):
+            continue
         has_source = exp.field("source") is not None or any(c.kind() == "from" for c in exp.children())
+        is_default_exp = any(c.kind() == "default" or c.text() == "default" for c in exp.children())
         for ch in exp.children():
             ck = ch.kind()
             if ck in decl_kinds:
                 n = _extract_ts_decl_name(ch)
                 if n:
                     exports.add(n)
+                    if ck == "internal_module" and "." in n:
+                        exports.add(n.split(".", 1)[0])
             elif ck == "ambient_declaration":
                 for amb_ch in ch.children():
                     ack = amb_ch.kind()
@@ -143,6 +379,8 @@ def _extract_ts_exported_names(
                         n = _extract_ts_decl_name(amb_ch)
                         if n:
                             exports.add(n)
+                            if ack == "internal_module" and "." in n:
+                                exports.add(n.split(".", 1)[0])
                     elif ack in ("lexical_declaration", "variable_declaration"):
                         for vd in amb_ch.children():
                             if vd.kind() == "variable_declarator":
@@ -194,6 +432,12 @@ def _extract_ts_exported_names(
                         exports.add(id_node.text().strip())
             elif ck in ("identifier", "type_identifier"):
                 exports.add(ch.text().strip())
+            elif is_default_exp:
+                unwrapped = _unwrap_js_parens(ch)
+                if unwrapped is not None and unwrapped.kind() in anon_default_expr_kinds:
+                    dname_n = None if unwrapped.kind() == "arrow_function" else unwrapped.field("name")
+                    dname = dname_n.text().strip() if dname_n is not None else ""
+                    exports.add(dname if dname else "default")
 
     for stmt in ts_root.children():
         if stmt.kind() != "expression_statement":
@@ -210,9 +454,14 @@ def _extract_ts_exported_names(
             rhs = _unwrap_js_parens(right)
             if rhs is None:
                 continue
-            if rhs.kind() == "identifier":
+            rk = rhs.kind()
+            if rk == "identifier":
                 exports.add(rhs.text().strip())
-            elif rhs.kind() == "object":
+            elif rk in anon_default_expr_kinds:
+                rname_n = None if rk == "arrow_function" else rhs.field("name")
+                rname = rname_n.text().strip() if rname_n is not None else ""
+                exports.add(rname if rname else "default")
+            elif rk == "object":
                 for prop in rhs.children():
                     pk = prop.kind()
                     if pk == "shorthand_property_identifier":
@@ -429,7 +678,9 @@ def _extract_ast_node_modifiers(ast_node: Any, suffix: str) -> set[str]:
             anc = anc.parent()
         if anc is not None and anc.kind() == "export_statement":
             mods.add("export")
-        if ast_node.kind() == "export_statement":
+        if ast_node.kind() == "export_statement" or (
+            ast_node.kind() == "class" and _ts_exported_class_expr_name(ast_node) is not None
+        ):
             mods.add("export")
         return mods
 
@@ -627,6 +878,16 @@ def _evaluate_symbol_visibility(
             if ast_node is not None
             else _extract_signature_modifiers_ast(raw_sig, suffix)
         )
+        if ast_node is not None:
+            ns_vis = _evaluate_ts_namespace_visibility(
+                ast_node,
+                sym.name,
+                ts_exports,
+                mods,
+                is_class_member=(sym.kind == "method"),
+            )
+            if ns_vis is not None:
+                return ns_vis
         if sym.kind == "method":
             if sym.name.startswith(("_", "#")) or (mods & {"private", "protected"}):
                 return False
@@ -641,7 +902,10 @@ def _evaluate_symbol_visibility(
             return bool(ts_exports is not None and sym.name in ts_exports)
         if "export" in mods or raw_sig.startswith("export ") or sym.name == "defineProps":
             return True
-        return bool(ts_exports is not None and sym.name in ts_exports)
+        return bool(
+            ts_exports is not None
+            and (sym.name in ts_exports or (sym.kind == "namespace" and sym.name.split(".", 1)[0] in ts_exports))
+        )
 
     if suffix in _JAVA_KT_EXTS:
         if sym.name.startswith("_"):

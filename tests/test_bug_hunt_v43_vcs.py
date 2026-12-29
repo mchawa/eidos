@@ -577,11 +577,13 @@ def test_bug_53_onboarding_opt_out_ignores_fenced_code_and_accepts_whitespace_pa
     old_agents = render_managed_block("agents-md", "# Eidos Onboarding\n")
     old_claude = render_managed_block("claude-import", "@AGENTS.md\n")
 
-    # 1. Fenced code block bypasses MUST FAIL for AGENTS.md (backticks, tildes, inline prose)
+    # 1. Fenced and CommonMark indented code block bypasses MUST FAIL for AGENTS.md (backticks, tildes, 4-space/tab indent, inline prose)
     bypass_agents_cases = [
         "# Custom\n```html\n<!-- eidos:agents-md off -->\n```\n",
         "# Custom\n~~~markdown\n<!-- eidos:agents-md off -->\n~~~\n",
         "# Custom\nNever put <!-- eidos:agents-md off --> inline.\n",
+        "\t<!--\teidos:agents-md\toff\t-->\r\n# Custom\r\n",
+        "    <!-- eidos:agents-md off -->\n# Custom\n",
     ]
     for content in bypass_agents_cases:
         (repo / "AGENTS.md").write_text(content, encoding="utf-8")
@@ -594,14 +596,15 @@ def test_bug_53_onboarding_opt_out_ignores_fenced_code_and_accepts_whitespace_pa
             fetch_versions_fn=lambda _p, c=content: (old_agents, c),
             validation_report=rep,
         )
-        assert drifted is True, f"fenced/inline bypass must not opt out AGENTS.md: {content!r}"
+        assert drifted is True, f"fenced/indented/inline bypass must not opt out AGENTS.md: {content!r}"
         assert "AGENTS.md" in rep.schema_errors
 
-    # 2. Fenced code block bypasses MUST FAIL for CLAUDE.md
+    # 2. Fenced and CommonMark indented code block bypasses MUST FAIL for CLAUDE.md
     bypass_claude_cases = [
         "# Custom\n```html\n<!-- eidos:claude-import off -->\n```\n",
         "# Custom\n~~~\n<!-- eidos:agents-md off -->\n~~~\n",
         "# Custom\nExample: <!-- eidos:claude-import off -->\n",
+        "\t<!--  eidos:agents-md   off  -->\t\r\n# Custom\r\n",
     ]
     for content in bypass_claude_cases:
         (repo / "CLAUDE.md").write_text(content, encoding="utf-8")
@@ -614,13 +617,13 @@ def test_bug_53_onboarding_opt_out_ignores_fenced_code_and_accepts_whitespace_pa
             fetch_versions_fn=lambda _p, c=content: (old_claude, c),
             validation_report=rep,
         )
-        assert drifted is True, f"fenced/inline bypass must not opt out CLAUDE.md: {content!r}"
+        assert drifted is True, f"fenced/indented/inline bypass must not opt out CLAUDE.md: {content!r}"
         assert "CLAUDE.md" in rep.schema_errors
 
-    # 3. Valid whitespace-padded, CRLF, and UTF-8 BOM opt-out markers MUST PASS for AGENTS.md
+    # 3. Valid CommonMark (0-3 leading spaces) whitespace-padded, CRLF, and UTF-8 BOM opt-out markers MUST PASS for AGENTS.md
     valid_agents_cases = [
         "  <!--   eidos:agents-md   off   -->  \n# Custom\n",
-        "\t<!--\teidos:agents-md\toff\t-->\r\n# Custom\r\n",
+        "   <!--\teidos:agents-md\toff\t-->\r\n# Custom\r\n",
         "\ufeff<!-- eidos:agents-md off -->\n# Custom with BOM\n",
     ]
     for content in valid_agents_cases:
@@ -637,10 +640,10 @@ def test_bug_53_onboarding_opt_out_ignores_fenced_code_and_accepts_whitespace_pa
         assert drifted is False, f"valid opt-out marker rejected for AGENTS.md: {content!r}"
         assert rep.schema_errors == {}
 
-    # 4. Valid whitespace-padded opt-out markers MUST PASS for CLAUDE.md
+    # 4. Valid CommonMark (0-3 leading spaces) whitespace-padded opt-out markers MUST PASS for CLAUDE.md
     valid_claude_cases = [
         "  <!--   eidos:claude-import   off   -->  \n# Custom\n",
-        "\t<!--  eidos:agents-md   off  -->\t\r\n# Custom\r\n",
+        " <!--  eidos:agents-md   off  -->\t\r\n# Custom\r\n",
     ]
     for content in valid_claude_cases:
         (repo / "CLAUDE.md").write_text(content, encoding="utf-8")

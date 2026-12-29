@@ -138,11 +138,13 @@ properties:
           description: "Additional operational notes, migration directives, or deprecation sunset timeline."
         expect:
           type: object
+          minProperties: 1
           additionalProperties: false
           description: "Optional declarative post-condition assertions (structured body and/or frontmatter blocks) expected on the target specification after applying an add, modify, remove, or deprecate mutation."
           properties:
             body:
               type: object
+              minProperties: 1
               additionalProperties: false
               description: "Declarative post-condition assertions evaluated against the uncommented Markdown specification body."
               properties:
@@ -164,9 +166,14 @@ properties:
                   description: "Forbidden substring or list of substrings that must NOT appear in the specification body."
             frontmatter:
               type: object
+              minProperties: 1
               additionalProperties: true
               description: "Typed declarative post-condition assertions evaluated against specification YAML frontmatter fields."
               properties:
+                custom:
+                  type: object
+                  minProperties: 1
+                  description: "Non-empty mapping of custom frontmatter dot-path assertions."
                 source_path:
                   oneOf:
                     - type: "null"

@@ -10,6 +10,7 @@ import re
 import sqlite3
 import tomllib
 from collections.abc import Iterable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +22,9 @@ from eidos.core.index.sync.ts_config import (
 )
 from eidos.core.index.sync.ts_config import (
     _MANIFEST_TRACKED_EXTS as _MANIFEST_TRACKED_EXTS,
+)
+from eidos.core.index.sync.ts_config import (
+    _MAX_TSCONFIG_BYTES as _MAX_TSCONFIG_BYTES,
 )
 from eidos.core.index.sync.ts_config import (
     _TS_CONFIG_FILENAMES as _TS_CONFIG_FILENAMES,
@@ -35,10 +39,37 @@ from eidos.core.index.sync.ts_config import (
     TsPathRule as TsPathRule,
 )
 from eidos.core.index.sync.ts_config import (
+    _collect_js_ts_manifest_dirs as _collect_js_ts_manifest_dirs,
+)
+from eidos.core.index.sync.ts_config import (
     _collect_ts_extends_paths as _collect_ts_extends_paths,
 )
 from eidos.core.index.sync.ts_config import (
+    _extract_pkg_export_targets as _extract_pkg_export_targets,
+)
+from eidos.core.index.sync.ts_config import (
+    _is_abs_or_drive_path as _is_abs_or_drive_path,
+)
+from eidos.core.index.sync.ts_config import (
+    _is_dir_only_js_ts_spec as _is_dir_only_js_ts_spec,
+)
+from eidos.core.index.sync.ts_config import (
+    _normalize_ts_template as _normalize_ts_template,
+)
+from eidos.core.index.sync.ts_config import (
+    _probe_js_ts_target_on_disk as _probe_js_ts_target_on_disk,
+)
+from eidos.core.index.sync.ts_config import (
     _resolve_nearest_ts_config_lazy as _resolve_nearest_ts_config_lazy,
+)
+from eidos.core.index.sync.ts_config import (
+    _stat_signature as _stat_signature,
+)
+from eidos.core.index.sync.ts_config import (
+    _strip_js_ts_spec_query_hash as _strip_js_ts_spec_query_hash,
+)
+from eidos.core.index.sync.ts_config import (
+    _validate_contained_json_file as _validate_contained_json_file,
 )
 from eidos.core.index.sync.ts_config import (
     discover_package_json_dependencies as discover_package_json_dependencies,
@@ -72,13 +103,24 @@ def _resolve_local_php_rel(
     allowed: set[str],
     nested_roots: set[Path],
 ) -> str | None:
-    """Resolve ``raw_val`` strictly within ``eff_root`` and ``allowed`` local `.php` files, rejecting escapes and nested subprojects."""
+    """Resolve ``raw_val`` strictly within ``eff_root`` and ``allowed`` local `.php` files, rejecting escaping host paths and nested subprojects."""
+    clean_raw = raw_val.strip().replace("\\", "/")
+    if not clean_raw:
+        return None
     if eff_root is None:
-        joined = posixpath.join(base_dir.as_posix(), raw_val) if base_dir is not None else raw_val
-        norm = _normalize_rel_path(posixpath.normpath(joined))
+        if _is_abs_or_drive_path(clean_raw):
+            return None
+        base_s = base_dir.as_posix() if base_dir is not None else ""
+        joined = posixpath.join(base_s, clean_raw) if (base_s and base_s != ".") else clean_raw
+        norm_p = posixpath.normpath(joined)
+        if norm_p == ".." or norm_p.startswith("../"):
+            return None
+        norm = _normalize_rel_path(norm_p)
         return norm if norm in allowed else None
     try:
-        cand = Path(raw_val)
+        cand = Path(clean_raw)
+        if _is_abs_or_drive_path(clean_raw) and not cand.is_absolute():
+            return None
         resolved = cand.resolve() if cand.is_absolute() else ((base_dir or eff_root) / cand).resolve()
     except (OSError, RuntimeError, ValueError):
         return None
@@ -362,6 +404,317 @@ def build_php_composer_context_from_db(
     )
 
 
+@dataclass(frozen=True)
+class _PackageImportsEntry:
+    """Parsed ``package.json`` ``imports`` subpath rules (``#...``) anchored to one package directory."""
+
+    pkg_dir: str
+    exact_imports: dict[str, tuple[str, ...]]
+    wildcard_imports: tuple[TsPathRule, ...]
+    external_exact: frozenset[str] = frozenset()
+    external_wildcards: tuple[TsPathRule, ...] = ()
+
+
+def _is_contained_manifest_file(path: Path, eff_root: Path, eff_nested: set[str]) -> Path | None:
+    """Return resolved path when ``path`` (following symlinks) is a regular file strictly inside ``eff_root`` and outside nested subprojects."""
+    try:
+        if not path.is_file():
+            return None
+        resolved = path.resolve()
+        if not resolved.is_relative_to(eff_root) or not resolved.is_file():
+            return None
+    except (OSError, RuntimeError, ValueError):
+        return None
+    res_norm = os.path.normpath(str(resolved))
+    if any(res_norm == nd or res_norm.startswith(nd if nd.endswith(("/", "\\")) else nd + os.sep) for nd in eff_nested):
+        return None
+    return resolved
+
+
+def _parse_package_json_imports(
+    pkg_data: dict[str, Any],
+    pkg_dir_rel: str,
+    *,
+    fallback_dir_rel: str | None = None,
+) -> _PackageImportsEntry | None:
+    """Parse a ``package.json`` ``imports`` mapping into normalized local and external subpath rules."""
+    raw_imports = pkg_data.get("imports")
+    if not isinstance(raw_imports, dict) or not raw_imports:
+        return None
+    exact_imports: dict[str, tuple[str, ...]] = {}
+    wildcard_rules: list[TsPathRule] = []
+    external_exact: set[str] = set()
+    external_wildcards: list[TsPathRule] = []
+    alt_dir = fallback_dir_rel if (fallback_dir_rel is not None and fallback_dir_rel != pkg_dir_rel) else None
+
+    for pat, raw_val in raw_imports.items():
+        if not isinstance(pat, str) or not pat.startswith("#") or len(pat) <= 1 or pat.count("*") > 1:
+            continue
+        raw_targets = _extract_pkg_export_targets(raw_val, preferred=("default", "import", "require", "types", "node"))
+        if not raw_targets:
+            continue
+        local_targets: list[str] = []
+        has_external = False
+        for raw_t in raw_targets:
+            clean_t = raw_t.replace("\\", "/")
+            if clean_t in (".", "..") or clean_t.startswith(("./", "../")):
+                norm_t = _normalize_ts_template(clean_t, anchor_dir=pkg_dir_rel, leaf_dir=pkg_dir_rel)
+                if norm_t is not None and norm_t not in local_targets:
+                    local_targets.append(norm_t)
+                if alt_dir is not None:
+                    alt_t = _normalize_ts_template(clean_t, anchor_dir=alt_dir, leaf_dir=alt_dir)
+                    if alt_t is not None and alt_t not in local_targets:
+                        local_targets.append(alt_t)
+            elif not _is_abs_or_drive_path(clean_t):
+                has_external = True
+        if local_targets:
+            if "*" in pat:
+                prefix, suffix = pat.split("*", 1)
+                wildcard_rules.append(
+                    TsPathRule(pattern=pat, prefix=prefix, suffix=suffix, targets=tuple(local_targets))
+                )
+            elif pat.endswith("/"):
+                dir_targets = tuple(f"{t}/*" if t else "*" for t in local_targets)
+                wildcard_rules.append(TsPathRule(pattern=pat, prefix=pat, suffix="", targets=dir_targets))
+            else:
+                exact_imports[pat] = tuple(local_targets)
+        elif has_external:
+            if "*" in pat:
+                prefix, suffix = pat.split("*", 1)
+                external_wildcards.append(TsPathRule(pattern=pat, prefix=prefix, suffix=suffix, targets=()))
+            elif pat.endswith("/"):
+                external_wildcards.append(TsPathRule(pattern=pat, prefix=pat, suffix="", targets=()))
+            else:
+                external_exact.add(pat)
+
+    if not exact_imports and not wildcard_rules and not external_exact and not external_wildcards:
+        return None
+    wildcard_rules.sort(key=lambda r: (-len(r.prefix), -len(r.suffix), r.pattern))
+    external_wildcards.sort(key=lambda r: (-len(r.prefix), -len(r.suffix), r.pattern))
+    return _PackageImportsEntry(
+        pkg_dir=pkg_dir_rel,
+        exact_imports=exact_imports,
+        wildcard_imports=tuple(wildcard_rules),
+        external_exact=frozenset(external_exact),
+        external_wildcards=tuple(external_wildcards),
+    )
+
+
+def _discover_package_json_imports(
+    repo_root: Path | None,
+    known_files: Iterable[str] | None = None,
+    *,
+    ignore_dirs: Iterable[str] | None = None,
+    nested_roots: set[Path] | None = None,
+    ws_exclude: tuple[str, ...] = (),
+    max_file_bytes: int = _MAX_TSCONFIG_BYTES,
+) -> dict[str, _PackageImportsEntry]:
+    """Discover repo-contained ``package.json`` ``imports`` subpath maps keyed by lexical package directory."""
+    if repo_root is None:
+        return {}
+    try:
+        eff_root = repo_root.resolve()
+    except (OSError, RuntimeError, ValueError):
+        return {}
+    if not eff_root.is_dir():
+        return {}
+
+    eff_nested = nested_roots or set()
+    candidate_dirs = _collect_js_ts_manifest_dirs(
+        eff_root,
+        known_files,
+        target_filenames=("package.json",),
+        ignore_dirs=ignore_dirs,
+        nested_roots=eff_nested,
+        ws_exclude=ws_exclude,
+        include_root_when_empty=True,
+    )
+    entries_by_dir: dict[str, _PackageImportsEntry] = {}
+    for cdir in sorted(candidate_dirs):
+        if any(cdir == nr or cdir.is_relative_to(nr) for nr in eff_nested):
+            continue
+        cdir_rel = "" if cdir == eff_root else _normalize_rel_path(cdir.relative_to(eff_root).as_posix())
+        pkg_file = cdir / "package.json"
+        resolved = _validate_contained_json_file(pkg_file, eff_root, max_file_bytes=max_file_bytes)
+        if resolved is None or any(resolved == nr or resolved.is_relative_to(nr) for nr in eff_nested):
+            continue
+        res_rel = _normalize_rel_path(resolved.relative_to(eff_root).as_posix())
+        lex_rel = f"{cdir_rel}/package.json" if cdir_rel else "package.json"
+        if ws_exclude and (is_excluded_by_config(res_rel, ws_exclude) or is_excluded_by_config(lex_rel, ws_exclude)):
+            continue
+        with contextlib.suppress(OSError, ValueError):
+            data = orjson.loads(resolved.read_bytes())
+            if isinstance(data, dict):
+                entry = _parse_package_json_imports(data, cdir_rel, fallback_dir_rel=posixpath.dirname(res_rel))
+                if entry is not None:
+                    entries_by_dir[cdir_rel] = entry
+    return entries_by_dir
+
+
+_LAZY_PKG_IMPORTS_CACHE: dict[
+    tuple[str, str], tuple[tuple[tuple[str, int, int], ...], _PackageImportsEntry | None]
+] = {}
+_LAZY_PKG_IMPORTS_CACHE_MAX = 256
+
+
+def _lookup_pkg_imports_for_file(
+    entries_by_dir: dict[str, _PackageImportsEntry],
+    rel_path: str,
+) -> list[_PackageImportsEntry]:
+    """Return ancestor ``_PackageImportsEntry`` records governing ``rel_path``, nearest directory first."""
+    if not entries_by_dir:
+        return []
+    hits: list[_PackageImportsEntry] = []
+    cur = posixpath.dirname(_normalize_rel_path(rel_path))
+    while True:
+        if (entry := entries_by_dir.get(cur)) is not None:
+            hits.append(entry)
+        if not cur:
+            break
+        cur = posixpath.dirname(cur)
+    return hits
+
+
+def _resolve_nearest_pkg_imports_lazy(
+    repo_root: Path | None,
+    rel_path: str,
+    *,
+    max_file_bytes: int = _MAX_TSCONFIG_BYTES,
+) -> list[_PackageImportsEntry]:
+    """Discover ancestor ``package.json`` ``imports`` entries for ``rel_path`` using a stat-validated bounded cache."""
+    if repo_root is None or not rel_path:
+        return []
+    try:
+        eff_root = repo_root.resolve()
+    except (OSError, RuntimeError, ValueError):
+        return []
+    if not eff_root.is_dir():
+        return []
+    hits: list[_PackageImportsEntry] = []
+    cur = posixpath.dirname(_normalize_rel_path(rel_path))
+    while True:
+        cdir = (eff_root / cur) if cur else eff_root
+        pkg_file = cdir / "package.json"
+        resolved = _validate_contained_json_file(pkg_file, eff_root, max_file_bytes=max_file_bytes)
+        if resolved is not None:
+            cache_key = (str(eff_root), f"{cur}:{resolved}")
+            cached = _LAZY_PKG_IMPORTS_CACHE.get(cache_key)
+            if cached is not None and _stat_signature([resolved]) == cached[0]:
+                if cached[1] is not None:
+                    hits.append(cached[1])
+            else:
+                _LAZY_PKG_IMPORTS_CACHE.pop(cache_key, None)
+                entry: _PackageImportsEntry | None = None
+                with contextlib.suppress(OSError, ValueError):
+                    data = orjson.loads(resolved.read_bytes())
+                    if isinstance(data, dict):
+                        res_dir = posixpath.dirname(_normalize_rel_path(resolved.relative_to(eff_root).as_posix()))
+                        entry = _parse_package_json_imports(data, cur, fallback_dir_rel=res_dir)
+                if (sig := _stat_signature([resolved])) is not None:
+                    if len(_LAZY_PKG_IMPORTS_CACHE) >= _LAZY_PKG_IMPORTS_CACHE_MAX:
+                        _LAZY_PKG_IMPORTS_CACHE.clear()
+                    _LAZY_PKG_IMPORTS_CACHE[cache_key] = (sig, entry)
+                if entry is not None:
+                    hits.append(entry)
+        if not cur:
+            break
+        cur = posixpath.dirname(cur)
+    return hits
+
+
+def _match_pkg_imports_entry(entry: _PackageImportsEntry, imp: str) -> tuple[tuple[str, ...], str] | None:
+    """Match ``#...`` import specifier against ``entry`` exact and wildcard rules."""
+    if (exact := entry.exact_imports.get(imp)) is not None:
+        return exact, ""
+    for rule in entry.wildcard_imports:
+        min_len = len(rule.prefix) + len(rule.suffix)
+        if len(imp) >= min_len and imp.startswith(rule.prefix) and (not rule.suffix or imp.endswith(rule.suffix)):
+            end_idx = len(imp) - len(rule.suffix) if rule.suffix else len(imp)
+            return rule.targets, imp[len(rule.prefix) : end_idx]
+    return None
+
+
+def _is_external_pkg_import_for_file(
+    norm_src: str,
+    imp: str,
+    eff_root: Path | None,
+    entries_by_dir: dict[str, _PackageImportsEntry] | None,
+) -> bool:
+    """Return True when ``imp`` matches an external npm package mapping in an enclosing ``package.json`` ``imports``."""
+    spec = _strip_js_ts_spec_query_hash(imp)
+    if not spec.startswith("#"):
+        return False
+    entries = (
+        _lookup_pkg_imports_for_file(entries_by_dir, norm_src)
+        if entries_by_dir is not None
+        else _resolve_nearest_pkg_imports_lazy(eff_root, norm_src)
+    )
+    for entry in entries:
+        if spec in entry.external_exact:
+            return True
+        for rule in entry.external_wildcards:
+            min_len = len(rule.prefix) + len(rule.suffix)
+            if (
+                len(spec) >= min_len
+                and spec.startswith(rule.prefix)
+                and (not rule.suffix or spec.endswith(rule.suffix))
+            ):
+                return True
+    return False
+
+
+def _resolves_pkg_import_on_disk(
+    norm_src: str,
+    imp: str,
+    eff_root: Path | None,
+    entries_by_dir: dict[str, _PackageImportsEntry] | None,
+) -> bool:
+    """Return True when a ``#...`` subpath import maps via ``package.json`` ``imports`` to an existing repo file on disk."""
+    if eff_root is None:
+        return False
+    spec = _strip_js_ts_spec_query_hash(imp)
+    if not spec.startswith("#"):
+        return False
+    dir_only = _is_dir_only_js_ts_spec(spec)
+    entries = (
+        _lookup_pkg_imports_for_file(entries_by_dir, norm_src)
+        if entries_by_dir is not None
+        else _resolve_nearest_pkg_imports_lazy(eff_root, norm_src)
+    )
+    for entry in entries:
+        if (matched := _match_pkg_imports_entry(entry, spec)) is None:
+            continue
+        targets, wildcard_val = matched
+        for target_tpl in targets:
+            raw_cand = target_tpl.replace("*", wildcard_val, 1) if "*" in target_tpl else target_tpl
+            if _probe_js_ts_target_on_disk(raw_cand, eff_root, dir_only=dir_only):
+                return True
+    return False
+
+
+def _resolve_non_excluded_manifest(
+    full_p: str,
+    *,
+    root_pref: str,
+    root_pref_cmp: str,
+    eff_root: Path,
+    eff_nested: set[str],
+    ws_exclude: tuple[str, ...],
+) -> tuple[str, str, Path] | None:
+    """Return ``(norm_p, rel_m, resolved_p)`` for a repo-contained, non-excluded manifest path."""
+    norm_p = os.path.normpath(full_p)
+    if not os.path.normcase(norm_p).startswith(root_pref_cmp):
+        return None
+    rel_m = norm_p[len(root_pref) :].replace("\\", "/")
+    res_p = _is_contained_manifest_file(Path(norm_p), eff_root, eff_nested)
+    if res_p is None:
+        return None
+    rel_res_m = res_p.relative_to(eff_root).as_posix()
+    if ws_exclude and (is_excluded_by_config(rel_m, ws_exclude) or is_excluded_by_config(rel_res_m, ws_exclude)):
+        return None
+    return norm_p, rel_m, res_p
+
+
 def _check_polyglot_manifests_dirty(
     conn: sqlite3.Connection,
     root_res: Path,
@@ -371,7 +724,7 @@ def _check_polyglot_manifests_dirty(
     nested_dir_strs: set[str] | None = None,
     repo_config: Any = None,
 ) -> tuple[bool, str]:
-    """Compute a combined SHA-256 digest over ``go.mod``, ``Cargo.toml``, ``.*proj``, and ``tsconfig.json``/``jsconfig.json`` (+ ``extends``) manifests."""
+    """Compute a combined SHA-256 digest over ``go.mod``, ``Cargo.toml``, ``.*proj``, ``tsconfig.json``/``jsconfig.json`` (+ ``extends``), and ``package.json`` ``imports``."""
     eff_root = root_res.resolve()
     root_str = str(root_res)
     root_pref = root_str if root_str.endswith(("/", "\\")) else root_str + os.sep
@@ -394,6 +747,7 @@ def _check_polyglot_manifests_dirty(
     )
     cand_paths: set[str] = set()
     ts_config_cands: set[str] = set()
+    pkg_json_cands: set[str] = set()
     visited_dirs: set[Path] = set()
     visited_dotnet_dirs: set[Path] = set()
     for rel_f in rel_sources:
@@ -410,35 +764,47 @@ def _check_polyglot_manifests_dirty(
                 visited_dirs.add(cur)
                 for m_name in ("go.mod", "Cargo.toml"):
                     mp = cur / m_name
-                    if mp.is_file() and not mp.is_symlink():
+                    if _is_contained_manifest_file(mp, eff_root, eff_nested) is not None:
                         cand_paths.add(str(mp))
                 for ts_name in _TS_CONFIG_FILENAMES:
                     mp = cur / ts_name
-                    if mp.is_file() and not mp.is_symlink():
+                    if _is_contained_manifest_file(mp, eff_root, eff_nested) is not None:
                         ts_config_cands.add(str(mp))
+                pkg_mp = cur / "package.json"
+                if _is_contained_manifest_file(pkg_mp, eff_root, eff_nested) is not None:
+                    pkg_json_cands.add(str(pkg_mp))
             if is_dotnet and cur not in visited_dotnet_dirs:
                 visited_dotnet_dirs.add(cur)
                 with contextlib.suppress(OSError), os.scandir(cur) as it:
                     for entry in it:
-                        if entry.name.lower().endswith((".csproj", ".fsproj", ".vbproj")) and entry.is_file(
-                            follow_symlinks=False
+                        if (
+                            entry.name.lower().endswith((".csproj", ".fsproj", ".vbproj"))
+                            and _is_contained_manifest_file(Path(entry.path), eff_root, eff_nested) is not None
                         ):
                             cand_paths.add(entry.path)
             if cur == root_res or cur.parent == cur:
                 break
             cur = cur.parent
 
-    # Always inspect repo root (and immediate non-excluded subdirs) for root go.mod / Cargo.toml / .*proj / tsconfig / jsconfig
+    # Always inspect repo root (and immediate non-excluded subdirs) for root go.mod / Cargo.toml / .*proj / tsconfig / jsconfig / package.json
     with contextlib.suppress(OSError), os.scandir(root_res) as it:
         for entry in it:
             low = entry.name.lower()
             with contextlib.suppress(OSError):
                 if (
                     low in ("go.mod", "cargo.toml") or low.endswith((".csproj", ".fsproj", ".vbproj"))
-                ) and entry.is_file(follow_symlinks=False):
+                ) and _is_contained_manifest_file(Path(entry.path), eff_root, eff_nested) is not None:
                     cand_paths.add(entry.path)
-                elif low in _TS_CONFIG_FILENAMES and entry.is_file(follow_symlinks=False):
+                elif (
+                    low in _TS_CONFIG_FILENAMES
+                    and _is_contained_manifest_file(Path(entry.path), eff_root, eff_nested) is not None
+                ):
                     ts_config_cands.add(entry.path)
+                elif (
+                    low == "package.json"
+                    and _is_contained_manifest_file(Path(entry.path), eff_root, eff_nested) is not None
+                ):
+                    pkg_json_cands.add(entry.path)
                 elif (
                     entry.is_dir(follow_symlinks=False)
                     and not entry.name.startswith(".")
@@ -451,21 +817,34 @@ def _check_polyglot_manifests_dirty(
                             if (
                                 sub_low in ("go.mod", "cargo.toml")
                                 or sub_low.endswith((".csproj", ".fsproj", ".vbproj"))
-                            ) and sub.is_file(follow_symlinks=False):
+                            ) and _is_contained_manifest_file(Path(sub.path), eff_root, eff_nested) is not None:
                                 cand_paths.add(sub.path)
-                            elif sub_low in _TS_CONFIG_FILENAMES and sub.is_file(follow_symlinks=False):
+                            elif (
+                                sub_low in _TS_CONFIG_FILENAMES
+                                and _is_contained_manifest_file(Path(sub.path), eff_root, eff_nested) is not None
+                            ):
                                 ts_config_cands.add(sub.path)
+                            elif (
+                                sub_low == "package.json"
+                                and _is_contained_manifest_file(Path(sub.path), eff_root, eff_nested) is not None
+                            ):
+                                pkg_json_cands.add(sub.path)
 
-    # Expand non-excluded tsconfig.json / jsconfig.json manifests with their repo-local extends targets.
+    # Expand non-excluded tsconfig.json / jsconfig.json manifests with their repo-local extends/references targets.
     if ts_config_cands:
         raw_ts_cache: dict[Path, dict[str, Any] | None] = {}
         for ts_full in sorted(ts_config_cands):
-            norm_ts = os.path.normpath(ts_full)
-            if not os.path.normcase(norm_ts).startswith(root_pref_cmp):
+            resolved_ts = _resolve_non_excluded_manifest(
+                ts_full,
+                root_pref=root_pref,
+                root_pref_cmp=root_pref_cmp,
+                eff_root=eff_root,
+                eff_nested=eff_nested,
+                ws_exclude=ws_exclude,
+            )
+            if resolved_ts is None:
                 continue
-            rel_ts = norm_ts[len(root_pref) :].replace("\\", "/")
-            if ws_exclude and is_excluded_by_config(rel_ts, ws_exclude):
-                continue
+            norm_ts = resolved_ts[0]
             cand_paths.add(norm_ts)
             for ext_res in _collect_ts_extends_paths(Path(norm_ts), eff_root, raw_cache=raw_ts_cache):
                 with contextlib.suppress(ValueError):
@@ -474,23 +853,46 @@ def _check_polyglot_manifests_dirty(
 
     digest_items: list[tuple[str, str]] = []
     for full_p in sorted(cand_paths):
-        norm_p = os.path.normpath(full_p)
-        if not os.path.normcase(norm_p).startswith(root_pref_cmp):
+        resolved_m = _resolve_non_excluded_manifest(
+            full_p,
+            root_pref=root_pref,
+            root_pref_cmp=root_pref_cmp,
+            eff_root=eff_root,
+            eff_nested=eff_nested,
+            ws_exclude=ws_exclude,
+        )
+        if resolved_m is None:
             continue
-        rel_m = norm_p[len(root_pref) :].replace("\\", "/")
-        if ws_exclude and is_excluded_by_config(rel_m, ws_exclude):
+        _, rel_m, res_p = resolved_m
+        with contextlib.suppress(OSError):
+            digest_items.append((rel_m, hashlib.sha256(res_p.read_bytes()).hexdigest()))
+
+    # Track canonical package.json "imports" mappings without churning on unrelated package.json metadata edits.
+    for pkg_full in sorted(pkg_json_cands):
+        resolved_pkg = _resolve_non_excluded_manifest(
+            pkg_full,
+            root_pref=root_pref,
+            root_pref_cmp=root_pref_cmp,
+            eff_root=eff_root,
+            eff_nested=eff_nested,
+            ws_exclude=ws_exclude,
+        )
+        if resolved_pkg is None:
             continue
-        try:
-            raw = Path(norm_p).read_bytes()
-        except OSError:
-            continue
-        digest_items.append((rel_m, hashlib.sha256(raw).hexdigest()))
+        _, rel_pkg, res_pkg = resolved_pkg
+        with contextlib.suppress(OSError, ValueError):
+            if res_pkg.stat().st_size > _MAX_TSCONFIG_BYTES:
+                continue
+            pkg_data = orjson.loads(res_pkg.read_bytes())
+            if isinstance(pkg_data, dict) and isinstance(raw_imp := pkg_data.get("imports"), dict) and raw_imp:
+                imp_sha = hashlib.sha256(orjson.dumps(raw_imp, option=orjson.OPT_SORT_KEYS)).hexdigest()
+                digest_items.append((f"{rel_pkg}#imports", imp_sha))
 
     if not digest_items:
         current_sha = ""
     else:
         h = hashlib.sha256()
-        for rel_m, f_sha in digest_items:
+        for rel_m, f_sha in sorted(digest_items):
             h.update(f"{rel_m}:{f_sha}\n".encode())
         current_sha = h.hexdigest()
 

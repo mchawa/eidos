@@ -17,6 +17,7 @@ import threading
 import time
 import uuid
 from collections.abc import Generator, Iterable
+from dataclasses import dataclass
 from pathlib import Path, PurePath
 from typing import TYPE_CHECKING, Any, TypeVar
 
@@ -28,7 +29,9 @@ if TYPE_CHECKING:
 _T = TypeVar("_T")
 
 SQLITE_IN_CHUNK = 400
-_INACTIVE_ENTITY_STATUSES: frozenset[str] = frozenset({"deprecated", "retired", "archived", "superseded", "rejected"})
+INACTIVE_ENTITY_STATUSES: tuple[str, ...] = ("deprecated", "retired", "archived", "superseded", "rejected")
+_INACTIVE_ENTITY_STATUSES: frozenset[str] = frozenset(INACTIVE_ENTITY_STATUSES)
+_INACTIVE_STATUS_SQL_LIST: str = ", ".join(f"'{s}'" for s in INACTIVE_ENTITY_STATUSES)
 
 
 def iter_sqlite_chunks(items: Iterable[_T], chunk_size: int = SQLITE_IN_CHUNK) -> list[list[_T]]:
@@ -113,7 +116,7 @@ def is_active_entity_status(status: Any) -> bool:
 
 
 # Canonical schema version shared across ArchitecturalIndex, SpecValidator, and DriftDetector (DLT-2026-230).
-SCHEMA_VERSION = "2.27.0"
+SCHEMA_VERSION = "2.28.0"
 
 # Independent embedding format version (DLT-2026-179, DEC-INDEX-PRESERVE-EMBEDDINGS-ON-SCHEMA-MIGRATION).
 # Bump whenever spec_embeddings DDL, Harrier model/revision/dim/truncation/prompt, normalization/dtype,
@@ -159,6 +162,27 @@ _MANAGED_TABLES = (
     "specs_fts",
     "file_tokens_fts",
     "metadata",
+)
+
+_MANAGED_VIEWS: tuple[str, ...] = ("active_entities", "active_invariants")
+
+_ACTIVE_ENTITY_VIEW_STATEMENTS: tuple[str, ...] = (
+    f"""CREATE VIEW IF NOT EXISTS active_entities AS
+SELECT * FROM entities
+WHERE LOWER(TRIM(COALESCE(status, 'active'))) NOT IN ({_INACTIVE_STATUS_SQL_LIST});""",
+    f"""CREATE VIEW IF NOT EXISTS active_invariants AS
+SELECT e.* FROM entities e
+WHERE e.type = 'invariant'
+  AND LOWER(TRIM(COALESCE(e.status, 'active'))) NOT IN ({_INACTIVE_STATUS_SQL_LIST})
+  AND NOT EXISTS (
+      SELECT 1 FROM entities p
+      WHERE p.type != 'invariant'
+        AND LOWER(TRIM(COALESCE(p.status, 'active'))) IN ({_INACTIVE_STATUS_SQL_LIST})
+        AND (
+            (e.file_path != '' AND p.file_path = e.file_path)
+            OR (json_valid(e.data_json) AND p.id = json_extract(e.data_json, '$.source_id'))
+        )
+  );""",
 )
 
 # Explicit per-statement DDL tuple executed atomically inside _immediate_write_transaction
@@ -242,6 +266,8 @@ _CACHE_SCHEMA_STATEMENTS: tuple[str, ...] = (
 );""",
     "CREATE INDEX IF NOT EXISTS idx_entities_type ON entities(type);",
     "CREATE INDEX IF NOT EXISTS idx_entities_domain ON entities(domain);",
+    "CREATE INDEX IF NOT EXISTS idx_entities_file_path ON entities(file_path);",
+    *_ACTIVE_ENTITY_VIEW_STATEMENTS,
     """CREATE TABLE IF NOT EXISTS edges (
     source_id TEXT NOT NULL,
     target_id TEXT NOT NULL,
@@ -473,6 +499,125 @@ def _release_os_file_lock(
 
 
 _try_os_lock = _acquire_os_file_lock
+_DB_SIDECAR_SUFFIXES: tuple[str, ...] = ("-wal", "-shm", "-journal", ".lock")
+_READONLY_ERRNOS: frozenset[int] = frozenset({errno.EACCES, errno.EROFS, errno.EPERM})
+
+
+def _is_readonly_os_error(exc: OSError) -> bool:
+    """Return True when ``exc`` indicates a read-only filesystem or lack of write permission."""
+    return isinstance(exc, PermissionError) or exc.errno in _READONLY_ERRNOS
+
+
+@dataclass(frozen=True)
+class ValidatedCacheDb:
+    """Immutable capability token representing a symlink- and sidecar-validated SQLite cache path."""
+
+    raw_path: Path
+    resolved_path: Path
+    containment_root: Path | None = None
+
+    @property
+    def is_memory(self) -> bool:
+        """Return True when this capability token represents an in-memory SQLite database."""
+        return _is_memory_db_path(self.resolved_path)
+
+
+def validate_cache_db(
+    db_path: Path | ValidatedCacheDb,
+    *,
+    containment_root: Path | None = None,
+) -> ValidatedCacheDb:
+    """Validate ``db_path``, its parent dir, and SQLite sidecars against symlinks/loops/escapes before resolving."""
+    if isinstance(db_path, ValidatedCacheDb):
+        if db_path.is_memory:
+            return db_path
+        eff_root = containment_root if containment_root is not None else db_path.containment_root
+        recheck_path = db_path.raw_path if db_path.raw_path.is_absolute() else db_path.resolved_path
+        return validate_cache_db(recheck_path, containment_root=eff_root)
+
+    raw_db = Path(db_path)
+    if _is_memory_db_path(raw_db):
+        return ValidatedCacheDb(raw_path=Path(":memory:"), resolved_path=Path(":memory:"), containment_root=None)
+
+    from eidos.core.workspace.config import (
+        _find_symlink_below_git_root,
+        _find_symlink_parent_for_config,
+        _find_tainted_pwd_symlink_for_path,
+        _has_symlink_loop_local,
+        _is_symlink_or_junction,
+    )
+    from eidos.core.workspace.workspace_context import (
+        _infer_ambient_mount_repo_root,
+        resolve_contained_path,
+    )
+
+    uncollapsed = raw_db if raw_db.is_absolute() else (Path.cwd() / raw_db)
+    norm_db = Path(os.path.normpath(str(uncollapsed)))
+
+    for cand in (raw_db, uncollapsed, norm_db):
+        if _is_symlink_or_junction(cand):
+            raise ValueError(f"SQLite cache path '{db_path}' is a symbolic link; refusing to operate through symlink.")
+        if _is_symlink_or_junction(cand.parent):
+            raise ValueError(
+                f"SQLite cache directory '{cand.parent}' is a symbolic link; refusing to operate through symlink."
+            )
+
+    if _has_symlink_loop_local(uncollapsed) or _has_symlink_loop_local(uncollapsed.parent):
+        raise ValueError(
+            f"SQLite cache path '{db_path}' contains a symbolic link loop; refusing to operate through symlink."
+        )
+
+    resolved_root: Path | None = None
+    if containment_root is not None:
+        contained = resolve_contained_path(
+            uncollapsed,
+            root=containment_root,
+            allow_missing=True,
+            error_cls=ValueError,
+        )
+        resolved_db = contained.resolved
+        resolved_root = contained.root
+    else:
+        tainted_git = _find_symlink_below_git_root(uncollapsed)
+        if tainted_git is not None:
+            raise ValueError(
+                f"SQLite cache path '{db_path}' traverses a symbolic link ('{tainted_git}'); "
+                "refusing to operate through symlink."
+            )
+        tainted_pwd = _find_tainted_pwd_symlink_for_path(raw_db, norm_db)
+        if tainted_pwd is not None:
+            raise ValueError(
+                f"SQLite cache path '{db_path}' traverses a symbolic link ('{tainted_pwd}'); "
+                "refusing to operate through symlink."
+            )
+        sym_parent = _find_symlink_parent_for_config(uncollapsed, repo_root=None)
+        if sym_parent is not None:
+            eidos_cand = uncollapsed.parent.parent if uncollapsed.parent.name == ".cache" else uncollapsed.parent
+            if _infer_ambient_mount_repo_root(eidos_cand, sym_parent) is None:
+                raise ValueError(
+                    f"SQLite cache path '{db_path}' traverses a symbolic link ('{sym_parent}'); "
+                    "refusing to operate through symlink."
+                )
+        resolved_db = norm_db.resolve()
+
+    for base_db in dict.fromkeys((norm_db, resolved_db)):
+        for suffix in _DB_SIDECAR_SUFFIXES:
+            sidecar = Path(f"{base_db}{suffix}")
+            if _is_symlink_or_junction(sidecar):
+                raise ValueError(
+                    f"SQLite cache sidecar '{sidecar}' is a symbolic link; refusing to operate through symlink."
+                )
+
+    return ValidatedCacheDb(raw_path=raw_db, resolved_path=resolved_db, containment_root=resolved_root)
+
+
+def _validate_cache_db_path(
+    db_path: Path | ValidatedCacheDb,
+    *,
+    containment_root: Path | None = None,
+) -> Path:
+    """Reject symlinks/junctions/loops on ``db_path``, its parent dir, and SQLite sidecars; return resolved Path."""
+    return validate_cache_db(db_path, containment_root=containment_root).resolved_path
 
 
 @contextlib.contextmanager
@@ -491,7 +636,8 @@ def _advisory_db_lock(
         return
     assert db_path is not None
 
-    lock_path = _db_lock_path(db_path)
+    safe_db = _validate_cache_db_path(db_path)
+    lock_path = _db_lock_path(safe_db)
     held: dict[Path, int] | None = getattr(_HELD_DB_LOCKS, "counts", None)
     if held is None:
         held = {}
@@ -524,8 +670,22 @@ def _advisory_db_lock(
     fd = -1
     os_locked = False
     try:
-        lock_path.parent.mkdir(parents=True, exist_ok=True)
-        fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o666)
+        try:
+            if not lock_path.parent.is_dir():
+                lock_path.parent.mkdir(parents=True, exist_ok=True)
+            open_flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
+            fd = os.open(str(lock_path), open_flags, 0o666)
+        except OSError as exc:
+            if exc.errno == errno.ELOOP:
+                raise ValueError(
+                    f"SQLite cache lockfile '{lock_path}' is a symbolic link; refusing to operate through symlink."
+                ) from exc
+            if non_blocking and _is_readonly_os_error(exc):
+                proc_lock.release()
+                proc_held = False
+                yield False
+                return
+            raise
         os_locked = _acquire_os_file_lock(fd, blocking=False)
         if not os_locked:
             if non_blocking:
@@ -624,10 +784,12 @@ def _is_corrupt_database_error(exc: BaseException) -> bool:
 
 
 def _unlink_cache_files(db_path: Path) -> None:
-    """Remove a corrupted SQLite cache database and its WAL/SHM sidecar files."""
-    for candidate in (db_path, Path(f"{db_path}-wal"), Path(f"{db_path}-shm")):
+    """Remove a corrupted SQLite cache database and its WAL/SHM/journal sidecar files (never following symlinks)."""
+    from eidos.core.workspace.config import _is_symlink_or_junction
+
+    for candidate in (db_path, Path(f"{db_path}-wal"), Path(f"{db_path}-shm"), Path(f"{db_path}-journal")):
         with contextlib.suppress(OSError):
-            if candidate.exists():
+            if not _is_symlink_or_junction(candidate) and candidate.exists():
                 candidate.unlink()
 
 
@@ -654,11 +816,22 @@ def _read_metadata_value_safe(conn: sqlite3.Connection, key: str) -> str | None:
     return str(row[0]) if row and row[0] is not None else None
 
 
+def has_active_entity_views(conn: sqlite3.Connection) -> bool:
+    """Return True when both canonical ``active_entities`` and ``active_invariants`` views exist on ``conn``."""
+    try:
+        rows = conn.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'view' AND name IN ('active_entities', 'active_invariants');"
+        ).fetchall()
+    except sqlite3.Error:
+        return False
+    return {str(r[0]) for r in rows} >= set(_MANAGED_VIEWS)
+
+
 def _is_schema_current(conn: sqlite3.Connection) -> bool:
-    """Fast read-only check verifying ``conn`` already matches ``SCHEMA_VERSION`` and cache format versions with zero DDL statements."""
+    """Fast read-only check verifying ``conn`` already matches ``SCHEMA_VERSION``, views, and cache format versions with zero DDL."""
     existing_tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table';")}
     user_tables = {t for t in existing_tables if not t.startswith(("sqlite_", "specs_fts_", "file_tokens_fts_"))}
-    if user_tables == set(_MANAGED_TABLES) and "metadata" in existing_tables:
+    if user_tables == set(_MANAGED_TABLES) and "metadata" in existing_tables and has_active_entity_views(conn):
         row = _read_metadata_value_safe(conn, "schema_version")
         if row == SCHEMA_VERSION:
             tbc_val = _read_metadata_value_safe(conn, "test_binding_cache_ver")
@@ -690,6 +863,9 @@ def _apply_cache_schema_ddl(conn: sqlite3.Connection) -> None:
 
         # Path 1: All 19 managed tables present on current SCHEMA_VERSION (atomic in-place version maintenance)
         if user_tables == managed_set and has_metadata and stored_version == SCHEMA_VERSION:
+            if not has_active_entity_views(conn):
+                for view_stmt in _ACTIVE_ENTITY_VIEW_STATEMENTS:
+                    conn.execute(view_stmt)
             tbc_val = _read_metadata_value_safe(conn, "test_binding_cache_ver")
             csc_val = _read_metadata_value_safe(conn, "code_symbol_cache_ver")
             needs_tbc = tbc_val != _TEST_BINDING_CACHE_VERSION
@@ -734,6 +910,10 @@ def _apply_cache_schema_ddl(conn: sqlite3.Connection) -> None:
         preserve_embeddings = spec_embeddings_compatible and stored_emb_ver == EMBEDDING_SCHEMA_VERSION
 
         if full_rebuild:
+            existing_views = {str(r[0]) for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'view';")}
+            for view_name in sorted(existing_views | set(_MANAGED_VIEWS)):
+                quoted_view = view_name.replace('"', '""')
+                conn.execute(f'DROP VIEW IF EXISTS "{quoted_view}";')
             tables_to_drop = [
                 t
                 for t in (*_MANAGED_TABLES, *sorted(extra_tables))
@@ -784,29 +964,159 @@ def ensure_cache_schema(conn: sqlite3.Connection, db_path: Path | None = None) -
         _apply_cache_schema_ddl(conn)
 
 
-def open_cache_connection(
-    db_path: Path,
+def _is_readonly_sqlite_error(exc: BaseException, db_path: Path) -> bool:
+    """Return True when ``exc`` indicates a read-only database file or cache directory."""
+    if isinstance(exc, OSError):
+        return _is_readonly_os_error(exc)
+    if not isinstance(exc, sqlite3.OperationalError):
+        return False
+    msg = str(exc).lower()
+    code = getattr(exc, "sqlite_errorcode", None)
+    return (
+        "readonly" in msg
+        or "read-only" in msg
+        or code == getattr(sqlite3, "SQLITE_READONLY", 8)
+        or (
+            ("unable to open database file" in msg or code == getattr(sqlite3, "SQLITE_CANTOPEN", 14))
+            and db_path.is_file()
+            and (not os.access(db_path, os.W_OK) or not os.access(db_path.parent, os.W_OK))
+        )
+    )
+
+
+def _open_readonly_validated_db(
+    validated: ValidatedCacheDb,
     *,
+    sqlite_timeout: float,
+    require_current_schema: bool = True,
+) -> sqlite3.Connection:
+    """Open a validated SQLite cache strictly read-only (`?mode=ro` with `immutable=1` fallback and `query_only`)."""
+    if validated.is_memory:
+        raise sqlite3.OperationalError("SQLite cache does not exist yet for in-memory database")
+    db_path = validated.resolved_path
+    if not db_path.is_file():
+        raise sqlite3.OperationalError(f"SQLite cache does not exist yet at {db_path}")
+    base_uri = db_path.as_uri()
+    last_exc: sqlite3.DatabaseError | None = None
+    schema_not_current = False
+    for query in ("mode=ro", "mode=ro&immutable=1"):
+        ro_conn: sqlite3.Connection | None = None
+        try:
+            ro_conn = sqlite3.connect(
+                f"{base_uri}?{query}",
+                uri=True,
+                timeout=sqlite_timeout,
+                check_same_thread=False,
+            )
+            ro_conn.row_factory = sqlite3.Row
+            ro_conn.execute("PRAGMA query_only = ON;")
+            if require_current_schema:
+                if not _is_schema_current(ro_conn):
+                    ro_conn.close()
+                    ro_conn = None
+                    schema_not_current = True
+                    break
+            else:
+                # Eager read probe so WAL DBs on read-only mounts trigger the immutable=1 fallback immediately.
+                ro_conn.execute("SELECT 1 FROM sqlite_master LIMIT 1;").fetchone()
+            return ro_conn
+        except BaseException as exc:
+            if ro_conn is not None:
+                with contextlib.suppress(sqlite3.Error):
+                    ro_conn.close()
+            if (
+                query == "mode=ro"
+                and isinstance(exc, sqlite3.OperationalError)
+                and not _is_corrupt_database_error(exc)
+                and (
+                    _is_readonly_sqlite_error(exc, db_path)
+                    or "unable to open database file" in str(exc).lower()
+                    or getattr(exc, "sqlite_errorcode", None) == getattr(sqlite3, "SQLITE_CANTOPEN", 14)
+                )
+            ):
+                last_exc = exc
+                continue
+            raise
+    if schema_not_current:
+        raise sqlite3.OperationalError(
+            f"SQLite cache schema is not initialized or outdated at read-only path {db_path}"
+        )
+    raise last_exc or sqlite3.OperationalError(
+        f"Failed to open read-only SQLite cache at {db_path}"
+    )  # pragma: no cover
+
+
+def _open_readonly_cache_connection(
+    db_path: Path | ValidatedCacheDb,
+    *,
+    sqlite_timeout: float,
+    containment_root: Path | None = None,
+    require_current_schema: bool = True,
+) -> sqlite3.Connection:
+    """Open an existing pre-synced SQLite cache read-only (falling back to ``immutable=1`` for WAL DBs in RO dirs)."""
+    validated = validate_cache_db(db_path, containment_root=containment_root)
+    return _open_readonly_validated_db(
+        validated,
+        sqlite_timeout=sqlite_timeout,
+        require_current_schema=require_current_schema,
+    )
+
+
+def open_validated_cache_connection(
+    db: Path | ValidatedCacheDb,
+    *,
+    containment_root: Path | None = None,
+    read_only: bool = False,
     allow_ddl: bool = True,
+    allow_readonly_fallback: bool = True,
+    require_current_schema: bool | None = None,
+    allow_temp_destination: bool = False,
     sqlite_timeout: float = 10.0,
 ) -> sqlite3.Connection:
-    """Open a WAL-configured SQLite cache connection with file-locked DDL and safe corruption recovery.
+    """Single canonical SQLite open chokepoint enforcing containment, sidecar checks, RO fallback, and temp opens.
 
-    When ``allow_ddl=False``, never acquires ``index.db.lock`` for WAL setup or schema migrations and raises
-    ``sqlite3.OperationalError`` if the database file is missing or mid-migration so opportunistic cache
-    readers can fall back immediately to live disk parsing without blocking.
+    All SQLite connections opened by runtime modules MUST route through this graph storage chokepoint (``INV-SQLITE-CONNECT-CHOKEPOINT``):
+    - Containment and symlink/sidecar validation execute BEFORE ``.resolve()``, ``mkdir()``, or ``sqlite3.connect()``.
+    - ``read_only=True`` opens ``?mode=ro`` (with ``immutable=1`` fallback for WAL DBs on read-only mounts) and sets
+      ``PRAGMA query_only = ON``.
+    - ``allow_temp_destination=True`` opens a validated temporary backup destination (e.g. Git snapshot cache seeding)
+      directly without WAL/DDL setup.
+    - Read-write mode configures WAL, runs file-locked DDL, recovers corrupt caches, and falls back to read-only URI
+      mode when ``allow_readonly_fallback=True`` on read-only mounts.
     """
-    is_memory = _is_memory_db_path(db_path)
+    if read_only and allow_temp_destination:
+        raise ValueError("Cannot combine read_only=True with allow_temp_destination=True.")
+
+    validated = validate_cache_db(db, containment_root=containment_root)
+    is_memory = validated.is_memory
+    db_path = validated.resolved_path
+
+    if read_only:
+        check_schema = False if require_current_schema is None else require_current_schema
+        return _open_readonly_validated_db(
+            validated,
+            sqlite_timeout=sqlite_timeout,
+            require_current_schema=check_schema,
+        )
+
+    if allow_temp_destination:
+        if not is_memory and not db_path.parent.is_dir():
+            db_path.parent.mkdir(parents=True, exist_ok=True)
+        conn_target = ":memory:" if is_memory else str(db_path)
+        temp_conn = sqlite3.connect(conn_target, timeout=sqlite_timeout, check_same_thread=False)
+        temp_conn.row_factory = sqlite3.Row
+        return temp_conn
+
+    check_schema = True if require_current_schema is None else require_current_schema
     if is_memory:
-        db_path = Path(":memory:")
         if not allow_ddl:
             raise sqlite3.OperationalError("SQLite cache does not exist yet for in-memory database")
     else:
-        db_path = Path(db_path).resolve()
         if not allow_ddl and not db_path.is_file():
             raise sqlite3.OperationalError(f"SQLite cache does not exist yet at {db_path}")
-        if allow_ddl:
+        if allow_ddl and not db_path.parent.is_dir():
             db_path.parent.mkdir(parents=True, exist_ok=True)
+
     for attempt in range(3):
         conn: sqlite3.Connection | None = None
         try:
@@ -815,7 +1125,7 @@ def open_cache_connection(
             conn.row_factory = sqlite3.Row
             if not allow_ddl:
                 conn.execute("PRAGMA query_only = ON;")
-                if not _is_schema_current(conn):
+                if check_schema and not _is_schema_current(conn):
                     conn.close()
                     raise sqlite3.OperationalError(f"SQLite cache schema is not initialized at {db_path}")
                 return conn
@@ -830,14 +1140,28 @@ def open_cache_connection(
             conn.execute("PRAGMA foreign_keys = ON;")
             ensure_cache_schema(conn, db_path=None if is_memory else db_path)
             return conn
-        except sqlite3.DatabaseError as exc:
+        except (sqlite3.DatabaseError, OSError) as exc:
             if conn is not None:
                 with contextlib.suppress(sqlite3.Error):
                     conn.close()
-            if not allow_ddl:
+            if (
+                allow_readonly_fallback
+                and not is_memory
+                and not _is_corrupt_database_error(exc)
+                and _is_readonly_sqlite_error(exc, db_path)
+                and db_path.is_file()
+            ):
+                return _open_readonly_validated_db(
+                    validated,
+                    sqlite_timeout=sqlite_timeout,
+                    require_current_schema=check_schema,
+                )
+            if not allow_ddl or not isinstance(exc, sqlite3.DatabaseError):
                 raise
             err_msg = str(exc).lower()
             if not is_memory and _is_corrupt_database_error(exc) and attempt == 0:
+                if not os.access(db_path.parent, os.W_OK):
+                    raise
                 with _advisory_db_lock(db_path, non_blocking=True) as acquired:
                     if acquired:
                         _unlink_cache_files(db_path)
@@ -864,6 +1188,30 @@ def open_cache_connection(
                     conn.close()
             raise
     raise sqlite3.OperationalError(f"Failed to initialize SQLite cache at {db_path}")  # pragma: no cover
+
+
+def open_cache_connection(
+    db_path: Path | ValidatedCacheDb,
+    *,
+    allow_ddl: bool = True,
+    sqlite_timeout: float = 10.0,
+    containment_root: Path | None = None,
+) -> sqlite3.Connection:
+    """Open a WAL-configured SQLite cache connection with symlink containment, file-locked DDL, and read-only fallback.
+
+    When ``allow_ddl=False``, never acquires ``index.db.lock`` for WAL setup or schema migrations and raises
+    ``sqlite3.OperationalError`` if the database file is missing or mid-migration so opportunistic cache
+    readers can fall back immediately to live disk parsing without blocking.
+    """
+    return open_validated_cache_connection(
+        db_path,
+        containment_root=containment_root,
+        read_only=False,
+        allow_ddl=allow_ddl,
+        allow_readonly_fallback=True,
+        require_current_schema=True,
+        sqlite_timeout=sqlite_timeout,
+    )
 
 
 def clone_spec_document(doc: SpecDocument, file_path: Path | None = None) -> SpecDocument:

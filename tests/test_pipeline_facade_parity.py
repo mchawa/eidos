@@ -167,6 +167,37 @@ DECOMPOSED_FACADE_GROUPS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
             "eidos.core.spec.surface_ast",
         ),
     ),
+    (
+        "CMP-DRIFT-DETECTOR",
+        "eidos.vcs.consumers",
+        (
+            "eidos.vcs.consumers_barrels",
+            "eidos.vcs.consumers_symbols",
+        ),
+    ),
+    (
+        "CMP-AST-DIFF-CLASSIFIER",
+        "eidos.core.index.ast_diff",
+        ("eidos.core.index.ast_diff_members",),
+    ),
+    (
+        "CMP-GRAPH-TRAVERSAL-ENGINE",
+        "eidos.core.index.graph.traversal",
+        (
+            "eidos.core.index.graph.traversal_impact",
+            "eidos.core.index.graph.traversal_resolve",
+        ),
+    ),
+    (
+        "CMP-INCREMENTAL-SYNC-ENGINE",
+        "eidos.core.index.sync.spec_edges",
+        ("eidos.core.index.sync.test_bindings_index",),
+    ),
+    (
+        "CMP-TIERED-CONTEXT-COMPRESSOR",
+        "eidos.core.index.context.models",
+        ("eidos.core.index.context.render",),
+    ),
 )
 
 DECOMPOSED_GROUPS: dict[str, tuple[str, tuple[str, ...]]] = {
@@ -560,6 +591,101 @@ FACADE_EXPORT_CONTRACTS: dict[str, dict[str, tuple[str, ...]]] = {
             "extract_polyglot_reexport_names_by_scope",
         ),
     },
+    "eidos.vcs.consumers": {
+        "eidos.vcs.consumers_barrels": (
+            "_BARREL_FILENAMES",
+            "_WILDCARD_REEXPORT_RE",
+            "_is_facade_candidate",
+            "_is_wildcard_barrel",
+            "_barrel_reexport_tokens",
+            "_extract_py_rs_reexport_aliases",
+            "_expand_polyglot_wildcard_reexports",
+            "_collect_facade_candidates",
+            "_resolve_barrel_propagated_symbols",
+            "_has_surviving_pkg_or_namespace_sibling",
+            "_add_same_package_and_namespace_edges",
+        ),
+        "eidos.vcs.consumers_symbols": (
+            "_CHANGE_KIND_SEVERITY",
+            "_JS_TS_EXTS",
+            "_NAMESPACE_EXTS",
+            "_CASE_INSENSITIVE_EXTS",
+            "_MIN_SYMBOL_TOKEN_LEN",
+            "_TOP_LEVEL_ASSIGN_RE",
+            "_TOP_LEVEL_SKIP_NAMES",
+            "_TS_DECL_KINDS",
+            "_FileChangeSummary",
+            "_ConsumerSymbolMatcher",
+            "_JsTsImportBinding",
+            "_norm_path",
+            "_exact_token_for_symbol",
+            "_token_for_symbol",
+            "_changed_line_ranges",
+            "_innermost_overlapping_symbols",
+            "_extract_top_level_identifiers",
+            "_extract_python_top_level_assigns",
+            "_extract_js_ts_exported_names",
+            "_inspect_js_ts_default_and_aliases",
+            "_parse_js_ts_file_imports",
+            "_load_file_tokens",
+            "_load_symbol_references",
+        ),
+    },
+    "eidos.core.index.ast_diff": {
+        "eidos.core.index.ast_diff_members": (
+            "STYLE_EXTS",
+            "UI_COMPONENT_EXTS",
+            "DESIGN_EXTS",
+            "classify_design_changes",
+            "_extract_structural_member_summaries",
+            "_extract_style_tokens",
+            "_extract_ui_contract",
+            "_extract_vue_define_props",
+            "_clean_member_text",
+        ),
+    },
+    "eidos.core.index.graph.traversal": {
+        "eidos.core.index.graph.traversal_impact": (
+            "execute_k_hop_traversal",
+            "query_spec_catalog_in_db",
+            "compute_delta_impact_in_db",
+            "_extract_symbol_query_targets",
+            "_project_symbol_reference_callers",
+            "_WALK_CERTAINTY_RANK",
+        ),
+        "eidos.core.index.graph.traversal_resolve": (
+            "resolve_blast_radius_targets",
+            "execute_incoming_references",
+            "resolve_symbol_or_path_in_db",
+            "_resolve_php_fqcn_query",
+            "_php_namespace_suffixes",
+            "_alternate_qualified_symbol",
+        ),
+    },
+    "eidos.core.index.sync.spec_edges": {
+        "eidos.core.index.sync.test_bindings_index": (
+            "index_test_bindings",
+            "prune_stale_test_binding_edges",
+            "_reconcile_invariant_coverage",
+            "_declared_invariant_test_binding_files",
+            "_validate_contained_spec_path",
+            "_resolve_test_include_target",
+        ),
+    },
+    "eidos.core.index.context.models": {
+        "eidos.core.index.context.render": (
+            "TIER_TOKEN_BUDGETS",
+            "COCHANGE_TIER_CAPS",
+            "collect_component_decisions",
+            "format_decisions_markdown",
+            "estimate_text_tokens",
+            "project_query",
+            "prune_matched_reasons",
+            "render_slice_markdown",
+            "project_tiered_slice_dict",
+            "enforce_token_budget",
+        ),
+    },
 }
 
 # Facade functions that intentionally wrap submodules to forward module-level monkeypatch hooks.
@@ -710,6 +836,46 @@ FACADE_PRIMARY_SURFACE: dict[str, tuple[str, ...]] = {
         "PUBLIC_SURFACE_EXTRACTOR_VERSION",
         "resolve_all_source_paths",
         "resolve_source_path",
+    ),
+    "eidos.vcs.consumers": ("find_untouched_consumers",),
+    "eidos.core.index.ast_diff": (
+        "AST_DIFF_EXTS",
+        "DESIGN_EXTS",
+        "STYLE_EXTS",
+        "UI_COMPONENT_EXTS",
+        "PublicSymbolDiff",
+        "public_symbol_map",
+        "boundary_symbol_map",
+        "diff_symbol_maps",
+        "diff_public_symbols",
+        "has_structural_changes",
+        "classify_design_changes",
+    ),
+    "eidos.core.index.graph.traversal": (
+        "compute_governance_health",
+        "execute_k_hop_traversal",
+        "query_spec_catalog_in_db",
+        "compute_delta_impact_in_db",
+        "resolve_blast_radius_targets",
+        "execute_incoming_references",
+        "resolve_symbol_or_path_in_db",
+    ),
+    "eidos.core.index.sync.spec_edges": (
+        "rebuild_spec_edges",
+        "delete_spec_fts_rows",
+        "index_test_bindings",
+        "prune_stale_test_binding_edges",
+    ),
+    "eidos.core.index.context.models": (
+        "STOP_WORDS",
+        "TIER_TOKEN_BUDGETS",
+        "COCHANGE_TIER_CAPS",
+        "ArchitecturalContextSlice",
+        "TieredContextSlice",
+        "collect_component_decisions",
+        "format_decisions_markdown",
+        "render_slice_markdown",
+        "enforce_token_budget",
     ),
 }
 
@@ -920,8 +1086,14 @@ def test_decomposed_core_pipeline_facades_and_acyclic_imports() -> None:
 
     sync_facade = importlib.import_module("eidos.core.index.sync")
     code_graph = importlib.import_module("eidos.core.index.sync.code_graph")
+    spec_edges = importlib.import_module("eidos.core.index.sync.spec_edges")
+    test_bindings_index = importlib.import_module("eidos.core.index.sync.test_bindings_index")
     assert sync_facade._SOURCE_AST_MEM_CACHE is code_graph._SOURCE_AST_MEM_CACHE
     assert sync_facade._TEST_BINDING_MEM_CACHE is code_graph._TEST_BINDING_MEM_CACHE
+    assert spec_edges._SOURCE_AST_MEM_CACHE is code_graph._SOURCE_AST_MEM_CACHE
+    assert spec_edges._TEST_BINDING_MEM_CACHE is code_graph._TEST_BINDING_MEM_CACHE
+    assert test_bindings_index._SOURCE_AST_MEM_CACHE is code_graph._SOURCE_AST_MEM_CACHE
+    assert test_bindings_index._TEST_BINDING_MEM_CACHE is code_graph._TEST_BINDING_MEM_CACHE
 
     # 4a. Acyclic top-level import DAG across the entire src/eidos/ package tree (catches transitive cycles too).
     src_root = repo_root / "src"
@@ -941,13 +1113,17 @@ def test_decomposed_core_pipeline_facades_and_acyclic_imports() -> None:
         f"INV-DECOMPOSED-CORE-PIPELINE-FACADES: Top-level circular import detected: {' -> '.join(top_cycle)}"
     )
 
-    # 4b. Acyclic import DAG across all decomposed modules (including function-local & importlib imports).
+    # 4b. Acyclic import DAG across all decomposed modules (including function-local & importlib imports,
+    # excluding the single documented DEC-ARCH-MODULAR-COMPONENT-COHESION PEP 562 __getattr__ compat shim).
+    pep562_compat_edges = {
+        ("eidos.core.index.ast.indexer", "eidos.core.index.ast_diff"),
+    }
     decomposed_set = set(all_decomposed_modules)
     adj: dict[str, set[str]] = {m: set() for m in all_decomposed_modules}
     for mod_name in all_decomposed_modules:
         py_path = _resolve_module_source_path(repo_root, mod_name)
         for imp in _collect_all_eidos_imports(py_path, mod_name, include_local=True):
-            if imp in decomposed_set and imp != mod_name:
+            if imp in decomposed_set and imp != mod_name and (mod_name, imp) not in pep562_compat_edges:
                 adj[mod_name].add(imp)
     cycle = _find_cycle(adj)
     assert cycle is None, f"INV-DECOMPOSED-CORE-PIPELINE-FACADES: Circular import detected: {' -> '.join(cycle)}"

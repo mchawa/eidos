@@ -232,6 +232,136 @@ def test_inv_safe_fs_atomic_write_guardrail() -> None:
     assert workspace_project.normalize_repo_rel_path is workspace_project_paths.normalize_repo_rel_path
 
 
+SQLITE_CONNECT_ALLOWLIST: frozenset[str] = frozenset({"src/eidos/core/index/graph/storage.py"})
+_SQLITE_MODULES: frozenset[str] = frozenset({"sqlite3", "sqlite3.dbapi2"})
+_SQLITE_OPEN_ATTRS: frozenset[str] = frozenset({"connect", "Connection"})
+
+
+def _is_sqlite_module_expr(node: ast.expr, sqlite_mod_aliases: set[str]) -> bool:
+    if isinstance(node, ast.Name):
+        return node.id in sqlite_mod_aliases
+    return bool(
+        isinstance(node, ast.Attribute)
+        and node.attr == "dbapi2"
+        and isinstance(node.value, ast.Name)
+        and node.value.id in sqlite_mod_aliases
+    )
+
+
+def _scan_source_for_raw_sqlite_connect(source: str, rel: str) -> list[str]:
+    """Scan Python source AST for direct sqlite3.connect / sqlite3.Connection opens and aliases."""
+    tree = ast.parse(source, filename=rel)
+    violations: list[str] = []
+
+    sqlite_mod_aliases: set[str] = set()
+    imported_open_funcs: set[str] = set()
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name in _SQLITE_MODULES:
+                    sqlite_mod_aliases.add(alias.asname or alias.name.split(".")[0])
+        elif isinstance(node, ast.ImportFrom) and node.module in _SQLITE_MODULES:
+            for alias in node.names:
+                if alias.name == "*":
+                    violations.append(f"{rel}:{node.lineno} uses wildcard import from {node.module}")
+                    continue
+                local = alias.asname or alias.name
+                if alias.name in _SQLITE_OPEN_ATTRS:
+                    imported_open_funcs.add(local)
+                elif node.module == "sqlite3" and alias.name == "dbapi2":
+                    sqlite_mod_aliases.add(local)
+
+    var_open_aliases: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign):
+            rhs = node.value
+            is_open_rhs = (
+                isinstance(rhs, ast.Attribute)
+                and rhs.attr in _SQLITE_OPEN_ATTRS
+                and _is_sqlite_module_expr(rhs.value, sqlite_mod_aliases)
+            ) or (isinstance(rhs, ast.Name) and rhs.id in imported_open_funcs)
+            if is_open_rhs:
+                for tgt in node.targets:
+                    if isinstance(tgt, ast.Name):
+                        var_open_aliases.add(tgt.id)
+
+    all_bare_open_funcs = imported_open_funcs | var_open_aliases
+
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        fn = node.func
+        if (
+            isinstance(fn, ast.Name)
+            and fn.id == "getattr"
+            and len(node.args) >= 2
+            and _is_sqlite_module_expr(node.args[0], sqlite_mod_aliases)
+            and isinstance(node.args[1], ast.Constant)
+            and isinstance(node.args[1].value, str)
+            and node.args[1].value in _SQLITE_OPEN_ATTRS
+        ):
+            violations.append(f"{rel}:{node.lineno} dynamically resolves sqlite3.{node.args[1].value}")
+            continue
+        if (
+            isinstance(fn, ast.Attribute)
+            and fn.attr in _SQLITE_OPEN_ATTRS
+            and _is_sqlite_module_expr(fn.value, sqlite_mod_aliases)
+        ):
+            violations.append(f"{rel}:{node.lineno} calls raw {ast.unparse(fn)}()")
+        elif isinstance(fn, ast.Name) and fn.id in all_bare_open_funcs:
+            violations.append(f"{rel}:{node.lineno} calls raw sqlite3 {fn.id}()")
+
+    return violations
+
+
+def test_inv_sqlite_connect_chokepoint_guardrail() -> None:
+    """INV-SQLITE-CONNECT-CHOKEPOINT: Only src/eidos/core/index/graph/storage.py may invoke sqlite3.connect(...)."""
+    violations: list[str] = []
+    scanned_count = 0
+
+    for py_path in sorted(SRC_EIDOS_ROOT.rglob("*.py")):
+        rel = py_path.relative_to(REPO_ROOT).as_posix()
+        scanned_count += 1
+        if rel in SQLITE_CONNECT_ALLOWLIST:
+            continue
+        source = py_path.read_text(encoding="utf-8")
+        violations.extend(_scan_source_for_raw_sqlite_connect(source, rel))
+
+    assert scanned_count > 50, "Expected to scan all src/eidos Python modules"
+    assert not violations, "Direct sqlite3.connect() calls found outside storage.py chokepoint:\n" + "\n".join(
+        violations
+    )
+
+    # Confirm the scanner catches direct, aliased, from-import, wildcard, dbapi2, getattr, and Connection() opens.
+    for bad_snippet in (
+        "import sqlite3\nsqlite3.connect('a.db')\n",
+        "import sqlite3 as sq\nsq.connect('a.db')\n",
+        "import sqlite3.dbapi2 as db\ndb.connect('a.db')\n",
+        "import sqlite3\nsqlite3.dbapi2.connect('a.db')\n",
+        "from sqlite3 import connect\nconnect('a.db')\n",
+        "from sqlite3 import connect as open_db\nopen_db('a.db')\n",
+        "from sqlite3.dbapi2 import connect as db_connect\ndb_connect('a.db')\n",
+        "from sqlite3 import *\nconnect('a.db')\n",
+        "import sqlite3 as sq\nfn = sq.connect\nfn('a.db')\n",
+        "from sqlite3 import connect as c\nfn = c\nfn('a.db')\n",
+        "import sqlite3\ngetattr(sqlite3, 'connect')('a.db')\n",
+        "import sqlite3\nsqlite3.Connection('a.db')\n",
+        "from sqlite3 import dbapi2\ndbapi2.connect('a.db')\n",
+    ):
+        assert _scan_source_for_raw_sqlite_connect(bad_snippet, "bad.py"), (
+            f"SQLite chokepoint guardrail missed: {bad_snippet!r}"
+        )
+
+    # Benign annotations, isinstance checks, sqlite3.Error/Row, and unrelated .connect() calls remain permitted.
+    for ok_snippet in (
+        "import sqlite3\ndef check(conn: sqlite3.Connection) -> bool:\n    return isinstance(conn, sqlite3.Connection)\n",
+        "import sqlite3\nERR = sqlite3.OperationalError\n",
+        "client.connect('https://example.com')\n",
+    ):
+        assert _scan_source_for_raw_sqlite_connect(ok_snippet, "ok.py") == []
+
+
 def test_safe_fs_primitives_containment_and_atomic_semantics(tmp_path: Path) -> None:
     """Verify safe_mkdir, safe_write_bytes, atomic_write_bytes, safe_write_text, and safe_unlink behavior."""
     root = tmp_path / "workspace"

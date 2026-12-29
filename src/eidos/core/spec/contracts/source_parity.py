@@ -27,17 +27,20 @@ from eidos.core.spec.contracts.source_cli import (
     verify_polyglot_cli_contract as verify_polyglot_cli_contract,
 )
 from eidos.core.spec.contracts.source_rpc import (
-    _extract_trpc_procedures_from_chunk as _extract_trpc_procedures_from_chunk,
-)
-from eidos.core.spec.contracts.source_rpc import (
-    _extract_trpc_procedures_with_paths as _extract_trpc_procedures_with_paths,
-)
-from eidos.core.spec.contracts.source_rpc import (
+    _check_rpc_source_syntax_if_empty,
+    _read_rpc_source_text,
+    _report_missing_spec_targets,
     _sg_lang_for_js_ts,
     _sg_parse_rpc_root,
     _ts_call_leaf_name,
     _unquote_js_string_node,
     _unwrap_ts_expr,
+)
+from eidos.core.spec.contracts.source_rpc import (
+    _extract_trpc_procedures_from_chunk as _extract_trpc_procedures_from_chunk,
+)
+from eidos.core.spec.contracts.source_rpc import (
+    _extract_trpc_procedures_with_paths as _extract_trpc_procedures_with_paths,
 )
 from eidos.core.spec.contracts.source_rpc import (
     extract_json_rpc_methods_from_text as extract_json_rpc_methods_from_text,
@@ -540,8 +543,26 @@ def _extract_code_interface_symbols_ast(path: Path, raw_text: str) -> list[tuple
     return entries
 
 
+def _code_iface_sg_lang(path: Path) -> str:
+    low = path.name.lower()
+    if low.endswith(".tsx"):
+        return "tsx"
+    if low.endswith((".ts", ".d.ts", ".mts", ".cts")):
+        return "typescript"
+    if low.endswith(".cs"):
+        return "csharp"
+    if low.endswith(".go"):
+        return "go"
+    if low.endswith(".rs"):
+        return "rust"
+    if low.endswith((".kt", ".kts")):
+        return "kotlin"
+    return "java"
+
+
 def verify_code_interface_contract(doc: SpecDocument, spec_file: Path | list[Path], report: ValidationReport) -> None:
     """Verify bidirectional parity for polyglot code_interface contracts (TS, C#, Go, Rust, Java/Kotlin) via ``SgRoot``."""
+    _report_missing_spec_targets(doc, spec_file, "code interface", report)
     source_files = collect_protocol_source_files(spec_file, _CODE_IFACE_EXTS)
     if not source_files:
         return
@@ -550,11 +571,17 @@ def verify_code_interface_contract(doc: SpecDocument, spec_file: Path | list[Pat
     allowed_symbols: set[str] = set()
     iface_method_pairs: list[tuple[str, str]] = []
     for path in source_files:
-        try:
-            raw_text = path.read_text(encoding="utf-8", errors="replace")
-        except OSError:
+        raw_text = _read_rpc_source_text(doc, path, "code interface", report)
+        if raw_text is None:
             continue
-        for iface_name, extracted_methods in _extract_code_interface_symbols_ast(path, raw_text):
+        extracted = _extract_code_interface_symbols_ast(path, raw_text)
+        if not extracted:
+            root = _sg_parse_root(raw_text, _code_iface_sg_lang(path))
+            if root is not None and root.find(kind="ERROR") is not None:
+                report.broken_references.append(
+                    f"Invalid code interface specification_file in {doc.file_path.name}: '{path.name}' contains syntax errors and yielded no interfaces"
+                )
+        for iface_name, extracted_methods in extracted:
             defined_symbols.append(iface_name)
             allowed_symbols.add(iface_name)
             defined_symbols.extend(extracted_methods)
@@ -894,6 +921,7 @@ def verify_websocket_contract(
     parse_doc_auth: Callable[[str, str], tuple[str, tuple[str, ...], tuple[str, ...]] | None] | None = None,
 ) -> None:
     """Verify bidirectional parity for SignalR hubs (with opt-in auth checks), NestJS @SubscribeMessage, and Socket.IO/WS events."""
+    _report_missing_spec_targets(doc, spec_file, "WebSocket", report)
     source_files = collect_protocol_source_files(spec_file, _WS_EXTS)
     if not source_files:
         return
@@ -903,18 +931,30 @@ def verify_websocket_contract(
 
     for path in source_files:
         suffix = path.suffix.lower()
-        try:
-            raw_text = path.read_text(encoding="utf-8", errors="replace")
-        except OSError:
+        raw_text = _read_rpc_source_text(doc, path, "WebSocket", report)
+        if raw_text is None:
             continue
         if suffix == ".cs":
-            for mname, eff_auth in _extract_signalr_hub_methods_ast(raw_text):
+            hub_methods = _extract_signalr_hub_methods_ast(raw_text)
+            if not hub_methods:
+                root = _sg_parse_root(raw_text, "csharp")
+                if root is not None and root.find(kind="ERROR") is not None:
+                    report.broken_references.append(
+                        f"Invalid WebSocket specification_file in {doc.file_path.name}: '{path.name}' contains syntax errors and yielded no events"
+                    )
+            for mname, eff_auth in hub_methods:
                 defined_events.append(mname)
                 hub_method_auth[mname] = eff_auth
         elif suffix == ".py":
-            defined_events.extend(_extract_python_websocket_events_ast(raw_text))
+            py_events = _extract_python_websocket_events_ast(raw_text)
+            if not py_events:
+                _check_rpc_source_syntax_if_empty(doc, path, suffix, raw_text, "WebSocket", report)
+            defined_events.extend(py_events)
         else:
-            defined_events.extend(_extract_js_ts_websocket_events_ast(raw_text, suffix))
+            js_events = _extract_js_ts_websocket_events_ast(raw_text, suffix)
+            if not js_events:
+                _check_rpc_source_syntax_if_empty(doc, path, suffix, raw_text, "WebSocket", report)
+            defined_events.extend(js_events)
 
     defined_events = list(dict.fromkeys(defined_events))
     if not defined_events:

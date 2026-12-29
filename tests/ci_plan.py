@@ -14,10 +14,14 @@ Design guarantees:
    re-execution only when:
    - ``last_green_main_sha == EVENT_BEFORE`` (``main`` was already green prior to the merge),
    - ``HEAD`` is the merge commit of a same-repo closed/merged PR targeting ``main``,
-   - Neither ``.github/workflows/ci.yml``, ``tests/ci_plan.py``, ``eidos/deltas/``, nor
-     ``eidos/memory/`` changed,
+   - Neither ``.github/workflows/ci.yml`` nor ``tests/ci_plan.py`` changed (anti-spoofing),
    - The PR's green ``ci.yml`` run uploaded a ``ci-verified`` artifact whose ``tested_tree_sha``
      and ``tested_base_sha`` cryptographically match ``HEAD^{tree}`` and ``EVENT_BEFORE``.
+   - When the cryptographic receipt matches and the diff touches history-sensitive paths
+     (``eidos/deltas/`` or ``eidos/memory/``), tree-only heavy jobs (``test``, ``wheel-e2e``,
+     ``portal-e2e``, ``prek``, frontend Vitest/Vite) are still skipped, and only post-merge
+     history checks re-run (Python ``validate`` + ``drift``, plus ``build-site`` when
+     ``eidos/deltas/`` changed for changelog commit ancestry).
 """
 
 from __future__ import annotations
@@ -53,18 +57,23 @@ ALWAYS_FULL_EXACT: frozenset[str] = frozenset(
 )
 ALWAYS_FULL_PREFIXES: tuple[str, ...] = ("assets/portal/",)
 
-# Paths that must never be skipped via PR->main tree-SHA deduplication:
-# - Workflow/planner edits must verify directly on main (anti-spoofing + live main check).
-# - SpecDelta and memory changes can depend on git commit/merge history.
+# Paths that must never be skipped via PR->main tree-SHA deduplication (anti-spoofing):
+# Workflow/planner edits must verify directly on main with the full CI pipeline.
 DEDUP_BLOCKED_EXACT: frozenset[str] = frozenset(
     {
         ".github/workflows/ci.yml",
         "tests/ci_plan.py",
     }
 )
-DEDUP_BLOCKED_PREFIXES: tuple[str, ...] = (
-    "eidos/deltas/",
-    "eidos/memory/",
+
+# History-sensitive paths where tree-only jobs (pytest matrix, wheel-e2e, portal-e2e, prek,
+# frontend) are still safely deduplicated via a verified PR tree-SHA receipt, while post-merge
+# git-history checks re-run on main (Python validate/drift; plus build-site for delta changelogs).
+DEDUP_DELTA_PREFIX = "eidos/deltas/"
+DEDUP_MEMORY_PREFIX = "eidos/memory/"
+DEDUP_HISTORY_ONLY_PREFIXES: tuple[str, ...] = (
+    DEDUP_DELTA_PREFIX,
+    DEDUP_MEMORY_PREFIX,
 )
 
 # Explicit non-code, non-test-read config files where only prek hooks apply.
@@ -305,9 +314,24 @@ def classify_changed_files(paths: list[str]) -> dict[str, bool]:
 def has_dedup_blocked_changes(paths: list[str]) -> bool:
     for raw_path in paths:
         p = _normalize_path(raw_path)
-        if p in DEDUP_BLOCKED_EXACT or p.startswith(DEDUP_BLOCKED_PREFIXES):
+        if p in DEDUP_BLOCKED_EXACT:
             return True
     return False
+
+
+def classify_history_only_changes(paths: list[str]) -> tuple[bool, bool]:
+    """Return ``(has_delta_changes, has_memory_changes)`` for post-merge git-history checks."""
+    has_delta = False
+    has_memory = False
+    for raw_path in paths:
+        p = _normalize_path(raw_path)
+        if p.startswith(DEDUP_DELTA_PREFIX):
+            has_delta = True
+        elif p.startswith(DEDUP_MEMORY_PREFIX):
+            has_memory = True
+        if has_delta and has_memory:
+            break
+    return has_delta, has_memory
 
 
 def _run_cmd(args: list[str], *, binary: bool = False) -> subprocess.CompletedProcess[Any] | None:
@@ -467,7 +491,7 @@ def verify_pr_tree_dedup(
     if not git_is_ancestor(event_before, "HEAD"):
         return False, "EVENT_BEFORE is not an ancestor of HEAD"
     if has_dedup_blocked_changes(changed_files):
-        return False, "diff touches workflow/planner/delta/memory paths that require direct main verification"
+        return False, "diff touches workflow/planner paths that require direct full main verification"
 
     pulls = gh_api_json(f"repos/{repo}/commits/{head_sha}/pulls")
     if not isinstance(pulls, list) or not pulls:
@@ -683,6 +707,28 @@ def compute_plan(env: dict[str, str]) -> JobPlan:
                     changed_files=push_changed,
                 )
                 if dedup_ok:
+                    has_delta, has_memory = classify_history_only_changes(push_changed)
+                    if has_delta or has_memory:
+                        scopes = [label for flag, label in ((has_delta, "deltas"), (has_memory, "memory")) if flag]
+                        scope_str = "+".join(scopes)
+                        return JobPlan(
+                            deduplicated=True,
+                            run_prek=False,
+                            run_validate=True,
+                            run_frontend_tests=False,
+                            run_frontend_build=False,
+                            run_validate_python=True,
+                            run_test=False,
+                            run_wheel_e2e=False,
+                            run_portal_e2e=False,
+                            run_build_site=has_delta,
+                            diff_base=event_before,
+                            tested_tree_sha="",
+                            tested_base_sha="",
+                            pr_number="",
+                            pr_head_sha="",
+                            reason=f"partial history-only dedup ({scope_str}): {dedup_reason}",
+                        )
                     return JobPlan(
                         deduplicated=True,
                         run_prek=False,

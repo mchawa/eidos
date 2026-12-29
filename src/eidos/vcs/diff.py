@@ -123,6 +123,11 @@ def _is_shallow_repository(git_root: Path) -> bool:
     return is_shallow_git_repository(git_root)
 
 
+def _git_cwd(repo: Path, git_root: Path | None = None) -> Path:
+    """Return an existing Git working directory for read-only Git queries (handles subprojects absent from working tree)."""
+    return repo if _safe_is_dir(repo) else (git_root or find_git_root(repo) or repo)
+
+
 def _git_commit_count(repo: Path, rev: str = "HEAD") -> int | None:
     """Return reachable commit count for rev via `git rev-list --count`, or None on failure."""
     if not is_safe_git_ref(rev):
@@ -130,7 +135,7 @@ def _git_commit_count(repo: Path, rev: str = "HEAD") -> int | None:
     try:
         res = subprocess.run(
             ["git", "rev-list", "--count", "--end-of-options", rev, "--"],
-            cwd=repo,
+            cwd=_git_cwd(repo),
             capture_output=True,
             check=False,
         )
@@ -150,7 +155,7 @@ def _query_merge_base(repo: Path, base_ref: str, head_ref: str = "HEAD") -> str 
     try:
         check = subprocess.run(
             ["git", "merge-base", "--end-of-options", base_ref, head_ref],
-            cwd=repo,
+            cwd=_git_cwd(repo),
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -206,9 +211,10 @@ def _peel_commit_ref(ref: str) -> str:
 def _rev_parse_commit_oid(repo: Path, ref: str) -> tuple[bool, str]:
     """Resolve ``ref`` to its peeled commit OID via ``git rev-parse --verify``."""
     peeled = _peel_commit_ref(ref)
+    run_cwd = _git_cwd(repo)
     check = subprocess.run(
         ["git", "rev-parse", "--verify", "--end-of-options", peeled],
-        cwd=repo,
+        cwd=run_cwd,
         capture_output=True,
         check=False,
     )
@@ -219,7 +225,7 @@ def _rev_parse_commit_oid(repo: Path, ref: str) -> tuple[bool, str]:
         # while rejecting real non-commit objects (blobs/trees) whose raw rev-parse prints an OID.
         fallback = subprocess.run(
             ["git", "rev-parse", "--verify", "--end-of-options", ref],
-            cwd=repo,
+            cwd=run_cwd,
             capture_output=True,
             check=False,
         )
@@ -434,12 +440,17 @@ def get_git_diff_files(
     repo_config: EidosConfig | None = None,
     eidos_dir: Path | None = None,
     snapshot_root: Path | None = None,
+    nested_prefixes: tuple[str, ...] | None = None,
 ) -> list[str]:
     """Retrieve list of modified and added files using NUL-delimited Git output, scoped to repo_root."""
     repo = repo_root.resolve()
     git_root = find_git_root(repo)
     scan_root = snapshot_root.resolve() if snapshot_root is not None else repo
-    nested_prefixes = discover_nested_subproject_prefixes(scan_root, repo_config=repo_config)
+    eff_nested = (
+        nested_prefixes
+        if nested_prefixes is not None
+        else discover_nested_subproject_prefixes(scan_root, repo_config=repo_config)
+    )
 
     if uncommitted:
         # Check uncommitted changes (working tree + staging + untracked) via NUL-delimited Git plumbing
@@ -503,7 +514,7 @@ def get_git_diff_files(
                 files.update(_parse_porcelain_v1_z(status_res.stdout))
         except OSError:
             pass
-        return _scope_git_paths_to_subproject(files, repo, git_root, nested_prefixes)
+        return _scope_git_paths_to_subproject(files, repo, git_root, eff_nested)
 
     _validate_git_ref(head_ref, label="head Git reference")
     if base_ref is not None:
@@ -561,7 +572,7 @@ def get_git_diff_files(
 
         res = subprocess.run(
             cmd,
-            cwd=repo,
+            cwd=_git_cwd(repo, git_root),
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -570,7 +581,7 @@ def get_git_diff_files(
         )
         if res.returncode == 0:
             lines = _split_git_name_only_output(res.stdout)
-            return _scope_git_paths_to_subproject(lines, repo, git_root, nested_prefixes)
+            return _scope_git_paths_to_subproject(lines, repo, git_root, eff_nested)
 
         if base_ref:
             raise GitResolutionError(f"Failed to execute git diff against '{diff_base}': {res.stderr.strip()}")
@@ -598,12 +609,7 @@ POLYGLOT_TEST_PATTERNS = [
     "test_*.py",
     "*_test.py",
     # TypeScript / JavaScript
-    "*.test.ts",
-    "*.spec.ts",
-    "*.test.js",
-    "*.spec.js",
-    "*.test.tsx",
-    "*.spec.tsx",
+    *(f"*.{kind}.{ext}" for ext in ("ts", "mts", "cts", "js", "mjs", "cjs", "tsx", "jsx") for kind in ("test", "spec")),
     # Go
     "*_test.go",
     # Rust

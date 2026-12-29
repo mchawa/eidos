@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import posixpath
 import re
 from pathlib import Path
 from typing import Any
@@ -136,29 +137,48 @@ def _php_visibility(node: Any) -> str:
     return "public"
 
 
+_MAX_PHP_TOKEN_NODES = 100_000
+
+
 def _php_tokens(node: Any) -> str:
     """Normalize declaration tokens while excluding comments, method bodies, and executable property hook bodies."""
-    kind = node.kind()
-    if kind == "comment":
-        return ""
-    if kind in {"string", "encapsed_string", "heredoc", "nowdoc"}:
-        return node.text()
-    children = node.children()
-    if kind == "property_hook":
-        kept: list[str] = []
-        for child in children:
-            if child.kind() in {"compound_statement", "=>"}:
-                break
-            if child.kind() != ";":
-                tok = _php_tokens(child)
-                if tok:
-                    kept.append(tok)
-        return " ".join(kept)
-    if kind in {"method_declaration", "function_definition"}:
-        children = [c for c in children if c.kind() != "compound_statement"]
-    if not children:
-        return node.text().strip()
-    return " ".join(filter(None, (_php_tokens(c) for c in children)))
+    tokens: list[str] = []
+    stack: list[Any] = [node]
+    visited = 0
+    while stack:
+        visited += 1
+        if visited > _MAX_PHP_TOKEN_NODES:
+            break
+        cur = stack.pop()
+        kind = cur.kind()
+        if kind == "comment":
+            continue
+        if kind in {"string", "encapsed_string", "heredoc", "nowdoc"}:
+            raw_text = cur.text()
+            if raw_text:
+                tokens.append(raw_text)
+            continue
+        children = cur.children()
+        if kind == "property_hook":
+            kept_children: list[Any] = []
+            for child in children:
+                ckind = child.kind()
+                if ckind in {"compound_statement", "=>"}:
+                    break
+                if ckind != ";":
+                    kept_children.append(child)
+            if kept_children:
+                stack.extend(reversed(kept_children))
+            continue
+        if kind in {"method_declaration", "function_definition"}:
+            children = [c for c in children if c.kind() != "compound_statement"]
+        if not children:
+            tok = cur.text().strip()
+            if tok:
+                tokens.append(tok)
+            continue
+        stack.extend(reversed(children))
+    return " ".join(tokens)
 
 
 def _php_preceding_comments(node: Any) -> list[str]:
@@ -590,29 +610,57 @@ def extract_php_imports(path: Path, content: str) -> list[str]:
         cat = "function" if parent is not None and parent.kind() == "function_call_expression" else "class"
         _add_ref(node.text(), node, cat)
 
-    def _eval_path_expr(expr: Any) -> str | None:
-        ekind = expr.kind()
-        if ekind in {"string", "encapsed_string"}:
-            return _php_literal(expr)
-        if ekind == "name" and expr.text() in {"__DIR__", "__FILE__"}:
-            return (path.parent if expr.text() == "__DIR__" else path).as_posix()
-        if ekind == "parenthesized_expression":
-            inner = [c for c in expr.children() if c.kind() not in {"(", ")"}]
-            return _eval_path_expr(inner[0]) if len(inner) == 1 else None
-        if ekind == "binary_expression":
-            children = expr.children()
-            if len(children) == 3 and children[1].text() == ".":
-                left = _eval_path_expr(children[0])
-                right = _eval_path_expr(children[2])
-                return left + right if left is not None and right is not None else None
-        return None
+    def _eval_path_expr(expr: Any, *, max_nodes: int = 8192) -> tuple[str | None, bool]:
+        stack: list[Any] = [expr]
+        parts: list[str] = []
+        used_magic = False
+        visited = 0
+        while stack:
+            cur = stack.pop()
+            visited += 1
+            if visited > max_nodes:
+                return None, False
+            ekind = cur.kind()
+            if ekind in {"string", "encapsed_string"}:
+                lit = _php_literal(cur)
+                if lit is None:
+                    return None, False
+                parts.append(lit)
+            elif ekind == "name" and cur.text() == "__DIR__":
+                parts.append(".")
+                used_magic = True
+            elif ekind == "name" and cur.text() == "__FILE__":
+                fname = path.name
+                parts.append(f"./{fname}" if fname else ".")
+                used_magic = True
+            elif ekind == "parenthesized_expression":
+                inner = [c for c in cur.children() if c.kind() not in {"(", ")"}]
+                if len(inner) != 1:
+                    return None, False
+                stack.append(inner[0])
+            elif ekind == "binary_expression":
+                children = cur.children()
+                if len(children) != 3 or children[1].text() != ".":
+                    return None, False
+                stack.append(children[2])
+                stack.append(children[0])
+            else:
+                return None, False
+        return "".join(parts), used_magic
 
     for node in root.find_all(any=[{"kind": k} for k in _PHP_INCLUDE_KINDS]):
         children = node.children()
         if not children:
             continue
-        value = _eval_path_expr(children[-1])
-        if value:
+        value, used_magic = _eval_path_expr(children[-1])
+        if not value:
+            continue
+        if used_magic:
+            norm = posixpath.normpath(value.replace("\\", "/"))
+            if norm not in (".", "..") and not norm.startswith(("./", "../", "/")):
+                norm = f"./{norm}"
+            imports.add(norm)
+        else:
             imports.add(value)
 
     return sorted(imports)

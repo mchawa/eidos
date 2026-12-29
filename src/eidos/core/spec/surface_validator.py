@@ -9,7 +9,6 @@ from pathlib import Path
 from typing import Any, ClassVar
 
 from eidos.core.index.ast.indexer import get_ast_indexer
-from eidos.core.index.ast.preprocess import _parse_python_ast
 from eidos.core.index.ast_diff import (
     AST_DIFF_EXTS,
     _extract_python_dunder_all_from_source,
@@ -22,6 +21,7 @@ from eidos.core.spec.contracts.schema import (
 from eidos.core.spec.models import SpecDocument, ValidationReport
 from eidos.core.spec.parser import scan_markdown_h2_sections, strip_markdown_comments
 from eidos.core.spec.surface_ast import (
+    _extract_polyglot_type_members_by_scope,
     _extract_python_ast_base_name,
     extract_polyglot_base_classes,
     extract_polyglot_reexport_names,
@@ -37,12 +37,14 @@ from eidos.core.spec.surface_extract import (
     _PUBLIC_SURFACE_NON_SYMBOL_KEYWORDS,
     _PUBLIC_SURFACE_SKIP_EXTENSIONS,
     _deserialize_public_surface_entry,
+    _extract_python_surface_symbols,
     _is_explicit_code_span,
     _iter_public_surface_candidate_spans,
     _iter_public_surface_code_files,
     _serialize_public_surface_entry,
     _split_definition_list_term,
     _split_list_item_head_and_prose,
+    _strip_leading_angle_type_params,
     _strip_public_surface_generics,
 )
 from eidos.core.spec.surface_extract import (
@@ -260,131 +262,39 @@ class PublicSurfaceValidator:
         suffix = resolved_file.suffix.lower()
         if suffix == ".py":
             py_dunder_all = _extract_python_dunder_all_from_source(source)
-            with contextlib.suppress(SyntaxError, ValueError):
-                tree = _parse_python_ast(source)
-
-                def _py_top_visible(name: str) -> bool:
-                    return not name.startswith("_")
-
-                def _py_member_visible(cls_name: str, member_name: str) -> bool:
-                    return not cls_name.startswith("_") and (
-                        not member_name.startswith("_") or member_name in ("__init__", "__call__")
-                    )
-
-                def _py_is_container_top(name: str) -> bool:
-                    if not _py_top_visible(name):
-                        return False
-                    return py_dunder_all is None or name in py_dunder_all
-
-                for node in _iter_module_scope_stmts(tree.body):
-                    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                        if _py_top_visible(node.name):
-                            cmp_syms.add(node.name)
-                            if _py_is_container_top(node.name):
-                                pub_syms.add(node.name)
-                    elif isinstance(node, ast.ClassDef):
-                        if node.name.startswith("_"):
-                            continue
-                        cmp_syms.add(node.name)
-                        cmp_clss.add(node.name)
-                        c_meths = cmp_cls_meths.setdefault(node.name, set())
-                        c_bases = cmp_bases.setdefault(node.name, set())
-                        in_cnt_all = py_dunder_all is None or node.name in py_dunder_all
-                        if in_cnt_all:
-                            pub_syms.add(node.name)
-                            pub_clss.add(node.name)
-                            p_meths = pub_cls_meths.setdefault(node.name, set())
-                            p_bases = pub_bases.setdefault(node.name, set())
-                        else:
-                            p_meths = None
-                            p_bases = None
-                        for base_expr in node.bases:
-                            b_name = cls._extract_ast_base_name(base_expr)
-                            if b_name:
-                                c_bases.add(b_name)
-                                if p_bases is not None:
-                                    p_bases.add(b_name)
-                        for item in node.body:
-                            if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                                if _py_member_visible(node.name, item.name):
-                                    cmp_syms.add(f"{node.name}.{item.name}")
-                                    cmp_meths.add(f".{item.name}")
-                                    c_meths.add(item.name)
-                                    if p_meths is not None:
-                                        pub_syms.add(f"{node.name}.{item.name}")
-                                        pub_meths.add(f".{item.name}")
-                                        p_meths.add(item.name)
-                                for sub in ast.walk(item):
-                                    if isinstance(sub, (ast.Assign, ast.AnnAssign)):
-                                        targets = sub.targets if isinstance(sub, ast.Assign) else [sub.target]
-                                        for tgt in targets:
-                                            if (
-                                                isinstance(tgt, ast.Attribute)
-                                                and isinstance(tgt.value, ast.Name)
-                                                and tgt.value.id in ("self", "cls")
-                                                and _py_member_visible(node.name, tgt.attr)
-                                            ):
-                                                cmp_syms.add(f"{node.name}.{tgt.attr}")
-                                                cmp_meths.add(f".{tgt.attr}")
-                                                c_meths.add(tgt.attr)
-                                                if p_meths is not None:
-                                                    pub_syms.add(f"{node.name}.{tgt.attr}")
-                                                    pub_meths.add(f".{tgt.attr}")
-                                                    p_meths.add(tgt.attr)
-                            elif isinstance(item, ast.AnnAssign) and isinstance(item.target, ast.Name):
-                                if _py_member_visible(node.name, item.target.id):
-                                    cmp_syms.add(f"{node.name}.{item.target.id}")
-                                    cmp_meths.add(f".{item.target.id}")
-                                    c_meths.add(item.target.id)
-                                    if p_meths is not None:
-                                        pub_syms.add(f"{node.name}.{item.target.id}")
-                                        pub_meths.add(f".{item.target.id}")
-                                        p_meths.add(item.target.id)
-                            elif isinstance(item, ast.Assign):
-                                for t in item.targets:
-                                    if isinstance(t, ast.Name) and _py_member_visible(node.name, t.id):
-                                        cmp_syms.add(f"{node.name}.{t.id}")
-                                        cmp_meths.add(f".{t.id}")
-                                        c_meths.add(t.id)
-                                        if p_meths is not None:
-                                            pub_syms.add(f"{node.name}.{t.id}")
-                                            pub_meths.add(f".{t.id}")
-                                            p_meths.add(t.id)
-                    elif isinstance(node, ast.Assign):
-                        for t in node.targets:
-                            if isinstance(t, ast.Name) and _py_top_visible(t.id):
-                                cmp_syms.add(t.id)
-                                if _py_is_container_top(t.id):
-                                    pub_syms.add(t.id)
-                    elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
-                        if _py_top_visible(node.target.id):
-                            cmp_syms.add(node.target.id)
-                            if _py_is_container_top(node.target.id):
-                                pub_syms.add(node.target.id)
-                    elif isinstance(node, ast.ImportFrom):
-                        for al in node.names:
-                            aname = al.asname or al.name
-                            if _py_top_visible(aname):
-                                cmp_syms.add(aname)
-                                if _py_is_container_top(aname):
-                                    pub_syms.add(aname)
-                    elif isinstance(node, ast.Import):
-                        for al in node.names:
-                            aname = al.asname or al.name.split(".")[0]
-                            if _py_top_visible(aname):
-                                cmp_syms.add(aname)
-                                if _py_is_container_top(aname):
-                                    pub_syms.add(aname)
-                if py_dunder_all is not None:
-                    for all_name in py_dunder_all:
-                        if all_name and not all_name.startswith("_"):
-                            cmp_syms.add(all_name)
-                            pub_syms.add(all_name)
+            _extract_python_surface_symbols(
+                source,
+                py_dunder_all,
+                extract_base_name=cls._extract_ast_base_name,
+                pub_syms=pub_syms,
+                pub_clss=pub_clss,
+                pub_meths=pub_meths,
+                pub_cls_meths=pub_cls_meths,
+                pub_bases=pub_bases,
+                cmp_syms=cmp_syms,
+                cmp_clss=cmp_clss,
+                cmp_meths=cmp_meths,
+                cmp_cls_meths=cmp_cls_meths,
+                cmp_bases=cmp_bases,
+            )
         else:
             extracted_bases = cls._extract_polyglot_base_classes(source, suffix)
             for cn, bset in extracted_bases.items():
                 cmp_bases.setdefault(cn, set()).update(bset)
                 pub_bases.setdefault(cn, set()).update(bset)
+            pub_members, cmp_members = _extract_polyglot_type_members_by_scope(source, suffix)
+            for cn, mset in cmp_members.items():
+                cmp_clss.add(cn)
+                cmp_cls_meths.setdefault(cn, set()).update(mset)
+                for mname in mset:
+                    cmp_syms.add(f"{cn}.{mname}")
+                    cmp_meths.add(f".{mname}")
+            for cn, mset in pub_members.items():
+                pub_clss.add(cn)
+                pub_cls_meths.setdefault(cn, set()).update(mset)
+                for mname in mset:
+                    pub_syms.add(f"{cn}.{mname}")
+                    pub_meths.add(f".{mname}")
             pub_reexports, cmp_reexports = cls._extract_polyglot_reexport_names_by_scope(source, suffix)
             if cmp_reexports:
                 cmp_syms.update(cmp_reexports)
@@ -705,8 +615,15 @@ class PublicSurfaceValidator:
                 penult, leaf = ident.split("::")[-2], ident.split("::")[-1]
                 return penult in e_clss or leaf in e_syms or leaf in e_cls_meths.get(penult, set())
             if "." in ident:
-                c_part, m_part = ident.split(".")[-2], ident.split(".")[-1]
-                return c_part in e_clss or m_part in e_syms or m_part in e_cls_meths.get(c_part, set())
+                dot_prefix, m_part = ident.rsplit(".", 1)
+                c_part = dot_prefix.rsplit(".", 1)[-1]
+                return (
+                    dot_prefix in e_clss
+                    or c_part in e_clss
+                    or m_part in e_syms
+                    or m_part in e_cls_meths.get(dot_prefix, set())
+                    or m_part in e_cls_meths.get(c_part, set())
+                )
             return False
 
         non_ret_keywords = frozenset(
@@ -748,15 +665,20 @@ class PublicSurfaceValidator:
                 while True:
                     if s.startswith("impl<"):
                         s = self._strip_public_surface_generics(s)
+                    if s.startswith("<"):
+                        stripped_tp = _strip_leading_angle_type_params(s)
+                        if stripped_tp and stripped_tp != s:
+                            s = stripped_tp
+                            continue
                     next_s = re.sub(
-                        r"^(?:pub(?:\s*\([^)]*\))?|export|default|async|unsafe|const|static|abstract|readonly|final|override|virtual|inline|public|protected|private|internal|sealed|partial|record|event|extern(?:\s+\"[^\"]*\")?|def|class|fn|func|function|struct|enum|trait|interface|type|let|var|impl)\s+",
+                        r"^(?:pub(?:\s*\([^)]*\))?|export|declare|default|async|unsafe|const|static|abstract|readonly|final|synchronized|native|override|virtual|inline|public|protected|private|internal|sealed|partial|record|event|extern(?:\s+\"[^\"]*\")?|def|class|fn|func|function|struct|enum|trait|interface|type|let|var|impl|namespace)\s+",
                         "",
                         s,
                     )
                     if next_s == s:
                         break
                     s = next_s
-            s = self._strip_public_surface_generics(s)
+            s = self._strip_public_surface_generics(s).lstrip()
             if has_php_files:
                 php_match = re.match(
                     r"^(\\?[A-Za-z_\x80-\xff][\w\x80-\xff\\]*(?:::\$?[\w\x80-\xff]+)?)\s*(?:\(|:(?!:)|=|$)",
@@ -867,7 +789,9 @@ class PublicSurfaceValidator:
                 dot_parts = ident.split(".")
                 dot_prefix = ".".join(dot_parts[:-1])
                 c_part, m_part = dot_parts[-2], dot_parts[-1]
-                if c_part in defined_classes or c_part in methods_by_class:
+                if dot_prefix in defined_classes or dot_prefix in methods_by_class:
+                    exists = _class_has_member(dot_prefix, m_part)
+                elif c_part in defined_classes or c_part in methods_by_class:
                     exists = _class_has_member(c_part, m_part)
                 elif dot_prefix in namespace_symbols or c_part in namespace_symbols:
                     ns_syms = namespace_symbols.get(dot_prefix, set()) | namespace_symbols.get(c_part, set())

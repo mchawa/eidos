@@ -2164,7 +2164,7 @@ def test_php_namespace_symbols_fingerprints_imports_and_tests(tmp_path: Path) ->
     assert "App\\Shared\\round_cents" in imps
     assert "App\\Billing\\BaseService" in imps
     assert "App\\Billing\\Payable" in imps
-    assert str(php_path.parent) + "/helpers.php" in imps
+    assert "./helpers.php" in imps
 
     # 2. Body-only, property hook body, and PHPDoc edits produce ZERO structural drift; public signature edits DO
     php_body_only = (
@@ -2288,7 +2288,7 @@ def test_php_namespace_symbols_fingerprints_imports_and_tests(tmp_path: Path) ->
     assert ("", "nested_local_fn") not in edge_syms
     assert all(name != "anonMethod" for _, name in edge_syms)
     edge_imps = indexer.extract_imports(Path("src/Edge.php"), edge_php)
-    assert "src/Edge.php" in edge_imps
+    assert "./Edge.php" in edge_imps
     assert 'sub/"quoted".php' in edge_imps
     assert "Edge\\LocalType" in edge_imps
     assert "App\\Util\\Helper" in edge_imps
@@ -2299,8 +2299,8 @@ def test_php_namespace_symbols_fingerprints_imports_and_tests(tmp_path: Path) ->
 
     win_dir_php = "<?php\ninclude __FILE__;\nrequire_once __DIR__ . '/helper.php';\n"
     win_imps = extract_php_imports(PureWindowsPath("src\\nested\\Edge.php"), win_dir_php)
-    assert "src/nested/Edge.php" in win_imps
-    assert "src/nested/helper.php" in win_imps
+    assert "./Edge.php" in win_imps
+    assert "./helper.php" in win_imps
     assert indexer.extract_declared_namespaces("Broken.php", "<?php namespace Broken {") == []
 
     edge_tests = (

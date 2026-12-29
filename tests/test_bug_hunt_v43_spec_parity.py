@@ -464,17 +464,28 @@ def test_import_boundary_ratchet_deduplicates_same_import_site(tmp_path: Path) -
         assert v_cmp[0]["target"] == "CNT-CORE"
         assert v_cmp[0]["observed_imports"] == 2
 
-        # 3. Fallback obs_rem shrink-candidate loop (when no boundary rule fires on CNT-GW -> CNT-CORE)
-        # must also count 2 distinct sites (not 4 raw rows), emitting a shrink candidate for max_imports=3.
+        # 3. Active-violation shrink-candidate deduplication (enforce_tier_deny=True, max_imports=3)
+        # must count 2 distinct sites (not 4 raw rows), while removing the deny rule (enforce_tier_deny=False)
+        # makes the ratchet entry stale and emits action='remove_entry' with observed_imports=0 (B16).
+        v_dedup, s_dedup = evaluate_import_boundaries(
+            eidos_dir, repo_root=repo, documents=_load_docs(max_imports=3, enforce_tier_deny=True)
+        )
+        assert v_dedup == []
+        assert len(s_dedup) == 1
+        assert s_dedup[0]["observed_imports"] == 2
+        assert s_dedup[0]["suggested_max_imports"] == 2
+
         v_fb, s_fb = evaluate_import_boundaries(
             eidos_dir, repo_root=repo, documents=_load_docs(max_imports=3, enforce_tier_deny=False)
         )
         assert v_fb == []
         assert len(s_fb) == 1
-        assert s_fb[0]["observed_imports"] == 2
-        assert s_fb[0]["suggested_max_imports"] == 2
+        assert s_fb[0]["observed_imports"] == 0
+        assert s_fb[0]["suggested_max_imports"] == 0
+        assert s_fb[0]["action"] == "remove_entry"
 
-        # 4. Fallback obs_rem for CMP-source ratchet entries (without and with cmp_bounds) also deduplicates sites
+        # 4. Stale CMP-source ratchet entries (when no deny rule forbids CMP-GW-HELPER -> CNT-CORE,
+        # or when explicitly allowed) emit observed_imports=0 and action='remove_entry' (B16).
         def _load_cmp_ratchet_docs(*, max_imports: int, allow_only_unrelated: bool = False) -> list[SpecDocument]:
             docs = [parse_spec_file(fp) for fp in sorted(eidos_dir.rglob("*.md"))]
             out: list[SpecDocument] = []
@@ -523,8 +534,9 @@ def test_import_boundary_ratchet_deduplicates_same_import_site(tmp_path: Path) -
         )
         assert v_cmp_fb == []
         assert len(s_cmp_fb) == 1
-        assert s_cmp_fb[0]["observed_imports"] == 2
-        assert s_cmp_fb[0]["suggested_max_imports"] == 2
+        assert s_cmp_fb[0]["observed_imports"] == 0
+        assert s_cmp_fb[0]["suggested_max_imports"] == 0
+        assert s_cmp_fb[0]["action"] == "remove_entry"
 
         v_cmp_allow_fb, s_cmp_allow_fb = evaluate_import_boundaries(
             eidos_dir, repo_root=repo, documents=_load_cmp_ratchet_docs(max_imports=3, allow_only_unrelated=True)

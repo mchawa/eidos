@@ -218,6 +218,7 @@ Validate all Markdown specification documents against their bundled v1 JSON/YAML
 
 ```bash
 eidos validate eidos
+eidos validate --path eidos
 eidos validate --json
 eidos validate --fail-on-warnings --json
 eidos validate --no-fail-on-warnings --json
@@ -225,12 +226,13 @@ eidos validate --no-fail-on-warnings --json
 
 Options:
 * `PATH`: Positional path to the specification directory or file (default: `eidos`).
+* `--path, -p PATH`: Path to the eidos specifications directory or workspace (overrides global `eidos -p`; cannot be combined with positional `PATH`).
 * `--fail-on-warnings / --no-fail-on-warnings`: Escalate non-empty advisory validation warnings to exit code `1`, or explicitly disable `drift.fail_on_warnings: true` from `eidos/eidos.yaml` (built-in default: `False`).
 * `--json`: Output structured JSON validation report (including non-blocking advisory `warnings` and `warning_count`).
 
 Exit Codes:
 * `0`: All specifications (and optional `eidos/eidos.yaml`) conform to schema with zero broken cross-references or missing file bindings (advisory `warnings` do not fail exit code `0` unless effective `fail_on_warnings` is active).
-* `1`: Schema validation errors, invalid `eidos/eidos.yaml`, broken cross-references, missing declared files, undocumented/stale contract operations, or advisory warnings under `--fail-on-warnings` detected.
+* `1`: Schema validation errors, invalid `eidos/eidos.yaml`, conflicting positional `PATH` + `--path`, broken cross-references, missing declared files, undocumented/stale contract operations, or advisory warnings under `--fail-on-warnings` detected.
 
 > [!NOTE]
 > `eidos validate` is a static catalog linter (with schema-digest-keyed fast-path caching for historical `status: applied` SpecDeltas). It does not inspect Git diffs or scan the test suite for polyglot invariant coverage, making it sub-second fast for local specification authoring and TDD.
@@ -264,13 +266,13 @@ Options:
 * `--uncommitted, -u`: Analyze uncommitted working tree and staged changes instead of branch diff.
 * `--path, -p PATH`: Path to eidos specifications directory (defaults to `./eidos`).
 * `--boundaries-only`: Enforce architectural import boundaries and `ratchet_baseline` ceilings only (overriding `drift.checks.import_boundaries: warn/off` unless `--warn-only` is passed), skipping spec-coverage, public-surface, contract-parity, dialect/mermaid/deprecated, delta/onboarding, and invariant-binding failures while keeping `ratchet_shrink_candidates`, `untouched_consumers`, `unanalyzed_owned_files`, and unresolved JS/TS import warnings.
-* `--json`: Output raw JSON verification result (including `boundaries_only`, `structural_code_files`, `body_only_code_files`, `trivially_covered_files`, `boundary_violations` with full `evidence` and `total_evidence`, `ratchet_shrink_candidates`, non-blocking `validation_warnings`, diff-scoped `ready_to_apply_deltas`, advisory `untouched_consumers`, strictly advisory `unanalyzed_owned_files`, strictly non-blocking diff-scoped `affected_memories`, and strictly non-blocking diff-scoped `affected_tests`).
+* `--json`: Output raw JSON verification result (including `boundaries_only`, `structural_code_files`, `body_only_code_files`, `trivially_covered_files`, `boundary_violations` with full `evidence` and `total_evidence`, `ratchet_shrink_candidates`, non-blocking `validation_warnings`, diff-scoped `ready_to_apply_deltas`, advisory `untouched_consumers`, strictly advisory `unanalyzed_owned_files`, unified polyglot `analysis_coverage` telemetry across `language_capability_tiers`, `unanalyzed_owned_files`, and `unresolved_local_imports_by_lang`, strictly non-blocking diff-scoped `affected_memories`, and strictly non-blocking diff-scoped `affected_tests`).
 * `--strict / --no-strict`: Treat body-only code changes as drift unless accompanied by a 1-hop spec, active SpecDelta, or test update (resolves default from `drift.strict` / `EIDOS_DRIFT_STRICT`).
-* `--fail-on-warnings / --no-fail-on-warnings`: Exit with code `1` when advisory `validation_warnings` or `ready_to_apply_deltas` are non-empty unless effective `warn_only` is active (resolves default from `drift.fail_on_warnings` / `EIDOS_DRIFT_FAIL_ON_WARNINGS`); `ratchet_shrink_candidates`, `untouched_consumers`, `unanalyzed_owned_files`, `affected_memories`, and `affected_tests` remain strictly non-blocking review advisories.
+* `--fail-on-warnings / --no-fail-on-warnings`: Exit with code `1` when advisory `validation_warnings` or `ready_to_apply_deltas` are non-empty unless effective `warn_only` is active (resolves default from `drift.fail_on_warnings` / `EIDOS_DRIFT_FAIL_ON_WARNINGS`); `ratchet_shrink_candidates`, `untouched_consumers`, `unanalyzed_owned_files`, `analysis_coverage`, `affected_memories`, and `affected_tests` remain strictly non-blocking review advisories.
 * `--warn-only / --no-warn-only`: Do not exit with code 1 when drift is detected (resolves default from `drift.warn_only` / `EIDOS_DRIFT_WARN_ONLY`).
 
 Exit Codes:
-* `0`: Specifications and code are synchronized, all schemas, import boundaries, and bindings valid, invariant tests green (advisory `ratchet_shrink_candidates`, `untouched_consumers`, `unanalyzed_owned_files`, `affected_memories`, `affected_tests`, `validation_warnings`, and `ready_to_apply_deltas` do not fail exit code `0`, though `validation_warnings` and `ready_to_apply_deltas` escalate when effective `fail_on_warnings` is active).
+* `0`: Specifications and code are synchronized, all schemas, import boundaries, and bindings valid, invariant tests green (advisory `ratchet_shrink_candidates`, `untouched_consumers`, `unanalyzed_owned_files`, `analysis_coverage`, `affected_memories`, `affected_tests`, `validation_warnings`, and `ready_to_apply_deltas` do not fail exit code `0`, though `validation_warnings` and `ready_to_apply_deltas` escalate when effective `fail_on_warnings` is active).
 * `1`: Spec-to-code drift detected, architectural import `boundary_violations` detected, unowned structural code found, specification or `eidos/eidos.yaml` validation errors found, uncovered/orphan invariants detected, or non-empty `validation_warnings` / `ready_to_apply_deltas` under `--fail-on-warnings` (without `--warn-only`).
 
 > [!IMPORTANT]
@@ -331,7 +333,7 @@ Manage and query the embedded SQLite architectural knowledge graph and FTS5 lexi
 The index initializes automatically on first use and lazily resynchronizes before every query via sub-5ms `mtime_ns` and `SHA-256` dirty checking, guaranteeing zero drift.
 
 #### `eidos index status`
-Display database cache size, schema version (`2.27.0`), clean/drift synchronization state across specs and code, check latency, entity/edge counts, `edge_counts_by_provenance` (`declared_spec`, `ast_import`, `ast_http`, `ast_symbol`, `inferred_ownership`, `git_cochange`), read-only `cochange` telemetry (`status`, `commits_ingested`, `stored_pairs`, `projected_edges`), active AST parser engine (`ast-grep`), symbol breakdown by syntax kind, `total_references` AST call/reference count, and test-to-invariant assertion counts. Supports `--json` for programmatic agent inspection.
+Display database cache size, schema version (`2.28.0`), clean/drift synchronization state across specs and code, check latency, entity/edge counts, `edge_counts_by_provenance` (`declared_spec`, `ast_import`, `ast_http`, `ast_symbol`, `inferred_ownership`, `git_cochange`), read-only `cochange` telemetry (`status`, `commits_ingested`, `stored_pairs`, `projected_edges`), active AST parser engine (`ast-grep`), symbol breakdown by syntax kind, `total_references` AST call/reference count, and test-to-invariant assertion counts. Supports `--json` for programmatic agent inspection.
 
 ```bash
 # Display rich visual status and AST telemetry:
@@ -480,7 +482,7 @@ Options:
 * `-p, --path PATH`: Path to specifications directory (default: `eidos`).
 
 #### `eidos index health`
-Display a deterministic architecture governance health scorecard across source file ownership coverage (excluding gitignored and `linguist-generated`/`linguist-vendored` files), component-scoped `## Public Surface` adoption (`CMP-*` primary coverage with `CNT-*` container counts reported separately), verified contract `specification_file` bindings, capability bound-invariant coverage, advisory validation warnings, import-boundary `ratchet_baseline` debt, and strictly advisory cross-signal `hotspots` (top-N components ranked 0–100 by churn, incoming fan-in + import-scoped symbol references, effective invariant gap, and ratchet debt) and bidirectional code-only `shadow_boundary_violations` (mutually isolated code containers co-changing strongly without static imports; always exit code `0`).
+Display a deterministic architecture governance health scorecard across source file ownership coverage (excluding gitignored and `linguist-generated`/`linguist-vendored` files), component-scoped `## Public Surface` adoption (`CMP-*` primary coverage with `CNT-*` container counts reported separately), verified contract `specification_file` bindings, capability bound-invariant coverage, advisory validation warnings, import-boundary `ratchet_baseline` debt, strictly advisory cross-signal `hotspots` (top-N components ranked 0–100 by churn, incoming fan-in + import-scoped symbol references, effective invariant gap, and ratchet debt), bidirectional code-only `shadow_boundary_violations` (mutually isolated code containers co-changing strongly without static imports), and unified polyglot `analysis_coverage` telemetry (`language_capability_tiers`, `unanalyzed_owned_files`, `unresolved_local_imports_by_lang`, matching `eidos drift --json`; always exit code `0`).
 
 ```bash
 eidos index health

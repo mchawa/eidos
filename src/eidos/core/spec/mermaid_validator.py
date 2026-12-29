@@ -24,8 +24,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from markdown_it import MarkdownIt
-
+from eidos.core.spec.markdown_blocks import (
+    iter_markdown_fence_blocks,
+    normalize_commonmark_newlines,
+)
 from eidos.core.spec.mermaid_syntax import (
     split_mermaid_statements,
     strip_mermaid_leading_bom_and_frontmatter,
@@ -44,8 +46,6 @@ _MERMAID_MEMORY_LIMIT_BYTES = 128 * 1024 * 1024
 _MERMAID_STACK_LIMIT_BYTES = 4 * 1024 * 1024
 _MERMAID_WORKER_STACK_BYTES = 8 * 1024 * 1024
 _MERMAID_TIME_LIMIT_SECONDS = 5
-
-_MD_MERMAID_PARSER = MarkdownIt("commonmark", {"html": True}).enable(["table", "strikethrough"])
 
 _RECOGNIZED_MERMAID_HEADERS: tuple[str, ...] = (
     "flowchart",
@@ -448,37 +448,23 @@ def extract_mermaid_blocks(body: str) -> list[MermaidBlock]:
     if not body or "mermaid" not in body.lower():
         return []
 
-    normalized = body.replace("\r\n", "\n").replace("\r", "\n")
-    lines = normalized.split("\n")
-    from eidos.core.spec.parser import neutralize_inline_tilde_spans
-
-    tokens = _MD_MERMAID_PARSER.parse(neutralize_inline_tilde_spans(normalized))
+    normalized = normalize_commonmark_newlines(body)
+    line_count = normalized.count("\n") + 1
     blocks: list[MermaidBlock] = []
 
-    for tok in tokens:
-        if tok.type != "fence" or tok.map is None:
+    for fence in iter_markdown_fence_blocks(normalized, neutralize_inline_tildes=True):
+        if fence.lang != "mermaid":
             continue
-        info = (tok.info or "").strip()
-        lang = info.split(None, 1)[0].lower() if info else ""
-        if lang != "mermaid":
-            continue
-        start_line, end_line = tok.map
-        fence_char = tok.markup[0] if tok.markup else "`"
-        fence_len = len(tok.markup) if tok.markup else 3
-        end_idx = end_line - 1
-        end_text = lines[end_idx].strip() if 0 <= end_idx < len(lines) else ""
-        # Strip leading blockquote markers when the fence lives inside a blockquote
-        if tok.level > 0:
-            end_text = re.sub(r"^(?:>\s*)+", "", end_text).strip()
-        closed = (end_line - start_line >= 2) and len(end_text) >= fence_len and set(end_text) == {fence_char}
-        raw_code = tok.content[:-1] if tok.content.endswith("\n") else tok.content
-        body_line = start_line + 2 if (closed or start_line + 1 < len(lines)) else start_line + 1
+        raw_code = fence.content[:-1] if fence.content.endswith("\n") else fence.content
+        body_line = (
+            fence.start_line + 2 if (fence.closed or fence.start_line + 1 < line_count) else fence.start_line + 1
+        )
         blocks.append(
             MermaidBlock(
                 code=raw_code,
                 body_line=body_line,
                 header_kind="mermaid",
-                unclosed=not closed,
+                unclosed=not fence.closed,
             )
         )
 
@@ -634,7 +620,7 @@ def _validate_mermaid_structural(code: str) -> tuple[bool, str]:
             continue
         effective_lines.append(line)
         if not header:
-            header = line.split()[0].lower()
+            header = line.split()[0].split(";", 1)[0].lower()
 
     if not header:
         return False, "Mermaid diagram block contains no diagram declaration."
@@ -667,11 +653,14 @@ def _validate_mermaid_structural(code: str) -> tuple[bool, str]:
     # Check block nesting balance (`subgraph` / sequence blocks vs `end`) across ';'-separated statements
     if header in ("flowchart", "graph", "sequencediagram"):
         open_blocks = 0
-        for line_no_comment in unquoted_lines[1:]:
+        for line_idx, line_no_comment in enumerate(unquoted_lines):
             stripped_line = line_no_comment.strip()
             if not stripped_line:
                 continue
-            for stmt in split_mermaid_statements(stripped_line):
+            stmts = split_mermaid_statements(stripped_line)
+            if line_idx == 0:
+                stmts = stmts[1:]
+            for stmt in stmts:
                 stmt_s = stmt.strip()
                 if not stmt_s:
                     continue

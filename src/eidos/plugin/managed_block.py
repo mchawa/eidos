@@ -24,6 +24,7 @@ from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from eidos.core.spec.markdown_blocks import mask_commonmark_code_blocks, split_commonmark_lines
 from eidos.core.workspace.project import atomic_write_bytes, check_not_symlink
 from eidos.core.workspace.safe_fs import safe_unlink
 
@@ -98,42 +99,23 @@ def content_hash(inner: str) -> str:
 
 def _begin_re(name: str) -> re.Pattern[str]:
     return re.compile(
-        r"^[ \t]*<!--[ \t]*eidos:begin[ \t]+" + re.escape(name) + r"(?=[ \t]|-->)(?P<attrs>[^\r\n]*?)-->[ \t]*(?=\r?$)",
+        r"^ {0,3}<!--[ \t]*eidos:begin[ \t]+"
+        + re.escape(name)
+        + r"(?=[ \t]|-->)(?P<attrs>(?:(?!-->)[^\r\n])*?)-->[ \t]*(?=\r?$)",
         re.M,
     )
 
 
 def _end_re(name: str) -> re.Pattern[str]:
-    return re.compile(r"^[ \t]*<!--[ \t]*eidos:end[ \t]+" + re.escape(name) + r"[ \t]*-->[ \t]*(?=\r?$)", re.M)
+    return re.compile(r"^ {0,3}<!--[ \t]*eidos:end[ \t]+" + re.escape(name) + r"[ \t]*-->[ \t]*(?=\r?$)", re.M)
 
 
 def _opt_out_re(name: str) -> re.Pattern[str]:
-    return re.compile(r"^[ \t]*<!--[ \t]*eidos:" + re.escape(name) + r"[ \t]+off[ \t]*-->[ \t]*(?=\r?$)", re.M)
+    return re.compile(r"^ {0,3}<!--[ \t]*eidos:" + re.escape(name) + r"[ \t]+off[ \t]*-->[ \t]*(?=\r?$)", re.M)
 
 
-def _mask_fenced_code_blocks(text: str) -> str:
-    """Replace fenced code blocks (``` or ~~~) with spaces while preserving character offsets and line breaks."""
-    from eidos.core.spec.parser import match_markdown_fence_open
-
-    out: list[str] = []
-    fence_char = ""
-    fence_len = 0
-    for line in text.splitlines(keepends=True):
-        stripped = line.rstrip("\r\n")
-        ending = line[len(stripped) :]
-        if not fence_char:
-            fence_open = match_markdown_fence_open(stripped, max_indent=3)
-            if fence_open is not None:
-                fence_char, fence_len, _ = fence_open
-                out.append(" " * len(stripped) + ending)
-                continue
-            out.append(line)
-        else:
-            if re.match(rf"^[ \t]{{0,3}}{re.escape(fence_char)}{{{fence_len},}}[ \t]*$", stripped):
-                fence_char = ""
-                fence_len = 0
-            out.append(" " * len(stripped) + ending)
-    return "".join(out)
+_split_commonmark_lines = split_commonmark_lines
+_mask_fenced_code_blocks = mask_commonmark_code_blocks
 
 
 def _line_no(text: str, offset: int) -> int:
@@ -152,9 +134,8 @@ def _parse_targets(attrs: str) -> dict[str, str]:
     return targets
 
 
-def find_managed_block(text: str, name: str) -> ParsedBlock | None:
-    """Locate a well-formed block in file text (LF or CRLF), ignoring fenced code blocks; raise ValueError on malformed markers."""
-    searchable = _mask_fenced_code_blocks(text)
+def _find_managed_block_in_searchable(text: str, searchable: str, name: str) -> ParsedBlock | None:
+    """Locate a well-formed block using pre-masked ``searchable`` text; raise ValueError on malformed markers."""
     begins = list(_begin_re(name).finditer(searchable))
     ends = list(_end_re(name).finditer(searchable))
     if not begins and not ends:
@@ -185,6 +166,11 @@ def find_managed_block(text: str, name: str) -> ParsedBlock | None:
         sha=sha_m.group(1) if sha_m else None,
         targets=_parse_targets(attrs),
     )
+
+
+def find_managed_block(text: str, name: str) -> ParsedBlock | None:
+    """Locate a well-formed block in file text (LF or CRLF), ignoring fenced code blocks; raise ValueError on malformed markers."""
+    return _find_managed_block_in_searchable(text, _mask_fenced_code_blocks(text), name)
 
 
 def read_managed_block(path: Path, name: str) -> ParsedBlock | None:
@@ -271,12 +257,13 @@ def upsert_managed_block(
         raw = raw[len(_UTF8_BOM) :]
     text = raw.decode("utf-8")
     newline = "\r\n" if "\r\n" in text else "\n"
+    searchable = _mask_fenced_code_blocks(text)
 
-    if _opt_out_re(name).search(_mask_fenced_code_blocks(text)):
+    if _opt_out_re(name).search(searchable):
         return BlockResult(BlockStatus.OPTED_OUT, path, detail=f"opt-out marker <!-- eidos:{name} off --> present")
 
     try:
-        block = find_managed_block(text, name)
+        block = _find_managed_block_in_searchable(text, searchable, name)
     except ValueError as exc:
         return BlockResult(BlockStatus.MALFORMED, path, detail=str(exc))
 
@@ -341,12 +328,13 @@ def remove_managed_block(
         raw = raw[len(_UTF8_BOM) :]
     text = raw.decode("utf-8")
     newline = "\r\n" if "\r\n" in text else "\n"
+    searchable = _mask_fenced_code_blocks(text)
 
-    if _opt_out_re(name).search(_mask_fenced_code_blocks(text)):
+    if _opt_out_re(name).search(searchable):
         return BlockResult(BlockStatus.OPTED_OUT, path, detail=f"opt-out marker <!-- eidos:{name} off --> present")
 
     try:
-        block = find_managed_block(text, name)
+        block = _find_managed_block_in_searchable(text, searchable, name)
     except ValueError as exc:
         return BlockResult(BlockStatus.MALFORMED, path, detail=str(exc))
 
@@ -359,6 +347,7 @@ def remove_managed_block(
     if remove_targets is not None:
         to_remove.update(remove_targets)
 
+    targets_to_keep: dict[str, str] | None = None
     if to_remove or keep_target is not None:
         targets = {
             t: d
@@ -369,26 +358,30 @@ def remove_managed_block(
         if block.targets and targets == block.targets:
             return BlockResult(BlockStatus.UNCHANGED, path, targets=targets)
         if targets:
-            hand_edited = block.sha is None or block.sha != content_hash(block.inner)
-            if hand_edited and not force:
-                return BlockResult(
-                    BlockStatus.MODIFIED,
-                    path,
-                    targets=dict(block.targets),
-                    detail="block content was edited by hand; re-run 'eidos init --force' to overwrite",
-                )
-            if content is None:
-                inner = block.inner
-            elif isinstance(content, str):
-                inner = content
-            else:
-                inner = content(targets)
-            rendered = render_managed_block(name, inner.replace("\r\n", "\n"), targets).replace("\n", newline)
-            if text[block.start : block.end] == rendered:
-                return BlockResult(BlockStatus.UNCHANGED, path, targets=targets)
-            new_text = text[: block.start] + rendered + text[block.end :]
-            _atomic_write(path, (_UTF8_BOM if has_bom else b"") + new_text.encode("utf-8"), root=root)
-            return BlockResult(BlockStatus.UPDATED, path, targets=targets)
+            targets_to_keep = targets
+
+    hand_edited = block.sha is None or block.sha != content_hash(block.inner)
+    if hand_edited and not force:
+        return BlockResult(
+            BlockStatus.MODIFIED,
+            path,
+            targets=dict(block.targets),
+            detail="block content was edited by hand; re-run 'eidos init --force' to overwrite",
+        )
+
+    if targets_to_keep is not None:
+        if content is None:
+            inner = block.inner
+        elif isinstance(content, str):
+            inner = content
+        else:
+            inner = content(targets_to_keep)
+        rendered = render_managed_block(name, inner.replace("\r\n", "\n"), targets_to_keep).replace("\n", newline)
+        if text[block.start : block.end] == rendered:
+            return BlockResult(BlockStatus.UNCHANGED, path, targets=targets_to_keep)
+        new_text = text[: block.start] + rendered + text[block.end :]
+        _atomic_write(path, (_UTF8_BOM if has_bom else b"") + new_text.encode("utf-8"), root=root)
+        return BlockResult(BlockStatus.UPDATED, path, targets=targets_to_keep)
 
     before = text[: block.start]
     after = text[block.end :]

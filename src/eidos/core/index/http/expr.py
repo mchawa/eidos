@@ -18,8 +18,17 @@ from eidos.core.index.ast.preprocess import (
 )
 
 _HTTP_METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"})
-_NEXT_APP_ROUTE_RE = re.compile(r"(?:^|/)(?:src/)?app/(.+)/route\.(?:ts|tsx|js|jsx|mjs)$")
+_NEXT_APP_ROUTE_RE = re.compile(r"(?:^|/)(?:src/)?app/(?:(.+)/)?route\.(?:ts|tsx|js|jsx|mjs)$")
 _CS_HTTP_ATTR_RE = re.compile(r"^Http(Get|Post|Put|Patch|Delete|Head|Options)(?:Attribute)?$")
+_TS_NON_HANDLER_LAST_ARG_KINDS = frozenset(
+    {"object", "array", "true", "false", "null", "undefined", "number", "string", "template_string"}
+)
+_TS_KNOWN_ROUTER_NAMES = frozenset(
+    {"app", "router", "routes", "server", "fastify", "hono", "koa", "express", "elysia", "api", "r"}
+)
+_TS_ROUTER_FACTORY_NAMES = frozenset(
+    {"express", "Router", "Hono", "fastify", "Fastify", "Koa", "KoaRouter", "polka", "Elysia"}
+)
 
 _SUFFIX_TO_SG_LANG: dict[str, str] = {
     ".py": "python",
@@ -450,8 +459,11 @@ def _expand_template_text(text: str, consts: dict[str, str]) -> str:
     return re.sub(r"\{+([^{}/]+)\}+", _sub_py, res)
 
 
-def _flatten_ast_plus_operands(node: Any) -> list[Any] | None:
-    """If ``node`` is a binary ``+`` expression, return its left-to-right operand AST nodes, else ``None``."""
+_MAX_PLUS_OPERAND_NODES = 16_384
+
+
+def _split_ast_plus_pair(node: Any) -> tuple[Any, Any] | None:
+    """If ``node`` is a binary ``+`` expression, return its ``(left, right)`` operand AST nodes, else ``None``."""
     cur = _unwrap_ts_expr_node(node)
     if cur is None or cur.kind() not in ("binary_expression", "binary_operator", "additive_expression"):
         return None
@@ -464,9 +476,30 @@ def _flatten_ast_plus_operands(node: Any) -> list[Any] | None:
             left, op, right = kids[0], kids[1], kids[2]
     if op is None or op.text().strip() != "+" or left is None or right is None:
         return None
-    l_parts = _flatten_ast_plus_operands(left)
-    r_parts = _flatten_ast_plus_operands(right)
-    return (l_parts if l_parts is not None else [left]) + (r_parts if r_parts is not None else [right])
+    return left, right
+
+
+def _flatten_ast_plus_operands(node: Any) -> list[Any] | None:
+    """If ``node`` is a binary ``+`` expression, return its left-to-right operand AST nodes, else ``None``."""
+    root_pair = _split_ast_plus_pair(node)
+    if root_pair is None:
+        return None
+    left, right = root_pair
+    operands: list[Any] = []
+    stack: list[Any] = [right, left]
+    visited = 1
+    while stack:
+        visited += 1
+        if visited > _MAX_PLUS_OPERAND_NODES:
+            return None
+        item = stack.pop()
+        pair = _split_ast_plus_pair(item)
+        if pair is None:
+            operands.append(item)
+        else:
+            stack.append(pair[1])
+            stack.append(pair[0])
+    return operands
 
 
 def _eval_unquoted_url_literal(lit: str, is_t: bool, consts: dict[str, str], base_prefix: str) -> str:
@@ -801,13 +834,39 @@ def _collect_intra_file_url_env(
                     if lit:
                         helpers[fn_name.text().strip()] = (param_name, lit)
 
+        py_client_ctors: set[str] = {"httpx.Client", "httpx.AsyncClient", "requests.Session"}
+        py_mod_ctors = {"httpx": ("Client", "AsyncClient"), "requests": ("Session",)}
+        for imp_from in sg_root.find_all(kind="import_from_statement"):
+            mod_n = imp_from.field("module_name")
+            allowed = py_mod_ctors.get(mod_n.text().strip() if mod_n is not None else "", ())
+            if not allowed:
+                continue
+            past_imp = False
+            for ch in imp_from.children():
+                if ch.kind() == "import":
+                    past_imp = True
+                elif past_imp and ch.kind() == "dotted_name" and ch.text().strip() in allowed:
+                    py_client_ctors.add(ch.text().strip())
+                elif past_imp and ch.kind() == "aliased_import":
+                    nm_n, al_n = ch.field("name"), ch.field("alias")
+                    if nm_n is not None and nm_n.text().strip() in allowed:
+                        py_client_ctors.add((al_n or nm_n).text().strip())
+        for imp_stmt in sg_root.find_all(kind="import_statement"):
+            for ch in imp_stmt.children():
+                if ch.kind() == "aliased_import" and (nm_n := ch.field("name")) and (al_n := ch.field("alias")):
+                    ctors = py_mod_ctors.get(nm_n.text().strip(), ())
+                    if ctors:
+                        alias_txt = al_n.text().strip()
+                        clients.setdefault(alias_txt, "")
+                        py_client_ctors.update(f"{alias_txt}.{c}" for c in ctors)
+
         def _extract_py_client_base(call_node: Any) -> str | None:
             fn = call_node.field("function")
             args = call_node.field("arguments")
             if fn is None or args is None:
                 return None
             fn_txt = re.sub(r"\s+", "", fn.text())
-            if fn_txt not in ("httpx.Client", "httpx.AsyncClient", "requests.Session"):
+            if fn_txt not in py_client_ctors:
                 return None
             for arg in args.children():
                 if arg.kind() == "keyword_argument":
@@ -1092,3 +1151,40 @@ def _compose_router_prefixes(
         if eff or node_name in resolved:
             resolved[node_name] = eff
     return resolved
+
+
+def _is_ts_router_receiver_name(leaf_obj: str) -> bool:
+    """Return True if a TS/JS receiver identifier looks like a web framework router/app instance."""
+    low = (leaf_obj or "").strip().lower()
+    return bool(low) and (low in _TS_KNOWN_ROUTER_NAMES or low.endswith(("router", "routes", "app", "server")))
+
+
+def _collect_ts_declared_routers(sg_root: Any) -> set[str]:
+    """Collect TS/JS variable names initialized from web router/app factories (Express, Hono, Fastify, Koa, etc.)."""
+    routers: set[str] = set()
+    for decl in sg_root.find_all(kind="variable_declarator"):
+        n_node, cur = decl.field("name"), _unwrap_ts_expr_node(decl.field("value"))
+        if n_node is None or cur is None or n_node.kind() != "identifier":
+            continue
+        for _ in range(8):
+            if cur is None:
+                break
+            ck = cur.kind()
+            if ck == "new_expression":
+                ctor = cur.field("constructor")
+                if ctor is not None and ctor.text().rsplit(".", 1)[-1].strip() in _TS_ROUTER_FACTORY_NAMES:
+                    routers.add(n_node.text().strip())
+                break
+            if ck == "call_expression" and (fn := cur.field("function")) is not None:
+                if fn.kind() == "identifier" and fn.text().strip() in _TS_ROUTER_FACTORY_NAMES:
+                    routers.add(n_node.text().strip())
+                    break
+                if fn.kind() == "member_expression":
+                    prop = fn.field("property")
+                    if prop is not None and prop.text().strip() in (*_TS_ROUTER_FACTORY_NAMES, "basePath"):
+                        routers.add(n_node.text().strip())
+                        break
+                    cur = _unwrap_ts_expr_node(fn.field("object"))
+                    continue
+            break
+    return routers

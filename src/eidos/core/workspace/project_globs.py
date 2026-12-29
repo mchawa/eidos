@@ -230,6 +230,21 @@ def escape_bracket_glob(pat: str) -> str:
     return re.sub(r"(\[\[\]|\[\]\])|([\[\]])", lambda m: m.group(1) or f"[{m.group(2)}]", pat)
 
 
+_WILDCARD_SEG_DOUBLE_OR_SPREAD_BRACKET_RE = re.compile(
+    r"\[\[(?:\.\.\.)?[A-Za-z_][A-Za-z0-9_=.-]*\]\]|\[\.\.\.[A-Za-z_][A-Za-z0-9_=.-]*\]"
+)
+_WILDCARD_SEG_LEADING_ROUTE_BRACKET_RE = re.compile(r"^(\[[A-Za-z_][A-Za-z0-9_=.-]*\])")
+
+
+def _escape_route_brackets_in_wildcard_seg(seg: str) -> str:
+    """Escape literal route bracket tokens (e.g. ``[id]``, ``[...slug]``) in a segment that also has ``*``/``?``."""
+    escaped = _WILDCARD_SEG_DOUBLE_OR_SPREAD_BRACKET_RE.sub(lambda m: escape_bracket_glob(m.group(0)), seg)
+    lead = _WILDCARD_SEG_LEADING_ROUTE_BRACKET_RE.match(escaped)
+    if lead is not None and not is_char_class_bracket_segment(lead.group(1)):
+        escaped = escape_bracket_glob(lead.group(1)) + escaped[lead.end() :]
+    return escaped
+
+
 def escape_literal_bracket_segments(pat: str, resolved_root: Path | None = None) -> str:
     """Escape ``[``/``]`` on literal route segments across the full pattern (including after ``*``/``**``)."""
     norm_pat = pat.replace("\\", "/")
@@ -262,8 +277,13 @@ def escape_literal_bracket_segments(pat: str, resolved_root: Path | None = None)
             cur = None
         if escaped:
             continue
-        if "[" in seg and not any(ch in seg for ch in ("*", "?")) and not is_char_class_bracket_segment(seg):
-            out.append(escape_bracket_glob(seg))
+        if "[" in seg:
+            if any(ch in seg for ch in ("*", "?")):
+                out.append(_escape_route_brackets_in_wildcard_seg(seg))
+            elif not is_char_class_bracket_segment(seg):
+                out.append(escape_bracket_glob(seg))
+            else:
+                out.append(seg)
         else:
             out.append(seg)
     return "/".join(out)
@@ -328,7 +348,7 @@ def glob_with_literal_brackets(resolved_root: Path, pat: str) -> tuple[list[Path
     return [], normalize_glob_char_class_negation(fallback_pat)
 
 
-def _escape_regex_char_class_body(cls_body: str) -> str:
+def _escape_regex_char_class_body(cls_body: str, *, allow_leading_dash_range: bool = True) -> str:
     """Escape nested '[' and set-operator runs inside '[...]' to prevent Python 3.14 FutureWarnings and bogus ranges."""
     escaped = re.sub(r"(?<!\\)\[", r"\\[", cls_body)
     for op_ch in ("&", "~", "|"):
@@ -339,7 +359,7 @@ def _escape_regex_char_class_body(cls_body: str) -> str:
         )
     # Preserve valid leading POSIX range starting at literal '-' (e.g. '[--z]' -> '[\--z]') while escaping
     # any interior or 3+-hyphen runs ('a--z' -> 'a\-\-z', 'a---' -> 'a\-\-\-') so they never form bogus ranges.
-    if escaped.startswith("--") and len(escaped) >= 3 and escaped[2] != "-":
+    if allow_leading_dash_range and escaped.startswith("--") and len(escaped) >= 3 and escaped[2] != "-":
         head = r"\--"
         tail = re.sub(r"(?<!\\)-{2,}", lambda m: r"\-" * len(m.group(0)), escaped[2:])
         return head + tail
@@ -392,20 +412,21 @@ def _glob_fragment_to_regex(glob_pat: str, *, literal_brackets: bool = False) ->
                 cls_body = glob_pat[i + 1 : j]
                 if cls_body.startswith(("!", "^")):
                     rest = cls_body[1:]
-                    if "/" in rest:
-                        cls_body = "^" + _escape_regex_char_class_body(rest)
-                    elif rest == "-":
+                    slash_sfx = "" if "/" in rest else "/"
+                    if rest == "-":
                         cls_body = r"^/\-"
                     elif rest.startswith(("]", "-")):
-                        first_ch = rest[0]
-                        rem = _escape_regex_char_class_body(rest[1:])
+                        first_ch = r"\-" if rest[0] == "-" else rest[0]
+                        rem = _escape_regex_char_class_body(rest[1:], allow_leading_dash_range=False)
+                        if rem.startswith("-"):
+                            rem = r"\-" + rem[1:]
                         cls_body = (
-                            ("^" + first_ch + rem[:-1] + r"/\-")
+                            ("^" + first_ch + rem[:-1] + slash_sfx + r"\-")
                             if rem.endswith("-") and not rem.endswith(r"\-")
-                            else ("^" + first_ch + rem + "/")
+                            else ("^" + first_ch + rem + slash_sfx)
                         )
                     else:
-                        cls_body = "^/" + _escape_regex_char_class_body(rest)
+                        cls_body = "^" + slash_sfx + _escape_regex_char_class_body(rest)
                 else:
                     cls_body = _escape_regex_char_class_body(cls_body)
                 out.append(f"[{cls_body}]")

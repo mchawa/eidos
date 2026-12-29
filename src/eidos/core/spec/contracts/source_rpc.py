@@ -449,19 +449,70 @@ def _extract_trpc_file_procedures_ast(raw_text: str, suffix: str) -> list[tuple[
     return file_pairs
 
 
+def _read_rpc_source_text(doc: SpecDocument, path: Path, protocol_label: str, report: ValidationReport) -> str | None:
+    """Strictly read a UTF-8 contract source file, reporting unreadable or invalid-UTF-8 files fail-closed."""
+    try:
+        return path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        report.broken_references.append(
+            f"Invalid {protocol_label} specification_file in {doc.file_path.name}: '{path.name}' failed to read ({exc})"
+        )
+        return None
+
+
+def _check_rpc_source_syntax_if_empty(
+    doc: SpecDocument,
+    path: Path,
+    suffix: str,
+    raw_text: str,
+    protocol_label: str,
+    report: ValidationReport,
+) -> None:
+    """Fail closed when a source file yields zero contract symbols due to syntax errors."""
+    if suffix == ".py":
+        try:
+            _parse_python_ast(raw_text)
+        except (SyntaxError, ValueError) as exc:
+            report.broken_references.append(
+                f"Invalid {protocol_label} specification_file in {doc.file_path.name}: '{path.name}' failed to parse ({exc})"
+            )
+        return
+    root = _sg_parse_rpc_root(raw_text, _sg_lang_for_js_ts(suffix))
+    if root is not None and root.find(kind="ERROR") is not None:
+        report.broken_references.append(
+            f"Invalid {protocol_label} specification_file in {doc.file_path.name}: '{path.name}' contains syntax errors and yielded no symbols"
+        )
+
+
+def _report_missing_spec_targets(
+    doc: SpecDocument, spec_file: Path | list[Path], protocol_label: str, report: ValidationReport
+) -> None:
+    """Report non-existent or broken-symlink contract specification targets fail-closed."""
+    targets = [spec_file] if isinstance(spec_file, Path) else list(spec_file)
+    for target in targets:
+        if not target.exists():
+            report.broken_references.append(
+                f"Invalid {protocol_label} specification_file in {doc.file_path.name}: '{target.name}' does not exist"
+            )
+
+
 def verify_trpc_contract(doc: SpecDocument, spec_file: Path | list[Path], report: ValidationReport) -> None:
     """Verify bidirectional parity for TypeScript/JavaScript tRPC router procedures via ``SgRoot``."""
+    _report_missing_spec_targets(doc, spec_file, "tRPC", report)
     source_files = collect_protocol_source_files(spec_file, _TRPC_EXTS)
     if not source_files:
         return
 
     proc_pairs: list[tuple[str, str]] = []
     for path in source_files:
-        try:
-            raw_text = path.read_text(encoding="utf-8", errors="replace")
-        except OSError:
+        raw_text = _read_rpc_source_text(doc, path, "tRPC", report)
+        if raw_text is None:
             continue
-        proc_pairs.extend(_extract_trpc_file_procedures_ast(raw_text, path.suffix.lower()))
+        suffix = path.suffix.lower()
+        file_procs = _extract_trpc_file_procedures_ast(raw_text, suffix)
+        if not file_procs:
+            _check_rpc_source_syntax_if_empty(doc, path, suffix, raw_text, "tRPC", report)
+        proc_pairs.extend(file_procs)
 
     unique_pairs = list(dict.fromkeys(proc_pairs))
     if not unique_pairs:
@@ -899,6 +950,7 @@ def extract_json_rpc_methods_from_text(suffix: str, text: str) -> list[str]:
 
 def verify_mcp_contract(doc: SpecDocument, spec_file: Path | list[Path], report: ValidationReport) -> None:
     """Verify transport-agnostic MCP contracts across JSON/YAML manifests and Python/TypeScript servers."""
+    _report_missing_spec_targets(doc, spec_file, "MCP", report)
     source_files = collect_protocol_source_files(spec_file, _MCP_EXTS)
     if not source_files:
         return
@@ -907,21 +959,27 @@ def verify_mcp_contract(doc: SpecDocument, spec_file: Path | list[Path], report:
         isinstance(spec_file, list) and (len(spec_file) > 1 or any(p.is_dir() for p in spec_file))
     )
     all_symbols: list[str] = []
+    deferred_manifest_errors: list[str] = []
     for path in source_files:
         suffix = path.suffix.lower()
         if suffix in (".json", ".yaml", ".yml"):
             if is_multi_target:
                 from eidos.core.spec.parser import YamlError, safe_load_yaml
 
+                raw_txt = _read_rpc_source_text(doc, path, "MCP", report)
+                if raw_txt is None:
+                    continue
                 try:
-                    raw_txt = path.read_text(encoding="utf-8")
                     if suffix == ".json":
                         import orjson
 
                         parsed = orjson.loads(raw_txt)
                     else:
                         parsed = safe_load_yaml(raw_txt)
-                except (OSError, ValueError, TypeError, YamlError):
+                except (ValueError, TypeError, YamlError) as exc:
+                    deferred_manifest_errors.append(
+                        f"Invalid MCP specification_file in {doc.file_path.name}: '{path.name}' failed to parse ({exc})"
+                    )
                     continue
                 if not isinstance(parsed, dict) or not any(k in parsed for k in ("tools", "resources", "prompts")):
                     continue
@@ -936,6 +994,11 @@ def verify_mcp_contract(doc: SpecDocument, spec_file: Path | list[Path], report:
                 ("prompts", ("name",)),
             ):
                 entries = data.get(section)
+                if entries is not None and not isinstance(entries, list):
+                    report.broken_references.append(
+                        f"Invalid MCP specification_file in {doc.file_path.name}: '{path.name}' field '{section}' must be a list"
+                    )
+                    continue
                 if isinstance(entries, list):
                     for entry in entries:
                         if isinstance(entry, dict):
@@ -945,15 +1008,18 @@ def verify_mcp_contract(doc: SpecDocument, spec_file: Path | list[Path], report:
                                     all_symbols.append(val.strip())
                                     break
         else:
-            try:
-                raw_text = path.read_text(encoding="utf-8", errors="replace")
-            except OSError:
+            raw_text = _read_rpc_source_text(doc, path, "MCP", report)
+            if raw_text is None:
                 continue
             tools, resources, prompts = extract_mcp_symbols_from_text(suffix, raw_text)
+            if not (tools or resources or prompts) and suffix != ".py":
+                _check_rpc_source_syntax_if_empty(doc, path, suffix, raw_text, "MCP", report)
             all_symbols.extend([*tools, *resources, *prompts])
 
     all_symbols = list(dict.fromkeys(all_symbols))
     if not all_symbols:
+        if deferred_manifest_errors:
+            report.broken_references.extend(deferred_manifest_errors)
         return
 
     body = strip_markdown_comments(doc.body or "")

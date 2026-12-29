@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import contextlib
+import hashlib
 import math
 import sqlite3
 import subprocess
+import threading
+import weakref
 from collections import defaultdict
 from collections.abc import Iterable, Sequence
 from pathlib import Path
@@ -19,6 +23,7 @@ from eidos.core.workspace.project import (
     is_excluded_by_config,
     is_generated_or_vendored,
     is_polyglot_test_file,
+    is_safe_git_ref,
     resolve_git_dirs,
     scope_git_paths_to_subproject,
 )
@@ -161,6 +166,260 @@ def _read_state_map(conn: sqlite3.Connection) -> dict[str, str]:
     return {str(r[0]): str(r[1]) for r in rows}
 
 
+_COCHANGE_GIT_SOURCE_LOCK = threading.Lock()
+_COCHANGE_GIT_SOURCES: weakref.WeakKeyDictionary[Any, tuple[Path | None, str | None]] = weakref.WeakKeyDictionary()
+
+
+def _bind_index_cochange_git_source(
+    index: Any,
+    *,
+    git_repo_root: Path | None = None,
+    head_ref: str | None = None,
+) -> None:
+    """Bind an explicit Git repository root and head ref to an ``ArchitecturalIndex`` (e.g. snapshot index)."""
+    with _COCHANGE_GIT_SOURCE_LOCK:
+        try:
+            if git_repo_root is None and head_ref is None:
+                _COCHANGE_GIT_SOURCES.pop(index, None)
+            else:
+                _COCHANGE_GIT_SOURCES[index] = (git_repo_root, head_ref)
+        except TypeError:
+            pass
+
+
+def _get_index_cochange_git_source(index: Any) -> tuple[Path | None, str | None]:
+    """Return any bound ``(git_repo_root, head_ref)`` override for ``index``."""
+    with _COCHANGE_GIT_SOURCE_LOCK:
+        try:
+            return _COCHANGE_GIT_SOURCES.get(index, (None, None))
+        except TypeError:
+            return (None, None)
+
+
+def _resolve_git_commit_sha(git_root: Path, head_ref: str) -> str | None:
+    """Resolve a validated Git ref to its full lowercase commit SHA inside ``git_root``."""
+    if not is_safe_git_ref(head_ref):
+        return None
+    target_rev = f"{head_ref}^{{commit}}"
+    try:
+        res = subprocess.run(
+            ["git", "rev-parse", "--verify", "--quiet", "--end-of-options", target_rev],
+            cwd=git_root,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+        if res.returncode == 129:
+            res = subprocess.run(
+                ["git", "rev-parse", "--verify", "--quiet", target_rev],
+                cwd=git_root,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                check=False,
+            )
+    except OSError:
+        return None
+    if res.returncode != 0:
+        return None
+    sha = res.stdout.strip()
+    return sha.lower() if _is_hex_sha(sha) else None
+
+
+def _read_git_shallow_signature(repo_root: Path) -> str:
+    """Return a deterministic signature of ``.git/shallow`` (empty when not shallow)."""
+    git_root = find_git_root(repo_root)
+    dirs = resolve_git_dirs(git_root) if git_root is not None else None
+    if dirs is None:
+        return ""
+    git_dir, common_dir = dirs
+    candidates = [git_dir / "shallow"]
+    if common_dir != git_dir:
+        candidates.append(common_dir / "shallow")
+    parts: list[str] = []
+    for p in candidates:
+        try:
+            st = p.stat()
+        except OSError:
+            continue
+        if not p.is_file():
+            continue
+        digest = ""
+        if st.st_size <= 65536:
+            try:
+                digest = hashlib.sha256(p.read_bytes()).hexdigest()[:16]
+            except OSError:
+                digest = f"{st.st_mtime_ns}"
+        else:
+            digest = f"{st.st_mtime_ns}"
+        parts.append(f"{st.st_size}:{digest}")
+    return "|".join(parts)
+
+
+def _hash_attr_bytes(raw: bytes) -> str:
+    return hashlib.sha256(raw.replace(b"\r\n", b"\n")).hexdigest()[:16]
+
+
+def _digest_working_attr_file(path: Path, *, containment_root: Path | None = None) -> str | None:
+    try:
+        if path.is_symlink():
+            return None
+        st = path.stat()
+    except OSError:
+        return None
+    if not path.is_file():
+        return None
+    if containment_root is not None:
+        resolved = _safe_resolve_or_none(path)
+        if resolved is None or not resolved.is_relative_to(containment_root):
+            return None
+    if st.st_size <= 1_048_576:
+        try:
+            return _hash_attr_bytes(path.read_bytes())
+        except OSError:
+            return f"mtime:{st.st_size}:{st.st_mtime_ns}"
+    return f"mtime:{st.st_size}:{st.st_mtime_ns}"
+
+
+def _gitattributes_ancestor_paths(subproject_prefix: str) -> list[str]:
+    paths = [".gitattributes"]
+    if not subproject_prefix:
+        return paths
+    cur = ""
+    for part in subproject_prefix.split("/"):
+        if not part:
+            continue
+        cur = f"{cur}/{part}" if cur else part
+        paths.append(f"{cur}/.gitattributes")
+    return paths
+
+
+def _is_gitattributes_in_scope(git_rel_path: str, subproject_prefix: str) -> bool:
+    if git_rel_path != ".gitattributes" and not git_rel_path.endswith("/.gitattributes"):
+        return False
+    if not subproject_prefix:
+        return True
+    if git_rel_path in _gitattributes_ancestor_paths(subproject_prefix):
+        return True
+    return git_rel_path.startswith(f"{subproject_prefix}/")
+
+
+def _git_subproject_prefix(git_root: Path, git_source_root: Path) -> tuple[Path, str]:
+    git_root_res = _safe_resolve_or_none(git_root) or git_root
+    git_source_res = _safe_resolve_or_none(git_source_root) or git_source_root
+    try:
+        sub_rel = git_source_res.relative_to(git_root_res).as_posix()
+        return git_root_res, ("" if sub_rel == "." else sub_rel)
+    except ValueError:
+        return git_root_res, ""
+
+
+def _read_gitattributes_signature(
+    conn: sqlite3.Connection | None,
+    git_root: Path,
+    git_source_root: Path,
+    *,
+    head_sha: str | None = None,
+    prev_sig: str = "",
+    extra_rel_files: Iterable[str] = (),
+) -> str:
+    """Return a deterministic signature over in-scope ``.gitattributes`` and ``.git/info/attributes`` files."""
+    git_root_res, subproject_prefix = _git_subproject_prefix(git_root, git_source_root)
+
+    entries: dict[str, str] = {}
+
+    dirs = resolve_git_dirs(git_root_res)
+    if dirs is not None:
+        git_dir, common_dir = dirs
+        info_candidates: list[tuple[str, Path]] = [("<git:info/attributes>", git_dir / "info" / "attributes")]
+        if common_dir != git_dir:
+            info_candidates.append(("<git:common/info/attributes>", common_dir / "info" / "attributes"))
+        for key, cand in info_candidates:
+            sig = _digest_working_attr_file(cand)
+            if sig is not None:
+                entries[key] = sig
+
+    if head_sha is not None:
+        try:
+            ls_res = subprocess.run(
+                ["git", "-c", "core.quotepath=false", "ls-tree", "-r", "-z", head_sha],
+                cwd=git_root_res,
+                capture_output=True,
+                check=False,
+            )
+        except OSError:
+            ls_res = None
+        if ls_res is not None and ls_res.returncode == 0 and ls_res.stdout:
+            for rec in ls_res.stdout.split(b"\x00"):
+                if not rec or b"\t" not in rec:
+                    continue
+                meta_b, path_b = rec.split(b"\t", 1)
+                meta_parts = meta_b.decode("ascii", errors="ignore").split()
+                if len(meta_parts) < 3 or meta_parts[1] != "blob" or meta_parts[0] == "120000":
+                    continue
+                blob_sha = meta_parts[2]
+                rel_p = path_b.decode("utf-8", errors="replace").replace("\\", "/").lstrip("/")
+                if not _is_gitattributes_in_scope(rel_p, subproject_prefix) or not _is_hex_sha(blob_sha):
+                    continue
+                try:
+                    blob_res = subprocess.run(
+                        ["git", "cat-file", "blob", blob_sha],
+                        cwd=git_root_res,
+                        capture_output=True,
+                        check=False,
+                    )
+                except OSError:
+                    blob_res = None
+                if blob_res is not None and blob_res.returncode == 0:
+                    entries[rel_p] = _hash_attr_bytes(blob_res.stdout)
+                else:
+                    entries[rel_p] = f"blob:{blob_sha}"
+    else:
+        cand_rel_paths: set[str] = set(_gitattributes_ancestor_paths(subproject_prefix))
+        for line in prev_sig.splitlines():
+            if "\t" not in line:
+                continue
+            recorded_path, _ = line.rsplit("\t", 1)
+            if not recorded_path.startswith("<git:") and _is_gitattributes_in_scope(recorded_path, subproject_prefix):
+                cand_rel_paths.add(recorded_path)
+
+        tracked_files: list[str] = list(extra_rel_files)
+        if conn is not None:
+            with contextlib.suppress(sqlite3.Error):
+                tracked_files.extend(
+                    str(r[0]) for r in conn.execute("SELECT file_path FROM git_file_commits;").fetchall() if r[0]
+                )
+                row_wd = conn.execute(
+                    "SELECT value FROM git_cochange_state WHERE key = 'gitattributes_watched_dirs';"
+                ).fetchone()
+                if row_wd and row_wd[0]:
+                    for watched_dir in str(row_wd[0]).splitlines():
+                        if watched_dir and _is_gitattributes_in_scope(
+                            f"{watched_dir}/.gitattributes", subproject_prefix
+                        ):
+                            cand_rel_paths.add(f"{watched_dir}/.gitattributes")
+        pref_slash = f"{subproject_prefix}/" if subproject_prefix else ""
+        for rel_f in tracked_files:
+            norm_f = _normalize_rel_path(rel_f)
+            if not norm_f:
+                continue
+            full_f = f"{pref_slash}{norm_f}"
+            cur_dir = ""
+            for seg in full_f.split("/")[:-1]:
+                cur_dir = f"{cur_dir}/{seg}" if cur_dir else seg
+                cand_rel_paths.add(f"{cur_dir}/.gitattributes")
+
+        for rel_p in sorted(cand_rel_paths):
+            sig = _digest_working_attr_file(git_root_res / rel_p, containment_root=git_root_res)
+            if sig is not None:
+                entries[rel_p] = sig
+
+    return "\n".join(f"{k}\t{entries[k]}" for k in sorted(entries))
+
+
 def is_cochange_dirty(
     conn: sqlite3.Connection,
     repo_root: Path,
@@ -169,8 +428,10 @@ def is_cochange_dirty(
     window_commits: int = DEFAULT_COCHANGE_WINDOW_COMMITS,
     max_files_per_commit: int = DEFAULT_COCHANGE_MAX_FILES_PER_COMMIT,
     half_life_days: int = DEFAULT_COCHANGE_HALF_LIFE_DAYS,
+    git_repo_root: Path | None = None,
+    head_ref: str | None = None,
 ) -> bool:
-    """Return True when Git ``HEAD`` or effective co-change settings differ from persisted SQLite state."""
+    """Return True when Git ``HEAD``, shallow boundary, ``.gitattributes``, or co-change settings differ from SQLite state."""
     state = _read_state_map(conn)
     expected_sig = _cochange_config_signature(
         enabled=enabled,
@@ -182,10 +443,35 @@ def is_cochange_dirty(
         return True
     if not enabled:
         return state.get("status") != "disabled"
-    head_sha = read_git_head_sha(repo_root)
-    if head_sha is None:
+    if git_repo_root is None and head_ref is None:
+        git_source_root = repo_root
+        git_root = find_git_root(git_source_root)
+        head_sha = read_git_head_sha(repo_root)
+    else:
+        git_source_root = Path(git_repo_root).resolve() if git_repo_root is not None else repo_root.resolve()
+        git_root = find_git_root(git_source_root)
+        if git_root is None:
+            head_sha = None
+        elif head_ref is not None:
+            head_sha = _resolve_git_commit_sha(git_root, head_ref)
+        else:
+            head_sha = read_git_head_sha(git_source_root)
+    if git_root is None or head_sha is None:
         return state.get("status") != "non_git"
-    return state.get("last_head_sha") != head_sha
+    if state.get("last_head_sha") != head_sha:
+        return True
+    current_shallow_sig = _read_git_shallow_signature(git_source_root)
+    if state.get("shallow_sig", "") != current_shallow_sig:
+        return True
+    prev_gitattrs_sig = state.get("gitattributes_sig", "")
+    current_gitattrs_sig = _read_gitattributes_signature(
+        conn,
+        git_root,
+        git_source_root,
+        head_sha=head_sha if head_ref is not None else None,
+        prev_sig=prev_gitattrs_sig,
+    )
+    return prev_gitattrs_sig != current_gitattrs_sig
 
 
 def _parse_git_log_name_only(stdout: str, *, subproject_prefix: str = "") -> list[tuple[str, int, list[str]]]:
@@ -342,6 +628,8 @@ def sync_git_cochange(
     ws_exclude: tuple[str, ...] = (),
     repo_config: Any = None,
     reproject_edges: bool = False,
+    git_repo_root: Path | None = None,
+    head_ref: str | None = None,
 ) -> dict[str, Any]:
     """Incrementally synchronize Git co-change statistics and component ``co_changed_with`` edges.
 
@@ -365,6 +653,8 @@ def sync_git_cochange(
                 ("last_head_sha", ""),
                 ("status", "disabled"),
                 ("config_sig", config_sig),
+                ("shallow_sig", ""),
+                ("gitattributes_sig", ""),
                 ("window_commits", str(window_commits)),
                 ("max_files_per_commit", str(max_files_per_commit)),
                 ("half_life_days", str(half_life_days)),
@@ -376,8 +666,14 @@ def sync_git_cochange(
         return {"mode": "disabled", "commits_scanned": 0, "projected_edges": 0}
 
     resolved_root = repo_root.resolve()
-    git_root = find_git_root(resolved_root)
-    head_sha = read_git_head_sha(resolved_root) if git_root is not None else None
+    git_source_root = Path(git_repo_root).resolve() if git_repo_root is not None else resolved_root
+    git_root = find_git_root(git_source_root)
+    if git_root is None:
+        head_sha = None
+    elif head_ref is not None:
+        head_sha = _resolve_git_commit_sha(git_root, head_ref)
+    else:
+        head_sha = read_git_head_sha(git_source_root)
     if git_root is None or head_sha is None:
         conn.execute("DELETE FROM git_file_commits;")
         conn.execute("DELETE FROM git_cochange_pairs;")
@@ -388,6 +684,8 @@ def sync_git_cochange(
                 ("last_head_sha", ""),
                 ("status", "non_git"),
                 ("config_sig", config_sig),
+                ("shallow_sig", ""),
+                ("gitattributes_sig", ""),
                 ("window_commits", str(window_commits)),
                 ("max_files_per_commit", str(max_files_per_commit)),
                 ("half_life_days", str(half_life_days)),
@@ -401,7 +699,26 @@ def sync_git_cochange(
     state = _read_state_map(conn)
     last_head = state.get("last_head_sha", "")
     same_cfg = state.get("config_sig") == config_sig
-    if not force and same_cfg and last_head == head_sha:
+    current_shallow_sig = _read_git_shallow_signature(git_source_root)
+    same_shallow = state.get("shallow_sig", "") == current_shallow_sig
+    prev_gitattrs_sig = state.get("gitattributes_sig", "")
+    current_gitattrs_sig = _read_gitattributes_signature(
+        conn,
+        git_root,
+        git_source_root,
+        head_sha=head_sha if head_ref is not None else None,
+        prev_sig=prev_gitattrs_sig,
+    )
+    same_gitattrs = prev_gitattrs_sig == current_gitattrs_sig
+    prev_status = state.get("status", "")
+    if (
+        not force
+        and same_cfg
+        and same_shallow
+        and same_gitattrs
+        and last_head == head_sha
+        and prev_status != "git_error"
+    ):
         projected = (
             project_component_cochange_edges(conn, repo_root=resolved_root, ws_exclude=ws_exclude)
             if reproject_edges
@@ -413,7 +730,7 @@ def sync_git_cochange(
     prev_anchor_ts = 0
     prev_total_w = 0.0
     prev_ingested = 0
-    if not force and same_cfg and last_head and state.get("status") == "ok":
+    if not force and same_cfg and same_shallow and same_gitattrs and last_head and prev_status == "ok":
         try:
             prev_anchor_ts = int(state.get("anchor_ts", "0"))
             prev_total_w = float(state.get("total_weighted_commits", "0.0"))
@@ -438,45 +755,63 @@ def sync_git_cochange(
         prev_ingested = 0
 
     try:
-        sub_rel = resolved_root.relative_to(git_root.resolve()).as_posix()
+        sub_rel = git_source_root.relative_to(git_root.resolve()).as_posix()
         subproject_prefix = "" if sub_rel == "." else sub_rel
     except ValueError:
         subproject_prefix = ""
 
-    git_range = f"{last_head}..{head_sha}" if incremental else head_sha
-    cmd = [
-        "git",
-        "-c",
-        "core.quotepath=false",
-        "-c",
-        "diff.relative=false",
-        "log",
-        "--no-merges",
-        "--reverse",
-        f"--max-count={int(window_commits)}",
-        "--format=COMMIT %H %ct",
-        "--name-only",
-        git_range,
-        "--",
-        ".",
-    ]
-    git_failed = False
-    try:
-        res = subprocess.run(
-            cmd,
-            cwd=resolved_root,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            check=False,
-        )
-        git_failed = res.returncode != 0
-    except OSError:
-        res = None
-        git_failed = True
+    log_cwd = git_source_root if git_source_root.is_dir() else git_root
+    log_pathspec = "." if log_cwd == git_source_root else (subproject_prefix or ".")
+
+    def _run_git_log(range_spec: str) -> tuple[subprocess.CompletedProcess[str] | None, bool]:
+        cmd = [
+            "git",
+            "-c",
+            "core.quotepath=false",
+            "-c",
+            "diff.relative=false",
+            "log",
+            "--no-merges",
+            "--reverse",
+            f"--max-count={int(window_commits)}",
+            "--format=COMMIT %H %ct",
+            "--name-only",
+            range_spec,
+            "--",
+            log_pathspec,
+        ]
+        try:
+            proc = subprocess.run(
+                cmd,
+                cwd=log_cwd,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                check=False,
+            )
+            return proc, proc.returncode != 0
+        except OSError:
+            return None, True
+
+    res, git_failed = _run_git_log(f"{last_head}..{head_sha}" if incremental else head_sha)
+    if not git_failed and res is not None:
+        commits = _parse_git_log_name_only(res.stdout, subproject_prefix=subproject_prefix)
+        if incremental and any(
+            f == ".gitattributes" or f.endswith("/.gitattributes") for _, _, raw_files in commits for f in raw_files
+        ):
+            incremental = False
+            prev_anchor_ts = 0
+            prev_total_w = 0.0
+            prev_ingested = 0
+            res, git_failed = _run_git_log(head_sha)
+            if not git_failed and res is not None:
+                commits = _parse_git_log_name_only(res.stdout, subproject_prefix=subproject_prefix)
+    else:
+        commits = []
+
     if git_failed or res is None:
-        if force or not incremental or not same_cfg:
+        if force or not incremental or not same_cfg or not same_gitattrs:
             conn.execute("DELETE FROM git_file_commits;")
             conn.execute("DELETE FROM git_cochange_pairs;")
             conn.execute("DELETE FROM edges WHERE provenance = 'git_cochange';")
@@ -491,6 +826,8 @@ def sync_git_cochange(
                 ("last_head_sha", head_sha),
                 ("status", "git_error"),
                 ("config_sig", config_sig),
+                ("shallow_sig", current_shallow_sig),
+                ("gitattributes_sig", current_gitattrs_sig),
                 ("window_commits", str(window_commits)),
                 ("max_files_per_commit", str(max_files_per_commit)),
                 ("half_life_days", str(half_life_days)),
@@ -501,9 +838,8 @@ def sync_git_cochange(
         )
         return {"mode": "git_error", "commits_scanned": 0, "projected_edges": 0}
 
-    commits = _parse_git_log_name_only(res.stdout, subproject_prefix=subproject_prefix)
     # When an incremental range already saturates window_commits, commits holds the full latest
-    # sliding window; switch to full rebuild so stale pre-window state and singletons are pruned.
+    # sliding window; switch to full rebuild so stale pre-window state is pruned.
     if incremental and len(commits) >= window_commits:
         incremental = False
         prev_anchor_ts = 0
@@ -522,6 +858,8 @@ def sync_git_cochange(
                 ("last_head_sha", head_sha),
                 ("status", "shallow_or_young"),
                 ("config_sig", config_sig),
+                ("shallow_sig", current_shallow_sig),
+                ("gitattributes_sig", current_gitattrs_sig),
                 ("window_commits", str(window_commits)),
                 ("max_files_per_commit", str(max_files_per_commit)),
                 ("half_life_days", str(half_life_days)),
@@ -570,7 +908,16 @@ def sync_git_cochange(
             eidos_rel_prefix=eidos_rel_prefix,
         )
     ]
-    generated_set = is_generated_or_vendored(resolved_root, non_ignored_candidates) if non_ignored_candidates else set()
+    generated_set = (
+        is_generated_or_vendored(
+            resolved_root,
+            non_ignored_candidates,
+            git_repo_root=git_source_root if git_repo_root is not None else None,
+            source_ref=head_ref,
+        )
+        if non_ignored_candidates
+        else set()
+    )
     allowed_files = {f for f in non_ignored_candidates if f not in generated_set}
 
     added_w = 0.0
@@ -618,33 +965,57 @@ def sync_git_cochange(
         )
 
     if pair_count:
-        # Prune singletons on full rebuild to keep index.db compact while keeping incremental pairs so
-        # a pair seen once in commit N and once in commit N+1 accumulates cleanly.
-        min_store_count = 1 if incremental else 2
-        pair_rows = [
-            (a, b, cnt, pair_weight[(a, b)], pair_last_ts[(a, b)])
-            for (a, b), cnt in pair_count.items()
-            if cnt >= min_store_count
-        ]
-        if pair_rows:
-            conn.executemany(
-                """
-                INSERT INTO git_cochange_pairs (file_a, file_b, cochange_count, weighted_score, last_commit_ts)
-                VALUES (?, ?, ?, ?, ?)
-                ON CONFLICT(file_a, file_b) DO UPDATE SET
-                    cochange_count = git_cochange_pairs.cochange_count + excluded.cochange_count,
-                    weighted_score = git_cochange_pairs.weighted_score + excluded.weighted_score,
-                    last_commit_ts = MAX(git_cochange_pairs.last_commit_ts, excluded.last_commit_ts);
-                """,
-                pair_rows,
-            )
+        # Retain count-1 pairs on both full rebuilds and incremental updates so pairs first seen
+        # once before a sync still accumulate to min_support on subsequent commits without edge loss.
+        pair_rows = [(a, b, cnt, pair_weight[(a, b)], pair_last_ts[(a, b)]) for (a, b), cnt in pair_count.items()]
+        conn.executemany(
+            """
+            INSERT INTO git_cochange_pairs (file_a, file_b, cochange_count, weighted_score, last_commit_ts)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(file_a, file_b) DO UPDATE SET
+                cochange_count = git_cochange_pairs.cochange_count + excluded.cochange_count,
+                weighted_score = git_cochange_pairs.weighted_score + excluded.weighted_score,
+                last_commit_ts = MAX(git_cochange_pairs.last_commit_ts, excluded.last_commit_ts);
+            """,
+            pair_rows,
+        )
 
+    _, subproject_prefix = _git_subproject_prefix(git_root, git_source_root)
+    pref_slash = f"{subproject_prefix}/" if subproject_prefix else ""
+    watched_dirs: set[str] = (
+        {d for d in state.get("gitattributes_watched_dirs", "").splitlines() if d} if incremental else set()
+    )
+    for rel_f in non_ignored_candidates:
+        norm_f = _normalize_rel_path(rel_f)
+        if not norm_f:
+            continue
+        cur_dir = ""
+        for seg in f"{pref_slash}{norm_f}".split("/")[:-1]:
+            cur_dir = f"{cur_dir}/{seg}" if cur_dir else seg
+            watched_dirs.add(cur_dir)
+    watched_dirs_val = "\n".join(sorted(watched_dirs))
+
+    final_gitattrs_sig = (
+        current_gitattrs_sig
+        if head_ref is not None
+        else _read_gitattributes_signature(
+            conn,
+            git_root,
+            git_source_root,
+            head_sha=None,
+            prev_sig=current_gitattrs_sig,
+            extra_rel_files=non_ignored_candidates,
+        )
+    )
     conn.executemany(
         "INSERT OR REPLACE INTO git_cochange_state (key, value) VALUES (?, ?);",
         [
             ("last_head_sha", head_sha),
             ("status", "ok"),
             ("config_sig", config_sig),
+            ("shallow_sig", current_shallow_sig),
+            ("gitattributes_sig", final_gitattrs_sig),
+            ("gitattributes_watched_dirs", watched_dirs_val),
             ("window_commits", str(window_commits)),
             ("max_files_per_commit", str(max_files_per_commit)),
             ("half_life_days", str(half_life_days)),

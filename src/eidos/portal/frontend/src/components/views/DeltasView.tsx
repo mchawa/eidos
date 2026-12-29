@@ -20,7 +20,11 @@ import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Sheet } from "@/components/ui/sheet";
 import { DrawerSpecDocumentSection, OpenInReaderButton } from "@/components/ui/SpecDrawerParts";
-import { getSpecPathById } from "@/lib/specChunks";
+import {
+  getSpecPathById,
+  hydrateDeltaMutations,
+  useResolvedSpecBody,
+} from "@/lib/specChunks";
 import { requestSpecNavigation } from "@/lib/specNav";
 import {
   formatDeltaKind,
@@ -67,7 +71,7 @@ export function formatAffectsCategory(category: string): string {
 
 export function getMutationTarget(m?: SpecMutation | null): string {
   if (!m) return "Target Item";
-  return m.target || m.title || "Target Item";
+  return String(m.target ?? m.title ?? "Target Item").trim() || "Target Item";
 }
 
 export function isDeltaArchived(d: SpecDelta): boolean {
@@ -151,18 +155,45 @@ export function DeltasView({
 
   const selectedDelta = React.useMemo<SpecDelta | null>(() => {
     if (!selectedDeltaId || !data.deltas) return null;
-    const targetUpper = selectedDeltaId.toUpperCase();
+    const targetUpper = String(selectedDeltaId).toUpperCase();
     let ciMatch: SpecDelta | null = null;
     for (const list of Object.values(data.deltas)) {
       if (!Array.isArray(list)) continue;
       const exact = list.find((d) => d.id === selectedDeltaId);
       if (exact) return exact;
       if (!ciMatch) {
-        ciMatch = list.find((d) => Boolean(d.id) && d.id.toUpperCase() === targetUpper) || null;
+        ciMatch =
+          list.find((d) => d.id != null && String(d.id).toUpperCase() === targetUpper) || null;
       }
     }
     return ciMatch;
   }, [selectedDeltaId, data.deltas]);
+
+  const selectedDeltaSpec = React.useMemo(() => {
+    if (!selectedDelta) return null;
+    const targetUpper = String(selectedDelta.id ?? "").toUpperCase();
+    return (
+      (data.specs || []).find((s) => s.id === selectedDelta.id) ??
+      (data.specs || []).find((s) => s.id != null && String(s.id).toUpperCase() === targetUpper) ??
+      null
+    );
+  }, [selectedDelta, data.specs]);
+
+  const resolvedDeltaChunk = useResolvedSpecBody(
+    selectedDelta?.id,
+    selectedDelta?.body,
+    selectedDeltaSpec?.body_chunk
+  );
+
+  const selectedMutations = React.useMemo<SpecMutation[]>(() => {
+    if (!selectedDelta) return [];
+    return (
+      hydrateDeltaMutations(
+        selectedDelta.mutations,
+        resolvedDeltaChunk.frontmatter?.mutations ?? selectedDeltaSpec?.frontmatter?.mutations
+      ) || []
+    );
+  }, [selectedDelta, resolvedDeltaChunk.frontmatter, selectedDeltaSpec?.frontmatter]);
 
   const setSelectedDelta = React.useCallback((delta: SpecDelta | null) => {
     setSelectedDeltaId(delta ? delta.id : null);
@@ -189,9 +220,9 @@ export function DeltasView({
     }
     prevInitialDeltaIdRef.current = initialDeltaId;
     if (!data.deltas) return;
-    const reqKey = `${initialDeltaId.toUpperCase()}@${initialDeltaNonce ?? 0}`;
+    const reqKey = `${String(initialDeltaId).toUpperCase()}@${initialDeltaNonce ?? 0}`;
     if (lastConsumedKeyRef.current === reqKey) return;
-    const targetUpper = initialDeltaId.toUpperCase();
+    const targetUpper = String(initialDeltaId).toUpperCase();
     let ciMatch: SpecDelta | null = null;
     for (const list of Object.values(data.deltas)) {
       if (Array.isArray(list)) {
@@ -202,7 +233,8 @@ export function DeltasView({
           return;
         }
         if (!ciMatch) {
-          ciMatch = list.find((d) => Boolean(d.id) && d.id.toUpperCase() === targetUpper) || null;
+          ciMatch =
+            list.find((d) => d.id != null && String(d.id).toUpperCase() === targetUpper) || null;
         }
       }
     }
@@ -248,12 +280,12 @@ export function DeltasView({
     const matchesQuery = (d: SpecDelta) => {
       if (!q) return true;
       return Boolean(
-        d.id.toLowerCase().includes(q) ||
-          d.title.toLowerCase().includes(q) ||
-          (d.motivation && d.motivation.toLowerCase().includes(q)) ||
-          (d.kind && d.kind.toLowerCase().includes(q)) ||
-          (d.status && d.status.toLowerCase().includes(q)) ||
-          (d.vcs?.branch && d.vcs.branch.toLowerCase().includes(q))
+        String(d.id ?? "").toLowerCase().includes(q) ||
+          String(d.title ?? "").toLowerCase().includes(q) ||
+          String(d.motivation ?? "").toLowerCase().includes(q) ||
+          String(d.kind ?? "").toLowerCase().includes(q) ||
+          String(d.status ?? "").toLowerCase().includes(q) ||
+          String(d.vcs?.branch ?? "").toLowerCase().includes(q)
       );
     };
 
@@ -400,7 +432,7 @@ export function DeltasView({
           <div className="divide-y divide-border/70 border-y border-border/70">
             {activeColumns
               .flatMap((col) => deltasByStatus[col.key] || [])
-              .sort((a, b) => b.id.localeCompare(a.id))
+              .sort((a, b) => String(b.id ?? "").localeCompare(String(a.id ?? "")))
               .slice(0, appliedVisibleCount)
               .map((delta) => {
                 const changeCount = delta.mutations?.length || 0;
@@ -419,7 +451,7 @@ export function DeltasView({
                         <span className="text-sm font-semibold text-foreground group-hover:text-primary transition-colors">
                           {formatDisplayTitle(delta.title, delta.id)}
                         </span>
-                        {isDeltaArchived(delta) && delta.status.toLowerCase() !== "archived" && (
+                        {isDeltaArchived(delta) && String(delta.status ?? "").toLowerCase() !== "archived" && (
                           <Badge variant="outline" className="text-[10px] border-slate-500/30 text-slate-400">
                             Archived
                           </Badge>
@@ -610,11 +642,12 @@ export function DeltasView({
             {/* Header Badges & Reader Escalation */}
             <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-border/60">
               <div className="flex flex-wrap items-center gap-2">
-                {isDeltaArchived(selectedDelta) && selectedDelta.status.toLowerCase() !== "archived" && (
-                  <Badge variant="outline" className="text-[11px] border-slate-500/30 text-slate-400">
-                    Archived
-                  </Badge>
-                )}
+                {isDeltaArchived(selectedDelta) &&
+                  String(selectedDelta.status ?? "").toLowerCase() !== "archived" && (
+                    <Badge variant="outline" className="text-[11px] border-slate-500/30 text-slate-400">
+                      Archived
+                    </Badge>
+                  )}
                 <Badge variant="primary" className="text-[11px]">
                   {formatStatus(selectedDelta.status)}
                 </Badge>
@@ -642,10 +675,10 @@ export function DeltasView({
                 <summary className="flex items-center gap-2 text-xs font-semibold text-foreground select-none">
                   <ChevronRight className="disclosure-chevron h-3.5 w-3.5 text-muted-foreground shrink-0" aria-hidden="true" />
                   <FileDiff className="h-3.5 w-3.5 text-primary shrink-0" aria-hidden="true" />
-                  <span>Planned Changes ({selectedDelta.mutations?.length || 0})</span>
+                  <span>Planned Changes ({selectedMutations.length})</span>
                 </summary>
                 <div className="pt-2.5 pl-5 divide-y divide-border/50">
-                  {(selectedDelta.mutations || []).map((m, i) => {
+                  {selectedMutations.map((m, i) => {
                     const deltaSourcePath =
                       selectedDelta.path || getSpecPathById(selectedDelta.id, data.specs);
                     const rawTarget = getMutationTarget(m);

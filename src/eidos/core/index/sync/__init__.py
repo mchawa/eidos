@@ -19,7 +19,12 @@ from eidos.core.index.graph.storage import (
 from eidos.core.index.graph.storage import (
     build_spec_path_resolver as build_spec_path_resolver,
 )
-from eidos.core.index.sync.cochange import is_cochange_dirty, sync_git_cochange
+from eidos.core.index.sync.cochange import (
+    _bind_index_cochange_git_source,
+    _get_index_cochange_git_source,
+    is_cochange_dirty,
+    sync_git_cochange,
+)
 from eidos.core.index.sync.code_graph import (
     _CODE_EXTS as _CODE_EXTS,
 )
@@ -131,6 +136,8 @@ def sync_index(
     strict: bool = False,
     *,
     _pre_data_version: int | None = None,
+    git_repo_root: Path | None = None,
+    head_ref: str | None = None,
 ) -> IndexSyncStats:
     """Incrementally synchronize the index with specifications and code on disk."""
     t0 = time.perf_counter()
@@ -139,20 +146,33 @@ def sync_index(
     lock_db = _resolve_conn_db_path(conn, getattr(index, "db_path", None))
     cfg, _ = load_repo_config_with_errors(eidos_dir=index.eidos_dir, repo_root=index.root)
 
-    with _advisory_db_lock(lock_db, non_blocking=True) as got_immediate_lock:
-        contended = not got_immediate_lock
-        with _advisory_db_lock(lock_db, non_blocking=False, notify_wait=contended):
-            _sync_index_locked(
-                index,
-                conn,
-                stats,
-                force=force,
-                dirty_state=dirty_state,
-                strict=strict,
-                contended=contended,
-                _pre_data_version=_pre_data_version,
-                repo_config=cfg,
-            )
+    bound_git_root, bound_head_ref = _get_index_cochange_git_source(index)
+    eff_git_root = git_repo_root if git_repo_root is not None else bound_git_root
+    eff_head_ref = head_ref if head_ref is not None else bound_head_ref
+    override_binding = git_repo_root is not None or head_ref is not None
+    if override_binding:
+        _bind_index_cochange_git_source(index, git_repo_root=eff_git_root, head_ref=eff_head_ref)
+
+    try:
+        with _advisory_db_lock(lock_db, non_blocking=True) as got_immediate_lock:
+            contended = not got_immediate_lock
+            with _advisory_db_lock(lock_db, non_blocking=False, notify_wait=contended):
+                _sync_index_locked(
+                    index,
+                    conn,
+                    stats,
+                    force=force,
+                    dirty_state=dirty_state,
+                    strict=strict,
+                    contended=contended,
+                    _pre_data_version=_pre_data_version,
+                    repo_config=cfg,
+                    git_repo_root=eff_git_root,
+                    head_ref=eff_head_ref,
+                )
+    finally:
+        if override_binding:
+            _bind_index_cochange_git_source(index, git_repo_root=bound_git_root, head_ref=bound_head_ref)
 
     stats.duration_ms = (time.perf_counter() - t0) * 1000
     index._last_synced_check = time.monotonic()
@@ -170,6 +190,8 @@ def _sync_index_locked(
     contended: bool = False,
     _pre_data_version: int | None = None,
     repo_config: EidosConfig | None = None,
+    git_repo_root: Path | None = None,
+    head_ref: str | None = None,
 ) -> None:
     """Execute one serialized sync pass while holding ``index.db.lock``."""
     cfg = (
@@ -242,28 +264,35 @@ def _sync_index_locked(
                 and not needs_const_fast
                 and not composer_dirty
                 and not manifests_dirty
-                and is_cochange_dirty(
+            ):
+                if is_cochange_dirty(
                     conn,
                     index.root,
                     enabled=cc_cfg.enabled,
                     window_commits=cc_cfg.window_commits,
                     max_files_per_commit=cc_cfg.max_files_per_commit,
                     half_life_days=cc_cfg.half_life_days,
-                )
-            ):
-                with _immediate_write_transaction(conn):
-                    sync_git_cochange(
-                        conn,
-                        index.root,
-                        eidos_dir=index.eidos_dir,
-                        enabled=cc_cfg.enabled,
-                        window_commits=cc_cfg.window_commits,
-                        max_files_per_commit=cc_cfg.max_files_per_commit,
-                        half_life_days=cc_cfg.half_life_days,
-                        ws_exclude=ws_exclude,
-                        repo_config=cfg,
-                    )
-                return
+                    git_repo_root=git_repo_root,
+                    head_ref=head_ref,
+                ):
+                    with _immediate_write_transaction(conn):
+                        sync_git_cochange(
+                            conn,
+                            index.root,
+                            eidos_dir=index.eidos_dir,
+                            enabled=cc_cfg.enabled,
+                            window_commits=cc_cfg.window_commits,
+                            max_files_per_commit=cc_cfg.max_files_per_commit,
+                            half_life_days=cc_cfg.half_life_days,
+                            ws_exclude=ws_exclude,
+                            repo_config=cfg,
+                            git_repo_root=git_repo_root,
+                            head_ref=head_ref,
+                        )
+                    return
+                if git_repo_root is not None or head_ref is not None:
+                    stats.was_clean = True
+                    return
 
         _apply_sync_write_transaction(
             index,

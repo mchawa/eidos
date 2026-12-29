@@ -14,7 +14,7 @@ export type SelectedBusinessEntity =
   | { type: "invariant"; item: SpecInvariant };
 
 export function normalizeSpecRefPath(raw: string): string {
-  return raw
+  return String(raw ?? "")
     .trim()
     .replace(/\\/g, "/")
     .replace(/^(?:\.\.\/|\.\/)+/, "")
@@ -25,12 +25,13 @@ export function matchesEntityRef(
   ref: string | undefined | null,
   entity: { id: string; path?: string }
 ): boolean {
-  const cleanedRef = (ref || "").trim();
-  if (!cleanedRef || !entity.id) return false;
-  if (cleanedRef === entity.id) return true;
+  const cleanedRef = String(ref ?? "").trim();
+  const entityId = String(entity.id ?? "");
+  if (!cleanedRef || !entityId) return false;
+  if (cleanedRef === entityId) return true;
 
   if (entity.path) {
-    const cleanedPath = entity.path.trim();
+    const cleanedPath = String(entity.path ?? "").trim();
     if (cleanedRef === cleanedPath) return true;
     const normRef = normalizeSpecRefPath(cleanedRef);
     const normPath = normalizeSpecRefPath(cleanedPath);
@@ -45,7 +46,7 @@ export function matchesEntityRef(
     }
   }
 
-  const escaped = entity.id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const escaped = entityId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   return new RegExp(`(?<![A-Za-z0-9_-])${escaped}(?![A-Za-z0-9_-])`, "i").test(cleanedRef);
 }
 
@@ -53,7 +54,7 @@ export function resolveEntityByRef<T extends { id: string; path?: string }>(
   byId: Map<string, T>,
   ref: string
 ): T | undefined {
-  const cleanedRef = (ref || "").trim();
+  const cleanedRef = String(ref ?? "").trim();
   if (!cleanedRef) return undefined;
   if (byId.has(cleanedRef)) return byId.get(cleanedRef);
   const seen = new Set<T>();
@@ -77,20 +78,23 @@ export function domainOwnsCapability(dom: SpecDomain, cap: SpecCapability): bool
 
 export function domainMatchesQuery(dom: SpecDomain, q: string): boolean {
   return (
-    (dom.id || "").toLowerCase().includes(q) ||
-    (dom.title || "").toLowerCase().includes(q) ||
-    (dom.mission || "").toLowerCase().includes(q) ||
-    (dom.classification || "").toLowerCase().includes(q) ||
-    Boolean(dom.boundaries?.responsibilities?.some((r) => (r || "").toLowerCase().includes(q)))
+    String(dom.id ?? "").toLowerCase().includes(q) ||
+    String(dom.title ?? "").toLowerCase().includes(q) ||
+    String(dom.mission ?? "").toLowerCase().includes(q) ||
+    String(dom.classification ?? "").toLowerCase().includes(q) ||
+    Boolean(
+      Array.isArray(dom.boundaries?.responsibilities) &&
+        dom.boundaries.responsibilities.some((r) => String(r ?? "").toLowerCase().includes(q))
+    )
   );
 }
 
 export function capabilityMatchesQuery(cap: SpecCapability, q: string): boolean {
   return (
-    (cap.id || "").toLowerCase().includes(q) ||
-    (cap.title || "").toLowerCase().includes(q) ||
-    (cap.summary || "").toLowerCase().includes(q) ||
-    (cap.status || "").toLowerCase().includes(q) ||
-    (cap.business?.jtbd || "").toLowerCase().includes(q)
+    String(cap.id ?? "").toLowerCase().includes(q) ||
+    String(cap.title ?? "").toLowerCase().includes(q) ||
+    String(cap.summary ?? "").toLowerCase().includes(q) ||
+    String(cap.status ?? "").toLowerCase().includes(q) ||
+    String(cap.business?.jtbd ?? "").toLowerCase().includes(q)
   );
 }

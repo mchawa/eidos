@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import ast
+import contextlib
 import os
 import re
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
 import orjson
 
+from eidos.core.index.ast.preprocess import _parse_python_ast
 from eidos.core.index.ast_diff import AST_DIFF_EXTS
 from eidos.core.spec.contracts.schema import (
     iter_markdown_section_rows,
@@ -25,7 +28,7 @@ from eidos.core.workspace.project import (
     is_dotnet_bin_dir,
 )
 
-PUBLIC_SURFACE_EXTRACTOR_VERSION = "12"
+PUBLIC_SURFACE_EXTRACTOR_VERSION = "13"
 
 
 def _is_unsafe_relative_path_pattern(pattern: str) -> bool:
@@ -480,6 +483,28 @@ def _split_list_item_head_and_prose(item_body: str) -> tuple[str, str]:
     return item_body, ""
 
 
+def _strip_leading_angle_type_params(expr: str) -> str:
+    """Strip a leading Java/generic method type-parameter list (e.g. ``<T> T fn(...)``), returning ``""`` for HTML/placeholders."""
+    if not expr.startswith("<"):
+        return ""
+    depth = 0
+    n = len(expr)
+    i = 0
+    while i < n:
+        ch = expr[i]
+        if ch in ("=", "/", '"', "'", ";"):
+            return ""
+        if ch == "<":
+            depth += 1
+        elif ch == ">":
+            depth -= 1
+            if depth == 0:
+                rest = expr[i + 1 :].lstrip()
+                return rest if (rest and (rest[0].isalpha() or rest[0] == "_")) else ""
+        i += 1
+    return ""
+
+
 def _is_explicit_code_span(s: str) -> bool:
     """Return True if a backtick span carries explicit code syntax rather than a bare single-word prose token."""
     if any(ch in s for ch in ("(", "<", "[", "=", ">")) or "::" in s:
@@ -488,7 +513,7 @@ def _is_explicit_code_span(s: str) -> bool:
         return True
     return bool(
         re.match(
-            r"^(?:pub(?:\s*\([^)]*\))?|export|default|async|unsafe|const|static|abstract|readonly|override|virtual|inline|def|class|fn|func|function|struct|enum|trait|interface|type|let|var|impl|public|internal)\s+",
+            r"^(?:pub(?:\s*\([^)]*\))?|export|declare|default|async|unsafe|const|static|abstract|readonly|synchronized|native|override|virtual|inline|def|class|fn|func|function|struct|enum|trait|interface|type|let|var|impl|namespace|public|internal)\s+",
             s,
         )
     )
@@ -567,11 +592,15 @@ def _iter_public_surface_candidate_spans(section_body: str) -> list[str]:
                 )
             )
         )
+        if s.startswith("<"):
+            generic_rest = _strip_leading_angle_type_params(s)
+            if not generic_rest or "(" not in generic_rest:
+                return
         if (
             not s
             or "/" in s
             or has_non_php_backslash
-            or s.startswith(("[", "-", '"', "'", "$", "@", "<"))
+            or s.startswith(("[", "-", '"', "'", "$", "@"))
             or s in _PUBLIC_SURFACE_NON_SYMBOL_KEYWORDS
         ):
             return
@@ -781,3 +810,164 @@ _PROSE_BUILTIN_CALLS: frozenset[str] = frozenset(
         "FastAPI",
     }
 )
+
+
+def _iter_py_assign_target_names(target: ast.AST) -> Iterator[str]:
+    """Recursively yield bound identifier names from a Python assignment target (including tuple/list/starred unpacking)."""
+    if isinstance(target, ast.Name):
+        yield target.id
+    elif isinstance(target, (ast.Tuple, ast.List)):
+        for elt in target.elts:
+            yield from _iter_py_assign_target_names(elt)
+    elif isinstance(target, ast.Starred):
+        yield from _iter_py_assign_target_names(target.value)
+
+
+def _iter_py_self_attr_names(target: ast.AST) -> Iterator[str]:
+    """Recursively yield ``self.<attr>`` / ``cls.<attr>`` names from an assignment target (including tuple unpacking)."""
+    if isinstance(target, ast.Attribute) and isinstance(target.value, ast.Name) and target.value.id in ("self", "cls"):
+        yield target.attr
+    elif isinstance(target, (ast.Tuple, ast.List)):
+        for elt in target.elts:
+            yield from _iter_py_self_attr_names(elt)
+    elif isinstance(target, ast.Starred):
+        yield from _iter_py_self_attr_names(target.value)
+
+
+def _extract_python_surface_symbols(
+    source: str,
+    py_dunder_all: set[str] | None,
+    *,
+    extract_base_name: Callable[[ast.AST], str | None],
+    pub_syms: set[str],
+    pub_clss: set[str],
+    pub_meths: set[str],
+    pub_cls_meths: dict[str, set[str]],
+    pub_bases: dict[str, set[str]],
+    cmp_syms: set[str],
+    cmp_clss: set[str],
+    cmp_meths: set[str],
+    cmp_cls_meths: dict[str, set[str]],
+    cmp_bases: dict[str, set[str]],
+) -> None:
+    """Populate container-public and component-public Python AST surface sets (including nested classes and tuple unpacking)."""
+    with contextlib.suppress(SyntaxError, ValueError):
+        tree = _parse_python_ast(source)
+        if tree is None:
+            return
+
+        def _py_top_visible(name: str) -> bool:
+            return not name.startswith("_")
+
+        def _py_member_visible(cls_name: str, member_name: str) -> bool:
+            leaf_cls = cls_name.rsplit(".", 1)[-1]
+            return not leaf_cls.startswith("_") and (
+                not member_name.startswith("_") or member_name in ("__init__", "__call__")
+            )
+
+        def _py_is_container_top(name: str) -> bool:
+            if not _py_top_visible(name):
+                return False
+            return py_dunder_all is None or name in py_dunder_all
+
+        def _record_cls_member(
+            qual: str,
+            member: str,
+            c_meths: set[str],
+            p_meths: set[str] | None,
+        ) -> None:
+            cmp_syms.add(f"{qual}.{member}")
+            cmp_meths.add(f".{member}")
+            c_meths.add(member)
+            if p_meths is not None:
+                pub_syms.add(f"{qual}.{member}")
+                pub_meths.add(f".{member}")
+                p_meths.add(member)
+
+        def _visit_py_class(cls_node: ast.ClassDef, parent_qual: str, in_cnt_all: bool) -> None:
+            if cls_node.name.startswith("_"):
+                return
+            qual = f"{parent_qual}.{cls_node.name}" if parent_qual else cls_node.name
+            cmp_syms.add(qual)
+            cmp_clss.add(qual)
+            c_meths = cmp_cls_meths.setdefault(qual, set())
+            c_bases = cmp_bases.setdefault(qual, set())
+            if in_cnt_all:
+                pub_syms.add(qual)
+                pub_clss.add(qual)
+                p_meths: set[str] | None = pub_cls_meths.setdefault(qual, set())
+                p_bases: set[str] | None = pub_bases.setdefault(qual, set())
+            else:
+                p_meths = None
+                p_bases = None
+            for base_expr in cls_node.bases:
+                b_name = extract_base_name(base_expr)
+                if b_name:
+                    c_bases.add(b_name)
+                    if p_bases is not None:
+                        p_bases.add(b_name)
+            for item in _iter_module_scope_stmts(cls_node.body):
+                if isinstance(item, ast.ClassDef):
+                    if _py_member_visible(qual, item.name):
+                        _record_cls_member(qual, item.name, c_meths, p_meths)
+                        _visit_py_class(item, qual, in_cnt_all)
+                elif isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    if _py_member_visible(qual, item.name):
+                        _record_cls_member(qual, item.name, c_meths, p_meths)
+                    for sub in ast.walk(item):
+                        if isinstance(sub, (ast.Assign, ast.AnnAssign)):
+                            targets = sub.targets if isinstance(sub, ast.Assign) else [sub.target]
+                            for tgt in targets:
+                                for attr_name in _iter_py_self_attr_names(tgt):
+                                    if _py_member_visible(qual, attr_name):
+                                        _record_cls_member(qual, attr_name, c_meths, p_meths)
+                elif isinstance(item, ast.AnnAssign) and isinstance(item.target, ast.Name):
+                    if _py_member_visible(qual, item.target.id):
+                        _record_cls_member(qual, item.target.id, c_meths, p_meths)
+                elif isinstance(item, ast.Assign):
+                    for t in item.targets:
+                        for t_name in _iter_py_assign_target_names(t):
+                            if _py_member_visible(qual, t_name):
+                                _record_cls_member(qual, t_name, c_meths, p_meths)
+
+        for node in _iter_module_scope_stmts(tree.body):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                if _py_top_visible(node.name):
+                    cmp_syms.add(node.name)
+                    if _py_is_container_top(node.name):
+                        pub_syms.add(node.name)
+            elif isinstance(node, ast.ClassDef):
+                if node.name.startswith("_"):
+                    continue
+                _visit_py_class(node, "", py_dunder_all is None or node.name in py_dunder_all)
+            elif isinstance(node, ast.Assign):
+                for t in node.targets:
+                    for t_name in _iter_py_assign_target_names(t):
+                        if _py_top_visible(t_name):
+                            cmp_syms.add(t_name)
+                            if _py_is_container_top(t_name):
+                                pub_syms.add(t_name)
+            elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+                if _py_top_visible(node.target.id):
+                    cmp_syms.add(node.target.id)
+                    if _py_is_container_top(node.target.id):
+                        pub_syms.add(node.target.id)
+            elif isinstance(node, ast.ImportFrom):
+                for al in node.names:
+                    aname = al.asname or al.name
+                    if _py_top_visible(aname):
+                        cmp_syms.add(aname)
+                        if _py_is_container_top(aname):
+                            pub_syms.add(aname)
+            elif isinstance(node, ast.Import):
+                for al in node.names:
+                    aname = al.asname or al.name.split(".")[0]
+                    if _py_top_visible(aname):
+                        cmp_syms.add(aname)
+                        if _py_is_container_top(aname):
+                            pub_syms.add(aname)
+        if py_dunder_all is not None:
+            for all_name in py_dunder_all:
+                if all_name and not all_name.startswith("_"):
+                    cmp_syms.add(all_name)
+                    pub_syms.add(all_name)

@@ -6,16 +6,25 @@ import typer
 from rich.markup import escape
 from rich.table import Table
 
-from eidos.cli._shared import PANEL_SETUP, console, fail_cli, get_global_cli_path
+from eidos.cli._shared import (
+    PANEL_SETUP,
+    _safe_is_symlink,
+    _safe_resolve,
+    cli_error_boundary,
+    console,
+    fail_cli,
+    get_global_cli_path,
+)
 from eidos.cli._workspace import resolve_cli_workspace
 from eidos.core.lifecycle.initializer import _is_explicit_eidos_spec_dir, init_repository
-from eidos.core.workspace.project import _has_symlink_loop, _safe_resolve_or_none
+from eidos.core.workspace.project import _has_symlink_loop
 
 
 def init_cmd(
     target_path: Path | None = typer.Argument(
         None,
         help="Target project directory to initialize with Eidos (defaults to current directory).",
+        readable=False,
     ),
     title: str | None = typer.Option(
         None,
@@ -45,7 +54,7 @@ def init_cmd(
     is_explicit_eidos = _is_explicit_eidos_spec_dir(raw_target)
     ws_check_target = (
         raw_target
-        if (is_explicit_eidos or raw_target.is_symlink() or _has_symlink_loop(raw_target))
+        if (is_explicit_eidos or _safe_is_symlink(raw_target) or _has_symlink_loop(raw_target))
         else (raw_target / "eidos")
     )
     resolve_cli_workspace(
@@ -59,21 +68,19 @@ def init_cmd(
     project_dir = (
         (raw_target.parent if str(raw_target.parent) != "" else Path(".")) if is_explicit_eidos else raw_target
     )
-    display_target = _safe_resolve_or_none(project_dir) or project_dir
+    display_target = _safe_resolve(project_dir)
     console.print(
         f"[bold cyan]Initializing empty Eidos skeleton in:[/bold cyan] {escape(str(display_target))}\n",
         soft_wrap=True,
     )
 
-    try:
+    with cli_error_boundary(label="✗ Initialization Failed"):
         success, msg, created_files = init_repository(
             project_dir=raw_target,
             title=title,
             force=force,
             ci=ci,
         )
-    except (ValueError, OSError) as exc:
-        fail_cli(str(exc), label="✗ Initialization Failed")
 
     if not success:
         fail_cli(msg, label="✗ Initialization Failed")
@@ -89,12 +96,12 @@ def init_cmd(
         )
         from eidos.plugin.managed_block import BlockStatus
 
-        plugin_root = resolve_plugin_root(project_dir)
         try:
+            plugin_root = resolve_plugin_root(project_dir)
             agents_res = project_agents_md_block(plugin_root, force=force)
             if should_project_claude_import(plugin_root):
                 claude_res = project_claude_import_block(plugin_root, force=force)
-        except (ValueError, OSError) as exc:
+        except (ValueError, OSError, RuntimeError) as exc:
             fail_cli(f"Failed to update root AGENTS.md / CLAUDE.md: {exc}", label="✗ Initialization Failed")
     else:
         BlockStatus = None  # type: ignore[assignment]

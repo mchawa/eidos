@@ -1005,6 +1005,14 @@ def evaluate_import_boundaries(
     *,
     repo_root: Path | None = None,
     documents: list[SpecDocument] | None = None,
+    git_repo_root: Path | None = None,
+    source_ref: str | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Evaluate ARCH-*.import_boundaries and CNT-*/CMP-*.import_boundary against synced AST/HTTP code_couplings."""
-    return _evaluate_import_boundaries(eidos_dir, repo_root=repo_root, documents=documents)
+    return _evaluate_import_boundaries(
+        eidos_dir,
+        repo_root=repo_root,
+        documents=documents,
+        git_repo_root=git_repo_root,
+        source_ref=source_ref,
+    )

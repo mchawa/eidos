@@ -22,11 +22,12 @@ import {
   formatDisplayTitle,
   hasRealTestBinding,
   humanizeInvariantTitle,
+  isArchivedSpecItem,
   resolveEntityTitle,
   resolvePrecomputedTitle,
   useEntityLabels,
 } from "@/lib/presentation";
-import type { PortalData, SpecDriftStatus } from "@/types";
+import type { PortalData, SpecDelta, SpecDriftStatus } from "@/types";
 
 export interface HomeViewProps {
   data: PortalData;
@@ -53,11 +54,13 @@ export function HomeView({
   const { overview, validation } = data;
   const labelIndex = useEntityLabels();
   const [diagnosticsOpen, setDiagnosticsOpen] = React.useState(false);
+  const countNonArchivedDeltas = (list?: ReadonlyArray<SpecDelta>): number =>
+    (list || []).filter((d) => !isArchivedSpecItem(d, "deltas/archive/")).length;
   const activeDeltasCount =
-    (data.deltas?.proposed?.length || 0) +
-    (data.deltas?.in_review?.length || 0) +
-    (data.deltas?.approved?.length || 0);
-  const appliedDeltasCount = data.deltas?.applied?.length || 0;
+    countNonArchivedDeltas(data.deltas?.proposed) +
+    countNonArchivedDeltas(data.deltas?.in_review) +
+    countNonArchivedDeltas(data.deltas?.approved);
+  const appliedDeltasCount = countNonArchivedDeltas(data.deltas?.applied);
   const schemaErrorEntries = Object.entries(validation?.schema_errors || {});
   const brokenRefs = validation?.broken_references || [];
   const advisoryWarnings = validation?.warnings || [];

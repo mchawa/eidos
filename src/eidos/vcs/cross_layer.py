@@ -10,6 +10,7 @@ non-blocking ``cross_layer_review`` nudges.
 
 from __future__ import annotations
 
+import posixpath
 import re
 import sqlite3
 from collections.abc import Callable, Iterable
@@ -399,9 +400,25 @@ def find_cross_layer_review(
 
     # Seed fallback edges for deleted specs, reparented owners, and removed contract bindings
     deleted_trigger_ids: set[str] = set()
+    deleted_path_to_id: dict[str, str] = {}
+    deleted_match_tokens_low: set[str] = set()
     for trig in triggers:
         if any(c.endswith("->removed") for c in trig.changes):
             deleted_trigger_ids.add(trig.entity_id)
+            deleted_match_tokens_low.add(trig.entity_id.lower())
+            for raw_dp in (trig.old_spec_path, trig.spec_path):
+                clean_dp = normalize_rel_path(raw_dp).lower()
+                if not clean_dp:
+                    continue
+                deleted_path_to_id[clean_dp] = trig.entity_id
+                deleted_match_tokens_low.add(clean_dp)
+                base_dp = posixpath.basename(clean_dp)
+                if base_dp:
+                    deleted_match_tokens_low.add(base_dp)
+                if clean_dp.startswith("eidos/"):
+                    deleted_path_to_id[clean_dp[6:]] = trig.entity_id
+                else:
+                    deleted_path_to_id[f"eidos/{clean_dp}"] = trig.entity_id
         if trig.fallback_owner_ref:
             owner_id = str(resolve_ref(trig.fallback_owner_ref, source_file_path=trig.old_spec_path) or "").strip()
             if owner_id.startswith("CNT-"):
@@ -415,10 +432,39 @@ def find_cross_layer_review(
                 contracts_of.setdefault(trig.entity_id, set()).add(ctr_id)
                 parties_of_contract.setdefault(ctr_id, set()).add(trig.entity_id)
 
+    def _resolve_deleted_ref(raw_val: Any, *, source_file_path: str) -> str:
+        val = str(raw_val or "").strip()
+        if not val:
+            return ""
+        if val in deleted_trigger_ids:
+            return val
+        raw_slash = val.replace("\\", "/")
+        is_explicit_rel = raw_slash.startswith(("./", "../")) or ".." in raw_slash.split("/")
+        norm = normalize_rel_path(val).lower()
+        if source_file_path and ("/" in norm or norm.endswith(".md")):
+            base_dir = posixpath.dirname(normalize_rel_path(source_file_path).lower())
+            joined = posixpath.normpath(posixpath.join(base_dir, norm)) if base_dir else posixpath.normpath(norm)
+            if joined in deleted_path_to_id:
+                return deleted_path_to_id[joined]
+            if is_explicit_rel:
+                return ""
+        if norm in deleted_path_to_id:
+            return deleted_path_to_id[norm]
+        if norm and ("/" in norm or norm.endswith(".md")):
+            matched_ids = {
+                cid for cpath, cid in deleted_path_to_id.items() if cpath == norm or cpath.endswith(f"/{norm}")
+            }
+            if len(matched_ids) == 1:
+                return next(iter(matched_ids))
+        return str(resolve_ref(raw_val, source_file_path=source_file_path) or "").strip()
+
     # Restore incoming container-contract and capability-implements edges pruned when a target spec was deleted
     if deleted_trigger_ids:
         for eid, (etype, epath, data_json) in eligible_entities.items():
-            if not data_json or not any(did in data_json for did in deleted_trigger_ids):
+            if not data_json:
+                continue
+            data_low = data_json.lower()
+            if not any(tok in data_low for tok in deleted_match_tokens_low):
                 continue
             try:
                 parsed_meta = orjson.loads(data_json)
@@ -429,10 +475,15 @@ def find_cross_layer_review(
             if etype == "tech/container":
                 prov_set, cons_set = _extract_container_contracts(parsed_meta)
                 for raw_ctr in prov_set | cons_set:
-                    ctr_id = str(resolve_ref(raw_ctr, source_file_path=epath) or "").strip()
+                    ctr_id = _resolve_deleted_ref(raw_ctr, source_file_path=epath)
                     if ctr_id in deleted_trigger_ids:
                         contracts_of.setdefault(eid, set()).add(ctr_id)
                         parties_of_contract.setdefault(ctr_id, set()).add(eid)
+            elif etype == "tech/contract":
+                cnt_id = _resolve_deleted_ref(parsed_meta.get("container"), source_file_path=epath)
+                if cnt_id in deleted_trigger_ids:
+                    contracts_of.setdefault(cnt_id, set()).add(eid)
+                    parties_of_contract.setdefault(eid, set()).add(cnt_id)
             elif etype == "product/capability":
                 tech = parsed_meta.get("technical")
                 if isinstance(tech, dict):
@@ -441,7 +492,7 @@ def find_cross_layer_review(
                         if not isinstance(raw_refs, list):
                             continue
                         for raw_ref in raw_refs:
-                            tid = str(resolve_ref(raw_ref, source_file_path=epath) or "").strip()
+                            tid = _resolve_deleted_ref(raw_ref, source_file_path=epath)
                             if tid in deleted_trigger_ids:
                                 caps_implementing.setdefault(tid, set()).add(eid)
 
@@ -539,3 +590,25 @@ def find_cross_layer_review(
             }
         )
     return out
+
+
+def _delta_targets_system_spec(ctx: Any, declared_delta_targets: set[str]) -> bool:
+    """Return True when ``declared_delta_targets`` references any ``product/system`` or ``tech/architecture`` ID."""
+    from eidos.core.index.graph.storage import get_cached_spec_document
+
+    if not declared_delta_targets:
+        return False
+    sys_docs = (
+        ctx.idx.get_entities()
+        if ctx.idx is not None
+        else [
+            {"id": d.doc_id, "type": d.doc_type}
+            for sp in ctx.system_spec_paths
+            if (ctx.eval_root / sp).is_file() and (d := get_cached_spec_document(ctx.eval_root / sp)[0]) is not None
+        ]
+    )
+    return any(
+        str(e.get("id", "")).strip().lower() in declared_delta_targets
+        for e in sys_docs
+        if str(e.get("type", "")).strip().lower() in ("product/system", "tech/architecture")
+    )

@@ -23,6 +23,28 @@ def _add_unique(lst: list[str], item: str) -> None:
         lst.append(item)
 
 
+def _coerce_portal_str(value: Any, default: str = "") -> str:
+    """Coerce a YAML scalar (str/int/float/bool/date) to a string, falling back on None/blank/containers."""
+    if value is None or isinstance(value, (dict, list)):
+        return default
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    text = str(value)
+    return text if text.strip() else default
+
+
+def _coerce_portal_str_list(value: Any) -> list[str]:
+    """Coerce a YAML list of scalar items into a list of non-empty strings."""
+    if not isinstance(value, list):
+        return []
+    out: list[str] = []
+    for item in value:
+        text = _coerce_portal_str(item).strip()
+        if text:
+            out.append(text)
+    return out
+
+
 def _strip_fenced_blocks(text: str) -> str:
     """Remove Markdown fenced code blocks from ``text``."""
     return strip_markdown_fenced_blocks(text)
@@ -158,11 +180,17 @@ def _extract_exploration_fields(
     exit_criteria: dict[str, Any] | list[str] = []
     raw_ec = fm.get("exit_criteria")
     if isinstance(raw_ec, dict) and raw_ec:
-        exit_criteria = {str(k): v for k, v in raw_ec.items() if v is not None and str(v).strip()}
+        exit_criteria = {
+            str(k): (_coerce_portal_str(v).strip() if not isinstance(v, (dict, list)) else v)
+            for k, v in raw_ec.items()
+            if v is not None and str(v).strip()
+        }
     elif isinstance(raw_ec, list) and raw_ec:
-        exit_criteria = [str(item).strip() for item in raw_ec if str(item).strip()]
-    elif isinstance(raw_ec, str) and raw_ec.strip():
-        exit_criteria = [raw_ec.strip()]
+        exit_criteria = _coerce_portal_str_list(raw_ec)
+    elif raw_ec is not None and not isinstance(raw_ec, (dict, list)):
+        coerced_ec = _coerce_portal_str(raw_ec).strip()
+        if coerced_ec:
+            exit_criteria = [coerced_ec]
 
     if not exit_criteria:
         criteria_items: list[str] = []
@@ -235,7 +263,10 @@ def _extract_exploration_fields(
             "",
         )
     outcome_prose_lines: list[str] = []
-    explicit_rec = str(decision_dict.get("recommendation") or fm.get("recommendation") or "").strip()
+    explicit_rec = (
+        _coerce_portal_str(decision_dict.get("recommendation")).strip()
+        or _coerce_portal_str(fm.get("recommendation")).strip()
+    )
 
     if not explicit_rec:
         m_rec_inline = re.search(

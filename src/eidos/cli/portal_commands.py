@@ -6,9 +6,14 @@ import typer
 from rich.markup import escape
 
 from eidos.cli._shared import (
+    _safe_is_symlink,
+    _safe_resolve,
+    _safe_resolve_or_none,
+    cli_error_boundary,
     console,
     fail_cli,
     resolve_param_from_config,
+    workspace_path_option,
 )
 from eidos.cli._workspace import resolve_cli_workspace
 from eidos.portal.builder import build_static_portal
@@ -21,13 +26,21 @@ portal_app = typer.Typer(
 )
 
 
+def _parse_out_dir(raw: str | Path) -> Path:
+    """Parse --out ensuring empty, whitespace-only, or null-byte paths fail closed via fail_cli."""
+    if isinstance(raw, Path):
+        return raw
+    if "\x00" in raw:
+        fail_cli("Invalid --out: path must not contain null bytes.")
+    if not raw.strip():
+        fail_cli("Invalid --out: must be a non-empty directory path.")
+    return Path(raw)
+
+
 @portal_app.command("serve")
 def serve_cmd(
-    target_path: Path | None = typer.Option(
-        None,
-        "--path",
-        "-p",
-        help="Path to directory containing .md specifications (defaults to ./eidos).",
+    target_path: Path | None = workspace_path_option(
+        "Path to directory containing .md specifications (defaults to ./eidos)."
     ),
     host: str = typer.Option(
         "127.0.0.1",
@@ -54,25 +67,21 @@ def serve_cmd(
 
     if not (0 <= eff_port <= 65535):
         fail_cli(f"Invalid --port '{eff_port}'. Expected an integer between 0 and 65535.")
-    try:
+    with cli_error_boundary():
         run_portal_server(eidos_dir=ws.eidos_dir, host=eff_host, port=eff_port, open_browser=eff_open)
-    except (ValueError, OverflowError, OSError) as exc:
-        fail_cli(str(exc))
 
 
 @portal_app.command("build")
 def build_site_cmd(
-    target_path: Path | None = typer.Option(
-        None,
-        "--path",
-        "-p",
-        help="Path to directory containing .md specifications (defaults to ./eidos).",
+    target_path: Path | None = workspace_path_option(
+        "Path to directory containing .md specifications (defaults to ./eidos)."
     ),
     out_dir: Path = typer.Option(
         Path("site"),
         "--out",
         "-o",
         help="Target output directory for the static site (defaults to ./site).",
+        parser=_parse_out_dir,
     ),
     single_file: bool = typer.Option(
         False,
@@ -87,19 +96,29 @@ def build_site_cmd(
         if ws.config_sources.get("portal.build.out_dir") == "file"
         else out_dir
     )
-    eff_out_dir = Path(resolve_param_from_config("out_dir", out_dir, default_out))
+    raw_eff_out = resolve_param_from_config("out_dir", out_dir, default_out)
+    if isinstance(raw_eff_out, str) and not raw_eff_out.strip():
+        fail_cli("Invalid --out: must be a non-empty directory path.")
+    eff_out_dir = Path(raw_eff_out)
     eff_single_file = bool(resolve_param_from_config("single_file", single_file, ws.config.portal.build.single_file))
 
-    try:
+    if not _safe_is_symlink(eff_out_dir):
+        resolved_out = _safe_resolve_or_none(eff_out_dir)
+        resolved_repo = _safe_resolve_or_none(ws.repo_root)
+        if resolved_out is not None and resolved_repo is not None and resolved_out == resolved_repo:
+            fail_cli(
+                f"Invalid --out '{eff_out_dir}': output directory cannot be the repository root '{resolved_repo}'. "
+                "Specify a subdirectory (e.g. 'site' or 'docs/portal')."
+            )
+
+    with cli_error_boundary():
         generated_dir = build_static_portal(
             eidos_dir=ws.raw_eidos_dir if ws.eidos_dir == ws.target_dir else ws.eidos_dir,
             output_dir=eff_out_dir,
             single_file=eff_single_file,
         )
-    except (ValueError, OSError) as exc:
-        fail_cli(str(exc))
     console.print(
-        f"[bold green]✓ Successfully generated static portal at:[/bold green] {escape(str(generated_dir.resolve()))}",
+        f"[bold green]✓ Successfully generated static portal at:[/bold green] {escape(str(_safe_resolve(generated_dir)))}",
         soft_wrap=True,
     )
     if eff_single_file:

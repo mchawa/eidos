@@ -228,8 +228,8 @@ def resolve_semantic_model_dir(eidos_dir: Path) -> Path:
         shared_model_dir = (git_root.resolve() / "eidos" / ".cache" / "models" / "harrier-oss-v1-0.6b").resolve()
         if (
             shared_model_dir != local_model_dir
-            and _detect_installed_variant(local_model_dir) is not None
-            and (local_model_dir / "tokenizer.json").is_file()
+            and (local_variant := _detect_installed_variant(local_model_dir)) is not None
+            and _is_tokenizer_ready(local_model_dir, active_variant=local_variant)
             and _detect_installed_variant(shared_model_dir) is None
         ):
             return local_model_dir
@@ -237,8 +237,137 @@ def resolve_semantic_model_dir(eidos_dir: Path) -> Path:
     return local_model_dir
 
 
+def _load_sidecar_manifest(model_dir: Path) -> tuple[bool, dict[str, dict[str, Any]] | None]:
+    """Load ``.manifest.json`` if present, returning ``(manifest_ok, records_or_none)``."""
+    sidecar_path = model_dir / ".manifest.json"
+    if not sidecar_path.exists():
+        return True, None
+    if not sidecar_path.is_file():
+        return False, None
+    try:
+        loaded = orjson.loads(sidecar_path.read_bytes())
+    except (OSError, ValueError, TypeError):
+        return False, None
+    if not isinstance(loaded, dict):
+        return False, None
+    return True, {str(k): v for k, v in loaded.items() if isinstance(v, dict)}
+
+
+def _is_valid_onnx_protobuf(path: Path) -> bool:
+    """Validate top-level ONNX ``ModelProto`` protobuf framing and presence of the ``graph`` field (field #7)."""
+    try:
+        buf = path.read_bytes()
+    except OSError:
+        return False
+    end = len(buf)
+    if end == 0:
+        return False
+    pos = 0
+    has_graph = False
+    try:
+        while pos < end:
+            tag, pos = _read_varint(buf, pos)
+            field_num = tag >> 3
+            wire_type = tag & 0x07
+            if field_num == 0 or wire_type not in (0, 1, 2, 5):
+                return False
+            if wire_type == 0:
+                _, pos = _read_varint(buf, pos)
+            elif wire_type == 1:
+                pos += 8
+            elif wire_type == 2:
+                length, pos = _read_varint(buf, pos)
+                if length < 0 or pos + length > end:
+                    return False
+                if field_num == 7:
+                    has_graph = True
+                pos += length
+            else:
+                pos += 4
+            if pos > end:
+                return False
+    except (IndexError, ValueError):
+        return False
+    return pos == end and has_graph
+
+
+def _is_installed_artifact_valid(
+    model_dir: Path,
+    rel_path: str,
+    sidecar: dict[str, dict[str, Any]] | None,
+    *,
+    enforce_harrier_manifest_size: bool = False,
+) -> bool:
+    """Verify an installed model artifact's presence, non-zero size, sidecar/manifest integrity, and file format."""
+    dest = model_dir / rel_path
+    try:
+        if not dest.is_file():
+            return False
+        st = dest.stat()
+    except OSError:
+        return False
+    if st.st_size <= 0:
+        return False
+
+    if sidecar is not None:
+        rec = sidecar.get(rel_path)
+        if not isinstance(rec, dict):
+            return False
+        exp_size = rec.get("size")
+        if not isinstance(exp_size, int) or isinstance(exp_size, bool) or exp_size <= 0 or st.st_size != exp_size:
+            return False
+        exp_sha = str(rec.get("sha256") or "").strip().lower()
+        if exp_sha and rec.get("mtime_ns") != st.st_mtime_ns:
+            try:
+                if _hash_file_sha256(dest) != exp_sha:
+                    return False
+            except OSError:
+                return False
+    else:
+        if enforce_harrier_manifest_size:
+            manifest_entry = HARRIER_ARTIFACT_MANIFEST.get(rel_path)
+            if manifest_entry is not None and st.st_size != manifest_entry[0]:
+                return False
+        if rel_path.endswith(".onnx") and st.st_size >= 16 and not _is_valid_onnx_protobuf(dest):
+            return False
+
+    if rel_path == "tokenizer.json":
+        try:
+            parsed = orjson.loads(dest.read_bytes())
+        except (OSError, ValueError, TypeError):
+            return False
+        if not isinstance(parsed, dict):
+            return False
+
+    return True
+
+
+def _is_tokenizer_ready(model_dir: Path, *, active_variant: str | None = None) -> bool:
+    """Return True iff ``tokenizer.json`` exists, parses as a JSON object, and matches any manifest record."""
+    ok, sidecar = _load_sidecar_manifest(model_dir)
+    if not ok:
+        return False
+    enforce_manifest = False
+    if sidecar is None and active_variant and active_variant in HARRIER_ARTIFACT_MANIFEST:
+        onnx_path = model_dir / active_variant
+        try:
+            if onnx_path.is_file() and onnx_path.stat().st_size == HARRIER_ARTIFACT_MANIFEST[active_variant][0]:
+                enforce_manifest = True
+        except OSError:
+            enforce_manifest = False
+    return _is_installed_artifact_valid(
+        model_dir,
+        "tokenizer.json",
+        sidecar,
+        enforce_harrier_manifest_size=enforce_manifest,
+    )
+
+
 def _detect_installed_variant(model_dir: Path, preferred_variant: str | None = None) -> str | None:
-    """Return the preferred ONNX graph relative path present in ``model_dir``."""
+    """Return the preferred verified ONNX graph relative path present in ``model_dir``."""
+    ok, sidecar = _load_sidecar_manifest(model_dir)
+    if not ok:
+        return None
     order: list[str] = []
     norm_pref = (preferred_variant or "").strip().lower()
     if norm_pref in _VARIANT_FILES:
@@ -248,8 +377,25 @@ def _detect_installed_variant(model_dir: Path, preferred_variant: str | None = N
             order.append(variant_key)
     for variant_key in order:
         req_files = _VARIANT_FILES[variant_key]
-        if all((model_dir / rel).is_file() and (model_dir / rel).stat().st_size > 0 for rel in req_files):
-            return req_files[0]
+        onnx_rel = req_files[0]
+        enforce_manifest = False
+        if sidecar is None and onnx_rel in HARRIER_ARTIFACT_MANIFEST:
+            onnx_path = model_dir / onnx_rel
+            try:
+                if onnx_path.is_file() and onnx_path.stat().st_size == HARRIER_ARTIFACT_MANIFEST[onnx_rel][0]:
+                    enforce_manifest = True
+            except OSError:
+                enforce_manifest = False
+        if all(
+            _is_installed_artifact_valid(
+                model_dir,
+                rel,
+                sidecar,
+                enforce_harrier_manifest_size=enforce_manifest,
+            )
+            for rel in req_files
+        ):
+            return onnx_rel
     return None
 
 
@@ -286,6 +432,8 @@ def _read_varint(buf: bytes, pos: int) -> tuple[int, int]:
     val = 0
     shift = 0
     while True:
+        if shift >= 64:
+            raise ValueError("Protobuf varint exceeds 64 bits")
         b = buf[pos]
         pos += 1
         val |= (b & 0x7F) << shift
@@ -531,7 +679,7 @@ def get_semantic_engine(
     )
     model_dir = (_resolve_model_dir_fn or resolve_semantic_model_dir)(eidos_dir).resolve()
     variant_rel = _detect_installed_variant(model_dir, preferred_variant=preferred_variant)
-    if variant_rel is None or not (model_dir / "tokenizer.json").is_file():
+    if variant_rel is None or not _is_tokenizer_ready(model_dir, active_variant=variant_rel):
         return None
     cache_key = (str(model_dir), variant_rel)
     engine = _SESSION_CACHE.get(cache_key)

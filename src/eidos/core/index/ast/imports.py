@@ -108,6 +108,52 @@ class BaseAstIndexer(ABC):
                                 )
                                 if req_src is not None:
                                     _add(req_src.text().strip("'\"`"))
+                            elif not stmt.text().rstrip().endswith(";"):
+                                imp_alias = next((ch for ch in stmt.children() if ch.kind() == "import_alias"), None)
+                                if imp_alias is not None:
+                                    alias_named = [
+                                        ch
+                                        for ch in imp_alias.children()
+                                        if ch.is_named() and "comment" not in ch.kind()
+                                    ]
+                                    if (
+                                        len(alias_named) >= 2
+                                        and alias_named[-1].kind() == "identifier"
+                                        and alias_named[-1].text().strip() == "require"
+                                    ):
+                                        nxt = stmt.next()
+                                        while nxt is not None and "comment" in nxt.kind():
+                                            nxt = nxt.next()
+                                        if nxt is not None and nxt.kind() == "expression_statement":
+                                            expr_named = [
+                                                ch
+                                                for ch in nxt.children()
+                                                if ch.is_named() and "comment" not in ch.kind()
+                                            ]
+                                            if (
+                                                len(expr_named) == 1
+                                                and expr_named[0].kind() == "parenthesized_expression"
+                                            ):
+                                                paren_named = [
+                                                    ch
+                                                    for ch in expr_named[0].children()
+                                                    if ch.is_named() and "comment" not in ch.kind()
+                                                ]
+                                                if len(paren_named) == 1 and paren_named[0].kind() in (
+                                                    "string",
+                                                    "template_string",
+                                                ):
+                                                    raw_req = paren_named[0].text().strip()
+                                                    if (
+                                                        len(raw_req) >= 2
+                                                        and raw_req[0] in ("'", '"', "`")
+                                                        and raw_req[-1] == raw_req[0]
+                                                        and not (
+                                                            paren_named[0].kind() == "template_string"
+                                                            and "${" in raw_req
+                                                        )
+                                                    ):
+                                                        _add(raw_req[1:-1])
                     for call in ts_root.find_all(kind="call_expression"):
                         fn = call.field("function")
                         fn_txt = fn.text().strip() if fn is not None else ""

@@ -175,7 +175,7 @@ def collect_composed_object_properties(
 _HTTP_VERBS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "TRACE"})
 _EXPRESS_OPT_PARAM_RE = re.compile(r"/[:][A-Za-z_][A-Za-z0-9_]*(?:\([^/)]*\))?$")
 _REST_ROUTE_PATH_RE = re.compile(r"/[A-Za-z0-9._~/{}:,<>\[\]()\\+*?-]*")
-_OPENAPI_ROUTE_PATH_RE = re.compile(r"/[A-Za-z0-9._~/{}:?-]*")
+_OPENAPI_ROUTE_PATH_RE = re.compile(r"/[A-Za-z0-9._~/{}:@$+?-]*")
 
 
 def has_bare_route_wildcard(raw_path: str) -> bool:
@@ -274,6 +274,107 @@ def extract_route_path_from_token(raw_token: str, *, allow_brackets: bool = True
     if "," in stripped and _has_comma_outside_delimiters(stripped):
         return None
     return stripped
+
+
+_OPENAPI_METHOD_COL_HEADER_RE = re.compile(r"\b(?:method|verb)\b", re.IGNORECASE)
+_OPENAPI_PATH_COL_HEADER_RE = re.compile(r"\b(?:path|route|endpoint|uri|url)\b", re.IGNORECASE)
+
+
+def _openapi_route_candidates(route: str, base_prefixes: list[str]) -> list[str]:
+    candidates = [route]
+    for bp in base_prefixes:
+        candidates.append(bp if route == "/" else f"{bp}{route}")
+        if route == "/":
+            candidates.append(f"{bp}/")
+    return candidates
+
+
+def _is_openapi_route_documented(body: str, route: str, base_prefixes: list[str]) -> bool:
+    for cand in _openapi_route_candidates(route, base_prefixes):
+        if cand == "/":
+            if re.search(
+                r"(?:`\s*/\s*`|\|\s*/\s*(?:\||$)|\b(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|TRACE)\s+/(?=$|[\s`\"'|),;\]>?]|[:.](?=$|[\s`\"'|),;\]>?])))",
+                body,
+                re.MULTILINE,
+            ):
+                return True
+        elif re.search(
+            rf"(?<![A-Za-z0-9_./:~@$+-]){re.escape(cand)}(?=$|[\s`\"'|),;\]>?]|[:.](?=$|[\s`\"'|),;\]>?]))",
+            body,
+        ):
+            return True
+    return False
+
+
+def _is_openapi_op_documented(
+    body: str,
+    method: str,
+    route: str,
+    base_prefixes: list[str],
+    documented_ops: set[str],
+) -> bool:
+    if method in documented_ops:
+        return True
+    for cand in _openapi_route_candidates(route, base_prefixes):
+        cand_re = "/" if cand == "/" else re.escape(cand)
+        if re.search(
+            rf"\b{method}(?:`|\*\*)?\s+`?{cand_re}(?=$|[\s`\"'|),;\]>?]|[:.](?=$|[\s`\"'|),;\]>?]))",
+            body,
+            re.MULTILINE,
+        ):
+            return True
+    return False
+
+
+def _is_openapi_route_row(row_cells: list[str], stripped_line: str) -> bool:
+    return any(extract_route_path_from_token(c, allow_brackets=False) is not None for c in row_cells) or bool(
+        re.search(r"\b(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|TRACE)\s+/", stripped_line)
+    )
+
+
+def _extract_openapi_table_row_candidates(
+    cells: list[str],
+    method_col_idx: int | None,
+    path_col_idx: int | None,
+) -> list[tuple[str | None, str]]:
+    out: list[tuple[str | None, str]] = []
+    row_verbs: list[str] = []
+    row_paths: list[str] = []
+    for ci, cell in enumerate(cells):
+        m_comb = re.fullmatch(r"(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|TRACE)\s+(/\S*)", cell)
+        if m_comb:
+            stripped_c = extract_route_path_from_token(m_comb.group(2), allow_brackets=False)
+            if stripped_c is not None:
+                out.append((m_comb.group(1), stripped_c))
+                continue
+        cell_words = re.findall(r"[A-Za-z]+", cell)
+        is_verb_cell = (
+            bool(cell_words)
+            and bool(re.fullmatch(r"[A-Za-z,\s/`*]+", cell))
+            and (
+                (
+                    method_col_idx is not None
+                    and ci == method_col_idx
+                    and all(w.upper() in _HTTP_VERBS for w in cell_words)
+                )
+                or (method_col_idx is None and all(w in _HTTP_VERBS for w in cell_words))
+            )
+        )
+        if is_verb_cell:
+            row_verbs.extend(w.upper() for w in cell_words)
+            continue
+        if path_col_idx is None or ci == path_col_idx:
+            stripped_p = extract_route_path_from_token(cell, allow_brackets=False)
+            if stripped_p is not None:
+                row_paths.append(stripped_p)
+    if row_verbs and row_paths:
+        for rv in row_verbs:
+            for rp in row_paths:
+                out.append((rv, rp))
+    elif row_paths and path_col_idx is not None:
+        for rp in row_paths:
+            out.append((None, rp))
+    return out
 
 
 _XML_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)

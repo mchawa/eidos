@@ -181,8 +181,14 @@ def _compact_ws(text: str, *, max_len: int = 240) -> str:
 
 
 def _compact_hcl_expr(text: str, *, max_len: int = 240) -> str:
-    """Strip HCL comments outside strings before collapsing whitespace."""
-    stripped = blank_comments_outside_strings(text or "", hash_comments=True)
+    """Strip HCL `#`, `//`, and `/* ... */` comments outside strings before collapsing whitespace."""
+    raw = text or ""
+    if not raw:
+        return ""
+    if "#" in raw or "//" in raw or "/*" in raw:
+        stripped = blank_comments_outside_strings(f"__v = {raw}\n", ext=".hcl")[6:-1]
+    else:
+        stripped = raw
     return _compact_ws(stripped, max_len=max_len)
 
 

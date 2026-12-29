@@ -61,8 +61,9 @@ def _make_contract_doc(tmp_path: Path, doc_id: str, protocol: str, spec_rel: str
 
 def test_inv_contract_dsl_tokenizing_parsers(tmp_path: Path) -> None:
     """INV-CONTRACT-DSL-TOKENIZING-PARSERS: stdlib-only acyclic dsl_parsers.py (< 1,200 LOC) replaces all 5 ad-hoc DSL scanners."""
-    # 1. Structural guardrails: < 1,200 LOC across dsl_parsers.py, schema.py, and parity.py; pure stdlib leaf.
+    # 1. Structural guardrails: < 1,200 LOC across dsl_parsers.py, schema.py, and parity.py; < 800 LOC pure-stdlib sql_lexer.py.
     dsl_path = _REPO_ROOT / "src" / "eidos" / "core" / "spec" / "contracts" / "dsl_parsers.py"
+    sql_lexer_path = _REPO_ROOT / "src" / "eidos" / "core" / "spec" / "contracts" / "sql_lexer.py"
     schema_path = _REPO_ROOT / "src" / "eidos" / "core" / "spec" / "contracts" / "schema.py"
     parity_path = _REPO_ROOT / "src" / "eidos" / "core" / "spec" / "contracts" / "parity.py"
 
@@ -70,16 +71,36 @@ def test_inv_contract_dsl_tokenizing_parsers(tmp_path: Path) -> None:
         loc = len(p.read_text(encoding="utf-8").splitlines())
         assert loc < _MAX_LOC, f"{p.name} exceeded {_MAX_LOC} LOC: {loc}"
 
+    sql_lexer_loc = len(sql_lexer_path.read_text(encoding="utf-8").splitlines())
+    assert sql_lexer_loc < 800, f"sql_lexer.py exceeded 800 LOC: {sql_lexer_loc}"
+
+    sql_lexer_tree = ast.parse(sql_lexer_path.read_text(encoding="utf-8"))
+    for node in ast.walk(sql_lexer_tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                top = alias.name.split(".", 1)[0]
+                assert top in sys.stdlib_module_names, f"Non-stdlib import in sql_lexer.py: {alias.name}"
+        elif isinstance(node, ast.ImportFrom):
+            assert node.level == 0, "Relative imports disallowed in pure leaf sql_lexer.py"
+            top = (node.module or "").split(".", 1)[0]
+            assert top in sys.stdlib_module_names, f"Non-stdlib import in sql_lexer.py: {node.module}"
+
+    allowed_dsl_siblings = {"eidos.core.spec.contracts.sql_lexer"}
     dsl_tree = ast.parse(dsl_path.read_text(encoding="utf-8"))
     for node in ast.walk(dsl_tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
                 top = alias.name.split(".", 1)[0]
-                assert top in sys.stdlib_module_names, f"Non-stdlib import in dsl_parsers.py: {alias.name}"
+                assert top in sys.stdlib_module_names or alias.name in allowed_dsl_siblings, (
+                    f"Non-stdlib import in dsl_parsers.py: {alias.name}"
+                )
         elif isinstance(node, ast.ImportFrom):
             assert node.level == 0, "Relative imports disallowed in pure leaf dsl_parsers.py"
-            top = (node.module or "").split(".", 1)[0]
-            assert top in sys.stdlib_module_names, f"Non-stdlib import in dsl_parsers.py: {node.module}"
+            mod = node.module or ""
+            top = mod.split(".", 1)[0]
+            assert top in sys.stdlib_module_names or mod in allowed_dsl_siblings, (
+                f"Non-stdlib import in dsl_parsers.py: {node.module}"
+            )
 
     # Verify legacy ad-hoc regex / char-blanking helpers were removed from schema.py and parity.py
     for legacy_attr in (

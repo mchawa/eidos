@@ -1,6 +1,7 @@
 import {
   applyC4BlastRadiusEdges,
   resolveSvgNodeId,
+  sanitizeNodeSlug,
   type ParsedMermaidEdge,
 } from "@/lib/c4Highlight";
 import {
@@ -8,6 +9,8 @@ import {
   humanizeToken,
 } from "@/lib/presentation";
 import type { PortalData, SpecComponent, SpecContract } from "@/types";
+
+export { sanitizeNodeSlug };
 
 export const getTierStyle = (tierId?: string) => {
   switch (tierId) {
@@ -25,10 +28,6 @@ export const getTierStyle = (tierId?: string) => {
       return { bg: "bg-slate-500/15", text: "text-slate-400", border: "border-slate-500/30", dot: "bg-slate-400" };
   }
 };
-
-export function sanitizeNodeSlug(id: string): string {
-  return id.replace(/[^a-zA-Z0-9_]/g, "_");
-}
 
 export function extractContainerDepIds(
   list?: Array<string | { container?: string; id?: string; relationship?: string }>

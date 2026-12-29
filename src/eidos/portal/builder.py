@@ -5,6 +5,7 @@ import os
 import re
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 import orjson
 
@@ -14,9 +15,15 @@ from eidos.core.workspace.project import (
     _safe_resolve_or_none,
     validate_contained_path,
 )
-from eidos.core.workspace.safe_fs import safe_mkdir, safe_write_bytes
+from eidos.core.workspace.safe_fs import safe_mkdir, safe_unlink, safe_write_bytes
 from eidos.portal.assets import get_portal_favicon_svg, get_portal_html_template
-from eidos.portal.generator import get_portal_data
+from eidos.portal.explorations import _coerce_portal_str
+from eidos.portal.generator import (
+    _coerce_decision_entries,
+    _coerce_invariant_entries,
+    _coerce_mutation_entries,
+    get_portal_data,
+)
 
 
 def _queue_or_write_portal_bytes(
@@ -208,6 +215,31 @@ def _extract_bundle_assets_to_local_files(
     return shell_html
 
 
+def _normalize_chunk_frontmatter(raw_fm: dict[str, Any]) -> dict[str, Any]:
+    """Coerce draft YAML scalars in chunk frontmatter before writing specs/<id>.json."""
+    fm = dict(raw_fm)
+    if "status" in fm:
+        fm["status"] = _coerce_portal_str(fm.get("status"))
+    if "mutations" in fm:
+        fm["mutations"] = _coerce_mutation_entries(fm.get("mutations"))
+    if "decisions" in fm:
+        fm["decisions"] = _coerce_decision_entries(fm.get("decisions"))
+    if "invariants" in fm:
+        fm["invariants"] = _coerce_invariant_entries(fm.get("invariants"))
+    if isinstance(fm.get("technical"), dict):
+        tech = dict(fm["technical"])
+        if "invariants" in tech:
+            tech["invariants"] = _coerce_invariant_entries(tech.get("invariants"))
+        fm["technical"] = tech
+    if isinstance(fm.get("vcs"), dict):
+        vcs = dict(fm["vcs"])
+        for vcs_key in ("branch", "base_commit"):
+            if vcs_key in vcs:
+                vcs[vcs_key] = _coerce_portal_str(vcs.get(vcs_key))
+        fm["vcs"] = vcs
+    return fm
+
+
 def _build_chunked_bootstrap_payload(
     data: dict[str, Any],
     specs_dir: Path,
@@ -230,7 +262,8 @@ def _build_chunked_bootstrap_payload(
         spec_id = str(raw_spec.get("id") or f"spec-{idx + 1}")
         chunk_name = _spec_chunk_filename(spec_id, used_names)
         chunk_rel = f"specs/{chunk_name}"
-        full_fm = raw_spec.get("frontmatter") if isinstance(raw_spec.get("frontmatter"), dict) else {}
+        raw_fm = raw_spec.get("frontmatter") if isinstance(raw_spec.get("frontmatter"), dict) else {}
+        full_fm = _normalize_chunk_frontmatter(raw_fm)
         raw_body = str(raw_spec.get("body") or "")
         slim_fm = {k: v for k, v in full_fm.items() if k not in _SLIM_FRONTMATTER_DROP_KEYS}
         if isinstance(slim_fm.get("steps"), list):
@@ -276,9 +309,9 @@ def _build_chunked_bootstrap_payload(
                 if is_historical and isinstance(d_copy.get("mutations"), list):
                     d_copy["mutations"] = [
                         {
-                            "operation": m.get("operation", "modify"),
-                            "target": m.get("target", ""),
-                            **({"title": m["title"]} if m.get("title") else {}),
+                            "operation": _coerce_portal_str(m.get("operation"), "modify"),
+                            "target": _coerce_portal_str(m.get("target")),
+                            **({"title": m_title} if (m_title := _coerce_portal_str(m.get("title"))) else {}),
                         }
                         for m in d_copy["mutations"]
                         if isinstance(m, dict)
@@ -288,6 +321,36 @@ def _build_chunked_bootstrap_payload(
         bootstrap["deltas"] = slim_deltas
 
     return bootstrap
+
+
+def _prune_stale_portal_files(
+    out_path: Path,
+    *,
+    single_file: bool,
+    written_specs: set[str],
+    written_assets: set[str],
+) -> None:
+    """Prune stale specs/*.json chunks and prior hashed assets/portal-*.{js,css} files on rebuild."""
+    specs_dir = out_path / "specs"
+    if specs_dir.is_dir() and not specs_dir.is_symlink():
+        for entry in list(specs_dir.iterdir()):
+            if entry.is_symlink() or not entry.is_file():
+                continue
+            if entry.suffix == ".json" and (single_file or entry.name not in written_specs):
+                safe_unlink(entry, root=out_path, missing_ok=True, error_cls=ValueError)
+        if single_file and not any(specs_dir.iterdir()):
+            specs_dir.rmdir()
+
+    assets_dir = out_path / "assets"
+    if assets_dir.is_dir() and not assets_dir.is_symlink():
+        for entry in list(assets_dir.iterdir()):
+            if entry.is_symlink() or not entry.is_file():
+                continue
+            is_portal_asset = entry.name.startswith("portal-") and entry.suffix in (".js", ".css")
+            if is_portal_asset and (single_file or entry.name not in written_assets):
+                safe_unlink(entry, root=out_path, missing_ok=True, error_cls=ValueError)
+        if single_file and not any(assets_dir.iterdir()):
+            assets_dir.rmdir()
 
 
 def build_static_portal(eidos_dir: Path, output_dir: Path, *, single_file: bool = False) -> Path:
@@ -331,6 +394,10 @@ def build_static_portal(eidos_dir: Path, output_dir: Path, *, single_file: bool 
             validate_contained_path(d_path, root=out_path, error_cls=ValueError)
             if d_path.exists() and not d_path.is_dir():
                 raise ValueError(f"Output directory path '{d_path}' exists and is not a directory.")
+    else:
+        for d_path in (out_path / "assets", out_path / "specs"):
+            if d_path.is_symlink():
+                raise ValueError(f"Output directory path '{d_path}' is a symbolic link; refusing to modify.")
 
     # 1. Generate full portal data payload and deduplicate spec bodies in memory
     raw_data = get_portal_data(eidos_path)
@@ -347,10 +414,13 @@ def build_static_portal(eidos_dir: Path, output_dir: Path, *, single_file: bool 
 
     # 3. Prepare either single-file archive or chunked local static site (zero remote URLs)
     template_html = get_portal_html_template()
+    favicon_svg = get_portal_favicon_svg()
     if single_file:
         safe_json = _serialize_script_json(data)
+        inline_favicon_href = f"data:image/svg+xml,{quote(favicon_svg.strip(), safe='')}"
+        single_file_html = template_html.replace('href="/favicon.ico"', f'href="{inline_favicon_href}"')
         injected_data_script = f"<script>window.__EIDOS_DATA__ = {safe_json};</script>\n</head>"
-        static_html = template_html.replace("</head>", injected_data_script, 1)
+        static_html = single_file_html.replace("</head>", injected_data_script, 1)
     else:
         assets_dir = out_path / "assets"
         specs_dir = out_path / "specs"
@@ -390,15 +460,24 @@ def build_static_portal(eidos_dir: Path, output_dir: Path, *, single_file: bool 
 
     _queue_or_write_portal_bytes(index_file, static_html.encode("utf-8"), root=out_path, pending_writes=pending_writes)
     _queue_or_write_portal_bytes(
-        favicon_file, get_portal_favicon_svg().encode("utf-8"), root=out_path, pending_writes=pending_writes
+        favicon_file, favicon_svg.encode("utf-8"), root=out_path, pending_writes=pending_writes
     )
 
-    # 4. Commit validated directories and files atomically via safe_fs
+    # 4. Commit validated directories and files atomically via safe_fs, then prune stale build outputs
     safe_mkdir(out_path, root=out_path, error_cls=ValueError)
     if not single_file:
         safe_mkdir(out_path / "assets", root=out_path, error_cls=ValueError)
         safe_mkdir(out_path / "specs", root=out_path, error_cls=ValueError)
     for target_file, payload_bytes, target_root in pending_writes:
         safe_write_bytes(target_file, payload_bytes, root=target_root, error_cls=ValueError)
+
+    written_specs = {target.name for target, _, _ in pending_writes if target.parent == out_path / "specs"}
+    written_assets = {target.name for target, _, _ in pending_writes if target.parent == out_path / "assets"}
+    _prune_stale_portal_files(
+        out_path,
+        single_file=single_file,
+        written_specs=written_specs,
+        written_assets=written_assets,
+    )
 
     return out_path

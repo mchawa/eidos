@@ -17,6 +17,7 @@ from eidos.core.spec.models import FrontmatterModel, ValidationReport
 from eidos.core.spec.parser import extract_frontmatter
 from eidos.core.spec.validator import SpecValidator
 from eidos.core.workspace.project import normalize_rel_path
+from eidos.vcs.cross_layer import _delta_targets_system_spec
 from eidos.vcs.diff import ChangedFilesClassification, map_code_to_components
 from eidos.vcs.invariants import (
     InvariantTrace,
@@ -81,6 +82,7 @@ class _ActiveDeltaTargetsStageResult:
     pre_apply_delta_files: list[str]
     newly_applied_deltas: list[tuple[str, str, str | None]]
     open_deltas_in_diff: list[tuple[str, str, str, str | None]]
+    covers_unmapped_code: bool = False
 
 
 @dataclass(frozen=True)
@@ -130,7 +132,7 @@ def _classify_structural_and_design_code_files(
     symbol_diffs: dict[str, Any] = {}
     design_changes: dict[str, tuple[str, list[str]]] = {}
     versions = {cf: ctx.fetch_versions(cf) for cf in classification.code_files}
-    smap = _SymbolMapCache(versions)
+    smap = _SymbolMapCache(versions, repo_root=ctx.eval_root)
     moved_from = _pair_moved_files(versions, smap)
 
     for cf in classification.code_files:
@@ -198,14 +200,7 @@ def _collect_active_delta_targets(
 ) -> _ActiveDeltaTargetsStageResult:
     """Stage 2: Extract declared mutation targets from active deltas while excluding rejected/pre-applied ones."""
     if ctx.eidos_symlink_or_escape:
-        return _ActiveDeltaTargetsStageResult(
-            declared_delta_targets=set(),
-            declared_delta_paths=set(),
-            active_delta_files=[],
-            pre_apply_delta_files=[],
-            newly_applied_deltas=[],
-            open_deltas_in_diff=[],
-        )
+        return _ActiveDeltaTargetsStageResult(set(), set(), [], [], [], [])
     preexisting_applied_ids: set[str] = set()
     pref_low_d = ctx.eidos_rel_prefix.lower().strip("/")
     deltas_prefix_low = f"{pref_low_d}/deltas/" if pref_low_d else "deltas/"
@@ -239,6 +234,7 @@ def _collect_active_delta_targets(
     pre_apply_delta_files: list[str] = []
     newly_applied_deltas: list[tuple[str, str, str | None]] = []
     open_deltas_in_diff: list[tuple[str, str, str, str | None]] = []
+    covers_unmapped_code = False
 
     for df in classification.delta_files:
         try:
@@ -302,12 +298,23 @@ def _collect_active_delta_targets(
                 val_str = str(val).strip()
                 if not val_str:
                     continue
+                op = str(m.operation or "").strip().lower()
                 declared_delta_targets.add(val_str.lower())
+                if op == "add" and val_str.upper().startswith(("CNT-", "CMP-")):
+                    covers_unmapped_code = True
                 resolved_rel = resolve_delta_target_path(val_str, delta_rel, eidos_rel_prefix=ctx.eidos_rel_prefix)
                 if resolved_rel is not None:
                     norm_p = resolved_rel
                     norm_low = norm_p.lower()
                     declared_delta_paths.add(norm_low)
+                    if _is_system_level_spec(norm_p, ctx.system_spec_paths) or (
+                        op == "add"
+                        and (
+                            "/architecture/containers/" in f"/{norm_low.strip('/')}"
+                            or "/architecture/components/" in f"/{norm_low.strip('/')}"
+                        )
+                    ):
+                        covers_unmapped_code = True
                     pref_low = ctx.eidos_rel_prefix.lower().strip("/")
                     eidos_rel = (
                         norm_p[len(pref_low) + 1 :] if pref_low and norm_low.startswith(f"{pref_low}/") else norm_p
@@ -315,15 +322,7 @@ def _collect_active_delta_targets(
                     eidos_rel_low = eidos_rel.lower()
                     declared_delta_paths.add(eidos_rel_low)
                     found_target_doc = False
-                    if ctx.effective_uncommitted:
-                        for cand_p in (ctx.eval_root / norm_p, ctx.eval_eidos / eidos_rel):
-                            if cand_p.is_file() and cand_p.suffix.lower() == ".md":
-                                t_doc, _, _ = get_cached_spec_document(cand_p)
-                                if t_doc is not None and t_doc.doc_id:
-                                    declared_delta_targets.add(t_doc.doc_id.strip().lower())
-                                    found_target_doc = True
-                                break
-                    else:
+                    if not ctx.effective_uncommitted:
                         rel_cands = [norm_p] if norm_p == eidos_rel else [norm_p, eidos_rel]
                         for rel_cand in rel_cands:
                             _, new_tc = ctx.fetch_versions(rel_cand)
@@ -333,14 +332,14 @@ def _collect_active_delta_targets(
                                     declared_delta_targets.add(str(fm_tc["id"]).strip().lower())
                                     found_target_doc = True
                                     break
-                        if not found_target_doc:
-                            for cand_p in (ctx.eval_root / norm_p, ctx.eval_eidos / eidos_rel):
-                                if cand_p.is_file() and cand_p.suffix.lower() == ".md":
-                                    t_doc, _, _ = get_cached_spec_document(cand_p)
-                                    if t_doc is not None and t_doc.doc_id:
-                                        declared_delta_targets.add(t_doc.doc_id.strip().lower())
-                                        found_target_doc = True
-                                    break
+                    if not found_target_doc:
+                        for cand_p in (ctx.eval_root / norm_p, ctx.eval_eidos / eidos_rel):
+                            if cand_p.is_file() and cand_p.suffix.lower() == ".md":
+                                t_doc, _, _ = get_cached_spec_document(cand_p)
+                                if t_doc is not None and t_doc.doc_id:
+                                    declared_delta_targets.add(t_doc.doc_id.strip().lower())
+                                    found_target_doc = True
+                                break
                     if not found_target_doc and ctx.idx is not None:
                         for ent in ctx.idx.get_entities():
                             efp = str(ent.get("file_path", "")).replace("\\", "/").lower()
@@ -351,6 +350,9 @@ def _collect_active_delta_targets(
         except OSError:
             pass
 
+    if pre_apply_delta_files and not covers_unmapped_code:
+        covers_unmapped_code = _delta_targets_system_spec(ctx, declared_delta_targets)
+
     return _ActiveDeltaTargetsStageResult(
         declared_delta_targets=declared_delta_targets,
         declared_delta_paths=declared_delta_paths,
@@ -358,6 +360,7 @@ def _collect_active_delta_targets(
         pre_apply_delta_files=pre_apply_delta_files,
         newly_applied_deltas=newly_applied_deltas,
         open_deltas_in_diff=open_deltas_in_diff,
+        covers_unmapped_code=covers_unmapped_code,
     )
 
 
@@ -527,7 +530,7 @@ def _evaluate_spec_code_coverage(
         for s in classification.spec_files
     )
     uncovered_unmapped_code: list[str] = []
-    if not system_spec_substantively_updated:
+    if not (system_spec_substantively_updated or (has_pre_apply_deltas and delta_stage.covers_unmapped_code)):
         for ucf in unmapped_code_files:
             old_uc, new_uc = code_stage.versions.get(ucf, (None, None))
             is_deleted = old_uc is not None and new_uc is None
@@ -1065,6 +1068,7 @@ def _run_validation_applied_deltas_and_onboarding(
     delta_stage: _ActiveDeltaTargetsStageResult,
     *,
     boundaries_only: bool = False,
+    filter_boundary_records_fn: Any = None,
 ) -> _ValidationAndDeltasStageResult:
     """Stage 4: Run spec validation, import boundaries, applied/ready delta checks, and onboarding governance."""
     if ctx.eidos_symlink_or_escape:
@@ -1107,9 +1111,12 @@ def _run_validation_applied_deltas_and_onboarding(
             ctx.eval_eidos,
             repo_root=ctx.eval_root,
             documents=validation_report.documents,
+            git_repo_root=ctx.snap_git_root,
+            source_ref=ctx.snap_source_ref,
         )
         remapped_boundary_violations = ctx.remap_boundary_records(raw_boundary_violations)
         ratchet_shrink_candidates = ctx.remap_boundary_records(raw_shrink_candidates)
+        _ = filter_boundary_records_fn
         if boundary_check_sev == "warn":
             for v in remapped_boundary_violations:
                 msg = format_boundary_violation_message(v, max_evidence=3)

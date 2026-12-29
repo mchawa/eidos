@@ -19,10 +19,7 @@ from eidos.core.index.http.ast_http import (
     normalize_http_route_path,
 )
 from eidos.core.spec.contracts.cli import _parse_python_ast, verify_cli_contract_commands
-from eidos.core.spec.contracts.dsl_parsers import (
-    parse_graphql_declarations,
-    parse_proto_declarations,
-)
+from eidos.core.spec.contracts.cli_python import _report_python_cli_parse_errors
 from eidos.core.spec.contracts.schema import (
     CONTRAST_CUE_RE as _CONTRAST_CUE_RE,
 )
@@ -38,6 +35,12 @@ from eidos.core.spec.contracts.schema import (
     verify_wsdl_contract,
 )
 from eidos.core.spec.contracts.schema_ref import (
+    _OPENAPI_METHOD_COL_HEADER_RE,
+    _OPENAPI_PATH_COL_HEADER_RE,
+    _extract_openapi_table_row_candidates,
+    _is_openapi_op_documented,
+    _is_openapi_route_documented,
+    _is_openapi_route_row,
     collect_composed_object_properties,
     extract_openapi_base_prefixes,
     resolve_schema_node,
@@ -54,6 +57,13 @@ from eidos.core.spec.contracts.schema_ref import (
 from eidos.core.spec.contracts.schema_ref import (
     strip_route_query_string as _strip_route_query_string,
 )
+from eidos.core.spec.contracts.source_cli import (
+    _ensure_spec_bytes_readable,
+    _parse_graphql_file_checked,
+    _parse_proto_file_checked,
+    _validate_mapping_fields,
+    _validate_sql_ddl_file,
+)
 from eidos.core.spec.contracts.source_parity import (
     extract_json_rpc_methods_from_text,
     find_auth_contradictions,
@@ -62,6 +72,11 @@ from eidos.core.spec.contracts.source_parity import (
     verify_polyglot_cli_contract,
     verify_trpc_contract,
     verify_websocket_contract,
+)
+from eidos.core.spec.contracts.source_rpc import (
+    _check_rpc_source_syntax_if_empty,
+    _read_rpc_source_text,
+    _report_missing_spec_targets,
 )
 from eidos.core.spec.models import SpecDocument, ValidationReport
 from eidos.core.spec.parser import strip_markdown_comments
@@ -104,7 +119,7 @@ _AUTH_COL_ANON_RE = re.compile(
 _AUTH_COL_AUTH_RE = re.compile(
     r"\b(?:authorize|authorized|authenticated|protected|required|bearer|jwt)\b", re.IGNORECASE
 )
-_REST_PATH_COL_HEADER_RE = re.compile(r"\b(?:path|route|endpoint|uri|url)\b", re.IGNORECASE)
+_REST_PATH_COL_HEADER_RE = _OPENAPI_PATH_COL_HEADER_RE
 _AUTH_COL_HEADER_RE = re.compile(r"\b(?:auth|authorization|authentication|access|security|permission)\b", re.IGNORECASE)
 
 _ = _strip_route_query_string
@@ -114,6 +129,7 @@ class ContractParityValidator:
     """Verifies bidirectional parity between CTR-* contract specs and specification_file targets across all 16 verifiable canonical protocols."""
 
     def _verify_cli_contract_commands(self, doc: SpecDocument, cli_file: Path, report: ValidationReport) -> None:
+        _report_python_cli_parse_errors(doc, [cli_file], report)
         verify_cli_contract_commands(doc, cli_file, report)
 
     @staticmethod
@@ -127,7 +143,10 @@ class ContractParityValidator:
             return
         try:
             tree = _parse_python_ast(spec_file.read_text(encoding="utf-8"))
-        except (OSError, SyntaxError, ValueError):
+        except (OSError, UnicodeDecodeError, SyntaxError, ValueError) as exc:
+            report.broken_references.append(
+                f"Invalid Python protocol specification_file in {doc.file_path.name}: '{spec_file.name}' failed to read/parse ({exc})"
+            )
             return
 
         def _base_leaf_name(expr: ast.expr) -> str | None:
@@ -224,6 +243,10 @@ class ContractParityValidator:
         data = load_contract_mapping_file(doc, spec_file, "OpenAPI", report)
         if data is None:
             return
+        if _validate_mapping_fields(
+            doc, spec_file, "OpenAPI", data, (("paths", dict, "mapping"), ("webhooks", dict, "mapping")), report
+        ):
+            return
         paths = data.get("paths")
         webhooks = data.get("webhooks")
         has_paths = isinstance(paths, dict) and bool(paths)
@@ -253,66 +276,29 @@ class ContractParityValidator:
                     if route == "/":
                         valid_route_map.setdefault(f"{bp}/", route)
 
-            def _is_openapi_route_documented(route: str) -> bool:
-                candidates = [route]
-                for bp in base_prefixes:
-                    candidates.append(bp if route == "/" else f"{bp}{route}")
-                    if route == "/":
-                        candidates.append(f"{bp}/")
-                for cand in candidates:
-                    if cand == "/":
-                        if re.search(
-                            r"(?:`\s*/\s*`|\|\s*/\s*(?:\||$)|\b(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|TRACE)\s+/(?=$|[\s`\"'|),;\]>?]|[:.](?=$|[\s`\"'|),;\]>?])))",
-                            body,
-                            re.MULTILINE,
-                        ):
-                            return True
-                    elif re.search(
-                        rf"(?<![A-Za-z0-9_./:~-]){re.escape(cand)}(?=$|[\s`\"'|),;\]>?]|[:.](?=$|[\s`\"'|),;\]>?]))",
-                        body,
-                    ):
-                        return True
-                return False
-
-            for route in sorted(defined_routes):
-                if not _is_openapi_route_documented(route):
-                    report.broken_references.append(
-                        f"Contract drift in {doc.file_path.name}: OpenAPI path '{route}' defined in '{spec_file.name}' is not documented in contract '{doc.doc_id}'"
-                    )
-
             sections_to_scan = self._iter_contract_interface_sections(body)
-
             doc_route_candidates: list[tuple[str | None, str]] = []
             for sec_chunk in sections_to_scan:
-                for raw_line, cells, _in_delimited, _is_first_row in iter_markdown_section_rows(sec_chunk):
+                method_col_idx: int | None = None
+                path_col_idx: int | None = None
+                for raw_line, cells, in_delimited, is_first_row in iter_markdown_section_rows(sec_chunk):
                     if cells is not None:
-                        row_verbs: list[str] = []
-                        row_paths: list[str] = []
-                        for cell in cells:
-                            m_comb = re.fullmatch(
-                                r"(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|TRACE)\s+(/\S*)",
-                                cell,
-                            )
-                            if m_comb:
-                                stripped_c = _extract_route_path_from_token(m_comb.group(2), allow_brackets=False)
-                                if stripped_c is not None:
-                                    doc_route_candidates.append((m_comb.group(1), stripped_c))
-                                    continue
-                            cell_words = re.findall(r"[A-Za-z]+", cell)
-                            if (
-                                cell_words
-                                and re.fullmatch(r"[A-Za-z,\s/`*]+", cell)
-                                and all(w.upper() in _HTTP_VERBS or w.upper() == "TRACE" for w in cell_words)
-                            ):
-                                row_verbs.extend(w.upper() for w in cell_words)
+                        if in_delimited and is_first_row:
+                            method_col_idx = path_col_idx = None
+                            if not _is_openapi_route_row(cells, raw_line.strip()):
+                                for ci, hdr in enumerate(cells):
+                                    if method_col_idx is None and _OPENAPI_METHOD_COL_HEADER_RE.search(hdr):
+                                        method_col_idx = ci
+                                    if path_col_idx is None and _REST_PATH_COL_HEADER_RE.search(hdr):
+                                        path_col_idx = ci
                                 continue
-                            stripped_p = _extract_route_path_from_token(cell, allow_brackets=False)
-                            if stripped_p is not None:
-                                row_paths.append(stripped_p)
-                        if row_verbs and row_paths:
-                            for rv in row_verbs:
-                                for rp in row_paths:
-                                    doc_route_candidates.append((rv, rp))
+                        elif not in_delimited:
+                            method_col_idx = path_col_idx = None
+                        doc_route_candidates.extend(
+                            _extract_openapi_table_row_candidates(cells, method_col_idx, path_col_idx)
+                        )
+                    else:
+                        method_col_idx = path_col_idx = None
                     for m in re.finditer(
                         r"`\s*(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|TRACE)\s+(/[^\s`\r\n]*)(?:\s[^`\r\n]*)?`",
                         raw_line,
@@ -328,6 +314,35 @@ class ContractParityValidator:
                         stripped_bt = _extract_route_path_from_token(m.group(2), allow_brackets=False)
                         if stripped_bt is not None:
                             doc_route_candidates.append((m.group(1), stripped_bt))
+
+            documented_ops_by_route: dict[str, set[str]] = {}
+            has_documented_ops = False
+            for doc_method, doc_route in doc_route_candidates:
+                if doc_method is not None:
+                    has_documented_ops = True
+                    if (canon_op := valid_route_map.get(doc_route)) is not None:
+                        documented_ops_by_route.setdefault(canon_op, set()).add(doc_method)
+
+            for route in sorted(defined_routes):
+                if not _is_openapi_route_documented(body, route, base_prefixes):
+                    report.broken_references.append(
+                        f"Contract drift in {doc.file_path.name}: OpenAPI path '{route}' defined in '{spec_file.name}' is not documented in contract '{doc.doc_id}'"
+                    )
+                    continue
+                methods_for_route = sorted(defined_path_methods.get(route, ()))
+                route_doc_ops = documented_ops_by_route.get(route, set())
+                if methods_for_route and (
+                    has_documented_ops
+                    or any(
+                        _is_openapi_op_documented(body, m, route, base_prefixes, route_doc_ops)
+                        for m in methods_for_route
+                    )
+                ):
+                    for method in methods_for_route:
+                        if not _is_openapi_op_documented(body, method, route, base_prefixes, route_doc_ops):
+                            report.broken_references.append(
+                                f"Contract drift in {doc.file_path.name}: OpenAPI operation '{method} {route}' defined in '{spec_file.name}' is not documented in contract '{doc.doc_id}'"
+                            )
 
             seen_missing_paths: set[str] = set()
             seen_missing_ops: set[tuple[str, str]] = set()
@@ -427,6 +442,15 @@ class ContractParityValidator:
         data = load_contract_mapping_file(doc, spec_file, "JSON Schema", report)
         if data is None:
             return
+        if _validate_mapping_fields(
+            doc,
+            spec_file,
+            "JSON Schema",
+            data,
+            (("properties", dict, "mapping"), ("$defs", dict, "mapping"), ("definitions", dict, "mapping")),
+            report,
+        ):
+            return
         composed_props, composed_req = collect_composed_object_properties(data, data)
         has_props = bool(composed_props)
         defs_names: list[str] = []
@@ -468,11 +492,9 @@ class ContractParityValidator:
 
     def _verify_grpc_proto_contract(self, doc: SpecDocument, spec_file: Path, report: ValidationReport) -> None:
         """Verify bidirectional parity between gRPC/Protobuf declarations in .proto specification_file and the contract (DLT-2026-082, DLT-2026-135, DLT-2026-219)."""
-        try:
-            text = spec_file.read_text(encoding="utf-8", errors="replace")
-        except OSError:
+        proto = _parse_proto_file_checked(doc, spec_file, report)
+        if proto is None:
             return
-        proto = parse_proto_declarations(text)
         ordered_syms = list(dict.fromkeys([*proto.services, *proto.rpcs]))
         service_set = set(proto.services)
         rpc_set = set(proto.rpcs)
@@ -533,11 +555,9 @@ class ContractParityValidator:
 
     def _verify_graphql_contract(self, doc: SpecDocument, spec_file: Path, report: ValidationReport) -> None:
         """Verify bidirectional parity between root GraphQL operations in specification_file and the contract (DLT-2026-082, DLT-2026-219)."""
-        try:
-            text = spec_file.read_text(encoding="utf-8", errors="replace")
-        except OSError:
+        gql = _parse_graphql_file_checked(doc, spec_file, report)
+        if gql is None:
             return
-        gql = parse_graphql_declarations(text)
         operations = list(gql.operations)
         non_root_fields = gql.non_root_fields
         body = self._strip_markdown_comments(doc.body or "")
@@ -804,6 +824,7 @@ class ContractParityValidator:
         report: ValidationReport,
     ) -> None:
         """Verify bidirectional (METHOD, path) and opt-in ASP.NET Core auth parity for rest_http / http_json contracts (DLT-2026-142)."""
+        _report_missing_spec_targets(doc, spec_target, "REST HTTP", report)
         source_files = self._collect_rest_http_source_files(spec_target)
         if not source_files:
             return
@@ -815,18 +836,20 @@ class ContractParityValidator:
         indexer = get_ast_indexer()
         file_contents: list[tuple[Path, str]] = []
         for sf in source_files:
-            try:
-                content = sf.read_text(encoding="utf-8", errors="replace")
-            except OSError:
-                continue
-            file_contents.append((sf, content))
+            content = _read_rpc_source_text(doc, sf, "REST HTTP", report)
+            if content is not None:
+                file_contents.append((sf, content))
 
         cs_files = [(sf, content) for sf, content in file_contents if sf.suffix.lower() == ".cs"]
         cs_bases = collect_aspnet_core_controller_bases(cs_files) if cs_files else None
 
         code_endpoints: dict[tuple[str, str], list[HttpEndpointMeta]] = {}
         for sf, content in file_contents:
-            for ep in extract_http_endpoints_with_metadata(indexer, sf, content, base_controllers=cs_bases):
+            sf_eps = extract_http_endpoints_with_metadata(indexer, sf, content, base_controllers=cs_bases)
+            sf_suf = sf.suffix.lower()
+            if not sf_eps and sf_suf in (".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts"):
+                _check_rpc_source_syntax_if_empty(doc, sf, sf_suf, content, "REST HTTP", report)
+            for ep in sf_eps:
                 code_endpoints.setdefault((ep.method, ep.path), []).append(ep)
 
         # Zero-route fallback: skip reverse scans when 0 framework endpoints are extracted (e.g. custom/stdlib servers).
@@ -879,6 +902,10 @@ class ContractParityValidator:
         """Verify bidirectional parity between AsyncAPI 2.x/3.x channels & operations and the contract (DLT-2026-147)."""
         data = load_contract_mapping_file(doc, spec_file, "AsyncAPI", report)
         if data is None:
+            return
+        if _validate_mapping_fields(
+            doc, spec_file, "AsyncAPI", data, (("channels", dict, "mapping"), ("operations", dict, "mapping")), report
+        ):
             return
 
         channels_raw = data.get("channels")
@@ -988,6 +1015,15 @@ class ContractParityValidator:
             data = load_contract_mapping_file(doc, spec_file, "JSON-RPC", report)
             if data is None:
                 return
+            if _validate_mapping_fields(
+                doc,
+                spec_file,
+                "JSON-RPC",
+                data,
+                (("methods", (list, dict), "list or mapping"), ("tools", list, "list")),
+                report,
+            ):
+                return
             raw_methods = data.get("methods")
             if isinstance(raw_methods, list):
                 for raw_entry in raw_methods:
@@ -1007,12 +1043,13 @@ class ContractParityValidator:
         elif suffix in (".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts"):
             from eidos.core.index.ast.preprocess import blank_comments_outside_strings
 
-            try:
-                raw_text = spec_file.read_text(encoding="utf-8", errors="replace")
-            except OSError:
+            raw_text = _read_rpc_source_text(doc, spec_file, "JSON-RPC", report)
+            if raw_text is None:
                 return
             text = blank_comments_outside_strings(raw_text, suffix)
             defined_methods.extend(extract_json_rpc_methods_from_text(suffix, text))
+            if not defined_methods:
+                _check_rpc_source_syntax_if_empty(doc, spec_file, suffix, raw_text, "JSON-RPC", report)
         else:
             return
 
@@ -1072,14 +1109,19 @@ class ContractParityValidator:
                         )
 
     def _verify_wsdl_contract(self, doc: SpecDocument, spec_file: Path, report: ValidationReport) -> None:
-        verify_wsdl_contract(doc, spec_file, report)
+        if _ensure_spec_bytes_readable(doc, spec_file, "WSDL", report):
+            verify_wsdl_contract(doc, spec_file, report)
 
     def _verify_avro_contract(self, doc: SpecDocument, spec_file: Path, report: ValidationReport) -> None:
-        verify_avro_contract(doc, spec_file, report)
+        if _ensure_spec_bytes_readable(doc, spec_file, "Avro", report):
+            verify_avro_contract(doc, spec_file, report)
 
     def _verify_sql_ddl_contract(
         self, doc: SpecDocument, spec_file: Path | list[Path], report: ValidationReport
     ) -> None:
+        _report_missing_spec_targets(doc, spec_file, "SQL/DDL", report)
+        for path in collect_protocol_source_files(spec_file, frozenset({".sql", ".prisma"})):
+            _validate_sql_ddl_file(doc, path, report)
         verify_sql_ddl_contract(doc, spec_file, report)
 
     def _verify_code_interface_contract(
@@ -1130,7 +1172,7 @@ class ContractParityValidator:
             return
         if protocol == "cli_args":
             if isinstance(spec_file, Path) and spec_file.is_file() and spec_file.suffix == ".py":
-                verify_cli_contract_commands(doc, spec_file, report)
+                self._verify_cli_contract_commands(doc, spec_file, report)
             else:
                 verify_polyglot_cli_contract(doc, spec_file, report)
             return

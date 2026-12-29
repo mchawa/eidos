@@ -1,5 +1,7 @@
 """Spec-to-code drift detection command (`eidos drift`)."""
 
+from collections import Counter
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -9,15 +11,24 @@ from rich.table import Table
 
 from eidos.cli._shared import (
     PANEL_GOVERNANCE,
+    _safe_exists,
+    _safe_is_dir,
+    _safe_is_symlink,
+    _safe_resolve,
+    _safe_resolve_or_none,
+    cli_error_boundary,
     console,
     echo_json,
     fail_cli,
+    is_cli_param_explicit,
     is_explicit_cli_path,
     prefix_project_item,
     prefix_project_path,
     resolve_param_from_config,
+    workspace_path_option,
 )
 from eidos.cli._workspace import (
+    discover_workspace_eidos_dirs,
     format_rel_eidos_paths,
     resolve_cli_workspace,
     resolve_eidos_rel_prefix,
@@ -26,8 +37,6 @@ from eidos.cli._workspace import (
 from eidos.core.spec.boundary_validator import format_evidence_preview
 from eidos.core.workspace.project import (
     _has_symlink_loop,
-    _safe_is_dir,
-    _safe_resolve_or_none,
     find_git_root,
     is_safe_git_ref,
 )
@@ -94,13 +103,13 @@ def _validate_drift_eidos_dir(
             json_output=json_output,
             extra_json={"is_clean": False},
         )
-    if eidos_dir.exists() and not _safe_is_dir(eidos_dir):
+    if _safe_exists(eidos_dir) and not _safe_is_dir(eidos_dir):
         fail_cli(
             f"Path '{eidos_dir}' is not a directory.",
             json_output=json_output,
             extra_json={"is_clean": False},
         )
-    if explicit_path and eidos_dir.exists() and _safe_is_dir(eidos_dir) and not eidos_dir.is_symlink():
+    if explicit_path and _safe_exists(eidos_dir) and _safe_is_dir(eidos_dir) and not _safe_is_symlink(eidos_dir):
         from eidos.cli._workspace import detect_non_spec_sibling_dir_error
 
         non_spec_err = detect_non_spec_sibling_dir_error(eidos_dir, eidos_dir)
@@ -108,8 +117,8 @@ def _validate_drift_eidos_dir(
             fail_cli(non_spec_err, json_output=json_output, extra_json={"is_clean": False})
     if (
         detect_drift is _DEFAULT_DETECT_DRIFT
-        and not eidos_dir.exists()
-        and (uncommitted or head == "HEAD" or not _head_tree_has_eidos_dir(eidos_dir, head))
+        and not _safe_exists(eidos_dir)
+        and (uncommitted or not _head_tree_has_eidos_dir(eidos_dir, head))
     ):
         fail_cli(
             f"Directory '{eidos_dir}' not found.",
@@ -149,6 +158,103 @@ def _build_drift_json_payload(result: Any) -> dict[str, Any]:
         "affected_memories": result.affected_memories,
         "affected_tests": result.affected_tests,
         "unanalyzed_owned_files": list(getattr(result, "unanalyzed_owned_files", []) or []),
+        "analysis_coverage": dict(getattr(result, "analysis_coverage", None) or {}),
+    }
+
+
+def _merge_monorepo_analysis_coverage(
+    project_entries: list[dict[str, Any]], *, max_samples: int = 10
+) -> dict[str, Any]:
+    """Deterministically aggregate per-project ``analysis_coverage`` dicts across monorepo sub-projects."""
+    from eidos.core.index.languages.base import CapabilityTier
+    from eidos.core.index.sync.analysis_coverage import empty_analysis_coverage
+
+    if not project_entries:
+        return empty_analysis_coverage()
+    cap = max(1, int(max_samples))
+    langs: dict[str, dict[str, Any]] = {}
+    tcounts = Counter({CapabilityTier.TIER_1_SEMANTIC.value: 0, CapabilityTier.TIER_2_SYNTACTIC.value: 0})
+    unmapped_exts: Counter[str] = Counter()
+    unana_exts: Counter[str] = Counter()
+    unana_samples: set[str] = set()
+    total_f = covered_f = unmapped_f = unana_cnt = 0
+    unres: dict[str, dict[str, Any]] = {}
+
+    for entry in project_entries:
+        proj_root = str(entry.get("project_root") or "")
+        cov = entry.get("analysis_coverage")
+        if not isinstance(cov, Mapping):
+            continue
+        lct = cov.get("language_capability_tiers")
+        if isinstance(lct, Mapping):
+            total_f += int(lct.get("total_files") or 0)
+            covered_f += int(lct.get("covered_files") or 0)
+            unmapped_f += int(lct.get("unmapped_file_count") or 0)
+            tcounts.update({str(k): int(v or 0) for k, v in (lct.get("tier_counts") or {}).items()})
+            unmapped_exts.update({str(k): int(v or 0) for k, v in (lct.get("unmapped_extensions") or {}).items()})
+            for item in lct.get("languages") or []:
+                if isinstance(item, Mapping) and (name := str(item.get("name") or "")):
+                    slot = langs.setdefault(
+                        name,
+                        {
+                            "name": name,
+                            "display_name": str(item.get("display_name") or name),
+                            "tier": str(item.get("tier") or ""),
+                            "file_count": 0,
+                            "extensions": set(),
+                            "capabilities": dict(item.get("capabilities") or {}),
+                        },
+                    )
+                    slot["file_count"] += int(item.get("file_count") or 0)
+                    slot["extensions"].update(str(e) for e in (item.get("extensions") or []) if e)
+        uof = cov.get("unanalyzed_owned_files")
+        if isinstance(uof, Mapping):
+            unana_cnt += int(uof.get("count") or 0)
+            unana_exts.update({str(k): int(v or 0) for k, v in (uof.get("by_extension") or {}).items()})
+            unana_samples.update(prefix_project_path(proj_root, str(s)) for s in (uof.get("sample_files") or []) if s)
+        ulib = cov.get("unresolved_local_imports_by_lang")
+        if isinstance(ulib, Mapping):
+            for lang, lang_data in ulib.items():
+                if not isinstance(lang_data, Mapping):
+                    continue
+                slot = unres.setdefault(
+                    str(lang), {"total_imports": 0, "unresolved_count": 0, "prefixes": [], "locations": set()}
+                )
+                slot["total_imports"] += int(lang_data.get("total_imports") or 0)
+                slot["unresolved_count"] += int(lang_data.get("unresolved_count") or 0)
+                for pref in lang_data.get("sample_prefixes") or []:
+                    if (ps := str(pref)) and ps not in slot["prefixes"]:
+                        slot["prefixes"].append(ps)
+                slot["locations"].update(
+                    prefix_project_path(proj_root, str(loc)) for loc in (lang_data.get("sample_locations") or []) if loc
+                )
+
+    lpayload = [{**langs[n], "extensions": sorted(langs[n]["extensions"])} for n in sorted(langs)]
+    return {
+        "language_capability_tiers": {
+            "languages": lpayload,
+            "detected_tiers": {item["name"]: item["tier"] for item in lpayload},
+            "tier_counts": dict(tcounts),
+            "total_files": total_f,
+            "covered_files": covered_f,
+            "unmapped_file_count": unmapped_f,
+            "unmapped_extensions": dict(sorted(unmapped_exts.items())),
+        },
+        "unanalyzed_owned_files": {
+            "count": unana_cnt,
+            "by_extension": dict(sorted(unana_exts.items())),
+            "sample_files": sorted(unana_samples)[:cap],
+        },
+        "unresolved_local_imports_by_lang": {
+            lang: {
+                "total_imports": s["total_imports"],
+                "unresolved_count": s["unresolved_count"],
+                "sample_prefixes": s["prefixes"][:cap],
+                "sample_locations": sorted(s["locations"])[:cap],
+            }
+            for lang, s in sorted(unres.items())
+            if s["total_imports"] > 0
+        },
     }
 
 
@@ -184,7 +290,7 @@ def _evaluate_project_drift(
         eidos_rel_prefix = (
             resolve_eidos_rel_prefix(raw_eidos if has_eidos_symlink_issue else display_eidos, repo_root) or "eidos"
         )
-        eval_cfg = _load_head_commit_config(git_root, repo_root.resolve(), eidos_rel_prefix, head)
+        eval_cfg = _load_head_commit_config(git_root, _safe_resolve(repo_root), eidos_rel_prefix, head)
 
     cli_strict = resolve_param_from_config("strict", strict, None)
     cfg_warn_only = False if (eval_cfg_errors or has_eidos_symlink_issue) else eval_cfg.drift.warn_only
@@ -250,6 +356,121 @@ def _evaluate_project_drift(
         resolve_param_from_config("fail_on_warnings", fail_on_warnings, final_cfg.drift.fail_on_warnings)
     )
     return result, eff_warn_only, eff_fail_on_warnings, repo_root, display_eidos
+
+
+def _load_head_commit_warn_only(
+    git_root: Path,
+    repo_root: Path,
+    eidos_rel_prefix: str,
+    head_ref: str,
+) -> bool:
+    """Resolve ``drift.warn_only`` from ``head_ref`` config + env, failing closed on any config/symlink error."""
+    import subprocess
+
+    from eidos.core.workspace.config import CONFIG_FILENAME, parse_config_yaml_text
+    from eidos.vcs.snapshot import _head_tree_has_symlink
+
+    env_cfg, env_errs, _ = parse_config_yaml_text("", repo_root=None)
+    if env_errs:
+        return False
+    if not is_safe_git_ref(head_ref):
+        return bool(env_cfg.drift.warn_only)
+
+    git_root_res = _safe_resolve_or_none(git_root) or git_root
+    repo_root_res = _safe_resolve_or_none(repo_root) or repo_root
+    sub_prefix = (
+        str(repo_root_res.relative_to(git_root_res)).replace("\\", "/").strip("/")
+        if (repo_root_res != git_root_res and repo_root_res.is_relative_to(git_root_res))
+        else ""
+    )
+    clean_eidos_rel = eidos_rel_prefix.replace("\\", "/").strip("/")
+    rel_config = "/".join(p for p in (sub_prefix, clean_eidos_rel, CONFIG_FILENAME) if p)
+    if any(ch in rel_config for ch in ("\x00", "\r", "\n")) or _head_tree_has_symlink(
+        git_root_res, head_ref, "", rel_config
+    ):
+        return False
+
+    raw_text = ""
+    try:
+        ls_res = subprocess.run(
+            ["git", "-c", "core.quotePath=false", "ls-tree", "-z", "--end-of-options", head_ref, "--", rel_config],
+            cwd=git_root_res,
+            capture_output=True,
+            check=False,
+        )
+        if ls_res.returncode == 0:
+            ls_out = (ls_res.stdout or b"").decode("utf-8", errors="surrogateescape")
+            matched_rec = next(
+                (r for r in ls_out.split("\0") if r and r.split("\t", 1)[-1] == rel_config),
+                "",
+            )
+            if matched_rec:
+                if not matched_rec.startswith(("100644 ", "100755 ")):
+                    return False
+                show_res = subprocess.run(
+                    ["git", "show", "--end-of-options", f"{head_ref}:{rel_config}", "--"],
+                    cwd=git_root_res,
+                    capture_output=True,
+                    check=False,
+                )
+                if show_res.returncode != 0:
+                    return False
+                raw_text = (show_res.stdout or b"").decode("utf-8")
+    except (OSError, UnicodeDecodeError):
+        return False
+
+    cfg, errs, sources = parse_config_yaml_text(raw_text, repo_root=None)
+    if errs:
+        return False
+    if (
+        raw_text
+        and sources.get("portal.build.out_dir") == "file"
+        and _head_tree_has_symlink(git_root_res, head_ref, sub_prefix, cfg.portal.build.out_dir)
+    ):
+        return False
+    return bool(cfg.drift.warn_only)
+
+
+def _resolve_project_cfg_warn_only(
+    eidos_dir: Path | None,
+    *,
+    head: str,
+    uncommitted: bool,
+) -> bool:
+    """Resolve config/env ``drift.warn_only`` for one project on ``GitResolutionError``, failing closed on errors."""
+    try:
+        cli_ws = resolve_cli_workspace(
+            eidos_dir,
+            require_eidos=False,
+            strict_config=False,
+            reject_symlinks=False,
+        )
+    except (typer.Exit, OSError, ValueError, RuntimeError):
+        return False
+    if cli_ws.symlink_error is not None:
+        return False
+    git_root = find_git_root(cli_ws.repo_root)
+    if uncommitted or git_root is None:
+        if cli_ws.config_errors:
+            return False
+        return bool(cli_ws.config.drift.warn_only)
+    eidos_rel_prefix = resolve_eidos_rel_prefix(cli_ws.eidos_dir, cli_ws.repo_root)
+    return _load_head_commit_warn_only(git_root, cli_ws.repo_root, eidos_rel_prefix, head)
+
+
+def _resolve_git_error_warn_only(
+    eidos_dirs: list[Path | None],
+    *,
+    head: str,
+    uncommitted: bool,
+    warn_only: bool,
+) -> bool:
+    """Resolve effective ``warn_only`` when ``eidos drift`` handles ``GitResolutionError``."""
+    if is_cli_param_explicit("warn_only"):
+        return bool(warn_only)
+    targets = eidos_dirs or [None]
+    cfg_warn_only = all(_resolve_project_cfg_warn_only(ed, head=head, uncommitted=uncommitted) for ed in targets)
+    return bool(resolve_param_from_config("warn_only", warn_only, cfg_warn_only))
 
 
 def _render_rich_drift_report(result: Any, eff_fail_on_warnings: bool) -> None:
@@ -521,12 +742,7 @@ def drift_cmd(
         "-u",
         help="Analyze uncommitted working tree and staged changes instead of branch diff.",
     ),
-    path: Path | None = typer.Option(
-        None,
-        "--path",
-        "-p",
-        help="Path to eidos specifications directory (defaults to ./eidos).",
-    ),
+    path: Path | None = workspace_path_option("Path to eidos specifications directory (defaults to ./eidos)."),
     warn_only: bool = typer.Option(
         False,
         "--warn-only/--no-warn-only",
@@ -564,22 +780,37 @@ def drift_cmd(
         json_output=json_output,
         extra_json={"is_clean": False},
     )
-    cwd_res = Path.cwd().resolve()
+    cwd_res = _safe_resolve(Path.cwd())
     explicit_path = is_explicit_cli_path(path)
     try:
-        routed_workspaces, all_projects = route_git_diff_workspaces(
-            path,
-            base_ref=base,
-            head_ref=head,
-            uncommitted=uncommitted,
+        with cli_error_boundary(
             json_output=json_output,
-            strict_config=False,
-            reject_symlinks=False,
-            allow_multi=True,
-            fail_on_git_error=False,
-        )
+            extra_json={"is_clean": False},
+            passthrough=(GitResolutionError,),
+        ):
+            routed_workspaces, all_projects = route_git_diff_workspaces(
+                path,
+                base_ref=base,
+                head_ref=head,
+                uncommitted=uncommitted,
+                json_output=json_output,
+                strict_config=False,
+                reject_symlinks=False,
+                allow_multi=True,
+                fail_on_git_error=False,
+            )
     except GitResolutionError as err:
-        eff_warn_only = bool(resolve_param_from_config("warn_only", warn_only, False))
+        err_targets: list[Path | None] = (
+            [path]
+            if explicit_path
+            else (list(discover_workspace_eidos_dirs(cwd_res, head_ref=None if uncommitted else head)) or [path])
+        )
+        eff_warn_only = _resolve_git_error_warn_only(
+            err_targets,
+            head=head,
+            uncommitted=uncommitted,
+            warn_only=warn_only,
+        )
         if not eff_warn_only:
             fail_cli(
                 str(err),
@@ -605,18 +836,28 @@ def drift_cmd(
         for ed in target_eidos_dirs:
             rel_ed = format_rel_eidos_paths([ed], cwd_res)[0]
             try:
-                res, eff_warn, eff_fail_warn, proj_root, resolved_ed = _evaluate_project_drift(
-                    ed,
-                    base=base,
+                with cli_error_boundary(
+                    json_output=json_output,
+                    extra_json={"is_clean": False},
+                    passthrough=(GitResolutionError,),
+                ):
+                    res, eff_warn, eff_fail_warn, proj_root, resolved_ed = _evaluate_project_drift(
+                        ed,
+                        base=base,
+                        head=head,
+                        uncommitted=uncommitted,
+                        warn_only=warn_only,
+                        fail_on_warnings=fail_on_warnings,
+                        strict=strict,
+                        boundaries_only=boundaries_only,
+                    )
+            except GitResolutionError as err:
+                eff_warn = _resolve_git_error_warn_only(
+                    [ed],
                     head=head,
                     uncommitted=uncommitted,
                     warn_only=warn_only,
-                    fail_on_warnings=fail_on_warnings,
-                    strict=strict,
-                    boundaries_only=boundaries_only,
                 )
-            except GitResolutionError as err:
-                eff_warn = bool(resolve_param_from_config("warn_only", warn_only, False))
                 if not eff_warn:
                     any_should_fail = True
                 proj_rel = format_rel_eidos_paths([ed.parent], cwd_res)[0]
@@ -636,10 +877,11 @@ def drift_cmd(
                     console.print(f"[bold red]Git Resolution Error:[/bold red] {escape(str(err))}", soft_wrap=True)
                 continue
 
+            proj_root_res = _safe_resolve(proj_root)
             try:
-                proj_rel = proj_root.resolve().relative_to(cwd_res).as_posix()
+                proj_rel = proj_root_res.relative_to(cwd_res).as_posix()
             except ValueError:
-                proj_rel = str(proj_root.resolve())
+                proj_rel = str(proj_root_res)
             payload = _build_drift_json_payload(res)
             payload["project_root"] = proj_rel
             payload["eidos_dir"] = format_rel_eidos_paths([resolved_ed], cwd_res)[0]
@@ -686,6 +928,11 @@ def drift_cmd(
                 "touched_components": list(
                     dict.fromkeys(c for p in project_entries for c in p.get("touched_components", []))
                 ),
+                "unmapped_code_files": [
+                    prefix_project_path(p["project_root"], f)
+                    for p in project_entries
+                    for f in p.get("unmapped_code_files", [])
+                ],
                 "validation_errors": [
                     prefix_project_item(p["project_root"], e)
                     for p in project_entries
@@ -702,11 +949,92 @@ def drift_cmd(
                     for p in project_entries
                     for oi in p.get("orphan_invariants", [])
                 ],
+                "trivially_covered_files": [
+                    {
+                        **tcf,
+                        "project_root": p["project_root"],
+                        "file": prefix_project_path(p["project_root"], str(tcf.get("file") or "")),
+                        "owner": (
+                            prefix_project_path(p["project_root"], str(tcf.get("owner") or ""))
+                            if tcf.get("owner")
+                            else ""
+                        ),
+                        "spec_files": [
+                            prefix_project_path(p["project_root"], str(sf)) for sf in (tcf.get("spec_files") or [])
+                        ],
+                    }
+                    for p in project_entries
+                    for tcf in p.get("trivially_covered_files", [])
+                ],
                 "boundary_violations": [
                     {**bv, "project_root": p["project_root"]}
                     for p in project_entries
                     for bv in p.get("boundary_violations", [])
                 ],
+                "ratchet_shrink_candidates": [
+                    {
+                        **rsc,
+                        "project_root": p["project_root"],
+                        "spec_path": (
+                            prefix_project_path(p["project_root"], str(rsc.get("spec_path") or ""))
+                            if rsc.get("spec_path")
+                            else ""
+                        ),
+                    }
+                    for p in project_entries
+                    for rsc in p.get("ratchet_shrink_candidates", [])
+                ],
+                "ready_to_apply_deltas": sorted(
+                    [
+                        {
+                            **rd,
+                            "project_root": p["project_root"],
+                            "path": prefix_project_path(p["project_root"], str(rd.get("path") or "")),
+                        }
+                        for p in project_entries
+                        for rd in p.get("ready_to_apply_deltas", [])
+                    ],
+                    key=lambda item: (
+                        str(item.get("project_root") or ""),
+                        str(item.get("id") or ""),
+                        str(item.get("path") or ""),
+                    ),
+                ),
+                "untouched_consumers": sorted(
+                    [
+                        {
+                            **uc,
+                            "project_root": p["project_root"],
+                            "file": prefix_project_path(p["project_root"], str(uc.get("file") or "")),
+                            "target_file": prefix_project_path(p["project_root"], str(uc.get("target_file") or "")),
+                            "via": (prefix_project_path(p["project_root"], str(uc["via"])) if uc.get("via") else None),
+                        }
+                        for p in project_entries
+                        for uc in p.get("untouched_consumers", [])
+                    ],
+                    key=lambda item: (
+                        str(item.get("project_root") or ""),
+                        str(item.get("target_file") or ""),
+                        str(item.get("file") or ""),
+                        int(item.get("line") or 0),
+                    ),
+                ),
+                "affected_memories": sorted(
+                    [
+                        {
+                            **am,
+                            "project_root": p["project_root"],
+                            "relative_path": prefix_project_path(p["project_root"], str(am.get("relative_path") or "")),
+                            "matched_paths": [
+                                prefix_project_path(p["project_root"], str(mp))
+                                for mp in (am.get("matched_paths") or [])
+                            ],
+                        }
+                        for p in project_entries
+                        for am in p.get("affected_memories", [])
+                    ],
+                    key=lambda item: (str(item.get("project_root") or ""), str(item.get("id") or "")),
+                ),
                 "unanalyzed_owned_files": sorted(
                     [
                         {
@@ -773,6 +1101,7 @@ def drift_cmd(
                         str(item.get("target") or ""),
                     ),
                 ),
+                "analysis_coverage": _merge_monorepo_analysis_coverage(project_entries),
             }
             echo_json(agg_data)
 
@@ -790,18 +1119,28 @@ def drift_cmd(
     )
     routed_subproject = bool(target_eidos_dirs and target_eidos_dirs[0] != (cwd_res / "eidos"))
     try:
-        result, eff_warn_only, eff_fail_on_warnings, repo_root, resolved_eidos = _evaluate_project_drift(
-            eidos_dir,
-            base=base,
+        with cli_error_boundary(
+            json_output=json_output,
+            extra_json={"is_clean": False},
+            passthrough=(GitResolutionError,),
+        ):
+            result, eff_warn_only, eff_fail_on_warnings, repo_root, resolved_eidos = _evaluate_project_drift(
+                eidos_dir,
+                base=base,
+                head=head,
+                uncommitted=uncommitted,
+                warn_only=warn_only,
+                fail_on_warnings=fail_on_warnings,
+                strict=strict,
+                boundaries_only=boundaries_only,
+            )
+    except GitResolutionError as err:
+        eff_warn_only = _resolve_git_error_warn_only(
+            [eidos_dir],
             head=head,
             uncommitted=uncommitted,
             warn_only=warn_only,
-            fail_on_warnings=fail_on_warnings,
-            strict=strict,
-            boundaries_only=boundaries_only,
         )
-    except GitResolutionError as err:
-        eff_warn_only = bool(resolve_param_from_config("warn_only", warn_only, False))
         if not eff_warn_only:
             fail_cli(
                 str(err),
@@ -818,10 +1157,11 @@ def drift_cmd(
     if json_output:
         data = _build_drift_json_payload(result)
         if routed_subproject:
+            repo_root_res = _safe_resolve(repo_root)
             try:
-                data["project_root"] = repo_root.resolve().relative_to(cwd_res).as_posix()
+                data["project_root"] = repo_root_res.relative_to(cwd_res).as_posix()
             except ValueError:
-                data["project_root"] = str(repo_root.resolve())
+                data["project_root"] = str(repo_root_res)
             data["eidos_dir"] = format_rel_eidos_paths([resolved_eidos], cwd_res)[0]
         echo_json(data)
     else:

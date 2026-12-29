@@ -120,6 +120,195 @@ def _normalize_expect_spec(
     return contains_items, not_contains_items, fm_expectations
 
 
+def _values_equal(a: Any, b: Any) -> bool:
+    """Compare frontmatter values strictly distinguishing booleans from numbers (recursively across lists/dicts)."""
+    if isinstance(a, bool) != isinstance(b, bool):
+        return False
+    if isinstance(a, list) and isinstance(b, list):
+        return len(a) == len(b) and all(_values_equal(x, y) for x, y in zip(a, b, strict=True))
+    if isinstance(a, dict) and isinstance(b, dict):
+        return a.keys() == b.keys() and all(_values_equal(a[k], b[k]) for k in a)
+    return bool(a == b)
+
+
+def _list_contains_value(actual_list: list[Any], expected: Any, *, is_prose: bool = False) -> bool:
+    """Return True if ``actual_list`` contains a value matching ``expected`` without bool/int coercion."""
+    for elem in actual_list:
+        if _values_equal(elem, expected):
+            return True
+        if (
+            is_prose
+            and isinstance(expected, str)
+            and bool(expected.strip())
+            and isinstance(elem, str)
+            and expected in elem
+        ):
+            return True
+    return False
+
+
+def _find_first_list_prefix(target_dict: dict[str, Any], key_path: str) -> tuple[str, list[Any], str] | None:
+    """Return ``(list_prefix, list_value, remaining_subpath)`` if ``key_path`` traverses a list in ``target_dict``."""
+    if not isinstance(target_dict, dict) or key_path in target_dict or "." not in key_path:
+        return None
+    segs = key_path.split(".")
+    current: Any = target_dict
+    for idx, seg in enumerate(segs[:-1]):
+        if not isinstance(current, dict) or seg not in current:
+            return None
+        current = current[seg]
+        if isinstance(current, list):
+            return ".".join(segs[: idx + 1]), current, ".".join(segs[idx + 1 :])
+    return None
+
+
+def _match_single_frontmatter_expectation(
+    target_dict: dict[str, Any],
+    key_path: str,
+    exp_v: Any,
+    *,
+    diag_key: str | None = None,
+    diagnostics: list[str] | None = None,
+) -> bool:
+    """Evaluate a single frontmatter key expectation against ``target_dict``."""
+    label = diag_key or key_path
+    found_key, actual = _resolve_frontmatter_path(target_dict, key_path)
+    leaf_key = key_path.rsplit(".", 1)[-1]
+    is_prose = leaf_key in _PROSE_EXPECT_FIELDS
+    if exp_v is None:
+        if found_key and actual is not None:
+            if diagnostics is not None:
+                diagnostics.append(f"frontmatter.{label} expected None (absent/deleted), got {actual!r}")
+            return False
+        return True
+    if not found_key:
+        if isinstance(actual, list) and isinstance(exp_v, list) and not exp_v:
+            return True
+        if diagnostics is not None:
+            diagnostics.append(f"frontmatter.{label} expected {exp_v!r}, got None")
+        return False
+    if isinstance(exp_v, str) and isinstance(actual, str):
+        if is_prose:
+            matched_prose = (actual.strip() == "") if not exp_v.strip() else (exp_v in actual or actual == exp_v)
+            if not matched_prose:
+                if diagnostics is not None:
+                    diagnostics.append(f"frontmatter.{label} expected '{exp_v}', got '{actual}'")
+                return False
+        elif actual.strip() != exp_v.strip():
+            if diagnostics is not None:
+                diagnostics.append(f"frontmatter.{label} expected '{exp_v}', got '{actual}'")
+            return False
+        return True
+    if isinstance(actual, list) and isinstance(exp_v, list):
+        if not exp_v:
+            if actual:
+                if diagnostics is not None:
+                    diagnostics.append(f"frontmatter.{label} expected empty list [], got {actual}")
+                return False
+            return True
+        missing_items = [item for item in exp_v if not _list_contains_value(actual, item, is_prose=is_prose)]
+        if missing_items:
+            if diagnostics is not None:
+                diagnostics.append(f"frontmatter.{label} missing expected list items {missing_items} in {actual}")
+            return False
+        return True
+    if isinstance(actual, list) and not isinstance(exp_v, list):
+        if not _list_contains_value(actual, exp_v, is_prose=is_prose):
+            if diagnostics is not None:
+                diagnostics.append(f"frontmatter.{label} missing '{exp_v}' in {actual}")
+            return False
+        return True
+    if isinstance(actual, str) and isinstance(exp_v, list) and exp_v:
+        missing_items = [
+            item
+            for item in exp_v
+            if not (
+                isinstance(item, str)
+                and (
+                    ((actual.strip() == "") if not item.strip() else (item in actual or actual == item))
+                    if is_prose
+                    else actual.strip() == item.strip()
+                )
+            )
+        ]
+        if missing_items:
+            if diagnostics is not None:
+                diagnostics.append(f"frontmatter.{label} missing expected list items {missing_items} in {actual!r}")
+            return False
+        return True
+    if not _values_equal(actual, exp_v):
+        if diagnostics is not None:
+            diagnostics.append(f"frontmatter.{label} expected {exp_v!r}, got {actual!r}")
+        return False
+    return True
+
+
+def _evaluate_frontmatter_expectations(
+    target_dict: dict[str, Any],
+    fm_expectations: dict[str, Any],
+    *,
+    diagnostics: list[str] | None = None,
+) -> bool:
+    """Evaluate all ``expect.frontmatter`` assertions, enforcing correlated matching on shared list-of-dicts prefixes."""
+    for k in fm_expectations:
+        if "." in k:
+            segs = k.split(".")
+            if len(segs) < 2 or any(not seg for seg in segs):
+                if diagnostics is not None:
+                    diagnostics.append(f"frontmatter.{k} has malformed dotted key path")
+                return False
+
+    # Partition expectations by shared first list-of-dicts array prefix so multi-field assertions correlate per element.
+    list_groups: dict[str, tuple[list[Any], list[tuple[str, str, Any]]]] = {}
+    key_order: list[tuple[str, str]] = []
+    seen_prefixes: set[str] = set()
+    for k, exp_v in fm_expectations.items():
+        prefix_hit = _find_first_list_prefix(target_dict, k)
+        if prefix_hit is not None:
+            list_prefix, list_val, sub_path = prefix_hit
+            if list_prefix not in seen_prefixes:
+                seen_prefixes.add(list_prefix)
+                key_order.append(("group", list_prefix))
+            list_groups.setdefault(list_prefix, (list_val, []))[1].append((k, sub_path, exp_v))
+        else:
+            key_order.append(("single", k))
+
+    for kind, ref in key_order:
+        if kind == "single":
+            if not _match_single_frontmatter_expectation(
+                target_dict, ref, fm_expectations[ref], diagnostics=diagnostics
+            ):
+                return False
+            continue
+
+        list_val, group_items = list_groups[ref]
+        if len(group_items) < 2:
+            full_k, _, exp_v = group_items[0]
+            if not _match_single_frontmatter_expectation(target_dict, full_k, exp_v, diagnostics=diagnostics):
+                return False
+            continue
+
+        dict_elements = [elem for elem in list_val if isinstance(elem, dict)]
+        if not dict_elements:
+            for full_k, _, exp_v in group_items:
+                if not _match_single_frontmatter_expectation(target_dict, full_k, exp_v, diagnostics=diagnostics):
+                    return False
+            continue
+
+        sub_expectations = {sub_path: exp_v for _, sub_path, exp_v in group_items}
+        if not any(
+            _evaluate_frontmatter_expectations(elem, sub_expectations, diagnostics=None) for elem in dict_elements
+        ):
+            if diagnostics is not None:
+                joined_keys = ", ".join(f"frontmatter.{full_k}" for full_k, _, _ in group_items)
+                diagnostics.append(
+                    f"no single item in frontmatter.{ref} satisfies all correlated expectations ({joined_keys})"
+                )
+            return False
+
+    return True
+
+
 def _evaluate_declarative_postcondition(
     m: dict[str, Any],
     target: str,
@@ -132,172 +321,147 @@ def _evaluate_declarative_postcondition(
 
     Returns True if satisfied, False if unsatisfied, or None if no declarative post-condition is specified.
     """
-    expect = m.get("expect")
-    if isinstance(expect, dict) and expect:
-        unsupported_top = [k for k in expect if k not in ("body", "frontmatter")]
-        if unsupported_top:
+    if "expect" not in m:
+        return None
+    expect = m["expect"]
+    if not isinstance(expect, dict) or not expect:
+        if diagnostics is not None:
+            diagnostics.append("expect must be a non-empty mapping with 'body' and/or 'frontmatter'")
+        return False
+
+    unsupported_top = [k for k in expect if k not in ("body", "frontmatter")]
+    if unsupported_top:
+        if diagnostics is not None:
+            diagnostics.append(
+                f"expect contains unsupported top-level keys {unsupported_top} (expected 'body' and/or 'frontmatter')"
+            )
+        return False
+
+    if "body" in expect:
+        body_block = expect["body"]
+        if not isinstance(body_block, dict):
+            if diagnostics is not None:
+                diagnostics.append("expect.body must be a mapping")
+            return False
+        if not body_block:
+            if diagnostics is not None:
+                diagnostics.append("expect.body must be a non-empty mapping")
+            return False
+        unsupported_body = [k for k in body_block if k not in ("contains", "not_contains")]
+        if unsupported_body:
             if diagnostics is not None:
                 diagnostics.append(
-                    f"expect contains unsupported top-level keys {unsupported_top} (expected 'body' and/or 'frontmatter')"
+                    f"expect.body contains unsupported keys {unsupported_body} (expected 'contains' and/or 'not_contains')"
                 )
             return False
-
-        body_block = expect.get("body")
-        if body_block is not None:
-            if not isinstance(body_block, dict):
-                if diagnostics is not None:
-                    diagnostics.append("expect.body must be a mapping")
-                return False
-            unsupported_body = [k for k in body_block if k not in ("contains", "not_contains")]
-            if unsupported_body:
+        for body_key in ("contains", "not_contains"):
+            if body_key not in body_block:
+                continue
+            raw_body_val = body_block[body_key]
+            if isinstance(raw_body_val, str):
+                if not raw_body_val.strip():
+                    if diagnostics is not None:
+                        diagnostics.append(f"expect.body.{body_key} must be a non-empty string")
+                    return False
+            elif isinstance(raw_body_val, list):
+                if not raw_body_val or any(not isinstance(it, str) or not it.strip() for it in raw_body_val):
+                    if diagnostics is not None:
+                        diagnostics.append(f"expect.body.{body_key} must be a non-empty list of non-empty strings")
+                    return False
+            else:
                 if diagnostics is not None:
                     diagnostics.append(
-                        f"expect.body contains unsupported keys {unsupported_body} (expected 'contains' and/or 'not_contains')"
+                        f"expect.body.{body_key} must be a non-empty string or non-empty list of strings"
                     )
                 return False
 
-        fm_block = expect.get("frontmatter")
-        if fm_block is not None and not isinstance(fm_block, dict):
+    if "frontmatter" in expect:
+        fm_block = expect["frontmatter"]
+        if not isinstance(fm_block, dict):
             if diagnostics is not None:
                 diagnostics.append("expect.frontmatter must be a mapping")
             return False
-
-        contains_items, not_contains_items, fm_expectations = _normalize_expect_spec(expect)
-        contains_items = [item for item in contains_items if item]
-        not_contains_items = [item for item in not_contains_items if item]
-        if not contains_items and not not_contains_items and not fm_expectations:
-            return None
-
-        target_dict: dict[str, Any] = {}
-        raw_text = ""
-        if target in invariant_map:
-            inv_path, inv_data = invariant_map[target]
-            target_dict = inv_data
-            if inv_path.exists():
-                raw_text = inv_path.read_text(encoding="utf-8")
-        elif target in specs_by_id:
-            spec_path, _, spec_fm = specs_by_id[target]
-            target_dict = spec_fm or {}
-            if spec_path.exists():
-                raw_text = spec_path.read_text(encoding="utf-8")
-        elif target_file is not None and target_file.exists():
-            raw_text = target_file.read_text(encoding="utf-8")
-            parsed_fm, _, _ = extract_frontmatter(raw_text)
-            if isinstance(parsed_fm, dict):
-                target_dict = parsed_fm
-
-        uncommented_body = ""
-        if raw_text:
-            fm_dict, extracted_body, fm_err = extract_frontmatter(raw_text)
-            if fm_dict is not None and fm_err is None:
-                uncommented_body = strip_markdown_comments(extracted_body) if extracted_body else ""
-            else:
-                uncommented_body = _strip_spec_comments(raw_text)
-
-        for needle in contains_items:
-            if needle not in uncommented_body:
+        if not fm_block:
+            if diagnostics is not None:
+                diagnostics.append("expect.frontmatter must be a non-empty mapping")
+            return False
+        if any(not isinstance(fk, str) or not fk.strip() for fk in fm_block):
+            if diagnostics is not None:
+                diagnostics.append("expect.frontmatter keys must be non-empty strings")
+            return False
+        if "custom" in fm_block:
+            custom_block = fm_block["custom"]
+            if not isinstance(custom_block, dict) or not custom_block:
                 if diagnostics is not None:
-                    diagnostics.append(f"body.contains missing '{needle}'")
+                    diagnostics.append("expect.frontmatter.custom must be a non-empty mapping")
+                return False
+            if any(not isinstance(ck, str) or not ck.strip() for ck in custom_block):
+                if diagnostics is not None:
+                    diagnostics.append("expect.frontmatter.custom keys must be non-empty strings")
                 return False
 
-        for forbidden in not_contains_items:
-            if forbidden and forbidden in uncommented_body:
-                if diagnostics is not None:
-                    diagnostics.append(f"body.not_contains matched forbidden '{forbidden}'")
-                return False
+    contains_items, not_contains_items, fm_expectations = _normalize_expect_spec(expect)
+    contains_items = [item for item in contains_items if item]
+    not_contains_items = [item for item in not_contains_items if item]
+    if not contains_items and not not_contains_items and not fm_expectations:
+        if diagnostics is not None:
+            diagnostics.append("expect block contains no effective body or frontmatter assertions")
+        return False
 
-        for k, exp_v in fm_expectations.items():
-            if "." in k:
-                segs = k.split(".")
-                if len(segs) < 2 or any(not seg for seg in segs):
-                    if diagnostics is not None:
-                        diagnostics.append(f"frontmatter.{k} has malformed dotted key path")
-                    return False
-            found_key, actual = _resolve_frontmatter_path(target_dict, k)
-            leaf_key = k.rsplit(".", 1)[-1]
-            is_prose = leaf_key in _PROSE_EXPECT_FIELDS
-            if exp_v is None:
-                if found_key and actual is not None:
-                    if diagnostics is not None:
-                        diagnostics.append(f"frontmatter.{k} expected None (absent/deleted), got {actual!r}")
-                    return False
-                continue
-            if not found_key:
-                if isinstance(actual, list) and isinstance(exp_v, list) and not exp_v:
-                    continue
-                if diagnostics is not None:
-                    diagnostics.append(f"frontmatter.{k} expected {exp_v!r}, got None")
-                return False
-            if isinstance(exp_v, str) and isinstance(actual, str):
-                if is_prose:
-                    matched_prose = (
-                        (actual.strip() == "") if not exp_v.strip() else (exp_v in actual or actual == exp_v)
-                    )
-                    if not matched_prose:
-                        if diagnostics is not None:
-                            diagnostics.append(f"frontmatter.{k} expected '{exp_v}', got '{actual}'")
-                        return False
-                elif actual.strip() != exp_v.strip():
-                    if diagnostics is not None:
-                        diagnostics.append(f"frontmatter.{k} expected '{exp_v}', got '{actual}'")
-                    return False
-            elif isinstance(actual, list) and isinstance(exp_v, list):
-                if not exp_v:
-                    if actual:
-                        if diagnostics is not None:
-                            diagnostics.append(f"frontmatter.{k} expected empty list [], got {actual}")
-                        return False
-                    continue
-                missing_items = [
-                    item
-                    for item in exp_v
-                    if item not in actual
-                    and not (
-                        is_prose
-                        and isinstance(item, str)
-                        and bool(item.strip())
-                        and any(isinstance(a, str) and item in a for a in actual)
-                    )
-                ]
-                if missing_items:
-                    if diagnostics is not None:
-                        diagnostics.append(f"frontmatter.{k} missing expected list items {missing_items} in {actual}")
-                    return False
-            elif isinstance(actual, list) and not isinstance(exp_v, list):
-                matched_in_list = exp_v in actual or (
-                    is_prose
-                    and isinstance(exp_v, str)
-                    and bool(exp_v.strip())
-                    and any(isinstance(a, str) and exp_v in a for a in actual)
-                )
-                if not matched_in_list:
-                    if diagnostics is not None:
-                        diagnostics.append(f"frontmatter.{k} missing '{exp_v}' in {actual}")
-                    return False
-            elif isinstance(actual, str) and isinstance(exp_v, list) and exp_v:
-                missing_items = [
-                    item
-                    for item in exp_v
-                    if not (
-                        isinstance(item, str)
-                        and (
-                            ((actual.strip() == "") if not item.strip() else (item in actual or actual == item))
-                            if is_prose
-                            else actual.strip() == item.strip()
-                        )
-                    )
-                ]
-                if missing_items:
-                    if diagnostics is not None:
-                        diagnostics.append(f"frontmatter.{k} missing expected list items {missing_items} in {actual!r}")
-                    return False
-            elif actual != exp_v:
-                if diagnostics is not None:
-                    diagnostics.append(f"frontmatter.{k} expected {exp_v!r}, got {actual!r}")
-                return False
-        return True
+    target_dict: dict[str, Any] = {}
+    raw_text = ""
+    read_path: Path | None = None
+    if target in invariant_map:
+        inv_path, inv_data = invariant_map[target]
+        target_dict = inv_data
+        if inv_path.exists():
+            read_path = inv_path
+    elif target in specs_by_id:
+        spec_path, _, spec_fm = specs_by_id[target]
+        target_dict = spec_fm or {}
+        if spec_path.exists():
+            read_path = spec_path
+    elif target_file is not None and target_file.exists():
+        read_path = target_file
 
-    return None
+    if read_path is not None:
+        try:
+            raw_text = read_path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            if diagnostics is not None:
+                diagnostics.append(f"target '{target}' at '{read_path.name}' could not be read ({exc})")
+            return False
+
+    uncommented_body = ""
+    if raw_text:
+        fm_dict, extracted_body, fm_err = extract_frontmatter(raw_text)
+        has_opening_delim = raw_text.lstrip("\ufeff").startswith("---")
+        if has_opening_delim and fm_err is not None:
+            if diagnostics is not None:
+                diagnostics.append(f"target '{target}' has malformed frontmatter ({fm_err})")
+            return False
+        if fm_dict is not None and fm_err is None:
+            if target not in invariant_map and target not in specs_by_id:
+                target_dict = fm_dict
+            uncommented_body = strip_markdown_comments(extracted_body) if extracted_body else ""
+        else:
+            uncommented_body = _strip_spec_comments(raw_text)
+
+    for needle in contains_items:
+        if needle not in uncommented_body:
+            if diagnostics is not None:
+                diagnostics.append(f"body.contains missing '{needle}'")
+            return False
+
+    for forbidden in not_contains_items:
+        if forbidden and forbidden in uncommented_body:
+            if diagnostics is not None:
+                diagnostics.append(f"body.not_contains matched forbidden '{forbidden}'")
+            return False
+
+    return not fm_expectations or _evaluate_frontmatter_expectations(
+        target_dict, fm_expectations, diagnostics=diagnostics
+    )
 
 
 def _is_shallow_committed_delta(

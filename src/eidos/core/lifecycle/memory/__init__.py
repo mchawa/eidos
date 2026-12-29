@@ -25,6 +25,7 @@ from eidos.core.index.context.memories import (
     resolve_memory_freshness_batch,
 )
 from eidos.core.index.graph.fts_query import execute_fts_query
+from eidos.core.index.graph.storage import is_active_entity_status
 from eidos.core.index.graph.traversal import resolve_symbol_or_path_in_db
 from eidos.core.lifecycle.catalog import resolve_safe_archive_dest
 from eidos.core.lifecycle.memory.format import (
@@ -188,7 +189,9 @@ def infer_memory_entities_for_paths(eidos_dir: Path, paths: Sequence[str]) -> li
             owner_matches = [
                 m
                 for m in matches
-                if m.get("type") in ("tech/component", "tech/container") and m.get("kind") in owner_kinds
+                if m.get("type") in ("tech/component", "tech/container")
+                and m.get("kind") in owner_kinds
+                and is_active_entity_status((m.get("data") or {}).get("status"))
             ]
             if not owner_matches:
                 continue
@@ -322,7 +325,7 @@ def resolve_promotion_target(
 
     if norm_kind != "decision":
         row = conn.execute(
-            "SELECT id, type, title, file_path FROM entities WHERE UPPER(id) = ?;",
+            "SELECT id, type, title, status, file_path, data_json FROM entities WHERE UPPER(id) = ?;",
             (tid,),
         ).fetchone()
         if row is not None:
@@ -333,6 +336,21 @@ def resolve_promotion_target(
                 else {"product/policy", "invariant"}
             )
             if row_type in allowed_types:
+                target_active = is_active_entity_status(row["status"])
+                if target_active and row_type == "invariant":
+                    try:
+                        inv_data = orjson.loads(row["data_json"])
+                    except (TypeError, ValueError):
+                        inv_data = {}
+                    parent_id = str(inv_data.get("source_id") or "").strip() if isinstance(inv_data, dict) else ""
+                    if parent_id:
+                        prow = conn.execute("SELECT status FROM entities WHERE id = ?;", (parent_id,)).fetchone()
+                        if prow is not None and not is_active_entity_status(prow["status"]):
+                            target_active = False
+                if not target_active:
+                    raise ValueError(
+                        f"Promotion target '{spec_id}' is inactive (deprecated/retired/archived) and cannot accept promoted memories."
+                    )
                 return {
                     "id": str(row["id"]),
                     "kind": row_type,
@@ -346,7 +364,7 @@ def resolve_promotion_target(
             SELECT id, type, file_path, data_json
             FROM entities
             WHERE type NOT IN ('delta/mutation', 'agent/memory')
-              AND LOWER(COALESCE(status, 'active')) != 'rejected'
+              AND LOWER(COALESCE(status, 'active')) NOT IN ('deprecated', 'retired', 'archived', 'superseded', 'rejected')
               AND data_json LIKE ?;
             """,
             (f"%{tid}%",),
@@ -358,7 +376,11 @@ def resolve_promotion_target(
             if not isinstance(data, dict):
                 continue
             for dec in data.get("decisions") or []:
-                if isinstance(dec, dict) and str(dec.get("id") or "").upper() == tid:
+                if (
+                    isinstance(dec, dict)
+                    and str(dec.get("id") or "").upper() == tid
+                    and is_active_entity_status(dec.get("status"))
+                ):
                     return {
                         "id": str(dec["id"]),
                         "kind": "decision",

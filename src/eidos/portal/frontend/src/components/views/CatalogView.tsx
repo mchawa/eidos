@@ -116,9 +116,9 @@ export function CatalogView({ data, focusSpecId, focusNonce, onFocusHandled }: C
       const matchesSearch =
         !q ||
         (specSearchMap.get(s.id)?.includes(q) ?? false) ||
-        (s.id || "").toLowerCase().includes(q) ||
-        (s.title || "").toLowerCase().includes(q) ||
-        (s.path || "").toLowerCase().includes(q);
+        String(s.id ?? "").toLowerCase().includes(q) ||
+        String(s.title ?? "").toLowerCase().includes(q) ||
+        String(s.path ?? "").toLowerCase().includes(q);
       return matchesType && matchesSearch;
     });
   }, [data.specs, searchQuery, selectedType, specSearchMap]);
@@ -157,10 +157,26 @@ export function CatalogView({ data, focusSpecId, focusNonce, onFocusHandled }: C
 
   const [pendingExpandSpecId, setPendingExpandSpecId] = React.useState<string | null>(null);
 
+  const syncCatalogHash = React.useCallback((specId: string) => {
+    const trimmed = String(specId ?? "").trim();
+    if (!trimmed || typeof window === "undefined") return;
+    const nextHash = `#/catalog/${encodeURIComponent(trimmed)}`;
+    if (window.location.hash !== nextHash) {
+      try {
+        window.history.replaceState(null, "", nextHash);
+      } catch {
+        // Ignore SecurityError in sandboxed / opaque-origin environments
+      }
+    }
+  }, []);
+
   const activateSpecEntry = React.useCallback(
-    (target: SpecItem) => {
+    (target: SpecItem, options?: { syncHash?: boolean }) => {
       setSelectedSpecId(target.id);
       setViewMode("reader");
+      if (options?.syncHash !== false) {
+        syncCatalogHash(target.id);
+      }
       const entry = orderedSpecs.find((e) => e.spec.id === target.id);
       if (entry) {
         setPendingExpandSpecId(null);
@@ -177,7 +193,7 @@ export function CatalogView({ data, focusSpecId, focusNonce, onFocusHandled }: C
         }
       }
     },
-    [orderedSpecs, searchQuery, selectedType]
+    [orderedSpecs, searchQuery, selectedType, syncCatalogHash]
   );
 
   React.useEffect(() => {

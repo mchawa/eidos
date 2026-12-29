@@ -1,6 +1,5 @@
 """Architectural knowledge graph commands (`eidos index ...`)."""
 
-import contextlib
 import re
 from collections.abc import Callable
 from pathlib import Path
@@ -16,6 +15,9 @@ from eidos.cli._shared import (
     _glob_with_py312_recursive_star,
     _has_cli_glob_magic,
     _looks_like_path_hint,
+    _safe_exists,
+    _safe_is_file,
+    _safe_resolve,
     cli_error_boundary,
     console,
     echo_json,
@@ -24,6 +26,7 @@ from eidos.cli._shared import (
     normalize_cli_repo_paths,
     resolve_param_from_config,
     validate_git_diff_flags,
+    workspace_path_option,
 )
 from eidos.cli._workspace import (
     CliWorkspace,
@@ -38,7 +41,6 @@ from eidos.core.index.graph.graph_index import get_architectural_index
 from eidos.core.index.graph.storage import normalize_confidence_level, provenance_to_confidence
 from eidos.core.workspace.project import (
     STANDARD_EXCLUDED_DIRS,
-    _safe_is_file,
     _safe_rel_parts,
     discover_nested_subproject_roots,
     expand_brace_globs,
@@ -71,9 +73,8 @@ def _is_php_fqcn_query(raw: str, repo_root: Path | None = None) -> bool:
         for base in (repo_root, Path.cwd()):
             if base is None:
                 continue
-            with contextlib.suppress(OSError):
-                if (base / as_posix).exists():
-                    return False
+            if _safe_exists(base / as_posix):
+                return False
     return True
 
 
@@ -81,7 +82,7 @@ def _nested_subproject_hints(path: Path | None) -> list[str]:
     """Return formatted nested sub-project eidos/ paths when invoked from a monorepo root without --path."""
     if is_explicit_cli_path(path):
         return []
-    nested = [sub / "eidos" for sub in discover_nested_subproject_roots(Path.cwd())]
+    nested = [sub / "eidos" for sub in discover_nested_subproject_roots(Path.cwd(), recursive=True)]
     return format_rel_eidos_paths(nested) if nested else []
 
 
@@ -118,8 +119,8 @@ def _resolve_index_workspace(
 
 def _open_cli_index(ws: CliWorkspace) -> Any:
     """Open ``ArchitecturalIndex`` scoped explicitly to ``(ws.repo_root, ws.eidos_dir)``."""
-    resolved_eidos = ws.eidos_dir.resolve()
-    resolved_root = ws.repo_root.resolve()
+    resolved_eidos = _safe_resolve(ws.eidos_dir)
+    resolved_root = _safe_resolve(ws.repo_root)
     if get_architectural_index is _DEFAULT_GET_ARCHITECTURAL_INDEX:
         return get_architectural_index(repo_root=resolved_root, eidos_dir=resolved_eidos)
     try:
@@ -157,12 +158,12 @@ def _expand_affected_test_file_targets(
     """Normalize and expand ``affected-tests --file`` paths and ``{a,b}`` brace globs relative to ``repo_root``."""
     norm_inputs = normalize_cli_repo_paths(split_files, repo_root, allow_cwd_glob_fallback=True)
     changed: list[str] = []
-    resolved_root = repo_root.resolve()
+    resolved_root = _safe_resolve(repo_root)
     for item in norm_inputs:
         norm_f = normalize_rel_path(item)
         if not norm_f or norm_f == ".":
             continue
-        if not _has_cli_glob_magic(norm_f) or (resolved_root / norm_f).is_file():
+        if not _has_cli_glob_magic(norm_f) or _safe_is_file(resolved_root / norm_f):
             if not (ws_exclude and is_excluded_by_config(norm_f, ws_exclude)) and norm_f not in changed:
                 changed.append(norm_f)
             continue
@@ -230,12 +231,7 @@ index_app = typer.Typer(
 
 @index_app.command("status")
 def index_status_cmd(
-    path: Path | None = typer.Option(
-        None,
-        "--path",
-        "-p",
-        help="Path to eidos directory (defaults to ./eidos).",
-    ),
+    path: Path | None = workspace_path_option("Path to eidos directory (defaults to ./eidos)."),
     json_output: bool = typer.Option(
         False,
         "--json",
@@ -403,12 +399,7 @@ def index_sync_cmd(
         "--semantic/--no-semantic",
         help="Enable or disable Harrier ONNX semantic embedding synchronization when provisioned.",
     ),
-    path: Path | None = typer.Option(
-        None,
-        "--path",
-        "-p",
-        help="Path to eidos directory (defaults to ./eidos).",
-    ),
+    path: Path | None = workspace_path_option("Path to eidos directory (defaults to ./eidos)."),
     json_output: bool = typer.Option(
         False,
         "--json",
@@ -497,12 +488,7 @@ def index_search_cmd(
         "--semantic/--no-semantic",
         help="Enable or disable opt-in Hybrid RRF semantic fusion when spec_embeddings are available.",
     ),
-    path: Path | None = typer.Option(
-        None,
-        "--path",
-        "-p",
-        help="Path to eidos directory (defaults to ./eidos).",
-    ),
+    path: Path | None = workspace_path_option("Path to eidos directory (defaults to ./eidos)."),
     json_output: bool = typer.Option(
         False,
         "--json",
@@ -574,12 +560,7 @@ def index_blast_radius_cmd(
         "--min-confidence",
         help="Minimum epistemic edge confidence threshold: 'inferred', 'derived', or 'observed'.",
     ),
-    path: Path | None = typer.Option(
-        None,
-        "--path",
-        "-p",
-        help="Path to eidos directory (defaults to ./eidos).",
-    ),
+    path: Path | None = workspace_path_option("Path to eidos directory (defaults to ./eidos)."),
     json_output: bool = typer.Option(
         False,
         "--json",
@@ -600,7 +581,7 @@ def index_blast_radius_cmd(
     ws = _resolve_index_workspace(path, hint_files=path_hints, json_output=json_output)
     effective_target = symbol_or_path
     if is_path_target or is_php_fqcn:
-        repo_root = ws.repo_root.resolve()
+        repo_root = _safe_resolve(ws.repo_root)
         if not _is_php_fqcn_query(symbol_or_path, repo_root=repo_root):
             norm_targets = normalize_cli_repo_paths([symbol_or_path], repo_root, allow_cwd_glob_fallback=True)
             if norm_targets:
@@ -678,12 +659,7 @@ def index_repo_map_cmd(
         "--json",
         help="Output structural repo map as machine-readable JSON instead of Markdown.",
     ),
-    path: Path | None = typer.Option(
-        None,
-        "--path",
-        "-p",
-        help="Path to eidos directory (defaults to ./eidos).",
-    ),
+    path: Path | None = workspace_path_option("Path to eidos directory (defaults to ./eidos)."),
 ):
     """Generate a token-budgeted structural repo map outline for AI coding agents."""
     if max_tokens < 1:
@@ -734,12 +710,7 @@ def index_find_symbol_cmd(
         "--json",
         help="Output results as machine-readable JSON.",
     ),
-    path: Path | None = typer.Option(
-        None,
-        "--path",
-        "-p",
-        help="Path to eidos directory (defaults to ./eidos).",
-    ),
+    path: Path | None = workspace_path_option("Path to eidos directory (defaults to ./eidos)."),
 ):
     """Locate symbol matches and their associated living component specifications."""
     ws = _resolve_index_workspace(path, json_output=json_output)
@@ -803,12 +774,7 @@ def index_find_references_cmd(
         "--include-tests/--no-include-tests",
         help="Include or exclude test-file reference sites.",
     ),
-    path: Path | None = typer.Option(
-        None,
-        "--path",
-        "-p",
-        help="Path to eidos directory (defaults to ./eidos).",
-    ),
+    path: Path | None = workspace_path_option("Path to eidos directory (defaults to ./eidos)."),
     json_output: bool = typer.Option(
         False,
         "--json",
@@ -878,12 +844,7 @@ def index_semantic_cmd(
         "-f",
         help="Force re-download or full re-embedding of all specifications.",
     ),
-    path: Path | None = typer.Option(
-        None,
-        "--path",
-        "-p",
-        help="Path to eidos directory (defaults to ./eidos).",
-    ),
+    path: Path | None = workspace_path_option("Path to eidos directory (defaults to ./eidos)."),
     json_output: bool = typer.Option(
         False,
         "--json",
@@ -984,12 +945,7 @@ def index_semantic_cmd(
 
 @index_app.command("health")
 def index_health_cmd(
-    path: Path | None = typer.Option(
-        None,
-        "--path",
-        "-p",
-        help="Path to eidos directory (defaults to ./eidos).",
-    ),
+    path: Path | None = workspace_path_option("Path to eidos directory (defaults to ./eidos)."),
     json_output: bool = typer.Option(
         False,
         "--json",
@@ -1164,12 +1120,7 @@ def index_eval_cmd(
         "--compare-semantic",
         help="Run both lexical BM25 and Harrier Hybrid RRF passes side-by-side when embeddings are ready.",
     ),
-    path: Path | None = typer.Option(
-        None,
-        "--path",
-        "-p",
-        help="Path to eidos directory (defaults to ./eidos).",
-    ),
+    path: Path | None = workspace_path_option("Path to eidos directory (defaults to ./eidos)."),
     json_output: bool = typer.Option(
         False,
         "--json",
@@ -1307,12 +1258,7 @@ def index_affected_tests_cmd(
         "--cochange/--no-cochange",
         help="Enable or disable Tier 4 Git co-change sibling test suggestions.",
     ),
-    path: Path | None = typer.Option(
-        None,
-        "--path",
-        "-p",
-        help="Path to eidos directory (defaults to ./eidos).",
-    ),
+    path: Path | None = workspace_path_option("Path to eidos directory (defaults to ./eidos)."),
     json_output: bool = typer.Option(
         False,
         "--json",
@@ -1347,15 +1293,16 @@ def index_affected_tests_cmd(
         ensure_single_subproject_hints(split_files, json_output=is_json_mode, subject="files")
 
     if (use_uncommitted or base is not None) and not split_files and not is_explicit_cli_path(path):
-        routed_ws, ws_dirs = route_git_diff_workspaces(
-            path,
-            base_ref=base,
-            head_ref=head,
-            uncommitted=use_uncommitted,
-            json_output=is_json_mode,
-            strict_config=False,
-            reject_symlinks=True,
-        )
+        with cli_error_boundary(json_output=is_json_mode):
+            routed_ws, ws_dirs = route_git_diff_workspaces(
+                path,
+                base_ref=base,
+                head_ref=head,
+                uncommitted=use_uncommitted,
+                json_output=is_json_mode,
+                strict_config=False,
+                reject_symlinks=True,
+            )
         if routed_ws:
             effective_path = routed_ws[0].raw_eidos_dir
         elif ws_dirs and not has_eidos_markers(Path("eidos")):
@@ -1375,25 +1322,26 @@ def index_affected_tests_cmd(
     eff_cochange = bool(resolve_param_from_config("cochange", cochange, repo_cfg.context.cochange.enabled))
     ws_exclude = tuple(repo_cfg.workspace.exclude)
 
-    resolved_eidos = eidos_dir.resolve()
-    repo_root = ws.repo_root.resolve()
+    resolved_eidos = _safe_resolve(eidos_dir)
+    repo_root = _safe_resolve(ws.repo_root)
 
     changed_files: list[str] = (
         _expand_affected_test_file_targets(split_files, repo_root, ws_exclude) if split_files else []
     )
 
     if use_uncommitted or base is not None:
-        try:
-            diff_files = get_git_diff_files(
-                repo_root=repo_root,
-                base_ref=base,
-                head_ref=head,
-                uncommitted=use_uncommitted,
-                repo_config=repo_cfg,
-                eidos_dir=resolved_eidos,
-            )
-        except GitResolutionError as exc:
-            fail_cli(str(exc), json_output=is_json_mode)
+        with cli_error_boundary(json_output=is_json_mode):
+            try:
+                diff_files = get_git_diff_files(
+                    repo_root=repo_root,
+                    base_ref=base,
+                    head_ref=head,
+                    uncommitted=use_uncommitted,
+                    repo_config=repo_cfg,
+                    eidos_dir=resolved_eidos,
+                )
+            except GitResolutionError as exc:
+                fail_cli(str(exc), json_output=is_json_mode)
         for df in diff_files:
             norm_df = normalize_rel_path(df)
             if (

@@ -20,6 +20,16 @@ DUP_MEMORY_SEMANTIC_THRESHOLD = 0.56
 SPEC_OVERLAP_SEMANTIC_THRESHOLD = 0.59
 
 
+_INACTIVE_STATUS_SQL = "('deprecated', 'retired', 'archived', 'superseded', 'rejected')"
+_ACTIVE_SPEC_ENTITY_SQL = (
+    f"LOWER(COALESCE(e.status, 'active')) NOT IN {_INACTIVE_STATUS_SQL} "
+    "AND (e.type != 'invariant' OR NOT EXISTS ("
+    "SELECT 1 FROM entities _p "
+    "WHERE _p.id = json_extract(e.data_json, '$.source_id') "
+    f"AND LOWER(COALESCE(_p.status, 'active')) IN {_INACTIVE_STATUS_SQL}))"
+)
+
+
 def _load_normalized_spec_embeddings(
     conn: Any,
     *,
@@ -29,34 +39,42 @@ def _load_normalized_spec_embeddings(
     """Load and L2-normalize ``spec_embeddings`` rows when the semantic index is complete and consistent."""
     import numpy as np
 
-    from eidos.core.index.semantic import is_semantic_index_complete, unpack_embedding_f32
+    from eidos.core.index.semantic import HARRIER_MODEL_ID, is_semantic_index_complete, unpack_embedding_f32
 
     if not is_semantic_index_complete(conn):
         return None
 
-    expected_rows = conn.execute(
-        """
-        SELECT COUNT(*) FROM entities e
-        JOIN specs_fts f ON f.entity_id = e.id
-        WHERE e.type IN ('agent/memory', 'product/policy', 'invariant')
-          AND (e.type != 'agent/memory' OR e.status = 'active')
-          AND (? IS NULL OR e.id != ?);
-        """,
-        (exclude_id, exclude_id),
-    ).fetchone()
-    expected_count = int(expected_rows[0]) if expected_rows else 0
+    try:
+        expected_rows = conn.execute(
+            f"""
+            SELECT COUNT(*) FROM entities e
+            JOIN specs_fts f ON f.entity_id = e.id
+            WHERE e.type IN ('agent/memory', 'product/policy', 'invariant')
+              AND (e.type != 'agent/memory' OR e.status = 'active')
+              AND {_ACTIVE_SPEC_ENTITY_SQL}
+              AND (? IS NULL OR e.id != ?);
+            """,
+            (exclude_id, exclude_id),
+        ).fetchone()
+        expected_count = int(expected_rows[0]) if expected_rows else 0
 
-    rows = conn.execute(
-        """
-        SELECT s.entity_id, s.embedding, e.type, e.title, e.file_path
-        FROM spec_embeddings s
-        JOIN entities e ON e.id = s.entity_id
-        WHERE e.type IN ('agent/memory', 'product/policy', 'invariant')
-          AND (e.type != 'agent/memory' OR e.status = 'active')
-          AND (? IS NULL OR e.id != ?);
-        """,
-        (exclude_id, exclude_id),
-    ).fetchall()
+        rows = conn.execute(
+            f"""
+            SELECT s.entity_id, s.embedding, e.type, e.title, e.file_path
+            FROM spec_embeddings s
+            JOIN entities e ON e.id = s.entity_id
+            JOIN specs_fts f ON f.entity_id = e.id
+            WHERE e.type IN ('agent/memory', 'product/policy', 'invariant')
+              AND (e.type != 'agent/memory' OR e.status = 'active')
+              AND {_ACTIVE_SPEC_ENTITY_SQL}
+              AND s.model_id = ?
+              AND (COALESCE(e.embed_sha256, '') = '' OR s.content_sha256 = e.embed_sha256)
+              AND (? IS NULL OR e.id != ?);
+            """,
+            (HARRIER_MODEL_ID, exclude_id, exclude_id),
+        ).fetchall()
+    except sqlite3.Error:
+        return None
     if len(rows) < expected_count:
         return None
 
@@ -290,6 +308,7 @@ def _scan_bm25_overlaps(
             JOIN entities e ON e.id = specs_fts.entity_id
             WHERE specs_fts MATCH ?
               AND e.type IN ('product/policy', 'invariant')
+              AND {_ACTIVE_SPEC_ENTITY_SQL}
             ORDER BY raw_rank ASC
             LIMIT 25;
             """,

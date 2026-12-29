@@ -262,6 +262,9 @@ def build_fts_match_query(text: str, operator: str = "OR", expand_synonyms: bool
     return joiner.join(f'"{term}"*' for term in active_terms)
 
 
+_INACTIVE_STATUS_SQL = "('deprecated', 'retired', 'archived', 'superseded', 'rejected')"
+
+
 def execute_fts_query(
     conn: sqlite3.Connection,
     text: str,
@@ -273,9 +276,10 @@ def execute_fts_query(
     query_embedding: Any | None = None,
     *,
     allow_refresh: bool = True,
+    active_only: bool = False,
 ) -> list[dict[str, Any]]:
     """Execute a column-weighted BM25 ranked full-text query using FTS5 with exact entity ID, multi-term AND boosting, and optional gated Hybrid RRF."""
-    if not text or not text.strip():
+    if limit <= 0 or not text or not text.strip():
         return []
 
     fts_query = build_fts_match_query(text, operator="OR", expand_synonyms=False)
@@ -298,6 +302,14 @@ def execute_fts_query(
     if exclude:
         type_clauses.append(f"e.type NOT IN ({','.join('?' for _ in exclude)})")
         type_params.extend(exclude)
+    if active_only:
+        type_clauses.append(
+            f"LOWER(COALESCE(e.status, 'active')) NOT IN {_INACTIVE_STATUS_SQL} "
+            "AND (e.type != 'invariant' OR NOT EXISTS ("
+            "SELECT 1 FROM entities _p "
+            "WHERE _p.id = json_extract(e.data_json, '$.source_id') "
+            f"AND LOWER(COALESCE(_p.status, 'active')) IN {_INACTIVE_STATUS_SQL}))"
+        )
     type_sql = "".join(f" AND {clause}" for clause in type_clauses)
     weights_sql = ", ".join(repr(float(w)) for w in FTS_COLUMN_WEIGHTS)
 
@@ -421,6 +433,7 @@ def execute_fts_query(
                     include_types=include_types,
                     exclude_types=exclude_types,
                     tau_min=DEFAULT_SEMANTIC_MIN_COSINE,
+                    active_only=active_only,
                 )
                 if sem_hits:
                     fused_rows = fuse_hybrid_rrf(

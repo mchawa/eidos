@@ -1,4 +1,4 @@
-"""ArchitecturalContextSlice and TieredContextSlice models, decision formatting, and calibrated token-budget pruning (CMP-TIERED-CONTEXT-COMPRESSOR)."""
+"""ArchitecturalContextSlice and TieredContextSlice models, entity projections, and budget-cache facade (CMP-TIERED-CONTEXT-COMPRESSOR)."""
 
 from __future__ import annotations
 
@@ -8,6 +8,54 @@ from typing import Any
 
 import orjson
 
+from eidos.core.index.context.render import (
+    _EXPANDED_REASON_PREFIXES as _EXPANDED_REASON_PREFIXES,
+)
+from eidos.core.index.context.render import (
+    _QUERY_ECHO_COMPACT_LIMITS as _QUERY_ECHO_COMPACT_LIMITS,
+)
+from eidos.core.index.context.render import (
+    _QUERY_ECHO_LIMITS as _QUERY_ECHO_LIMITS,
+)
+from eidos.core.index.context.render import (
+    _STRUCTURAL_STRIP_TABLE as _STRUCTURAL_STRIP_TABLE,
+)
+from eidos.core.index.context.render import (
+    COCHANGE_TIER_CAPS as COCHANGE_TIER_CAPS,
+)
+from eidos.core.index.context.render import (
+    TIER_TOKEN_BUDGETS as TIER_TOKEN_BUDGETS,
+)
+from eidos.core.index.context.render import (
+    _clip_text as _clip_text,
+)
+from eidos.core.index.context.render import (
+    _resolve_decision_render_policy as _resolve_decision_render_policy,
+)
+from eidos.core.index.context.render import (
+    collect_component_decisions as collect_component_decisions,
+)
+from eidos.core.index.context.render import (
+    enforce_token_budget as enforce_token_budget,
+)
+from eidos.core.index.context.render import (
+    estimate_text_tokens as estimate_text_tokens,
+)
+from eidos.core.index.context.render import (
+    format_decisions_markdown as format_decisions_markdown,
+)
+from eidos.core.index.context.render import (
+    project_query as project_query,
+)
+from eidos.core.index.context.render import (
+    project_tiered_slice_dict as project_tiered_slice_dict,
+)
+from eidos.core.index.context.render import (
+    prune_matched_reasons as prune_matched_reasons,
+)
+from eidos.core.index.context.render import (
+    render_slice_markdown as render_slice_markdown,
+)
 from eidos.core.workspace.project import normalize_rel_path
 
 STOP_WORDS = {
@@ -42,89 +90,10 @@ STOP_WORDS = {
 }
 
 
-def collect_component_decisions(comp: dict[str, Any]) -> list[dict[str, Any]]:
-    """Collect embedded architectural decisions from a container or component."""
-    decisions: list[dict[str, Any]] = []
-    seen_ids: set[str] = set()
-    for d in comp.get("decisions", []) or []:
-        if isinstance(d, dict):
-            did = str(d.get("id", "")).strip()
-            if not did or did not in seen_ids:
-                if did:
-                    seen_ids.add(did)
-                decisions.append(d)
-    return decisions
-
-
-def _clip_text(text: str, limit: int) -> str:
-    return f"{text[: limit - 3].rstrip()}..." if len(text) > limit else text
-
-
-def format_decisions_markdown(
-    decisions: list[dict[str, Any]],
-    tier: str = "guardrails",
-    *,
-    compact: bool = False,
-    compact_tail: bool = False,
-    compact_prose: bool = False,
-    max_items: int | None = None,
-) -> list[str]:
-    """Render embedded architectural decisions (DEC-*) and rejected_alternatives according to the requested tier."""
-    if not decisions:
-        return []
-    limit_n = max_items if max_items is not None else (2 if (tier == "anchor" and compact_prose) else len(decisions))
-    lines = ["- **Architectural Decisions (`DEC-*`):**"]
-    for dec_idx, dec in enumerate(decisions[:limit_n]):
-        if not isinstance(dec, dict):
-            continue
-        did = dec.get("id", "")
-        dtitle = dec.get("title", "")
-        dtext = str(dec.get("decision", "") or "")
-        alts = [
-            str(a.get("option", "")).strip()
-            for a in (dec.get("rejected_alternatives") or [])
-            if isinstance(a, dict) and a.get("option")
-        ]
-        if tier == "anchor" or compact or (compact_tail and dec_idx > 0):
-            short_dtext = _clip_text(dtext, 55 if compact_prose else 120)
-            max_anchor_alts = (
-                0 if (tier == "guardrails" and compact_prose and dec_idx > 0) else (1 if compact_prose else 2)
-            )
-            short_alts = [_clip_text(a, 45 if compact_prose else 55) for a in alts[:max_anchor_alts]]
-            rej_suffix = f" *(Rejected: {', '.join(short_alts)})*" if short_alts else ""
-            lines.append(f"  - `{did}` (**{dtitle}**): {short_dtext}{rej_suffix}")
-        elif tier == "guardrails":
-            grad = (
-                f" [Graduated from `{dec['graduated_from']}`]"
-                if dec.get("graduated_from") and not (compact_prose and dec_idx > 0)
-                else ""
-            )
-            d_lim = 100 if compact_prose else 180
-            r_lim = 100 if compact_prose else 180
-            alt_lim = 80 if compact_prose else 140
-            max_alts = 1 if compact_prose else 2
-            lines.append(f"  - `{did}` (**{dtitle}**){grad}: {_clip_text(dtext, d_lim)}")
-            if not (compact_prose and dec_idx > 0):
-                if dec.get("rationale"):
-                    lines.append(f"    - *Rationale:* {_clip_text(str(dec['rationale']), r_lim)}")
-                for alt in (dec.get("rejected_alternatives") or [])[:max_alts]:
-                    if isinstance(alt, dict) and alt.get("option"):
-                        raw_r = str(alt.get("reason_rejected") or "")
-                        reason = _clip_text(raw_r, alt_lim)
-                        lines.append(f"    - *Rejected Alternative:* **{alt['option']}** — {reason}")
-        else:
-            grad = f" [Graduated from `{dec['graduated_from']}`]" if dec.get("graduated_from") else ""
-            d_out = _clip_text(dtext, 160) if compact_prose else dtext
-            lines.append(f"  - `{did}` (**{dtitle}**){grad}: {d_out}")
-            if dec.get("rationale"):
-                r_out = _clip_text(str(dec["rationale"]), 140) if compact_prose else str(dec["rationale"])
-                lines.append(f"    - *Rationale:* {r_out}")
-            for alt in dec.get("rejected_alternatives") or []:
-                if isinstance(alt, dict) and alt.get("option"):
-                    raw_reason = str(alt.get("reason_rejected") or "")
-                    reason = _clip_text(raw_reason, 100) if compact_prose else raw_reason
-                    lines.append(f"    - *Rejected Alternative:* **{alt['option']}** — {reason}")
-    return lines
+def _tokenize_text(text: str) -> set[str]:
+    """Extract lowercased semantic keywords from a text string."""
+    words = re.findall(r"[A-Za-z0-9_-]{3,}", text.lower())
+    return {w for w in words if w not in STOP_WORDS}
 
 
 @dataclass
@@ -160,317 +129,13 @@ class ArchitecturalContextSlice:
         option = orjson.OPT_INDENT_2 if indent else 0
         return orjson.dumps(self.to_dict(), option=option).decode("utf-8")
 
+    def _project_query(self) -> dict[str, Any]:
+        """Return query metadata projected for Markdown/JSON rendering."""
+        return dict(self.query) if isinstance(self.query, dict) else {}
+
     def to_markdown(self) -> str:
         """Render a clean, token-efficient Markdown representation formatted for the requested tier."""
-        compact_prose = bool(getattr(self, "_compact_prose", False))
-        compact_decisions = bool(getattr(self, "_compact_decisions", False))
-        compact_primary_decisions = bool(getattr(self, "_compact_primary_decisions", False))
-        compact_metadata = bool(getattr(self, "_compact_metadata", False))
-        drop_anchor_decisions = bool(getattr(self, "_drop_anchor_decisions", False))
-        compact_memories = bool(getattr(self, "_compact_memories", False))
-        lines = [
-            f"# 🧭 Eidos Architectural Context Slice ({self.tier.upper()} Tier)",
-            "",
-        ]
-
-        query_parts = []
-        if self.query.get("files"):
-            query_parts.append(f"**Files:** `{', '.join(self.query['files'])}`")
-        if self.query.get("component"):
-            query_parts.append(f"**Component:** `{self.query['component']}`")
-        if self.query.get("task"):
-            query_parts.append(f'**Task:** *"{self.query["task"]}"*')
-        if query_parts:
-            lines.append(" | ".join(query_parts))
-            lines.append("")
-
-        # 1. Containers & Components
-        lines.append(f"## 🧱 C4 Level 2 Containers & Level 3 Components ({len(self.components)})")
-        if not self.components:
-            lines.append("*No components or containers directly matched.*")
-        for idx_comp, comp in enumerate(self.components):
-            cid = comp.get("id", "")
-            title = comp.get("title", cid)
-            ctype = comp.get("container_type", "service")
-            runtime = comp.get("runtime", "N/A")
-            raw_sp = comp.get("source_path", "")
-            pkg = ", ".join(str(x) for x in raw_sp) if isinstance(raw_sp, list) else str(raw_sp or "")
-            is_comp = comp.get("type") == "tech/component" or cid.startswith("CMP-")
-            is_secondary = self._is_secondary_dependency(cid)
-
-            def _fmt_design_item(d: Any) -> str:
-                if isinstance(d, dict):
-                    did = d.get("id", "")
-                    dfp = d.get("file_path", "")
-                    return f"`{did}` (`{dfp}`)" if dfp else f"`{did}`"
-                return f"`{d}`"
-
-            if is_comp:
-                parent_cnt = comp.get("container", "N/A")
-                lines.append(f"### `{cid}` ({title}) [C4 Level 3 Component]")
-                lines.append(f"- **Owning Container:** `{parent_cnt}` | **Source Path:** `{pkg}`")
-                if comp.get("file_path"):
-                    lines.append(f"- **Specification:** `{comp['file_path']}`")
-                if (
-                    self.tier in ("guardrails", "deep")
-                    and not compact_metadata
-                    and (not is_secondary or not compact_prose)
-                ):
-                    ptag = self.provenance_tags.get(cid)
-                    if ptag:
-                        lines.append(f"- **Provenance:** `{ptag.get('provenance')}` (`{ptag.get('confidence')}`)")
-                if self.tier in ("guardrails", "deep") and not compact_metadata and not is_secondary:
-                    if comp.get("domain_path"):
-                        lines.append(f"- **Domain Spec:** `{comp['domain_path']}`")
-                    if comp.get("design"):
-                        lines.append(f"- **Bound Design:** {', '.join(_fmt_design_item(d) for d in comp['design'])}")
-                if self.tier == "deep" and comp.get("status"):
-                    lines.append(f"- **Lifecycle Status:** `{comp['status']}`")
-                if self.tier in ("guardrails", "deep"):
-                    invs = comp.get("invariants", [])
-                    if invs and not compact_prose:
-                        lines.append("- **Component Invariants (`INV-*`):**")
-                        for inv in invs:
-                            irule = str(inv.get("rule", ""))
-                            if compact_prose:
-                                irule = _clip_text(irule, 120)
-                            lines.append(f"  - `{inv.get('id')}`: {irule}")
-            else:
-                lines.append(f"### `{cid}` ({title})")
-                lines.append(f"- **Container:** `{ctype}` | **Runtime:** `{runtime}` | **Source Path:** `{pkg}`")
-                if (
-                    self.tier in ("guardrails", "deep")
-                    and not compact_metadata
-                    and (not is_secondary or not compact_prose)
-                ):
-                    ptag = self.provenance_tags.get(cid)
-                    if ptag:
-                        lines.append(f"- **Provenance:** `{ptag.get('provenance')}` (`{ptag.get('confidence')}`)")
-                if comp.get("domain"):
-                    dom_path_str = (
-                        f" (`{comp['domain_path']}`)"
-                        if (self.tier in ("guardrails", "deep") and not compact_metadata and comp.get("domain_path"))
-                        else ""
-                    )
-                    lines.append(f"- **Domain:** `{comp['domain']}`{dom_path_str}")
-                if (
-                    self.tier in ("guardrails", "deep")
-                    and not compact_metadata
-                    and not is_secondary
-                    and comp.get("design")
-                ):
-                    lines.append(f"- **Bound Design:** {', '.join(_fmt_design_item(d) for d in comp['design'])}")
-
-                if self.tier in ("guardrails", "deep") and not (is_secondary and len(self.components) > 3):
-                    contracts = comp.get("contracts") or {}
-                    prov = contracts.get("provides", []) if isinstance(contracts, dict) else []
-                    if prov:
-                        lines.append(f"- **Provides Contracts:** {', '.join(f'`{p}`' for p in prov)}")
-                    req = contracts.get("consumes", []) if isinstance(contracts, dict) else []
-                    if req:
-                        lines.append(f"- **Consumes Contracts:** {', '.join(f'`{r}`' for r in req)}")
-
-                    cinvs = comp.get("invariants", [])
-                    if cinvs and not compact_prose:
-                        lines.append("- **Container Invariants (`INV-*`):**")
-                        for inv in cinvs:
-                            irule = str(inv.get("rule", ""))
-                            if compact_prose:
-                                irule = _clip_text(irule, 120)
-                            lines.append(f"  - `{inv.get('id')}`: {irule}")
-
-            if (
-                not is_secondary
-                and (not compact_decisions or idx_comp == 0)
-                and not (self.tier != "deep" and len(self.components) > 4)
-            ):
-                decisions = collect_component_decisions(comp)
-                if decisions and not (self.tier == "anchor" and drop_anchor_decisions):
-                    heavy_primary_guardrails = (
-                        self.tier == "guardrails" and compact_primary_decisions and idx_comp == 0 and len(decisions) > 3
-                    )
-                    compact_decs = (
-                        (self.tier == "guardrails" and idx_comp > 0)
-                        or (compact_prose and idx_comp > 0)
-                        or compact_decisions
-                    )
-                    compact_tail = (
-                        compact_primary_decisions
-                        and idx_comp == 0
-                        and not compact_decs
-                        and (self.tier != "deep" or len(decisions) > 3)
-                    )
-                    if self.tier == "anchor" and compact_decisions:
-                        max_dec_items: int | None = 1
-                    elif self.tier == "guardrails" and compact_prose and idx_comp > 0:
-                        max_dec_items = 1
-                    elif (
-                        self.tier == "guardrails" and compact_decisions and idx_comp == 0
-                    ) or heavy_primary_guardrails:
-                        max_dec_items = 2
-                    elif self.tier == "guardrails" and compact_primary_decisions and idx_comp == 0:
-                        max_dec_items = 3
-                    elif self.tier == "deep" and compact_primary_decisions and idx_comp == 0 and len(decisions) > 7:
-                        max_dec_items = 7
-                    else:
-                        max_dec_items = None
-                    lines.extend(
-                        format_decisions_markdown(
-                            decisions,
-                            tier=self.tier,
-                            compact=compact_decs,
-                            compact_tail=compact_tail,
-                            compact_prose=compact_prose,
-                            max_items=max_dec_items,
-                        )
-                    )
-
-            lines.append("")
-
-        # 2. Contracts
-        lines.append(f"## 📜 Bound Interface Contracts ({len(self.contracts)})")
-        if not self.contracts:
-            lines.append("*No bound contracts in slice.*")
-        for ctr in self.contracts:
-            cid = ctr.get("id", "")
-            title = ctr.get("title", cid)
-            protocol = ctr.get("protocol", "standard")
-            owner = ctr.get("container", "N/A")
-            path = ctr.get("file_path") or ctr.get("specification_file") or ""
-            lines.append(f"### `{cid}`: {title}")
-            lines.append(f"- **Protocol:** `{protocol}` | **Owner:** `{owner}` | **Path:** `{path}`")
-            lines.append("")
-
-        # 3. Domain Capabilities (Guardrails & Deep)
-        if self.tier in ("guardrails", "deep"):
-            lines.append(f"## 🎯 Domain Capabilities ({len(self.capabilities)})")
-            if not self.capabilities:
-                lines.append("*No capabilities directly matched.*")
-            for cap in self.capabilities:
-                cid = cap.get("id", "")
-                title = cap.get("title", cid)
-                domain = cap.get("domain", "")
-                lines.append(f"### `{cid}`: {title}")
-                lines.append(f"- **Domain:** `{domain}`")
-                if self.tier == "deep" and not compact_metadata:
-                    if cap.get("file_path"):
-                        lines.append(f"- **Specification:** `{cap['file_path']}`")
-                    raw_biz = cap.get("business")
-                    biz = raw_biz if isinstance(raw_biz, dict) else {}
-                    personas = [str(p) for p in (biz.get("personas") or []) if p]
-                    if personas:
-                        lines.append(f"- **Personas:** {', '.join(f'`{p}`' for p in personas)}")
-                    raw_exp = cap.get("experience")
-                    exp = raw_exp if isinstance(raw_exp, dict) else {}
-                    exp_items = [
-                        str(x)
-                        for k in ("clients", "design_systems", "screens", "flows", "ui_components")
-                        for x in (exp.get(k) or [])
-                        if x
-                    ]
-                    if exp_items:
-                        lines.append(f"- **Experience (`design/*`):** {', '.join(f'`{x}`' for x in exp_items)}")
-                invs = (cap.get("technical") or {}).get("invariants") or []
-                if invs and not compact_prose:
-                    lines.append("- **Capability Invariants (`INV-*`):**")
-                    for inv in invs:
-                        lines.append(f"  - `{inv.get('id')}`: {inv.get('rule')}")
-                lines.append("")
-
-        # 4. Invariants (Guardrails & Deep)
-        if self.tier in ("guardrails", "deep"):
-            lines.append(f"## 🛡️ Active Invariants ({len(self.invariants)})")
-            if not self.invariants:
-                lines.append("*No active invariants linked to this slice.*")
-            for inv in self.invariants:
-                iid = inv.get("id", "")
-                rule = str(inv.get("rule", ""))
-                if compact_prose:
-                    rule = _clip_text(rule, 120)
-                tb = inv.get("test_binding", "None")
-                cov = "✓ Covered" if inv.get("has_test_coverage") else "⚠️ Uncovered"
-                lines.append(f"- **`{iid}`** [{cov}]: {rule}")
-                if tb and tb != "None":
-                    lines.append(f"  - *Binding:* `{tb}`")
-            lines.append("")
-
-        # 5. Policies (Guardrails & Deep)
-        if self.tier in ("guardrails", "deep"):
-            lines.append(f"## 📋 Governing Policies ({len(self.policies)})")
-            if not self.policies:
-                lines.append("*No specific governing policies in slice.*")
-            for pol in self.policies:
-                pid = pol.get("id", "")
-                title = pol.get("title", pid)
-                sev = pol.get("severity", "")
-                sev_suffix = f" [`{sev}`]" if sev else ""
-                lines.append(f"- **`{pid}`** ({title}){sev_suffix}")
-            lines.append("")
-
-        # 6. Team Operational Memories (secondary budgeted attachment, omitted when empty)
-        if self.memories:
-            lines.append(f"## 🧠 Team Operational Memories ({len(self.memories)})")
-            for mem in self.memories:
-                mid = mem.get("id", "")
-                mcat = mem.get("category", "feedback")
-                mfresh = mem.get("freshness", "fresh")
-                msum = str(mem.get("summary", "") or "")
-                if compact_memories:
-                    msum = _clip_text(msum, 120)
-                lines.append(f"- **`{mid}`** ({mcat}, `{mfresh}`): {msum}")
-                if self.tier in ("guardrails", "deep") and not compact_memories:
-                    mreason = str(mem.get("freshness_reason") or "").strip()
-                    if mfresh != "fresh" and mreason:
-                        lines.append(f"  - *Freshness:* {mreason}")
-                    mguid = str(mem.get("guidance") or "").strip()
-                    if mguid:
-                        if self.tier == "guardrails":
-                            lines.append(f"  - *Guidance:* {_clip_text(mguid, 220)}")
-                        else:
-                            lines.append(f"  - *Guidance:* {_clip_text(mguid, 300) if compact_prose else mguid}")
-                    if self.tier == "deep":
-                        mwhy = str(mem.get("why") or "").strip()
-                        if mwhy:
-                            lines.append(f"  - *Why:* {_clip_text(mwhy, 200) if compact_prose else mwhy}")
-            lines.append("")
-
-        # 7. Historically Co-Changed Files (Stage-0 headroom-only inferred hints, omitted when empty)
-        if self.co_changed_files:
-            lines.append(f"## 🔁 Historically Co-Changed Files ({len(self.co_changed_files)}, inferred)")
-            for item in self.co_changed_files:
-                cf = item.get("file", "")
-                cnt = item.get("count", 0)
-                conf = item.get("confidence", 0.0)
-                lift = item.get("lift", 0.0)
-                src = item.get("source_file", "")
-                src_part = f" with `{src}`" if src else ""
-                lines.append(f"- **`{cf}`**{src_part} ({cnt}x, conf={conf}, lift={lift})")
-            lines.append("")
-
-        lines.append(
-            f"> Context Slice generated in {self.query_latency_ms:.2f}ms | Estimated Tokens: ~{self.token_estimate}"
-        )
-        return "\n".join(lines)
-
-
-def _tokenize_text(text: str) -> set[str]:
-    """Extract lowercased semantic keywords from a text string."""
-    words = re.findall(r"[A-Za-z0-9_-]{3,}", text.lower())
-    return {w for w in words if w not in STOP_WORDS}
-
-
-# Enforced maximum token budgets per context slice tier (DLT-2026-047).
-TIER_TOKEN_BUDGETS: dict[str, int] = {
-    "anchor": 300,
-    "guardrails": 1000,
-    "deep": 2500,
-}
-
-COCHANGE_TIER_CAPS: dict[str, int] = {
-    "anchor": 0,
-    "guardrails": 3,
-    "deep": 5,
-}
+        return render_slice_markdown(self)
 
 
 @dataclass
@@ -483,10 +148,19 @@ class TieredContextSlice(ArchitecturalContextSlice):
     _compact_metadata: bool = False
     _drop_anchor_decisions: bool = False
     _compact_memories: bool = False
+    _compact_query: bool = False
+    _compact_reasons: bool = False
+
+    _STRUCTURAL_STRIP_TABLE = _STRUCTURAL_STRIP_TABLE
+    _EXPANDED_REASON_PREFIXES = _EXPANDED_REASON_PREFIXES
+
+    def _project_query(self) -> dict[str, Any]:
+        """Bound echoed query.files and query.task so caller inputs never overflow tier token budgets."""
+        return project_query(self)
 
     @staticmethod
     def _clip(text: str, limit: int) -> str:
-        return f"{text[: limit - 3].rstrip()}..." if len(text) > limit else text
+        return _clip_text(text, limit)
 
     @classmethod
     def _compact_summary(cls, text: str, limit: int = 120) -> str:
@@ -656,14 +330,7 @@ class TieredContextSlice(ArchitecturalContextSlice):
                 out["contracts"] = raw_contracts
             if comp.get("invariants") and not self._compact_prose:
                 out["invariants"] = [
-                    {
-                        "id": inv.get("id", ""),
-                        "rule": (
-                            self._compact_summary(str(inv.get("rule", "")), 120)
-                            if self._compact_prose
-                            else inv.get("rule", "")
-                        ),
-                    }
+                    {"id": inv.get("id", ""), "rule": inv.get("rule", "")}
                     for inv in comp.get("invariants", [])
                     if isinstance(inv, dict)
                 ]
@@ -871,68 +538,18 @@ class TieredContextSlice(ArchitecturalContextSlice):
 
     def to_dict(self) -> dict[str, Any]:
         """Project tier-scoped view of matched architectural entities rather than raw frontmatter (DLT-2026-047)."""
-        payload: dict[str, Any] = {
-            "query": self.query,
-            "tier": self.tier,
-            "components": [self._project_component(c, idx) for idx, c in enumerate(self.components)],
-            "contracts": [self._project_contract(c) for c in self.contracts],
-            "capabilities": [self._project_capability(c, idx) for idx, c in enumerate(self.capabilities)],
-            "invariants": [self._project_invariant(i) for i in self.invariants],
-            "policies": [self._project_policy(p) for p in self.policies],
-            "matched_reasons": (
-                {
-                    k: v[:1]
-                    for k, v in self.matched_reasons.items()
-                    if not (self.tier == "guardrails" and self._is_secondary_dependency(k))
-                }
-                if self._compact_decisions
-                else dict(self.matched_reasons)
-            ),
-        }
-        if self.tier in ("guardrails", "deep"):
-            payload["provenance_tags"] = self._project_provenance_tags()
-        if self.memories:
-            payload["memories"] = [self._project_memory(m) for m in self.memories]
-        if self.co_changed_files:
-            payload["co_changed_files"] = [self._project_cochange_entry(c) for c in self.co_changed_files]
-        payload["query_latency_ms"] = self.query_latency_ms
-        payload["token_estimate"] = self.token_estimate
-        return payload
-
-    _STRUCTURAL_STRIP_TABLE = str.maketrans("", "", "{}[]:,\"'`|")
-
-    def to_json(self, indent: int = 2) -> str:
-        option = orjson.OPT_INDENT_2 if indent else 0
-        return orjson.dumps(self.to_dict(), option=option).decode("utf-8")
+        return project_tiered_slice_dict(self)
 
     @classmethod
     def _estimate_text_tokens(cls, text: str) -> int:
         """Estimate BPE token count weighting structural syntax/punctuation at ~3.0 chars/token and prose at ~4.0 chars/token."""
-        if not text:
-            return 1
-        prose_chars = len(text.translate(cls._STRUCTURAL_STRIP_TABLE))
-        structural_chars = len(text) - prose_chars
-        return max(1, int(prose_chars / 4.0 + structural_chars / 3.0))
+        return estimate_text_tokens(text, strip_table=cls._STRUCTURAL_STRIP_TABLE)
 
     def _estimate_tokens(self) -> int:
         return self._estimate_text_tokens(self.to_markdown())
 
-    _EXPANDED_REASON_PREFIXES = ("DOM-", "DS-", "PER-", "CLT-", "UIC-", "SCR-", "FLOW-")
-
     def _prune_matched_reasons(self) -> None:
-        retained_ids = {
-            e.get("id", "")
-            for group in (self.components, self.contracts, self.capabilities, self.invariants, self.policies)
-            for e in group
-            if e.get("id")
-        }
-        max_r = 1 if (self.tier == "anchor" and self._compact_decisions) else None
-        self.matched_reasons = {
-            k: (v[:max_r] if max_r is not None else v)
-            for k, v in self.matched_reasons.items()
-            if k in retained_ids or k.startswith(self._EXPANDED_REASON_PREFIXES)
-        }
-        self.provenance_tags = {k: v for k, v in self.provenance_tags.items() if k in retained_ids}
+        prune_matched_reasons(self)
 
     def _state_signature(self, budget: int) -> tuple[Any, ...]:
         return (
@@ -944,6 +561,8 @@ class TieredContextSlice(ArchitecturalContextSlice):
             self._compact_metadata,
             self._drop_anchor_decisions,
             self._compact_memories,
+            self._compact_query,
+            self._compact_reasons,
             len(self.components),
             len(self.contracts),
             len(self.capabilities),
@@ -1068,37 +687,14 @@ class TieredContextSlice(ArchitecturalContextSlice):
         ):
             decisions = collect_component_decisions(item)
             if decisions and not (self.tier == "anchor" and self._drop_anchor_decisions):
-                heavy_primary_guardrails = (
-                    self.tier == "guardrails"
-                    and self._compact_primary_decisions
-                    and norm_idx == 0
-                    and len(decisions) > 3
+                compact_decs, compact_tail, max_dec_items = _resolve_decision_render_policy(
+                    self.tier,
+                    norm_idx,
+                    len(decisions),
+                    compact_decisions=self._compact_decisions,
+                    compact_primary_decisions=self._compact_primary_decisions,
+                    compact_prose=self._compact_prose,
                 )
-                compact_decs = (
-                    (self.tier == "guardrails" and norm_idx > 0)
-                    or (self._compact_prose and norm_idx > 0)
-                    or self._compact_decisions
-                )
-                compact_tail = (
-                    self._compact_primary_decisions
-                    and norm_idx == 0
-                    and not compact_decs
-                    and (self.tier != "deep" or len(decisions) > 3)
-                )
-                if self.tier == "anchor" and self._compact_decisions:
-                    max_dec_items: int | None = 1
-                elif self.tier == "guardrails" and self._compact_prose and norm_idx > 0:
-                    max_dec_items = 1
-                elif (
-                    self.tier == "guardrails" and self._compact_decisions and norm_idx == 0
-                ) or heavy_primary_guardrails:
-                    max_dec_items = 2
-                elif self.tier == "guardrails" and self._compact_primary_decisions and norm_idx == 0:
-                    max_dec_items = 3
-                elif self.tier == "deep" and self._compact_primary_decisions and norm_idx == 0 and len(decisions) > 7:
-                    max_dec_items = 7
-                else:
-                    max_dec_items = None
                 dec_lines = format_decisions_markdown(
                     decisions,
                     tier=self.tier,
@@ -1214,240 +810,14 @@ class TieredContextSlice(ArchitecturalContextSlice):
         direct_rank_map: dict[str, int] | None = None,
     ) -> None:
         """Enforce rank-ordered token budget truncation for the requested tier across Markdown and JSON (DLT-2026-047)."""
-        effective_budgets = tier_budgets if tier_budgets is not None else TIER_TOKEN_BUDGETS
-        budget = effective_budgets.get(self.tier, TIER_TOKEN_BUDGETS.get(self.tier, 1000))
-        self._prune_matched_reasons()
-        self._invalidate_budget_cache()
-
-        original_memories = list(self.memories)
-
-        def _prune_memories_first() -> None:
-            # Stage 0: Secondary team memories always yield before any architectural entity or invariant.
-            if not self.memories or not self._exceeds_budget(budget):
-                return
-            for idx in range(len(self.memories) - 1, -1, -1):
-                if self.memories[idx].get("match_scope") == "global":
-                    self._pop_item(self.memories, idx)
-                    if not self._exceeds_budget(budget):
-                        return
-            if self.memories and not self._compact_memories and self._exceeds_budget(budget):
-                self._compact_memories = True
-                self._invalidate_budget_cache()
-                if not self._exceeds_budget(budget):
-                    return
-            while self.memories and self._exceeds_budget(budget):
-                self._pop_item(self.memories)
-
-        def _backfill_memories_into_headroom() -> None:
-            # After architectural pruning settles, backfill highest-ranked anchored memories into unused
-            # headroom without ever exceeding budget, restoring shed globals, or evicting architectural entities.
-            if not original_memories or len(self.memories) >= len(original_memories) or self._exceeds_budget(budget):
-                return
-            present_ids = {str(m.get("id") or "") for m in self.memories}
-            anchored_missing = [
-                m
-                for m in original_memories
-                if m.get("match_scope") != "global" and str(m.get("id") or "") not in present_ids
-            ]
-            if not anchored_missing:
-                return
-            if not self.memories:
-                self._compact_memories = False
-                self._invalidate_budget_cache()
-            added_any = False
-            for cand in anchored_missing:
-                self.memories.append(cand)
-                self._invalidate_budget_cache()
-                if self._exceeds_budget(budget):
-                    self.memories.pop()
-                    self._invalidate_budget_cache()
-                else:
-                    added_any = True
-            if not added_any and not self._compact_memories:
-                self._compact_memories = True
-                self._invalidate_budget_cache()
-                for cand in anchored_missing:
-                    self.memories.append(cand)
-                    self._invalidate_budget_cache()
-                    if self._exceeds_budget(budget):
-                        self.memories.pop()
-                        self._invalidate_budget_cache()
-
-        if self.tier == "anchor":
-            self.capabilities = []
-            self.invariants = []
-            self.policies = []
-            self._prune_matched_reasons()
-            self._invalidate_budget_cache()
-            _prune_memories_first()
-            if self._exceeds_budget(budget) and primary_cids:
-                self.components = [c for c in self.components if c.get("id") in primary_cids] or self.components[:1]
-                self._prune_matched_reasons()
-                self._invalidate_budget_cache()
-            while len(self.contracts) > 1 and self._exceeds_budget(budget):
-                self._pop_item(self.contracts)
-            while len(self.components) > 1 and self._exceeds_budget(budget):
-                self._pop_item(self.components)
-            if self._exceeds_budget(budget):
-                self._compress_verbose_fields_in_place(primary_cids)
-            if self._exceeds_budget(budget):
-                self._compress_verbose_fields_in_place(primary_cids)
-            while len(self.contracts) > 0 and self._exceeds_budget(budget):
-                self._pop_item(self.contracts)
-            if self._exceeds_budget(budget) and not self._compact_decisions:
-                self._compact_decisions = True
-                self._prune_matched_reasons()
-                self._invalidate_budget_cache()
-            if self._exceeds_budget(budget) and not self._drop_anchor_decisions:
-                self._drop_anchor_decisions = True
-                self._invalidate_budget_cache()
-            self._prune_matched_reasons()
-            self._invalidate_budget_cache()
-            _backfill_memories_into_headroom()
-            self._invalidate_budget_cache()
-            self.token_estimate = self._estimate_tokens()
-            return
-
-        direct_caps = direct_cap_ids or set()
-        direct_invs = direct_inv_ids or set()
-        direct_pols = direct_pol_ids or set()
-        has_non_comp_direct = bool(direct_caps or direct_invs or direct_pols)
-
-        def _pop_non_direct(items: list[dict[str, Any]], keep_ids: set[str], min_len: int) -> None:
-            if len(items) <= min_len or not self._exceeds_budget(budget):
-                return
-            for idx in range(len(items) - 1, -1, -1):
-                if len(items) <= min_len:
-                    break
-                if items[idx].get("id", "") not in keep_ids:
-                    self._pop_item(items, idx)
-                    if not self._exceeds_budget(budget):
-                        break
-
-        # Stage 0: Prune secondary team memories (globals -> compact -> anchored tail) before touching architectural entities.
-        _prune_memories_first()
-
-        # Stage 1a: Progressively compress verbose prose fields (invariant rules and primary tail DEC-* narratives)
-        # before evicting invariants, policies, or capabilities (for task-only guardrails queries, also compact
-        # secondary metadata before dropping direct matched components or invariants).
-        if self._exceeds_budget(budget):
-            self._compress_verbose_fields_in_place(primary_cids)
-        if self._exceeds_budget(budget) and not self._compact_primary_decisions:
-            self._compress_verbose_fields_in_place(primary_cids)
-
-        if self.tier == "guardrails" and direct_task_comp_ids:
-            if self._exceeds_budget(budget):
-                self._compress_verbose_fields_in_place(primary_cids)
-            _pop_non_direct(self.invariants, direct_invs, min_len=3)
-            _pop_non_direct(self.components, direct_task_comp_ids, min_len=1)
-            _pop_non_direct(self.capabilities, direct_caps, min_len=1)
-            _pop_non_direct(self.policies, direct_pols, min_len=1)
-            if self._exceeds_budget(budget) and not self._compact_decisions:
-                self._compact_decisions = True
-                self._prune_matched_reasons()
-                self._invalidate_budget_cache()
-            _pop_non_direct(self.invariants, direct_invs, min_len=1)
-            while len(self.contracts) > 1 and self._exceeds_budget(budget):
-                self._pop_item(self.contracts)
-            while len(self.policies) > 1 and self._exceeds_budget(budget):
-                self._pop_item(self.policies)
-            while len(self.capabilities) > 1 and self._exceeds_budget(budget):
-                self._pop_item(self.capabilities)
-            # Universal rank-ordered Stage 2: evict the lowest-ranked tail direct item across
-            # (invariants, components) while preserving at least 1 item per matched section.
-            rank_lookup = direct_rank_map or {}
-            while self._exceeds_budget(budget):
-                candidates: list[tuple[int, int, list[dict[str, Any]]]] = []
-                for sec_pri, lst in ((0, self.invariants), (1, self.components)):
-                    if len(lst) > 1:
-                        tail_id = str(lst[-1].get("id") or "")
-                        rk = rank_lookup.get(tail_id, 500 + len(lst))
-                        candidates.append((rk, sec_pri, lst))
-                if not candidates:
-                    break
-                candidates.sort(key=lambda item: (-item[0], -item[1]))
-                self._pop_item(candidates[0][2])
-        else:
-            # Stage 1b: Trim 1-hop expanded (non-direct) entities before touching any direct query matches.
-            _pop_non_direct(self.invariants, direct_invs, min_len=3)
-            _pop_non_direct(
-                self.components, primary_cids, min_len=1 if has_non_comp_direct else max(4, len(primary_cids) + 3)
-            )
-            _pop_non_direct(self.capabilities, direct_caps, min_len=3)
-
-            if not has_non_comp_direct and any(
-                len(collect_component_decisions(c)) > 3 for c in self.components if c.get("id") in primary_cids
-            ):
-                _pop_non_direct(self.components, primary_cids, min_len=max(1, len(primary_cids)))
-                _pop_non_direct(self.policies, direct_pols, min_len=1)
-                _pop_non_direct(self.capabilities, direct_caps, min_len=1)
-
-            _pop_non_direct(self.capabilities, direct_caps, min_len=2)
-            _pop_non_direct(self.policies, direct_pols, min_len=1)
-            if self.tier == "guardrails" and self._exceeds_budget(budget):
-                _pop_non_direct(self.capabilities, direct_caps, min_len=1)
-                if self._exceeds_budget(budget) and not self._compact_decisions:
-                    self._compact_decisions = True
-                    self._invalidate_budget_cache()
-            _pop_non_direct(self.invariants, direct_invs, min_len=2)
-            _pop_non_direct(self.invariants, direct_invs, min_len=1)
-            _pop_non_direct(self.capabilities, direct_caps, min_len=1)
-
-            # If still over budget and direct invariant/capability/policy matches exist, compact decision prose
-            # and trim lower-ranked tail components before evicting direct matches.
-            if has_non_comp_direct and self._exceeds_budget(budget):
-                if self.tier == "guardrails":
-                    self._compact_decisions = True
-                    self._invalidate_budget_cache()
-                while len(self.components) > 1 and self._exceeds_budget(budget):
-                    self._pop_item(self.components)
-
-            # Stage 2: If still over budget, trim lowest-ranked tail items while keeping primary components intact.
-            while len(self.invariants) > 3 and self._exceeds_budget(budget):
-                self._pop_item(self.invariants)
-
-            while len(self.policies) > 1 and self._exceeds_budget(budget):
-                self._pop_item(self.policies)
-
-            while len(self.invariants) > 2 and self._exceeds_budget(budget):
-                self._pop_item(self.invariants)
-
-            while len(self.capabilities) > 2 and self._exceeds_budget(budget):
-                self._pop_item(self.capabilities)
-
-            while len(self.invariants) > 1 and self._exceeds_budget(budget):
-                self._pop_item(self.invariants)
-
-            while len(self.capabilities) > 1 and self._exceeds_budget(budget):
-                self._pop_item(self.capabilities)
-
-        # Stage 3: If still over budget, trim remaining non-primary 1-hop components, compact secondary metadata, and compact decisions.
-        if self._exceeds_budget(budget):
-            _pop_non_direct(self.components, primary_cids, min_len=1)
-        if self._exceeds_budget(budget):
-            self._compress_verbose_fields_in_place(primary_cids)
-        if self._exceeds_budget(budget) and not self._compact_decisions:
-            self._compact_decisions = True
-            self._invalidate_budget_cache()
-        while len(self.contracts) > 1 and self._exceeds_budget(budget):
-            self._pop_item(self.contracts)
-        while len(self.components) > 1 and self._exceeds_budget(budget):
-            self._pop_item(self.components)
-
-        self._prune_matched_reasons()
-        self._invalidate_budget_cache()
-        _backfill_memories_into_headroom()
-        self._invalidate_budget_cache()
-        # Attach inferred co-change file hints strictly into remaining headroom after anchored memories,
-        # ensuring 0% displacement of primary entities, contracts, capabilities, policies, invariants, or memories.
-        cochange_cap = COCHANGE_TIER_CAPS.get(self.tier, 0)
-        if cochanged_candidates and cochange_cap > 0 and not self._exceeds_budget(budget):
-            for cand in cochanged_candidates[:cochange_cap]:
-                self.co_changed_files.append(cand)
-                self._invalidate_budget_cache()
-                if self._exceeds_budget(budget):
-                    self.co_changed_files.pop()
-                    self._invalidate_budget_cache()
-                    break
-        self._invalidate_budget_cache()
-        self.token_estimate = self._estimate_tokens()
+        enforce_token_budget(
+            self,
+            primary_cids,
+            direct_cap_ids=direct_cap_ids,
+            direct_inv_ids=direct_inv_ids,
+            direct_pol_ids=direct_pol_ids,
+            tier_budgets=tier_budgets,
+            cochanged_candidates=cochanged_candidates,
+            direct_task_comp_ids=direct_task_comp_ids,
+            direct_rank_map=direct_rank_map,
+        )
