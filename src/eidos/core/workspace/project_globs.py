@@ -374,7 +374,7 @@ def _append_glob_regex_piece(out: list[str], piece: str) -> None:
         prev = out[-1]
         if piece == prev and piece in (".*", "(?:.+/)?", "(?:/|/.+/)", "[^/]*"):
             return
-        if prev == ".*" and piece in ("(?:.+/)?", "[^/]*"):
+        if prev == ".*" and piece in ("(?:.+/)?", "[^/]*", "(?:/.*)?"):
             return
         if piece == ".*" and prev in ("(?:.+/)?", "[^/]*"):
             out[-1] = ".*"

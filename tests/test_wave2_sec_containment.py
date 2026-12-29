@@ -328,6 +328,12 @@ def test_sec4_project_globs_redos_collapsed_linear_time() -> None:
     assert _glob_fragment_to_regex("**/**") == ".*"
     assert _glob_fragment_to_regex("a/**/**") == "a/.*"
     assert _glob_fragment_to_regex("****.py") == r".*\.py"
+    assert _glob_fragment_to_regex("{a,a}/z") == "a/z"
+    assert _glob_fragment_to_regex("a/**/{**/,b/}z") == "a(?:/|/.+/)z"
+    assert _glob_fragment_to_regex("{**,x}/**") == ".*"
+    assert _glob_fragment_to_regex("{**/,b/}**.py") == r".*\.py"
+    assert _glob_fragment_to_regex("**{*,*}") == ".*"
+    assert _glob_fragment_to_regex("{a,}") == "(?:a|)"
 
     # Semantic equivalence preserved
     assert match_path_pattern("z", "**/**/**/z") > 0

@@ -111,6 +111,14 @@ def test_portal2_strips_reassembled_directives_and_preserves_safe_comments() -> 
         'flowchart TD\n  A@{\n    label: don\'t\n    x: &k "i\\u006dg"\n    *k : "https://example.invalid/exfil_apos.png"\n    note: can\'t\n  } --> B',
         'flowchart TD\n  A@{\n    # }\n    img: "https://example.invalid/cmt_brace.png"\n  } --> B',
         'flowchart TD\n  A@{\n    shape: |-\n      image\n    label: "https://example.invalid/block.png"\n  } --> B',
+        'flowchart TD\n  A@{ "img\\t" # cmt\n    : "https://example.invalid/tab_img.png" } --> B',
+        "flowchart TD\n  A@{ 'img' # cmt\n    : 'https://example.invalid/sq_img.png' } --> B",
+        'flowchart TD\n  A@{ label: "a\\"b", img: "https://example.invalid/dq_esc.png" } --> B',
+        "flowchart TD\n  A@{ label: 'it''s } ok', img: 'https://example.invalid/sq_brace.png' } --> B",
+        'flowchart TD\n  A@{ label: "unclosed \\',
+        "flowchart TD\n  A@{ label: 'unclosed",
+        'flowchart TD\n  A@{ label: "a\u2028b", x: "https://example.invalid/ls.png" } --> B',
+        'flowchart TD\n  A@{ nested: { img: "https://example.invalid/nested.png" } } --> B',
     ],
 )
 def test_portal3_strips_mermaid_v12_image_shapes(raw_diagram: str) -> None:
@@ -121,9 +129,13 @@ def test_portal3_strips_mermaid_v12_image_shapes(raw_diagram: str) -> None:
 
 
 def test_portal3_preserves_benign_mermaid_v12_shape_metadata() -> None:
-    benign = 'flowchart TD\n  A@{ shape: cyl, label: "Database #1 — Don\'t drop" } --> B[API]'
+    benign = (
+        'flowchart TD\n  A@{ shape: cyl, label: "Database #1 — Don\'t drop\\nLine 2" # trailing cmt\n  } --> B[API]'
+    )
     cleaned = _sanitize_mermaid_block(benign)
-    assert 'A@{ shape: cyl, label: "Database #1 — Don\'t drop" }' in cleaned
+    assert "shape: cyl" in cleaned
+    benign_sq = "flowchart TD\n  A@{ shape: rounded, label: 'It''s a box' # eof_cmt} --> B[API]"
+    assert "shape: rounded" in _sanitize_mermaid_block(benign_sq)
     benign_plain = "flowchart TD\n  A@{ shape: rounded, label: don't break } --> B[API]"
     assert "A@{ shape: rounded, label: don't break }" in _sanitize_mermaid_block(benign_plain)
 

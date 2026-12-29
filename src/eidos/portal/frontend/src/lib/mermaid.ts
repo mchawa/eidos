@@ -376,6 +376,9 @@ function scanMermaidShapeYaml(inner: string): {
   structural: string;
   normalized: string;
 } {
+  if (inner.includes("\u2028") || inner.includes("\u2029")) {
+    return { unsafe: true, structural: "", normalized: "" };
+  }
   let structural = "";
   let normalized = "";
   let i = 0;
@@ -383,9 +386,6 @@ function scanMermaidShapeYaml(inner: string): {
   while (i < n) {
     const ch = inner[i];
     const prev = i > 0 ? inner[i - 1] : "";
-    if (ch === "\u2028" || ch === "\u2029") {
-      return { unsafe: true, structural: "", normalized: "" };
-    }
     if (ch === "#" && (i === 0 || /\s/.test(prev))) {
       while (i < n && inner[i] !== "\n") {
         i += 1;

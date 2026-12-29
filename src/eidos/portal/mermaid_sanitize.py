@@ -190,8 +190,25 @@ _MERMAID_SHAPE_SAFE_ESCAPES: dict[str, str] = {
 }
 
 
+def _is_yaml_img_key_followed_by_colon(inner: str, pos: int) -> bool:
+    """Return True if a quoted ``img`` scalar at ``pos`` is followed (ignoring spaces/comments) by ``:``, ``\\n``, or EOF."""
+    k = pos
+    n = len(inner)
+    while k < n:
+        if inner[k] in (" ", "\t", "\r"):
+            k += 1
+        elif inner[k] == "#":
+            while k < n and inner[k] != "\n":
+                k += 1
+        else:
+            break
+    return k >= n or inner[k] in (":", "\n")
+
+
 def _scan_mermaid_shape_yaml(inner: str) -> tuple[bool, str, str]:
     """Scan Mermaid v12 ``@{ ... }`` YAML content in linear time; returns ``(unsafe, structural, normalized)``."""
+    if "\u2028" in inner or "\u2029" in inner:
+        return True, "", ""
     structural: list[str] = []
     normalized: list[str] = []
     i = 0
@@ -199,26 +216,22 @@ def _scan_mermaid_shape_yaml(inner: str) -> tuple[bool, str, str]:
     while i < n:
         ch = inner[i]
         prev = inner[i - 1] if i > 0 else ""
-        if ch in ("\u2028", "\u2029"):
-            return True, "", ""
         if ch == "#" and (i == 0 or prev.isspace()):
             while i < n and inner[i] != "\n":
                 i += 1
+            sep = "\n" if i < n else " "
+            structural.append(sep)
+            normalized.append(sep)
             if i < n:
-                structural.append("\n")
-                normalized.append("\n")
                 i += 1
-            else:
-                structural.append(" ")
-                normalized.append(" ")
             continue
-        if ch == '"' and prev in _MERMAID_SHAPE_YAML_QUOTE_PRECEDERS:
+        if ch in ('"', "'") and prev in _MERMAID_SHAPE_YAML_QUOTE_PRECEDERS:
             j = i + 1
             decoded_parts: list[str] = []
             closed = False
             while j < n:
                 c = inner[j]
-                if c == "\\":
+                if ch == '"' and c == "\\":
                     if j + 1 >= n:
                         return True, "", ""
                     mapped = _MERMAID_SHAPE_SAFE_ESCAPES.get(inner[j + 1])
@@ -227,39 +240,8 @@ def _scan_mermaid_shape_yaml(inner: str) -> tuple[bool, str, str]:
                     decoded_parts.append(mapped)
                     j += 2
                     continue
-                if c == '"':
-                    closed = True
-                    j += 1
-                    break
-                decoded_parts.append(c)
-                j += 1
-            if not closed:
-                return True, "", ""
-            decoded = "".join(decoded_parts)
-            if decoded.strip().lower() == "img":
-                k = j
-                while k < n:
-                    if inner[k] in (" ", "\t", "\r"):
-                        k += 1
-                    elif inner[k] == "#":
-                        while k < n and inner[k] != "\n":
-                            k += 1
-                    else:
-                        break
-                if k >= n or inner[k] in (":", "\n"):
-                    return True, "", ""
-            structural.append(" ")
-            normalized.append(f'"{decoded.replace(chr(34), " ")}"')
-            i = j
-            continue
-        if ch == "'" and prev in _MERMAID_SHAPE_YAML_QUOTE_PRECEDERS:
-            j = i + 1
-            decoded_parts = []
-            closed = False
-            while j < n:
-                c = inner[j]
-                if c == "'":
-                    if j + 1 < n and inner[j + 1] == "'":
+                if c == ch:
+                    if ch == "'" and j + 1 < n and inner[j + 1] == "'":
                         decoded_parts.append("'")
                         j += 2
                         continue
@@ -271,18 +253,8 @@ def _scan_mermaid_shape_yaml(inner: str) -> tuple[bool, str, str]:
             if not closed:
                 return True, "", ""
             decoded = "".join(decoded_parts)
-            if decoded.strip().lower() == "img":
-                k = j
-                while k < n:
-                    if inner[k] in (" ", "\t", "\r"):
-                        k += 1
-                    elif inner[k] == "#":
-                        while k < n and inner[k] != "\n":
-                            k += 1
-                    else:
-                        break
-                if k >= n or inner[k] in (":", "\n"):
-                    return True, "", ""
+            if decoded.strip().lower() == "img" and _is_yaml_img_key_followed_by_colon(inner, j):
+                return True, "", ""
             structural.append(" ")
             normalized.append(f'"{decoded.replace(chr(34), " ")}"')
             i = j
