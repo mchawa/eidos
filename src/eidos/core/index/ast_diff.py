@@ -25,25 +25,104 @@ from eidos.core.index.ast.indexer import get_ast_indexer
 from eidos.core.index.ast.preprocess import (
     _RUST_LIFETIME_AT_START_RE,
     CodeSymbol,
-    _extract_python_dunder_all_from_source,
-    _extract_sfc_script_blocks,
-    _extract_sg_node_name,
     _strip_leading_decorators_from_signature,
-    blank_comments_outside_strings,
-    non_comment_named_children,
     parse_sg_root,
+)
+from eidos.core.index.ast.preprocess import (
+    _extract_python_dunder_all_from_source as _extract_python_dunder_all_from_source,
 )
 from eidos.core.index.ast.visibility import (
     _extract_ts_exported_names,
     _is_boundary_export_symbol,
-    _is_public_symbol,
     _is_rust_plain_pub_visibility_node,
     _is_rust_test_or_private_mod_item,
-    _ts_enclosing_namespace_name,
-    classify_rust_visibility,
 )
 from eidos.core.index.ast.visibility import (
     _is_component_surface_symbol as _is_component_surface_symbol,
+)
+from eidos.core.index.ast.visibility import (
+    _is_public_symbol as _is_public_symbol,
+)
+from eidos.core.index.ast_diff_members import (
+    _AT_TOKEN_BLOCK_RE as _AT_TOKEN_BLOCK_RE,
+)
+from eidos.core.index.ast_diff_members import (
+    _CSS_COMMENT_RE as _CSS_COMMENT_RE,
+)
+from eidos.core.index.ast_diff_members import (
+    _CSS_CUSTOM_PROP_DECL_RE as _CSS_CUSTOM_PROP_DECL_RE,
+)
+from eidos.core.index.ast_diff_members import (
+    _PREPROC_VAR_DECL_RE as _PREPROC_VAR_DECL_RE,
+)
+from eidos.core.index.ast_diff_members import (
+    _PY_DATACLASS_DECO_RE as _PY_DATACLASS_DECO_RE,
+)
+from eidos.core.index.ast_diff_members import (
+    _PY_ENUM_BASE_NAMES as _PY_ENUM_BASE_NAMES,
+)
+from eidos.core.index.ast_diff_members import (
+    _PY_FIELD_BASE_NAMES as _PY_FIELD_BASE_NAMES,
+)
+from eidos.core.index.ast_diff_members import (
+    _ROUTE_RE as _ROUTE_RE,
+)
+from eidos.core.index.ast_diff_members import (
+    _SVELTE_PROP_RE as _SVELTE_PROP_RE,
+)
+from eidos.core.index.ast_diff_members import (
+    _VUE_PROPS_START_RE as _VUE_PROPS_START_RE,
+)
+from eidos.core.index.ast_diff_members import (
+    DESIGN_EXTS as DESIGN_EXTS,
+)
+from eidos.core.index.ast_diff_members import (
+    STYLE_EXTS as STYLE_EXTS,
+)
+from eidos.core.index.ast_diff_members import (
+    UI_COMPONENT_EXTS as UI_COMPONENT_EXTS,
+)
+from eidos.core.index.ast_diff_members import (
+    _balanced_block as _balanced_block,
+)
+from eidos.core.index.ast_diff_members import (
+    _clean_member_text as _clean_member_text,
+)
+from eidos.core.index.ast_diff_members import (
+    _extract_css_custom_props as _extract_css_custom_props,
+)
+from eidos.core.index.ast_diff_members import (
+    _extract_preproc_vars as _extract_preproc_vars,
+)
+from eidos.core.index.ast_diff_members import (
+    _extract_structural_member_summaries as _extract_structural_member_summaries,
+)
+from eidos.core.index.ast_diff_members import (
+    _extract_style_tokens as _extract_style_tokens,
+)
+from eidos.core.index.ast_diff_members import (
+    _extract_ui_contract as _extract_ui_contract,
+)
+from eidos.core.index.ast_diff_members import (
+    _extract_vue_define_props as _extract_vue_define_props,
+)
+from eidos.core.index.ast_diff_members import (
+    _normalize_ws as _normalize_ws,
+)
+from eidos.core.index.ast_diff_members import (
+    _parse_diff_root as _parse_diff_root,
+)
+from eidos.core.index.ast_diff_members import (
+    _scan_style_value as _scan_style_value,
+)
+from eidos.core.index.ast_diff_members import (
+    _strip_css_and_preproc_comments as _strip_css_and_preproc_comments,
+)
+from eidos.core.index.ast_diff_members import (
+    _strip_html_and_script_comments as _strip_html_and_script_comments,
+)
+from eidos.core.index.ast_diff_members import (
+    classify_design_changes as classify_design_changes,
 )
 
 #: Source extensions whose public symbols are compared structurally.
@@ -238,284 +317,6 @@ def _build_overload_safe_symbol_map(
                     n += 1
                 out[cand_key] = sig
     return out
-
-
-_PY_ENUM_BASE_NAMES = frozenset({"Enum", "IntEnum", "StrEnum", "Flag", "IntFlag", "ReprEnum"})
-_PY_FIELD_BASE_NAMES = frozenset({"TypedDict", "NamedTuple"})
-_PY_DATACLASS_DECO_RE = re.compile(r"@(?:[\w.]+\.)?dataclass\b")
-
-
-def _clean_member_text(raw: str, ext: str) -> str:
-    txt = raw or ""
-    if "//" in txt or "/*" in txt or (ext == ".py" and "#" in txt):
-        txt = blank_comments_outside_strings(txt, ext)
-    return re.sub(r"\s+", " ", txt).strip()
-
-
-def _parse_diff_root(content: str, lang: str) -> Any | None:
-    try:
-        return parse_sg_root(content, lang).root()
-    except (RuntimeError, ValueError):
-        return None
-
-
-def _extract_structural_member_summaries(content: str, suffix: str) -> dict[tuple[str, str, str], str]:
-    """Extract normalized public enum members and struct/dataclass/TypedDict/TS class fields for structural diffing (C17)."""
-    summaries: dict[tuple[str, str, str], str] = {}
-    if suffix in (".ts", ".tsx", ".mts", ".cts", ".vue", ".svelte"):
-        ts_lang = "tsx" if suffix in (".tsx", ".vue", ".svelte") else "typescript"
-        blocks = _extract_sfc_script_blocks(content) if suffix in (".vue", ".svelte") else [(content, 0)]
-        for blk, _ in blocks:
-            root = _parse_diff_root(blk, ts_lang)
-            if root is None:
-                continue
-            for edecl in root.find_all(kind="enum_declaration"):
-                ename = _extract_sg_node_name(edecl, ts_lang)
-                body = edecl.field("body") or next((c for c in edecl.children() if c.kind() == "enum_body"), None)
-                if not ename or body is None:
-                    continue
-                members = [
-                    cleaned
-                    for ch in non_comment_named_children(body)
-                    if ch.kind() in ("property_identifier", "enum_assignment", "string")
-                    and (cleaned := _clean_member_text(ch.text(), ".ts").rstrip(",").strip())
-                ]
-                if members:
-                    summaries[("enum", _ts_enclosing_namespace_name(edecl) or "", ename)] = "; ".join(members)
-            for ck in ("class_declaration", "abstract_class_declaration"):
-                for cdecl in root.find_all(kind=ck):
-                    cname = _extract_sg_node_name(cdecl, ts_lang)
-                    body = cdecl.field("body") or next((c for c in cdecl.children() if c.kind() == "class_body"), None)
-                    if not cname or body is None:
-                        continue
-                    fields: list[str] = []
-                    for ch in non_comment_named_children(body):
-                        if ch.kind() != "public_field_definition" or any(
-                            gc.kind() == "private_property_identifier"
-                            or (gc.kind() == "accessibility_modifier" and gc.text().strip() in ("private", "protected"))
-                            for gc in ch.children()
-                        ):
-                            continue
-                        fname_n = ch.field("name") or next(
-                            (
-                                gc
-                                for gc in ch.children()
-                                if gc.kind() in ("property_identifier", "string", "number", "computed_property_name")
-                            ),
-                            None,
-                        )
-                        if fname_n is None or fname_n.text().strip().startswith(("_", "#")):
-                            continue
-                        val_n = ch.field("value")
-                        raw_fld = (
-                            ch.text()[: max(0, val_n.range().start.index - ch.range().start.index)]
-                            .rstrip()
-                            .rstrip("=")
-                            .rstrip()
-                            if val_n is not None
-                            else ch.text().rstrip(";").strip()
-                        )
-                        if cleaned := _clean_member_text(raw_fld, ".ts").rstrip(";").strip():
-                            fields.append(cleaned)
-                    if fields:
-                        summaries[("class", _ts_enclosing_namespace_name(cdecl) or "", cname)] = "; ".join(fields)
-        return summaries
-
-    if suffix == ".py":
-        root = _parse_diff_root(content, "python")
-        if root is None:
-            return summaries
-        for cls in root.find_all(kind="class_definition"):
-            cur = cls.parent()
-            nested = False
-            while cur is not None:
-                if cur.kind() in ("function_definition", "class_definition"):
-                    nested = True
-                    break
-                cur = cur.parent()
-            cname = _extract_sg_node_name(cls, "python") if not nested else None
-            body = cls.field("body") if cname else None
-            if not cname or body is None:
-                continue
-            supers = cls.field("superclasses") or next((c for c in cls.children() if c.kind() == "argument_list"), None)
-            base_leaves = {
-                btxt.rsplit(".", 1)[-1].strip()
-                for b in (non_comment_named_children(supers) if supers is not None else ())
-                if b.kind() != "keyword_argument" and (btxt := b.text().split("[", 1)[0].strip())
-            }
-            is_enum = bool(base_leaves & _PY_ENUM_BASE_NAMES)
-            is_typed_fields = bool(base_leaves & _PY_FIELD_BASE_NAMES)
-            parent_n = cls.parent()
-            is_dataclass = bool(
-                parent_n is not None
-                and parent_n.kind() == "decorated_definition"
-                and any(
-                    ch.kind() == "decorator" and _PY_DATACLASS_DECO_RE.search(ch.text()) for ch in parent_n.children()
-                )
-            )
-            if not (is_enum or is_typed_fields or is_dataclass):
-                continue
-            members: list[str] = []
-            for stmt in non_comment_named_children(body):
-                assign = (
-                    next((c for c in stmt.children() if c.kind() == "assignment"), None)
-                    if stmt.kind() == "expression_statement"
-                    else None
-                )
-                left = assign.field("left") if assign is not None else None
-                if (
-                    assign is None
-                    or left is None
-                    or left.kind() != "identifier"
-                    or not (lname := left.text().strip())
-                    or lname.startswith("_")
-                    or (not is_enum and assign.field("type") is None)
-                ):
-                    continue
-                if cleaned := _clean_member_text(assign.text(), ".py"):
-                    members.append(cleaned)
-            if members:
-                summaries[("class", "", cname)] = "; ".join(members)
-        return summaries
-
-    if suffix == ".rs":
-        root = _parse_diff_root(content, "rust")
-        if root is None:
-            return summaries
-        for item in root.find_all(kind="enum_item"):
-            ename = _extract_sg_node_name(item, "rust")
-            vlist = item.field("body") or next((c for c in item.children() if c.kind() == "enum_variant_list"), None)
-            if not ename or vlist is None:
-                continue
-            variants = [
-                cleaned
-                for v in non_comment_named_children(vlist)
-                if v.kind() == "enum_variant" and (cleaned := _clean_member_text(v.text(), ".rs").rstrip(",").strip())
-            ]
-            if variants:
-                summaries[("enum", "", ename)] = "; ".join(variants)
-        for item in root.find_all(kind="struct_item"):
-            sname = _extract_sg_node_name(item, "rust")
-            body = item.field("body") or next(
-                (
-                    c
-                    for c in item.children()
-                    if c.kind() in ("field_declaration_list", "ordered_field_declaration_list")
-                ),
-                None,
-            )
-            if not sname or body is None:
-                continue
-            fields: list[str] = []
-            if body.kind() == "field_declaration_list":
-                for fld in non_comment_named_children(body):
-                    if fld.kind() != "field_declaration":
-                        continue
-                    vis = next((c for c in fld.children() if c.kind() == "visibility_modifier"), None)
-                    if classify_rust_visibility(vis) in ("pub", "restricted") and (
-                        cleaned := _clean_member_text(fld.text(), ".rs").rstrip(",").strip()
-                    ):
-                        fields.append(cleaned)
-            else:
-                cur_vis: str | None = None
-                f_idx = 0
-                for ch in body.children():
-                    ck = ch.kind()
-                    if ck == "visibility_modifier":
-                        cur_vis = classify_rust_visibility(ch)
-                    elif ck == ",":
-                        cur_vis = None
-                    elif ch.is_named() and "comment" not in ck and ck != "attribute_item":
-                        if cur_vis in ("pub", "restricted") and (cleaned := _clean_member_text(ch.text(), ".rs")):
-                            fields.append(f"{f_idx}: {cleaned}")
-                        f_idx += 1
-                        cur_vis = None
-            if fields:
-                summaries[("struct", "", sname)] = "; ".join(fields)
-        return summaries
-
-    if suffix == ".go":
-        root = _parse_diff_root(content, "go")
-        if root is None:
-            return summaries
-        for tspec in root.find_all(kind="type_spec"):
-            tname, tnode = _extract_sg_node_name(tspec, "go"), tspec.field("type")
-            flist = (
-                next((c for c in tnode.children() if c.kind() == "field_declaration_list"), None)
-                if tname and tnode is not None and tnode.kind() == "struct_type"
-                else None
-            )
-            if not tname or flist is None:
-                continue
-            fields: list[str] = []
-            for fld in non_comment_named_children(flist):
-                if fld.kind() != "field_declaration":
-                    continue
-                fnames = [c.text().strip() for c in fld.children() if c.kind() == "field_identifier"]
-                if fnames:
-                    exported = [n for n in fnames if n and n[0].isupper()]
-                    if exported:
-                        tail = " ".join(
-                            p
-                            for part in (fld.field("type"), fld.field("tag"))
-                            if part is not None and (p := _clean_member_text(part.text(), ".go"))
-                        )
-                        fields.extend(f"{n} {tail}".strip() for n in exported)
-                else:
-                    cleaned = _clean_member_text(fld.text(), ".go")
-                    base_tok = cleaned.split("`", 1)[0].strip().lstrip("*").split("[", 1)[0].rsplit(".", 1)[-1].strip()
-                    if base_tok and base_tok[0].isupper():
-                        fields.append(cleaned)
-            if fields:
-                summaries[("struct", "", tname)] = "; ".join(fields)
-        return summaries
-
-    if suffix == ".java":
-        root = _parse_diff_root(content, "java")
-        if root is None:
-            return summaries
-        for edecl in root.find_all(kind="enum_declaration"):
-            ename = _extract_sg_node_name(edecl, "java")
-            ebody = edecl.field("body") or next((c for c in edecl.children() if c.kind() == "enum_body"), None)
-            if not ename or ebody is None:
-                continue
-            consts: list[str] = []
-            for ec in non_comment_named_children(ebody):
-                if ec.kind() != "enum_constant":
-                    continue
-                cn = ec.field("name") or next((c for c in ec.children() if c.kind() == "identifier"), None)
-                if cn is None:
-                    continue
-                args_n = ec.field("arguments") or next((c for c in ec.children() if c.kind() == "argument_list"), None)
-                consts.append(
-                    f"{cn.text().strip()}{_clean_member_text(args_n.text(), '.java')}"
-                    if args_n is not None
-                    else cn.text().strip()
-                )
-            if consts:
-                summaries[("enum", "", ename)] = "; ".join(consts)
-        return summaries
-
-    if suffix in (".cs", ".csx"):
-        root = _parse_diff_root(content, "csharp")
-        if root is None:
-            return summaries
-        for edecl in root.find_all(kind="enum_declaration"):
-            ename = _extract_sg_node_name(edecl, "csharp")
-            ebody = edecl.field("body") or next(
-                (c for c in edecl.children() if c.kind() == "enum_member_declaration_list"), None
-            )
-            if not ename or ebody is None:
-                continue
-            members = [
-                cleaned
-                for em in non_comment_named_children(ebody)
-                if em.kind() == "enum_member_declaration"
-                and (cleaned := _clean_member_text(em.text(), ".cs").rstrip(",").strip())
-            ]
-            if members:
-                summaries[("enum", "", ename)] = "; ".join(members)
-    return summaries
 
 
 def public_symbol_map(
@@ -1192,470 +993,3 @@ def has_structural_changes(
 
     reasons = diff_public_symbols(old_content, new_content, p).reasons()
     return bool(reasons), reasons
-
-
-# ---------------------------------------------------------------------------
-# Design-structural change classification (DLT-2026-030)
-# ---------------------------------------------------------------------------
-
-STYLE_EXTS = {".css", ".scss", ".sass", ".less"}
-UI_COMPONENT_EXTS = {".tsx", ".jsx", ".vue", ".svelte", ".ts", ".js", ".html"}
-DESIGN_EXTS = STYLE_EXTS | UI_COMPONENT_EXTS
-
-_CSS_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
-_AT_TOKEN_BLOCK_RE = re.compile(r"@(theme|keyframes|font-face)\b([^{]*)\{", re.IGNORECASE)
-_ROUTE_RE = re.compile(r"""\bpath\s*[:=]\s*\{?\s*["'`]([^"'`]+)["'`]""")
-_SVELTE_PROP_RE = re.compile(r"\bexport\s+let\s+([A-Za-z_$][\w$]*)")
-_VUE_PROPS_START_RE = re.compile(r"\bdefineProps\b")
-
-
-def _strip_css_and_preproc_comments(content: str, *, allow_line_comments: bool = True) -> str:
-    """Strip /* ... */ and (in SCSS/Less/Sass) // ... comments outside quoted strings and url(...) expressions."""
-    out: list[str] = []
-    i = 0
-    n = len(content)
-    in_q: str | None = None
-    while i < n:
-        ch = content[i]
-        if in_q is not None:
-            if ch == "\\" and i + 1 < n:
-                out.append(content[i : i + 2])
-                i += 2
-                continue
-            out.append(ch)
-            if ch == in_q:
-                in_q = None
-            i += 1
-            continue
-        if ch in ('"', "'"):
-            in_q = ch
-            out.append(ch)
-            i += 1
-            continue
-        if (
-            ch in ("u", "U")
-            and content[i : i + 4].lower() == "url("
-            and (i == 0 or not (content[i - 1].isalnum() or content[i - 1] in ("_", "-")))
-        ):
-            out.append(content[i : i + 4])
-            i += 4
-            url_q: str | None = None
-            saw_unquoted_url = False
-            while i < n:
-                uch = content[i]
-                if url_q is not None:
-                    if uch == "\\" and i + 1 < n:
-                        out.append(content[i : i + 2])
-                        i += 2
-                        continue
-                    out.append(uch)
-                    if uch == url_q:
-                        url_q = None
-                    i += 1
-                    continue
-                if uch == "\\" and i + 1 < n:
-                    saw_unquoted_url = True
-                    out.append(content[i : i + 2])
-                    i += 2
-                    continue
-                if not saw_unquoted_url and uch == "/" and i + 1 < n and content[i + 1] == "*":
-                    end_c = content.find("*/", i + 2)
-                    i = (end_c + 2) if end_c != -1 else n
-                    out.append(" ")
-                    continue
-                if uch in ('"', "'"):
-                    url_q = uch
-                    out.append(uch)
-                    i += 1
-                    continue
-                if not uch.isspace() and uch != ")":
-                    saw_unquoted_url = True
-                out.append(uch)
-                i += 1
-                if uch == ")":
-                    break
-            continue
-        if ch == "/" and i + 1 < n:
-            if content[i + 1] == "*":
-                end_c = content.find("*/", i + 2)
-                i = (end_c + 2) if end_c != -1 else n
-                out.append(" ")
-                continue
-            if allow_line_comments and content[i + 1] == "/":
-                end_nl = content.find("\n", i + 2)
-                if end_nl == -1:
-                    break
-                out.append("\n")
-                i = end_nl + 1
-                continue
-        out.append(ch)
-        i += 1
-    return "".join(out)
-
-
-def _strip_html_and_script_comments(content: str, suffix: str) -> str:
-    """Strip HTML comments and JS/TS comments outside string literals for UI contract extraction."""
-    from eidos.core.index.ast.preprocess import blank_comments_outside_strings
-
-    if suffix == ".html":
-        return re.sub(r"<!--.*?-->", " ", content, flags=re.DOTALL)
-    if suffix in (".vue", ".svelte"):
-        no_html_cmt = re.sub(r"<!--.*?-->", " ", content, flags=re.DOTALL)
-        return blank_comments_outside_strings(no_html_cmt, ".tsx")
-    return blank_comments_outside_strings(content, suffix)
-
-
-def _extract_vue_define_props(content: str) -> list[tuple[str, str]]:
-    """Extract (type_arg, runtime_arg) pairs from Vue 3 defineProps<...>(...) calls with balanced delimiters."""
-    results: list[tuple[str, str]] = []
-    n = len(content)
-    for m in _VUE_PROPS_START_RE.finditer(content):
-        i = m.end()
-        while i < n and content[i].isspace():
-            i += 1
-        type_arg = ""
-        if i < n and content[i] == "<":
-            depth = 0
-            start = i + 1
-            in_q: str | None = None
-            esc = False
-            while i < n:
-                ch = content[i]
-                if esc:
-                    esc = False
-                elif in_q is not None:
-                    if ch == "\\":
-                        esc = True
-                    elif ch == in_q:
-                        in_q = None
-                elif ch == "/" and i + 1 < n and content[i + 1] == "*":
-                    end_c = content.find("*/", i + 2)
-                    i = (end_c + 2) if end_c != -1 else n
-                    continue
-                elif ch == "/" and i + 1 < n and content[i + 1] == "/":
-                    end_nl = content.find("\n", i + 2)
-                    i = (end_nl + 1) if end_nl != -1 else n
-                    continue
-                elif ch in ("'", '"', "`"):
-                    in_q = ch
-                elif ch == "<":
-                    depth += 1
-                elif ch == ">" and (i == 0 or content[i - 1] != "="):
-                    depth -= 1
-                    if depth == 0:
-                        type_arg = content[start:i]
-                        i += 1
-                        break
-                i += 1
-            while i < n and content[i].isspace():
-                i += 1
-        if i < n and content[i] == "(":
-            depth = 0
-            start = i + 1
-            in_q = None
-            esc = False
-            while i < n:
-                ch = content[i]
-                if esc:
-                    esc = False
-                elif in_q is not None:
-                    if ch == "\\":
-                        esc = True
-                    elif ch == in_q:
-                        in_q = None
-                elif ch == "/" and i + 1 < n and content[i + 1] == "*":
-                    end_c = content.find("*/", i + 2)
-                    i = (end_c + 2) if end_c != -1 else n
-                    continue
-                elif ch == "/" and i + 1 < n and content[i + 1] == "/":
-                    end_nl = content.find("\n", i + 2)
-                    i = (end_nl + 1) if end_nl != -1 else n
-                    continue
-                elif ch in ("'", '"', "`"):
-                    in_q = ch
-                elif ch == "(":
-                    depth += 1
-                elif ch == ")":
-                    depth -= 1
-                    if depth == 0:
-                        results.append((type_arg, content[start:i]))
-                        break
-                i += 1
-    return results
-
-
-def _balanced_block(content: str, open_idx: int) -> str:
-    """Return the text of a brace-balanced block starting at content[open_idx] == '{', ignoring quoted braces."""
-    depth = 0
-    in_q: str | None = None
-    i = open_idx
-    n = len(content)
-    while i < n:
-        ch = content[i]
-        if in_q is not None:
-            if ch == "\\" and i + 1 < n:
-                i += 2
-                continue
-            if ch == in_q:
-                in_q = None
-        elif ch in ('"', "'"):
-            in_q = ch
-        elif ch == "{":
-            depth += 1
-        elif ch == "}":
-            depth -= 1
-            if depth == 0:
-                return content[open_idx : i + 1]
-        i += 1
-    return content[open_idx:]
-
-
-def _normalize_ws(text: str) -> str:
-    return re.sub(r"\s+", " ", text).strip()
-
-
-_CSS_CUSTOM_PROP_DECL_RE = re.compile(r"(--[A-Za-z0-9_-]+)\s*:")
-_PREPROC_VAR_DECL_RE = re.compile(r"^[ \t]*([$@][A-Za-z0-9_-]+)\s*:", re.MULTILINE)
-
-
-def _scan_style_value(
-    clean: str,
-    start: int,
-    *,
-    stop_on_newline: bool = False,
-    require_semicolon: bool = False,
-) -> tuple[str, int] | None:
-    """Scan a CSS/preprocessor declaration value respecting quotes, parentheses, and #{...}/@{...} interpolations."""
-    n = len(clean)
-    i = start
-    in_q: str | None = None
-    paren_depth = 0
-    interp_depth = 0
-    while i < n:
-        ch = clean[i]
-        if in_q is not None:
-            if ch == "\\" and i + 1 < n:
-                i += 2
-                continue
-            if ch == in_q:
-                in_q = None
-            i += 1
-            continue
-        if ch in ('"', "'"):
-            in_q = ch
-            i += 1
-            continue
-        if ch in ("#", "@") and i + 1 < n and clean[i + 1] == "{":
-            interp_depth += 1
-            i += 2
-            continue
-        if ch == "}" and interp_depth > 0:
-            interp_depth -= 1
-            i += 1
-            continue
-        if ch == "(":
-            paren_depth += 1
-            i += 1
-            continue
-        if ch == ")":
-            if paren_depth > 0:
-                paren_depth -= 1
-            i += 1
-            continue
-        if paren_depth == 0 and interp_depth == 0:
-            if ch == ";":
-                return clean[start:i], i + 1
-            if ch in ("{", "}"):
-                return None if require_semicolon else (clean[start:i], i)
-            if stop_on_newline and ch in ("\r", "\n"):
-                return clean[start:i], i
-        i += 1
-    if require_semicolon:
-        return None
-    return clean[start:n], n
-
-
-def _extract_css_custom_props(clean: str, *, indented_sass: bool = False) -> list[tuple[str, str]]:
-    """Extract ``(--prop, value)`` declarations outside quoted strings and parentheses."""
-    out: list[tuple[str, str]] = []
-    n = len(clean)
-    i = 0
-    in_q: str | None = None
-    paren_depth = 0
-    while i < n:
-        ch = clean[i]
-        if in_q is not None:
-            if ch == "\\" and i + 1 < n:
-                i += 2
-                continue
-            if ch == in_q:
-                in_q = None
-            i += 1
-            continue
-        if ch in ('"', "'"):
-            in_q = ch
-            i += 1
-            continue
-        if ch == "(":
-            paren_depth += 1
-            i += 1
-            continue
-        if ch == ")":
-            if paren_depth > 0:
-                paren_depth -= 1
-            i += 1
-            continue
-        if paren_depth == 0 and ch == "-" and i + 1 < n and clean[i + 1] == "-":
-            m = _CSS_CUSTOM_PROP_DECL_RE.match(clean, i)
-            if m is not None and (i == 0 or not (clean[i - 1].isalnum() or clean[i - 1] in ("_", "-"))):
-                scanned = _scan_style_value(clean, m.end(), stop_on_newline=indented_sass)
-                if scanned is not None:
-                    val, next_i = scanned
-                    norm_val = _normalize_ws(val)
-                    if norm_val:
-                        out.append((m.group(1), norm_val))
-                    i = next_i
-                    continue
-        i += 1
-    return out
-
-
-def _extract_preproc_vars(clean: str, *, indented_sass: bool = False) -> list[tuple[str, str]]:
-    """Extract ``($var/@var, value)`` declarations supporting indented ``.sass`` and data-URI semicolons."""
-    out: list[tuple[str, str]] = []
-    for m in _PREPROC_VAR_DECL_RE.finditer(clean):
-        scanned = _scan_style_value(
-            clean,
-            m.end(),
-            stop_on_newline=indented_sass,
-            require_semicolon=not indented_sass,
-        )
-        if scanned is None:
-            continue
-        val, _ = scanned
-        norm_val = _normalize_ws(val)
-        if norm_val:
-            out.append((m.group(1), norm_val))
-    return out
-
-
-def _extract_style_tokens(content: str, *, suffix: str = "") -> set[str]:
-    """Extract design-token declarations from a stylesheet (custom props, preprocessor vars, @theme/@keyframes/@font-face)."""
-    clean = _strip_css_and_preproc_comments(content, allow_line_comments=(suffix != ".css"))
-    indented_sass = suffix == ".sass"
-    tokens: set[str] = set()
-    for name, value in _extract_css_custom_props(clean, indented_sass=indented_sass):
-        tokens.add(f"prop:{name}={value}")
-    for name, value in _extract_preproc_vars(clean, indented_sass=indented_sass):
-        tokens.add(f"var:{name}={value}")
-    for m in _AT_TOKEN_BLOCK_RE.finditer(clean):
-        brace_idx = clean.find("{", m.end() - 1)
-        block = _balanced_block(clean, brace_idx)
-        tokens.add(f"at:{m.group(1).lower()}:{_normalize_ws(m.group(2))}:{_normalize_ws(block)}")
-    return tokens
-
-
-def _extract_ui_contract(content: str, suffix: str) -> dict[str, set[str]]:
-    """Extract the public UI contract surface: exported names, *Props shapes, routes, and framework props."""
-    from eidos.core.index.ast.preprocess import blank_comments_outside_strings
-
-    exports: set[str] = set()
-    props: set[str] = set()
-    blocks = _extract_sfc_script_blocks(content) if suffix in (".vue", ".svelte") else [(content, 0)]
-    ts_lang = (
-        "tsx"
-        if suffix in (".tsx", ".jsx", ".vue", ".svelte")
-        else ("typescript" if suffix in (".ts", ".mts", ".cts") else "javascript")
-    )
-    if suffix != ".html":
-        for block_text, _ in blocks:
-            try:
-                ts_root = parse_sg_root(block_text, ts_lang).root()
-            except (RuntimeError, ValueError):
-                continue
-            exports.update(
-                _extract_ts_exported_names(block_text, ts_root=ts_root, lang=ts_lang, include_local_names=False)
-            )
-            if ts_lang != "javascript":
-                for k in ("interface_declaration", "type_alias_declaration"):
-                    for decl in ts_root.find_all(kind=k):
-                        pname = _extract_sg_node_name(decl, ts_lang)
-                        if pname and pname.endswith("Props"):
-                            body_node = decl.field("body") or decl.field("value")
-                            if body_node is not None:
-                                body_no_cmt = blank_comments_outside_strings(body_node.text(), ".ts")
-                                props.add(f"{pname}:{_normalize_ws(body_no_cmt)}")
-
-    comment_free = _strip_html_and_script_comments(content, suffix)
-    routes = set(_ROUTE_RE.findall(comment_free))
-    framework_props: set[str] = set()
-    if suffix == ".svelte":
-        for block_text, _ in blocks:
-            blk_clean = blank_comments_outside_strings(block_text, ".tsx")
-            framework_props.update(_SVELTE_PROP_RE.findall(blk_clean))
-    if suffix == ".vue":
-        for block_text, _ in blocks:
-            blk_clean = blank_comments_outside_strings(block_text, ".tsx")
-            for type_arg, runtime_arg in _extract_vue_define_props(blk_clean):
-                framework_props.add(_normalize_ws(f"{type_arg}|{runtime_arg}"))
-
-    return {"exports": exports, "props": props, "routes": routes, "framework_props": framework_props}
-
-
-def classify_design_changes(
-    old_content: str | None,
-    new_content: str | None,
-    file_path: Path | str,
-) -> tuple[str, list[str]]:
-    """Classify a frontend/styling diff into a design-drift category (DLT-2026-030).
-
-    Returns (category, reasons) where category is one of:
-    - ``"none"``: not a frontend/styling file.
-    - ``"token"``: design token mutation (CSS custom properties, preprocessor variables,
-      ``@theme`` / ``@keyframes`` / ``@font-face`` blocks, or token/theme module edits).
-    - ``"ui_contract"``: exported UI component, ``*Props`` shape, route, or framework prop changes.
-    - ``"body_only"``: internal layout tweaks or component internals with no token/contract impact.
-    """
-    p = Path(file_path)
-    suffix = p.suffix.lower()
-    if suffix not in DESIGN_EXTS:
-        return "none", []
-
-    is_style = suffix in STYLE_EXTS
-    if old_content is None or new_content is None:
-        verb = "added" if old_content is None else "deleted"
-        return ("token" if is_style else "ui_contract"), [f"{verb} file '{p.name}'"]
-    if old_content == new_content:
-        return "body_only", []
-
-    if is_style:
-        old_t = _extract_style_tokens(old_content, suffix=suffix)
-        new_t = _extract_style_tokens(new_content, suffix=suffix)
-        if old_t != new_t:
-            changed = sorted(t.split("=", 1)[0] for t in (old_t ^ new_t))
-            return "token", [f"design token declarations changed: {', '.join(changed[:5])}"]
-        return "body_only", []
-
-    # Token / theme modules in TS/JS (e.g. md3-tokens.ts, theme.ts): any substantive (non-comment) edit is a token change.
-    stem = p.stem.lower()
-    if suffix in (".ts", ".js") and ("token" in stem or "theme" in stem):
-        old_clean = _normalize_ws(_strip_html_and_script_comments(old_content, suffix))
-        new_clean = _normalize_ws(_strip_html_and_script_comments(new_content, suffix))
-        if old_clean != new_clean:
-            return "token", [f"token/theme module '{p.name}' modified"]
-        return "body_only", []
-
-    old_c, new_c = _extract_ui_contract(old_content, suffix), _extract_ui_contract(new_content, suffix)
-    reasons: list[str] = []
-    for key, label in (
-        ("exports", "exported UI symbols"),
-        ("props", "component Props contracts"),
-        ("routes", "route definitions"),
-        ("framework_props", "framework component props"),
-    ):
-        if old_c[key] != new_c[key]:
-            diff = sorted(x.split(":", 1)[0] for x in (old_c[key] ^ new_c[key]))
-            reasons.append(f"{label} changed: {', '.join(diff[:5])}")
-    if reasons:
-        return "ui_contract", reasons
-    return "body_only", []
