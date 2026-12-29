@@ -83,49 +83,73 @@ function escapeHtmlText(value: string): string {
   return value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 }
 
+const mdBlockScanner = new MarkdownIt("commonmark", {
+  html: true,
+  linkify: false,
+  typographer: false,
+}).enable(["table", "strikethrough"]);
+
+function collectProtectedCodeLines(lines: string[]): Set<number> {
+  const escapedTildeLines = new Set<number>();
+  let tokens: ReturnType<MarkdownIt["parse"]> = [];
+  for (let pass = 0; pass <= lines.length; pass += 1) {
+    tokens = mdBlockScanner.parse(lines.join("\n"), {});
+    let escapedAny = false;
+    for (const tok of tokens) {
+      if (
+        tok.type === "fence" &&
+        tok.markup.startsWith("~") &&
+        tok.info.includes(tok.markup) &&
+        tok.map
+      ) {
+        const lineIdx = tok.map[0];
+        if (!escapedTildeLines.has(lineIdx)) {
+          const tildePos = lines[lineIdx].indexOf("~");
+          if (tildePos >= 0) {
+            lines[lineIdx] = `${lines[lineIdx].slice(0, tildePos)}\\${lines[lineIdx].slice(tildePos)}`;
+            escapedTildeLines.add(lineIdx);
+            escapedAny = true;
+            break;
+          }
+        }
+      }
+    }
+    if (!escapedAny) {
+      break;
+    }
+  }
+  const protectedLines = new Set<number>();
+  for (const tok of tokens) {
+    if ((tok.type === "fence" || tok.type === "code_block") && tok.map) {
+      const [start, end] = tok.map;
+      for (let ln = start; ln < end; ln += 1) {
+        protectedLines.add(ln);
+      }
+    }
+  }
+  return protectedLines;
+}
+
 /**
- * Strip YAML frontmatter and pure `<!-- ... -->` HTML comments outside fenced code blocks and
- * inline backtick code spans so comments never render as literal escaped text under `html: false`.
+ * Strip YAML frontmatter and pure `<!-- ... -->` HTML comments outside fenced/indented code blocks
+ * and inline backtick code spans so comments never render as literal escaped text under `html: false`.
  */
 function preprocessMarkdown(raw: string): string {
   const normalized = raw.replace(/\r\n?/g, "\n").replace(FRONTMATTER_RE, "");
+  if (!normalized.includes("<!--") && !normalized.includes("~~~")) {
+    return normalized;
+  }
   const lines = normalized.split("\n");
+  const protectedLines = collectProtectedCodeLines(lines);
   const out: string[] = [];
 
-  let inFenceChar = "";
-  let inFenceLen = 0;
   let inHtmlComment = false;
 
-  for (const rawLine of lines) {
-    let line = rawLine;
-    if (inFenceChar) {
+  for (let lineIdx = 0; lineIdx < lines.length; lineIdx += 1) {
+    const line = lines[lineIdx];
+    if (!inHtmlComment && protectedLines.has(lineIdx)) {
       out.push(line);
-      const closeRe = new RegExp(`^(?: {0,3}>)* {0,3}${inFenceChar}{${inFenceLen},}[ \\t]*$`);
-      if (closeRe.test(line)) {
-        inFenceChar = "";
-        inFenceLen = 0;
-      }
       continue;
-    }
-
-    if (!inHtmlComment) {
-      const fenceMatch = /^(?: {0,3}>)* {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
-      if (fenceMatch) {
-        const ch = fenceMatch[1][0];
-        const rest = fenceMatch[2];
-        const isInlineBacktick = ch === "`" && rest.includes("`");
-        const isInlineTilde = ch === "~" && rest.includes(fenceMatch[1]);
-        if (!isInlineBacktick && !isInlineTilde) {
-          inFenceChar = ch;
-          inFenceLen = fenceMatch[1].length;
-          out.push(line);
-          continue;
-        }
-        if (isInlineTilde) {
-          const tildePos = line.indexOf("~");
-          line = `${line.slice(0, tildePos)}\\${line.slice(tildePos)}`;
-        }
-      }
     }
 
     if (!inHtmlComment && !line.includes("<!--")) {
@@ -470,7 +494,14 @@ function decorate(root: HTMLElement): void {
 
   // Links: in-portal spec navigation, in-page anchors, external hardening
   const elById = new Map<string, HTMLElement>();
-  root.querySelectorAll<HTMLElement>("[id]").forEach((el) => elById.set(el.id, el));
+  const elByLowerId = new Map<string, string>();
+  root.querySelectorAll<HTMLElement>("[id]").forEach((el) => {
+    elById.set(el.id, el);
+    const lowerId = el.id.toLowerCase();
+    if (!elByLowerId.has(lowerId)) {
+      elByLowerId.set(lowerId, el.id);
+    }
+  });
 
   root.querySelectorAll<HTMLAnchorElement>("a[href]").forEach((a) => {
     if (a.classList.contains("heading-anchor-link")) return;
@@ -481,9 +512,22 @@ function decorate(root: HTMLElement): void {
       const frag = safeDecodeURIComponent(normalizedHref.slice(1));
       if (elById.has(frag)) return;
       const prefixedFrag = `spec-${frag}`;
-      const prefixedEl = elById.get(prefixedFrag);
-      if (prefixedEl) {
+      if (elById.has(prefixedFrag)) {
         a.setAttribute("href", `#${encodeURIComponent(prefixedFrag)}`);
+        return;
+      }
+      const slugFrag = slugify(frag);
+      const slugPrefixed = slugFrag ? `spec-${slugFrag}` : "";
+      if (slugPrefixed && elById.has(slugPrefixed)) {
+        a.setAttribute("href", `#${encodeURIComponent(slugPrefixed)}`);
+        return;
+      }
+      const ciTarget =
+        elByLowerId.get(frag.toLowerCase()) ??
+        elByLowerId.get(prefixedFrag.toLowerCase()) ??
+        (slugPrefixed ? elByLowerId.get(slugPrefixed) : undefined);
+      if (ciTarget) {
+        a.setAttribute("href", `#${encodeURIComponent(ciTarget)}`);
         return;
       }
       if (looksLikeSpecId(frag)) {

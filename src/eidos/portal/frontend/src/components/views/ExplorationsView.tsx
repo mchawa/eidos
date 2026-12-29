@@ -39,23 +39,25 @@ export function getExplorationDeltas(exp: SpecExploration): string[] {
   const deltas: string[] = [];
   if (Array.isArray(exp.resulting_deltas)) {
     exp.resulting_deltas.forEach((d) => {
-      if (d && !deltas.includes(d)) deltas.push(d);
+      const s = String(d ?? "").trim();
+      if (s && !deltas.includes(s)) deltas.push(s);
     });
   }
   if (Array.isArray(exp.decision?.resulting_deltas)) {
     exp.decision!.resulting_deltas.forEach((d) => {
-      if (d && !deltas.includes(d)) deltas.push(d);
+      const s = String(d ?? "").trim();
+      if (s && !deltas.includes(s)) deltas.push(s);
     });
   }
   return deltas;
 }
 
 export function getExplorationFindings(exp: SpecExploration): string {
-  return exp.findings || exp.decision?.learnings || exp.decision?.findings || "";
+  return String(exp.findings ?? exp.decision?.learnings ?? exp.decision?.findings ?? "");
 }
 
 export function getExplorationRecommendation(exp: SpecExploration): string {
-  return exp.recommendation || exp.decision?.recommendation || "";
+  return String(exp.recommendation ?? exp.decision?.recommendation ?? "");
 }
 
 export function isExplorationArchived(exp: SpecExploration): boolean {
@@ -78,10 +80,10 @@ export function ExplorationsView({
 
   const selectedExp = React.useMemo<SpecExploration | null>(() => {
     if (!selectedExpId) return null;
-    const targetUpper = selectedExpId.toUpperCase();
+    const targetUpper = String(selectedExpId).toUpperCase();
     return (
       rawExplorations.find((e) => e.id === selectedExpId) ??
-      rawExplorations.find((e) => Boolean(e.id) && e.id.toUpperCase() === targetUpper) ??
+      rawExplorations.find((e) => e.id != null && String(e.id).toUpperCase() === targetUpper) ??
       null
     );
   }, [selectedExpId, rawExplorations]);
@@ -105,12 +107,12 @@ export function ExplorationsView({
     }
     prevInitialIdRef.current = initialSelectedId;
     if (rawExplorations.length === 0) return;
-    const reqKey = `${initialSelectedId.toUpperCase()}@${initialSelectedNonce ?? 0}`;
+    const reqKey = `${String(initialSelectedId).toUpperCase()}@${initialSelectedNonce ?? 0}`;
     if (lastConsumedKeyRef.current === reqKey) return;
-    const targetUpper = initialSelectedId.toUpperCase();
+    const targetUpper = String(initialSelectedId).toUpperCase();
     const match =
       rawExplorations.find((e) => e.id === initialSelectedId) ??
-      rawExplorations.find((e) => Boolean(e.id) && e.id.toUpperCase() === targetUpper);
+      rawExplorations.find((e) => e.id != null && String(e.id).toUpperCase() === targetUpper);
     if (match) {
       lastConsumedKeyRef.current = reqKey;
       setSelectedExpId(match.id);
@@ -129,24 +131,25 @@ export function ExplorationsView({
     const q = filterText.toLowerCase();
     return rawExplorations.filter((exp) => {
       const archived = isExplorationArchived(exp);
+      const expStatus = String(exp.status ?? "");
       if (statusFilter === "archived") {
         if (!archived) return false;
       } else if (statusFilter !== "all") {
-        if (archived || exp.status !== statusFilter) return false;
+        if (archived || expStatus !== statusFilter) return false;
       }
       if (!q) return true;
       const findings = getExplorationFindings(exp).toLowerCase();
       const recommendation = getExplorationRecommendation(exp).toLowerCase();
       const deltas = getExplorationDeltas(exp);
       return (
-        exp.id.toLowerCase().includes(q) ||
-        exp.title.toLowerCase().includes(q) ||
-        (exp.hypothesis && exp.hypothesis.toLowerCase().includes(q)) ||
+        String(exp.id ?? "").toLowerCase().includes(q) ||
+        String(exp.title ?? "").toLowerCase().includes(q) ||
+        String(exp.hypothesis ?? "").toLowerCase().includes(q) ||
         findings.includes(q) ||
         recommendation.includes(q) ||
         deltas.some(
           (d) =>
-            d.toLowerCase().includes(q) ||
+            String(d ?? "").toLowerCase().includes(q) ||
             resolveEntityTitle(d, labelIndex).toLowerCase().includes(q)
         )
       );
@@ -167,7 +170,7 @@ export function ExplorationsView({
       if (isExplorationArchived(e)) {
         record.archived = (record.archived || 0) + 1;
       } else {
-        const s = e.status || "proposed";
+        const s = String(e.status ?? "").trim() || "proposed";
         record[s] = (record[s] || 0) + 1;
       }
     });
@@ -175,8 +178,9 @@ export function ExplorationsView({
   }, [rawExplorations]);
 
   const getStatusBadge = (status: string, isArchived?: boolean) => {
+    const normalizedStatus = String(status ?? "");
     const baseBadge = (() => {
-      switch (status) {
+      switch (normalizedStatus) {
         case "adopted":
           return (
             <Badge variant="success" className="flex items-center gap-1">
@@ -210,13 +214,13 @@ export function ExplorationsView({
         default:
           return (
             <Badge variant="outline">
-              {formatStatus(status)}
+              {formatStatus(normalizedStatus)}
             </Badge>
           );
       }
     })();
 
-    if (!isArchived && status !== "archived") {
+    if (!isArchived && normalizedStatus !== "archived") {
       return baseBadge;
     }
 
@@ -459,7 +463,7 @@ export function ExplorationsView({
           const deltas = getExplorationDeltas(selectedExp);
           const findings = getExplorationFindings(selectedExp);
           const recommendation = getExplorationRecommendation(selectedExp);
-          const outcome = selectedExp.decision?.outcome || "";
+          const outcome = String(selectedExp.decision?.outcome ?? "");
           const hasCriteria = Array.isArray(selectedExp.exit_criteria)
             ? selectedExp.exit_criteria.length > 0
             : Boolean(

@@ -14,7 +14,7 @@ export function findEntityById<T extends IdentifiableEntity>(
   if (!targetId || !items || items.length === 0) {
     return undefined;
   }
-  const trimmed = targetId.trim();
+  const trimmed = String(targetId ?? "").trim();
   if (!trimmed) {
     return undefined;
   }
@@ -23,7 +23,7 @@ export function findEntityById<T extends IdentifiableEntity>(
     return exact;
   }
   const upper = trimmed.toUpperCase();
-  return items.find((item) => Boolean(item.id) && item.id.toUpperCase() === upper);
+  return items.find((item) => item.id != null && String(item.id).toUpperCase() === upper);
 }
 
 export interface TaggedSelection<K extends string> {

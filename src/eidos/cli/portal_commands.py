@@ -12,6 +12,7 @@ from eidos.cli._shared import (
     resolve_param_from_config,
 )
 from eidos.cli._workspace import resolve_cli_workspace
+from eidos.core.workspace.project import _safe_resolve_or_none
 from eidos.portal.builder import build_static_portal
 from eidos.portal.server import run_portal_server
 
@@ -20,6 +21,17 @@ portal_app = typer.Typer(
     help="Serve, preview, and build the interactive Eidos Living Web Portal.",
     add_completion=False,
 )
+
+
+def _parse_out_dir(raw: str | Path) -> Path:
+    """Parse --out ensuring empty, whitespace-only, or null-byte paths fail closed via fail_cli."""
+    if isinstance(raw, Path):
+        return raw
+    if "\x00" in raw:
+        fail_cli("Invalid --out: path must not contain null bytes.")
+    if not raw.strip():
+        fail_cli("Invalid --out: must be a non-empty directory path.")
+    return Path(raw)
 
 
 @portal_app.command("serve")
@@ -72,6 +84,7 @@ def build_site_cmd(
         "--out",
         "-o",
         help="Target output directory for the static site (defaults to ./site).",
+        parser=_parse_out_dir,
     ),
     single_file: bool = typer.Option(
         False,
@@ -86,8 +99,24 @@ def build_site_cmd(
         if ws.config_sources.get("portal.build.out_dir") == "file"
         else out_dir
     )
-    eff_out_dir = Path(resolve_param_from_config("out_dir", out_dir, default_out))
+    raw_eff_out = resolve_param_from_config("out_dir", out_dir, default_out)
+    if isinstance(raw_eff_out, str) and not raw_eff_out.strip():
+        fail_cli("Invalid --out: must be a non-empty directory path.")
+    eff_out_dir = Path(raw_eff_out)
     eff_single_file = bool(resolve_param_from_config("single_file", single_file, ws.config.portal.build.single_file))
+
+    try:
+        is_symlink_out = eff_out_dir.is_symlink()
+    except OSError:
+        is_symlink_out = False
+    if not is_symlink_out:
+        resolved_out = _safe_resolve_or_none(eff_out_dir)
+        resolved_repo = _safe_resolve_or_none(ws.repo_root)
+        if resolved_out is not None and resolved_repo is not None and resolved_out == resolved_repo:
+            fail_cli(
+                f"Invalid --out '{eff_out_dir}': output directory cannot be the repository root '{resolved_repo}'. "
+                "Specify a subdirectory (e.g. 'site' or 'docs/portal')."
+            )
 
     with cli_error_boundary():
         generated_dir = build_static_portal(

@@ -24,6 +24,8 @@ from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from markdown_it import MarkdownIt
+
 from eidos.core.workspace.project import atomic_write_bytes, check_not_symlink
 from eidos.core.workspace.safe_fs import safe_unlink
 
@@ -31,6 +33,8 @@ _UTF8_BOM = b"\xef\xbb\xbf"
 _NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 _TARGET_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 _SKILLS_DIR_RE = re.compile(r"^[^\s,:<>]+$")
+_CM_EOL_RE = re.compile(r"\r\n|\n|\r")
+_MD_BLOCK_MASK_PARSER = MarkdownIt("commonmark", {"html": True})
 _MARKER_NOTE = "· managed by `eidos init`; edits inside this block are overwritten"
 
 
@@ -98,42 +102,57 @@ def content_hash(inner: str) -> str:
 
 def _begin_re(name: str) -> re.Pattern[str]:
     return re.compile(
-        r"^[ \t]*<!--[ \t]*eidos:begin[ \t]+" + re.escape(name) + r"(?=[ \t]|-->)(?P<attrs>[^\r\n]*?)-->[ \t]*(?=\r?$)",
+        r"^ {0,3}<!--[ \t]*eidos:begin[ \t]+"
+        + re.escape(name)
+        + r"(?=[ \t]|-->)(?P<attrs>(?:(?!-->)[^\r\n])*?)-->[ \t]*(?=\r?$)",
         re.M,
     )
 
 
 def _end_re(name: str) -> re.Pattern[str]:
-    return re.compile(r"^[ \t]*<!--[ \t]*eidos:end[ \t]+" + re.escape(name) + r"[ \t]*-->[ \t]*(?=\r?$)", re.M)
+    return re.compile(r"^ {0,3}<!--[ \t]*eidos:end[ \t]+" + re.escape(name) + r"[ \t]*-->[ \t]*(?=\r?$)", re.M)
 
 
 def _opt_out_re(name: str) -> re.Pattern[str]:
-    return re.compile(r"^[ \t]*<!--[ \t]*eidos:" + re.escape(name) + r"[ \t]+off[ \t]*-->[ \t]*(?=\r?$)", re.M)
+    return re.compile(r"^ {0,3}<!--[ \t]*eidos:" + re.escape(name) + r"[ \t]+off[ \t]*-->[ \t]*(?=\r?$)", re.M)
+
+
+def _split_commonmark_lines(text: str) -> list[tuple[str, str]]:
+    """Split text strictly on CRLF/LF/CR boundaries, preserving exact line endings."""
+    lines: list[tuple[str, str]] = []
+    pos = 0
+    n = len(text)
+    while pos < n:
+        m = _CM_EOL_RE.search(text, pos)
+        if m is None:
+            lines.append((text[pos:], ""))
+            break
+        lines.append((text[pos : m.start()], m.group(0)))
+        pos = m.end()
+    return lines
 
 
 def _mask_fenced_code_blocks(text: str) -> str:
-    """Replace fenced code blocks (``` or ~~~) with spaces while preserving character offsets and line breaks."""
-    from eidos.core.spec.parser import match_markdown_fence_open
+    """Replace fenced and 4-space indented code blocks (including list-nested fences) with spaces, preserving offsets."""
+    if not text:
+        return ""
+    from eidos.core.spec.parser import neutralize_inline_tilde_spans
 
-    out: list[str] = []
-    fence_char = ""
-    fence_len = 0
-    for line in text.splitlines(keepends=True):
-        stripped = line.rstrip("\r\n")
-        ending = line[len(stripped) :]
-        if not fence_char:
-            fence_open = match_markdown_fence_open(stripped, max_indent=3)
-            if fence_open is not None:
-                fence_char, fence_len, _ = fence_open
-                out.append(" " * len(stripped) + ending)
-                continue
-            out.append(line)
-        else:
-            if re.match(rf"^[ \t]{{0,3}}{re.escape(fence_char)}{{{fence_len},}}[ \t]*$", stripped):
-                fence_char = ""
-                fence_len = 0
-            out.append(" " * len(stripped) + ending)
-    return "".join(out)
+    line_pairs = _split_commonmark_lines(text)
+    normalized = "\n".join(body for body, _ in line_pairs)
+    if line_pairs and line_pairs[-1][1]:
+        normalized += "\n"
+    tokens = _MD_BLOCK_MASK_PARSER.parse(neutralize_inline_tilde_spans(normalized))
+    masked_lines: set[int] = set()
+    for tok in tokens:
+        if tok.type in ("fence", "code_block") and tok.map is not None:
+            masked_lines.update(range(tok.map[0], min(tok.map[1], len(line_pairs))))
+    if not masked_lines:
+        return text
+    return "".join(
+        (" " * len(body) + ending) if idx in masked_lines else (body + ending)
+        for idx, (body, ending) in enumerate(line_pairs)
+    )
 
 
 def _line_no(text: str, offset: int) -> int:
@@ -359,6 +378,7 @@ def remove_managed_block(
     if remove_targets is not None:
         to_remove.update(remove_targets)
 
+    targets_to_keep: dict[str, str] | None = None
     if to_remove or keep_target is not None:
         targets = {
             t: d
@@ -369,26 +389,30 @@ def remove_managed_block(
         if block.targets and targets == block.targets:
             return BlockResult(BlockStatus.UNCHANGED, path, targets=targets)
         if targets:
-            hand_edited = block.sha is None or block.sha != content_hash(block.inner)
-            if hand_edited and not force:
-                return BlockResult(
-                    BlockStatus.MODIFIED,
-                    path,
-                    targets=dict(block.targets),
-                    detail="block content was edited by hand; re-run 'eidos init --force' to overwrite",
-                )
-            if content is None:
-                inner = block.inner
-            elif isinstance(content, str):
-                inner = content
-            else:
-                inner = content(targets)
-            rendered = render_managed_block(name, inner.replace("\r\n", "\n"), targets).replace("\n", newline)
-            if text[block.start : block.end] == rendered:
-                return BlockResult(BlockStatus.UNCHANGED, path, targets=targets)
-            new_text = text[: block.start] + rendered + text[block.end :]
-            _atomic_write(path, (_UTF8_BOM if has_bom else b"") + new_text.encode("utf-8"), root=root)
-            return BlockResult(BlockStatus.UPDATED, path, targets=targets)
+            targets_to_keep = targets
+
+    hand_edited = block.sha is None or block.sha != content_hash(block.inner)
+    if hand_edited and not force:
+        return BlockResult(
+            BlockStatus.MODIFIED,
+            path,
+            targets=dict(block.targets),
+            detail="block content was edited by hand; re-run 'eidos init --force' to overwrite",
+        )
+
+    if targets_to_keep is not None:
+        if content is None:
+            inner = block.inner
+        elif isinstance(content, str):
+            inner = content
+        else:
+            inner = content(targets_to_keep)
+        rendered = render_managed_block(name, inner.replace("\r\n", "\n"), targets_to_keep).replace("\n", newline)
+        if text[block.start : block.end] == rendered:
+            return BlockResult(BlockStatus.UNCHANGED, path, targets=targets_to_keep)
+        new_text = text[: block.start] + rendered + text[block.end :]
+        _atomic_write(path, (_UTF8_BOM if has_bom else b"") + new_text.encode("utf-8"), root=root)
+        return BlockResult(BlockStatus.UPDATED, path, targets=targets_to_keep)
 
     before = text[: block.start]
     after = text[block.end :]

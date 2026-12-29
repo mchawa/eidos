@@ -12,16 +12,29 @@ from rich.panel import Panel
 from rich.table import Table
 
 from eidos.cli._shared import (
+    _safe_exists,
+    _safe_is_symlink,
     console,
     echo_json,
     fail_cli,
     get_global_cli_path,
 )
-from eidos.cli._workspace import resolve_cli_workspace
+from eidos.cli._workspace import (
+    _is_repo_named_eidos,
+    has_eidos_markers,
+    resolve_cli_workspace,
+)
 from eidos.core.workspace.config import (
+    CONFIG_FILENAME,
     ConfigValidationError,
     get_config_schema_info,
     init_config_file,
+)
+from eidos.core.workspace.project import (
+    _has_symlink_loop,
+    _safe_is_dir,
+    _safe_is_file,
+    _safe_resolve_or_none,
 )
 
 config_app = typer.Typer(
@@ -77,7 +90,42 @@ def config_init_cmd(
     ),
 ) -> None:
     """Scaffold a commented, schema-validated starter eidos/eidos.yaml file."""
-    ws = resolve_cli_workspace(path, require_eidos=False, strict_config=False, json_output=json_output)
+    effective_path = path if path is not None else get_global_cli_path()
+    ws_target: Path | None = effective_path
+    if effective_path is not None:
+        dot_spec_child = effective_path / ".spec"
+        has_dot_spec = _safe_is_dir(dot_spec_child) and (
+            has_eidos_markers(dot_spec_child) or _safe_is_file(dot_spec_child / CONFIG_FILENAME)
+        )
+        specs_child = effective_path / "specs"
+        has_specs = _safe_is_dir(specs_child) and has_eidos_markers(specs_child)
+        resolved_eff = _safe_resolve_or_none(effective_path)
+        eff_name = resolved_eff.name if resolved_eff is not None else effective_path.name
+        is_named_repo = _is_repo_named_eidos(resolved_eff or effective_path) or (
+            eff_name in ("specs", "spec") and _safe_exists(effective_path / ".git")
+        )
+        if (
+            not _safe_is_symlink(effective_path)
+            and not _has_symlink_loop(effective_path)
+            and _safe_exists(effective_path)
+            and _safe_is_dir(effective_path)
+            and not has_eidos_markers(effective_path)
+            and not _safe_is_file(effective_path / CONFIG_FILENAME)
+            and (eff_name not in ("eidos", ".spec", "specs") or is_named_repo)
+            and not _safe_is_symlink(effective_path / "eidos")
+            and not _has_symlink_loop(effective_path / "eidos")
+            and not has_dot_spec
+            and not has_specs
+        ):
+            ws_target = effective_path / "eidos"
+
+    ws = resolve_cli_workspace(
+        ws_target,
+        explicit_target=(ws_target is not None),
+        require_eidos=False,
+        strict_config=False,
+        json_output=json_output,
+    )
     try:
         cfg_path = init_config_file(ws.eidos_dir, force=force)
     except (FileNotFoundError, FileExistsError, ConfigValidationError, OSError) as exc:

@@ -8,7 +8,7 @@ from typing import Any
 import orjson
 
 from eidos.core.workspace.project import _safe_is_file, _safe_resolve_or_none
-from eidos.portal.explorations import _add_unique, _resolve_portal_roots
+from eidos.portal.explorations import _add_unique, _coerce_portal_str, _resolve_portal_roots
 from eidos.portal.mermaid import (
     _extract_or_generate_flow_mermaid,
     _generate_screen_state_mermaid,
@@ -117,16 +117,15 @@ def _extract_design_systems(
                 tokens_data = {}
 
         raw_extends = fm.get("extends")
+        coerced_extends = _coerce_portal_str(raw_extends).strip()
         resolved_extends = (
-            _res(raw_extends, source_file_path=ds_rel_path or None)
-            if isinstance(raw_extends, str) and raw_extends.strip()
-            else raw_extends
+            _res(coerced_extends, source_file_path=ds_rel_path or None) or coerced_extends if coerced_extends else None
         )
-        raw_brand = fm.get("brand_name")
-        brand_name = raw_brand.strip() if isinstance(raw_brand, str) and raw_brand.strip() else ds["title"]
+        ds_title = _coerce_portal_str(ds.get("title"), sys_id)
+        brand_name = _coerce_portal_str(fm.get("brand_name")).strip() or ds_title
         sys_entry: dict[str, Any] = {
             "id": sys_id,
-            "title": ds["title"],
+            "title": ds_title,
             "client": "core",
             "brand_name": brand_name,
             "extends": resolved_extends,
@@ -145,30 +144,34 @@ def _extract_design_systems(
     clients: list[dict[str, Any]] = []
     for clt in specs_by_type.get("design/client", []):
         fm = clt["frontmatter"]
-        clt_id = clt["id"]
-        clt_path = str(clt.get("path") or "") or None
-        ds_ref = _res(fm.get("design_system", default_ds_id), source_file_path=clt_path) or default_ds_id
+        clt_id = _coerce_portal_str(clt.get("id"))
+        clt_path = _coerce_portal_str(clt.get("path")) or None
+        ds_ref = (
+            _res(_coerce_portal_str(fm.get("design_system"), default_ds_id), source_file_path=clt_path) or default_ds_id
+        )
         clt_to_ds[clt_id] = ds_ref
         ds_to_client.setdefault(ds_ref, clt_id)
 
         raw_clt_screens = fm.get("screens", []) or []
         resolved_clt_screens = [
-            (_res(ref, source_file_path=clt_path) or str(ref).strip()) if isinstance(ref, str) else ref
+            _res(ref_str, source_file_path=clt_path) or ref_str
             for ref in (raw_clt_screens if isinstance(raw_clt_screens, list) else [])
+            if (ref_str := _coerce_portal_str(ref).strip())
         ]
         raw_clt_flows = fm.get("flows", []) or []
         resolved_clt_flows = [
-            (_res(ref, source_file_path=clt_path) or str(ref).strip()) if isinstance(ref, str) else ref
+            _res(ref_str, source_file_path=clt_path) or ref_str
             for ref in (raw_clt_flows if isinstance(raw_clt_flows, list) else [])
+            if (ref_str := _coerce_portal_str(ref).strip())
         ]
 
         clients.append(
             {
                 "id": clt_id,
-                "title": clt["title"],
-                "platform": fm.get("platform", "web"),
+                "title": _coerce_portal_str(clt.get("title"), clt_id),
+                "platform": _coerce_portal_str(fm.get("platform"), "web"),
                 "design_system": ds_ref,
-                "container": _res(fm.get("container", "N/A"), source_file_path=clt_path) or "N/A",
+                "container": _res(_coerce_portal_str(fm.get("container"), "N/A"), source_file_path=clt_path) or "N/A",
                 "capabilities": clt_to_caps.get(clt_id, []),
                 "screens": resolved_clt_screens,
                 "flows": resolved_clt_flows,
@@ -185,7 +188,7 @@ def _extract_design_systems(
     screen_stem_counts: dict[str, int] = {}
     screen_stem_titles: dict[str, str] = {}
     for scr in specs_by_type.get("design/screen", []):
-        stitle = str(scr.get("title") or scr["id"])
+        stitle = _coerce_portal_str(scr.get("title"), _coerce_portal_str(scr.get("id")))
         screens_by_id[scr["id"]] = stitle
         spath = str(scr.get("path") or "").replace("\\", "/")
         while spath.startswith("./"):
@@ -206,20 +209,23 @@ def _extract_design_systems(
     flows: list[dict[str, Any]] = []
     for fl in specs_by_type.get("design/flow", []):
         fm = fl["frontmatter"]
-        fl_id = fl["id"]
-        fl_path = str(fl.get("path") or "") or None
-        flow_type = fm.get("flow_type", "client_internal")
+        fl_id = _coerce_portal_str(fl.get("id"))
+        fl_path = _coerce_portal_str(fl.get("path")) or None
+        flow_type = _coerce_portal_str(fm.get("flow_type"), "client_internal")
         raw_steps = fm.get("steps", [])
         steps: list[Any] = []
         for st in raw_steps if isinstance(raw_steps, list) else []:
             if isinstance(st, dict):
                 st_copy = dict(st)
-                raw_scr = st_copy.get("screen")
-                if isinstance(raw_scr, str) and raw_scr.strip():
-                    st_copy["screen"] = _res(raw_scr, source_file_path=fl_path) or raw_scr.strip()
-                raw_clt = st_copy.get("client")
-                if isinstance(raw_clt, str) and raw_clt.strip():
-                    st_copy["client"] = _res(raw_clt, source_file_path=fl_path) or raw_clt.strip()
+                for text_key in ("title", "action", "outcome"):
+                    if text_key in st_copy:
+                        st_copy[text_key] = _coerce_portal_str(st_copy.get(text_key))
+                raw_scr = _coerce_portal_str(st_copy.get("screen")).strip()
+                if raw_scr:
+                    st_copy["screen"] = _res(raw_scr, source_file_path=fl_path) or raw_scr
+                raw_clt = _coerce_portal_str(st_copy.get("client")).strip()
+                if raw_clt:
+                    st_copy["client"] = _res(raw_clt, source_file_path=fl_path) or raw_clt
                 steps.append(st_copy)
         body = fl.get("body", "")
         mermaid_steps = [s for s in steps if isinstance(s, dict)]
@@ -235,8 +241,8 @@ def _extract_design_systems(
         flows.append(
             {
                 "id": fl_id,
-                "title": fl["title"],
-                "status": fm.get("status", "active"),
+                "title": _coerce_portal_str(fl.get("title"), fl_id),
+                "status": _coerce_portal_str(fm.get("status"), "active"),
                 "flow_type": flow_type,
                 "client": derived_clients[0] if derived_clients else None,
                 "clients": derived_clients,
@@ -247,27 +253,54 @@ def _extract_design_systems(
             }
         )
 
+    def _coerce_named_or_scalar_items(raw_items: Any) -> list[Any]:
+        if not isinstance(raw_items, list):
+            return []
+        normalized_items: list[Any] = []
+        for entry in raw_items:
+            if isinstance(entry, dict):
+                entry_copy = dict(entry)
+                if "name" in entry_copy:
+                    entry_copy["name"] = _coerce_portal_str(entry_copy.get("name"))
+                if "description" in entry_copy:
+                    entry_copy["description"] = _coerce_portal_str(entry_copy.get("description"))
+                normalized_items.append(entry_copy)
+            else:
+                coerced_entry = _coerce_portal_str(entry).strip()
+                if coerced_entry:
+                    normalized_items.append(coerced_entry)
+        return normalized_items
+
     # UI Components
     ui_components: list[dict[str, Any]] = []
     for uic in specs_by_type.get("design/ui-component", []):
         fm = uic["frontmatter"]
-        uic_path = str(uic.get("path") or "") or None
-        raw_variants = fm.get("variants")
-        raw_states = fm.get("states")
+        uic_id = _coerce_portal_str(uic.get("id"))
+        uic_path = _coerce_portal_str(uic.get("path")) or None
         raw_uic_invs = fm.get("invariants")
+        norm_uic_invs: list[dict[str, Any]] = []
+        if isinstance(raw_uic_invs, list):
+            for x in raw_uic_invs:
+                if isinstance(x, dict):
+                    inv_copy = dict(x)
+                    inv_copy["id"] = _coerce_portal_str(inv_copy.get("id"))
+                    inv_copy["rule"] = _coerce_portal_str(inv_copy.get("rule"))
+                    if "test_binding" in inv_copy:
+                        inv_copy["test_binding"] = _coerce_portal_str(inv_copy.get("test_binding"))
+                    norm_uic_invs.append(inv_copy)
         ui_components.append(
             {
-                "id": uic["id"],
-                "title": uic["title"],
-                "design_system": _res(fm.get("design_system", default_ds_id), source_file_path=uic_path)
+                "id": uic_id,
+                "title": _coerce_portal_str(uic.get("title"), uic_id),
+                "design_system": _res(
+                    _coerce_portal_str(fm.get("design_system"), default_ds_id), source_file_path=uic_path
+                )
                 or default_ds_id,
-                "category": fm.get("category", "layouts"),
-                "status": fm.get("status", "active"),
-                "variants": raw_variants if isinstance(raw_variants, list) else [],
-                "states": raw_states if isinstance(raw_states, list) else [],
-                "invariants": [x for x in raw_uic_invs if isinstance(x, dict)]
-                if isinstance(raw_uic_invs, list)
-                else [],
+                "category": _coerce_portal_str(fm.get("category"), "layouts"),
+                "status": _coerce_portal_str(fm.get("status"), "active"),
+                "variants": _coerce_named_or_scalar_items(fm.get("variants")),
+                "states": _coerce_named_or_scalar_items(fm.get("states")),
+                "invariants": norm_uic_invs,
                 "body": uic["body"],
             }
         )
@@ -276,9 +309,8 @@ def _extract_design_systems(
     screens: list[dict[str, Any]] = []
     for scr in specs_by_type.get("design/screen", []):
         fm = scr["frontmatter"]
-        scr_id = scr["id"]
-        raw_states = fm.get("states", [])
-        states = raw_states if isinstance(raw_states, list) else []
+        scr_id = _coerce_portal_str(scr.get("id"))
+        states = _coerce_named_or_scalar_items(fm.get("states", []))
         raw_slots = fm.get("slots")
         slots = raw_slots if isinstance(raw_slots, dict) else {}
         mermaid_state = _generate_screen_state_mermaid(scr_id, states, [])
@@ -286,8 +318,8 @@ def _extract_design_systems(
         screens.append(
             {
                 "id": scr_id,
-                "title": scr["title"],
-                "route": fm.get("route", "/"),
+                "title": _coerce_portal_str(scr.get("title"), scr_id),
+                "route": _coerce_portal_str(fm.get("route"), "/"),
                 "client": owning_client,
                 "system_ref": clt_to_ds.get(owning_client, default_ds_id),
                 "states": states,

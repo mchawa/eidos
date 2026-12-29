@@ -1,10 +1,76 @@
 import * as React from "react";
-import type { SpecItem } from "@/types";
+import type { SpecItem, SpecMutation } from "@/types";
 
 export interface LoadedSpecChunk {
   id: string;
   body: string;
   frontmatter?: Record<string, any>;
+}
+
+function normalizeRawMutation(raw: Record<string, any>): SpecMutation {
+  const normalized: SpecMutation = {
+    ...raw,
+    operation: String(raw.operation ?? "modify").trim().toLowerCase() || "modify",
+    target: String(raw.target ?? "").trim(),
+  };
+  if (raw.title != null) {
+    const titleStr = String(raw.title);
+    if (titleStr.trim()) normalized.title = titleStr;
+    else delete normalized.title;
+  }
+  if (raw.details != null) {
+    const detailsStr = String(raw.details);
+    if (detailsStr.trim()) normalized.details = detailsStr;
+    else delete normalized.details;
+  }
+  return normalized;
+}
+
+/** Merge full frontmatter mutations (from a loaded ./specs/<id>.json chunk or inline spec frontmatter) into a delta's mutations list. */
+export function hydrateDeltaMutations(
+  baseMutations?: ReadonlyArray<SpecMutation> | null,
+  chunkMutations?: ReadonlyArray<any> | null
+): SpecMutation[] | undefined {
+  const normalizedChunk = Array.isArray(chunkMutations)
+    ? chunkMutations
+        .filter((m): m is Record<string, any> => Boolean(m) && typeof m === "object" && !Array.isArray(m))
+        .map(normalizeRawMutation)
+    : [];
+
+  const baseList = Array.isArray(baseMutations) ? [...baseMutations] : [];
+  if (normalizedChunk.length === 0) {
+    return baseMutations ? baseList : undefined;
+  }
+  if (baseList.length === 0) {
+    return normalizedChunk;
+  }
+  if (baseList.length === normalizedChunk.length) {
+    let changed = false;
+    const merged = baseList.map((base, idx) => {
+      const full = normalizedChunk[idx];
+      const nextDetails = base.details || full.details;
+      const nextExpect = base.expect ?? full.expect;
+      const nextTitle = base.title || full.title;
+      if (nextDetails !== base.details || nextExpect !== base.expect || nextTitle !== base.title) {
+        changed = true;
+        return {
+          ...full,
+          ...base,
+          ...(nextTitle ? { title: nextTitle } : {}),
+          ...(nextDetails ? { details: nextDetails } : {}),
+          ...(nextExpect !== undefined ? { expect: nextExpect } : {}),
+        };
+      }
+      return base;
+    });
+    return changed ? merged : baseList;
+  }
+  const baseHasDetails = baseList.some((m) => Boolean(m?.details));
+  const chunkHasDetails = normalizedChunk.some((m) => Boolean(m.details));
+  if (!baseHasDetails && chunkHasDetails) {
+    return normalizedChunk;
+  }
+  return baseList;
 }
 
 const chunkCache = new Map<string, LoadedSpecChunk>();

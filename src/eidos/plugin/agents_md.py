@@ -29,7 +29,7 @@ AGENTS_MD_BLOCK = "agents-md"
 CLAUDE_IMPORT_BLOCK = "claude-import"
 AGENTS_MD_TEMPLATE_REL = Path("agents-md.md")
 
-_CLAUDE_AGENTS_IMPORT_RE = re.compile(r"(?m)^\s*@(?:\./)?AGENTS\.md\s*$")
+_CLAUDE_AGENTS_IMPORT_RE = re.compile(r"(?m)^ {0,3}@(?:\./)?AGENTS\.md[ \t]*$")
 
 
 def locate_plugin_assets() -> Path:
@@ -80,6 +80,12 @@ def project_agents_md_block(
     if template is None:
         return None
     agents_md = root / AGENTS_MD_FILENAME
+    if not agents_md.is_symlink() and agents_md.is_dir():
+        return BlockResult(
+            BlockStatus.SKIPPED,
+            agents_md,
+            detail=f"{AGENTS_MD_FILENAME} is a directory; refusing to overwrite it",
+        )
     subprojects = discover_monorepo_subproject_eidos_paths(root)
     rendered = render_agents_md_block(template, subprojects=subprojects)
     try:
@@ -93,6 +99,18 @@ def project_agents_md_block(
         )
     except FileExistsError as exc:
         return BlockResult(BlockStatus.SKIPPED, agents_md, detail=str(exc))
+    except IsADirectoryError:
+        return BlockResult(
+            BlockStatus.SKIPPED,
+            agents_md,
+            detail=f"{AGENTS_MD_FILENAME} is a directory; refusing to overwrite it",
+        )
+    except UnicodeDecodeError as exc:
+        return BlockResult(
+            BlockStatus.MALFORMED,
+            agents_md,
+            detail=f"{AGENTS_MD_FILENAME} is not valid UTF-8 ({exc})",
+        )
 
 
 def should_project_claude_import(root: Path) -> bool:
@@ -113,6 +131,12 @@ def project_claude_import_block(root: Path, *, force: bool = False) -> BlockResu
             claude_md,
             detail="CLAUDE.md is a symlink; refusing to write through it",
         )
+    if claude_md.is_dir():
+        return BlockResult(
+            BlockStatus.SKIPPED,
+            claude_md,
+            detail=f"{CLAUDE_MD_FILENAME} is a directory; refusing to overwrite it",
+        )
     if claude_md.is_file():
         if is_managed_block_opted_out(claude_md, CLAUDE_IMPORT_BLOCK):
             return BlockResult(
@@ -123,6 +147,12 @@ def project_claude_import_block(root: Path, *, force: bool = False) -> BlockResu
         text = claude_md.read_text(encoding="utf-8", errors="replace")
         try:
             existing_block = read_managed_block(claude_md, CLAUDE_IMPORT_BLOCK)
+        except UnicodeDecodeError as exc:
+            return BlockResult(
+                BlockStatus.MALFORMED,
+                claude_md,
+                detail=f"{CLAUDE_MD_FILENAME} is not valid UTF-8 ({exc})",
+            )
         except ValueError as exc:
             return BlockResult(BlockStatus.MALFORMED, claude_md, detail=str(exc))
         if existing_block is None and _CLAUDE_AGENTS_IMPORT_RE.search(_mask_fenced_code_blocks(text.lstrip("\ufeff"))):
@@ -138,6 +168,18 @@ def project_claude_import_block(root: Path, *, force: bool = False) -> BlockResu
         )
     except FileExistsError as exc:
         return BlockResult(BlockStatus.SKIPPED, claude_md, detail=str(exc))
+    except IsADirectoryError:
+        return BlockResult(
+            BlockStatus.SKIPPED,
+            claude_md,
+            detail=f"{CLAUDE_MD_FILENAME} is a directory; refusing to overwrite it",
+        )
+    except UnicodeDecodeError as exc:
+        return BlockResult(
+            BlockStatus.MALFORMED,
+            claude_md,
+            detail=f"{CLAUDE_MD_FILENAME} is not valid UTF-8 ({exc})",
+        )
 
 
 def refresh_agents_md_subprojects(project_dir: Path) -> BlockResult | None:

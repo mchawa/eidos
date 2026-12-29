@@ -74,10 +74,10 @@ export function CommandDialog({
     return items
       .filter(
         (it) =>
-          (it.searchText && it.searchText.includes(q)) ||
-          (it.id || "").toLowerCase().includes(q) ||
-          (it.title || "").toLowerCase().includes(q) ||
-          (it.subtitle && it.subtitle.toLowerCase().includes(q))
+          (it.searchText && String(it.searchText).includes(q)) ||
+          String(it.id ?? "").toLowerCase().includes(q) ||
+          String(it.title ?? "").toLowerCase().includes(q) ||
+          String(it.subtitle ?? "").toLowerCase().includes(q)
       )
       .slice(0, 50);
   }, [items, query]);

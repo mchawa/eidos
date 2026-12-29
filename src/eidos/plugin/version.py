@@ -323,61 +323,62 @@ def has_eidos_skills_lock_entry(root: Path, *, skill_name: str | None = None) ->
     return any(name in skills for name in EIDOS_SKILL_NAMES)
 
 
-def find_installed_eidos_skill(project_dir: Path | None = None, *, resolve_git_root: bool = True) -> Path | None:
-    """Locate installed ``eidos/SKILL.md`` (or companion ``EIDOS_SKILL_NAMES``) in ``.agents/skills/`` or ``.<client>/skills/``."""
-    if project_dir is not None and project_dir.is_symlink():
-        return None
-    root = _resolve_plugin_root(project_dir=project_dir) if resolve_git_root else (project_dir or Path.cwd()).resolve()
+def _discover_installed_eidos_skills(root: Path) -> list[Path]:
+    """Return all contained non-symlinked ``SKILL.md`` paths across ``.agents/skills/`` and ``.<client>/skills/``."""
     root_res = _safe_resolve_or_none(root)
     if root_res is None:
-        return None
+        return []
 
-    def _find_skill_in_root(skill_name: str) -> Path | None:
-        # 1. Prioritize canonical .agents/skills/<skill_name>/SKILL.md ahead of alphabetically earlier dot-dirs.
-        if not _has_symlink_segment(root, f".agents/skills/{skill_name}"):
-            canonical_md = root / ".agents" / "skills" / skill_name / "SKILL.md"
-            if not canonical_md.is_symlink() and canonical_md.is_file():
-                md_res = _safe_resolve_or_none(canonical_md)
-                if md_res is not None and md_res.is_relative_to(root_res):
-                    return canonical_md
+    skill_roots: list[Path] = []
+    if not _has_symlink_segment(root, ".agents/skills"):
+        canonical_skills_dir = root / ".agents" / "skills"
+        if canonical_skills_dir.is_dir():
+            skill_roots.append(canonical_skills_dir)
 
-        # 2. Scan direct top-level dot-directories .<client>/skills/<skill_name>/SKILL.md.
-        try:
-            entries = sorted(root.iterdir(), key=lambda p: p.name)
-        except OSError:
-            return None
-        for entry in entries:
-            name = entry.name
-            if (
-                not name.startswith(".")
-                or name == ".agents"
-                or name in _EXCLUDED_SKILL_ROOT_DIRS
-                or entry.is_symlink()
-                or not entry.is_dir()
-            ):
-                continue
-            skills_dir = entry / "skills"
-            skill_dir = skills_dir / skill_name
-            if skills_dir.is_symlink() or not skills_dir.is_dir() or skill_dir.is_symlink():
+    try:
+        entries = sorted(root.iterdir(), key=lambda p: p.name)
+    except OSError:
+        entries = []
+    for entry in entries:
+        name = entry.name
+        if (
+            not name.startswith(".")
+            or name == ".agents"
+            or name in _EXCLUDED_SKILL_ROOT_DIRS
+            or entry.is_symlink()
+            or not entry.is_dir()
+        ):
+            continue
+        skills_dir = entry / "skills"
+        if skills_dir.is_symlink() or not skills_dir.is_dir():
+            continue
+        skill_roots.append(skills_dir)
+
+    discovered: list[Path] = []
+    seen_resolved: set[Path] = set()
+    for skill_name in EIDOS_SKILL_NAMES:
+        for skills_root in skill_roots:
+            skill_dir = skills_root / skill_name
+            if skill_dir.is_symlink() or not skill_dir.is_dir():
                 continue
             skill_md = skill_dir / "SKILL.md"
             if skill_md.is_symlink() or not skill_md.is_file():
                 continue
             md_res = _safe_resolve_or_none(skill_md)
-            if md_res is not None and md_res.is_relative_to(root_res):
-                return skill_md
-        return None
+            if md_res is None or not md_res.is_relative_to(root_res) or md_res in seen_resolved:
+                continue
+            seen_resolved.add(md_res)
+            discovered.append(skill_md)
+    return discovered
 
-    primary = _find_skill_in_root(EIDOS_SKILL_NAME)
-    if primary is not None:
-        return primary
-    for companion in EIDOS_SKILL_NAMES:
-        if companion == EIDOS_SKILL_NAME:
-            continue
-        found = _find_skill_in_root(companion)
-        if found is not None:
-            return found
-    return None
+
+def find_installed_eidos_skill(project_dir: Path | None = None, *, resolve_git_root: bool = True) -> Path | None:
+    """Locate installed ``eidos/SKILL.md`` (or companion ``EIDOS_SKILL_NAMES``) in ``.agents/skills/`` or ``.<client>/skills/``."""
+    if project_dir is not None and project_dir.is_symlink():
+        return None
+    root = _resolve_plugin_root(project_dir=project_dir) if resolve_git_root else (project_dir or Path.cwd()).resolve()
+    installed = _discover_installed_eidos_skills(root)
+    return installed[0] if installed else None
 
 
 def has_installed_eidos_skill(project_dir: Path | None = None, *, resolve_git_root: bool = True) -> bool:
@@ -433,25 +434,20 @@ def get_installed_plugin_version(project_dir: Path | None = None) -> str | None:
 
 
 def _discover_sibling_eidos_skills(primary_skill_md: Path, root: Path) -> list[Path]:
-    """Return ``primary_skill_md`` followed by any contained installed companion ``EIDOS_SKILL_NAMES`` files."""
+    """Return ``primary_skill_md`` followed by all other contained installed Eidos skills across client directories."""
     root_res = _safe_resolve_or_none(root)
     if root_res is None:
         return [primary_skill_md]
-    skills_root = primary_skill_md.parent.parent
-    primary_name = primary_skill_md.parent.name
-    discovered = [primary_skill_md]
-    for name in EIDOS_SKILL_NAMES:
-        if name == primary_name:
+    primary_res = _safe_resolve_or_none(primary_skill_md)
+    discovered: list[Path] = [primary_skill_md]
+    seen_resolved: set[Path] = {primary_res} if primary_res is not None else set()
+    for candidate in _discover_installed_eidos_skills(root):
+        cand_res = _safe_resolve_or_none(candidate)
+        if cand_res is not None and cand_res in seen_resolved:
             continue
-        skill_dir = skills_root / name
-        if skill_dir.is_symlink() or not skill_dir.is_dir():
-            continue
-        companion_md = skill_dir / "SKILL.md"
-        if companion_md.is_symlink() or not companion_md.is_file():
-            continue
-        md_res = _safe_resolve_or_none(companion_md)
-        if md_res is not None and md_res.is_relative_to(root_res):
-            discovered.append(companion_md)
+        if cand_res is not None:
+            seen_resolved.add(cand_res)
+        discovered.append(candidate)
     return discovered
 
 

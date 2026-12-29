@@ -15,12 +15,14 @@ from eidos.cli._shared import (
     console,
     echo_json,
     fail_cli,
+    is_cli_param_explicit,
     is_explicit_cli_path,
     prefix_project_item,
     prefix_project_path,
     resolve_param_from_config,
 )
 from eidos.cli._workspace import (
+    discover_workspace_eidos_dirs,
     format_rel_eidos_paths,
     resolve_cli_workspace,
     resolve_eidos_rel_prefix,
@@ -253,6 +255,121 @@ def _evaluate_project_drift(
         resolve_param_from_config("fail_on_warnings", fail_on_warnings, final_cfg.drift.fail_on_warnings)
     )
     return result, eff_warn_only, eff_fail_on_warnings, repo_root, display_eidos
+
+
+def _load_head_commit_warn_only(
+    git_root: Path,
+    repo_root: Path,
+    eidos_rel_prefix: str,
+    head_ref: str,
+) -> bool:
+    """Resolve ``drift.warn_only`` from ``head_ref`` config + env, failing closed on any config/symlink error."""
+    import subprocess
+
+    from eidos.core.workspace.config import CONFIG_FILENAME, parse_config_yaml_text
+    from eidos.vcs.snapshot import _head_tree_has_symlink
+
+    env_cfg, env_errs, _ = parse_config_yaml_text("", repo_root=None)
+    if env_errs:
+        return False
+    if not is_safe_git_ref(head_ref):
+        return bool(env_cfg.drift.warn_only)
+
+    git_root_res = _safe_resolve_or_none(git_root) or git_root
+    repo_root_res = _safe_resolve_or_none(repo_root) or repo_root
+    sub_prefix = (
+        str(repo_root_res.relative_to(git_root_res)).replace("\\", "/").strip("/")
+        if (repo_root_res != git_root_res and repo_root_res.is_relative_to(git_root_res))
+        else ""
+    )
+    clean_eidos_rel = eidos_rel_prefix.replace("\\", "/").strip("/")
+    rel_config = "/".join(p for p in (sub_prefix, clean_eidos_rel, CONFIG_FILENAME) if p)
+    if any(ch in rel_config for ch in ("\x00", "\r", "\n")) or _head_tree_has_symlink(
+        git_root_res, head_ref, "", rel_config
+    ):
+        return False
+
+    raw_text = ""
+    try:
+        ls_res = subprocess.run(
+            ["git", "-c", "core.quotePath=false", "ls-tree", "-z", "--end-of-options", head_ref, "--", rel_config],
+            cwd=git_root_res,
+            capture_output=True,
+            check=False,
+        )
+        if ls_res.returncode == 0:
+            ls_out = (ls_res.stdout or b"").decode("utf-8", errors="surrogateescape")
+            matched_rec = next(
+                (r for r in ls_out.split("\0") if r and r.split("\t", 1)[-1] == rel_config),
+                "",
+            )
+            if matched_rec:
+                if not matched_rec.startswith(("100644 ", "100755 ")):
+                    return False
+                show_res = subprocess.run(
+                    ["git", "show", "--end-of-options", f"{head_ref}:{rel_config}", "--"],
+                    cwd=git_root_res,
+                    capture_output=True,
+                    check=False,
+                )
+                if show_res.returncode != 0:
+                    return False
+                raw_text = (show_res.stdout or b"").decode("utf-8")
+    except (OSError, UnicodeDecodeError):
+        return False
+
+    cfg, errs, sources = parse_config_yaml_text(raw_text, repo_root=None)
+    if errs:
+        return False
+    if (
+        raw_text
+        and sources.get("portal.build.out_dir") == "file"
+        and _head_tree_has_symlink(git_root_res, head_ref, sub_prefix, cfg.portal.build.out_dir)
+    ):
+        return False
+    return bool(cfg.drift.warn_only)
+
+
+def _resolve_project_cfg_warn_only(
+    eidos_dir: Path | None,
+    *,
+    head: str,
+    uncommitted: bool,
+) -> bool:
+    """Resolve config/env ``drift.warn_only`` for one project on ``GitResolutionError``, failing closed on errors."""
+    try:
+        cli_ws = resolve_cli_workspace(
+            eidos_dir,
+            require_eidos=False,
+            strict_config=False,
+            reject_symlinks=False,
+        )
+    except (typer.Exit, OSError, ValueError, RuntimeError):
+        return False
+    if cli_ws.symlink_error is not None:
+        return False
+    git_root = find_git_root(cli_ws.repo_root)
+    if uncommitted or git_root is None:
+        if cli_ws.config_errors:
+            return False
+        return bool(cli_ws.config.drift.warn_only)
+    eidos_rel_prefix = resolve_eidos_rel_prefix(cli_ws.eidos_dir, cli_ws.repo_root)
+    return _load_head_commit_warn_only(git_root, cli_ws.repo_root, eidos_rel_prefix, head)
+
+
+def _resolve_git_error_warn_only(
+    eidos_dirs: list[Path | None],
+    *,
+    head: str,
+    uncommitted: bool,
+    warn_only: bool,
+) -> bool:
+    """Resolve effective ``warn_only`` when ``eidos drift`` handles ``GitResolutionError``."""
+    if is_cli_param_explicit("warn_only"):
+        return bool(warn_only)
+    targets = eidos_dirs or [None]
+    cfg_warn_only = all(_resolve_project_cfg_warn_only(ed, head=head, uncommitted=uncommitted) for ed in targets)
+    return bool(resolve_param_from_config("warn_only", warn_only, cfg_warn_only))
 
 
 def _render_rich_drift_report(result: Any, eff_fail_on_warnings: bool) -> None:
@@ -587,7 +704,17 @@ def drift_cmd(
                 fail_on_git_error=False,
             )
     except GitResolutionError as err:
-        eff_warn_only = bool(resolve_param_from_config("warn_only", warn_only, False))
+        err_targets: list[Path | None] = (
+            [path]
+            if explicit_path
+            else (list(discover_workspace_eidos_dirs(cwd_res, head_ref=None if uncommitted else head)) or [path])
+        )
+        eff_warn_only = _resolve_git_error_warn_only(
+            err_targets,
+            head=head,
+            uncommitted=uncommitted,
+            warn_only=warn_only,
+        )
         if not eff_warn_only:
             fail_cli(
                 str(err),
@@ -629,7 +756,12 @@ def drift_cmd(
                         boundaries_only=boundaries_only,
                     )
             except GitResolutionError as err:
-                eff_warn = bool(resolve_param_from_config("warn_only", warn_only, False))
+                eff_warn = _resolve_git_error_warn_only(
+                    [ed],
+                    head=head,
+                    uncommitted=uncommitted,
+                    warn_only=warn_only,
+                )
                 if not eff_warn:
                     any_should_fail = True
                 proj_rel = format_rel_eidos_paths([ed.parent], cwd_res)[0]
@@ -905,7 +1037,12 @@ def drift_cmd(
                 boundaries_only=boundaries_only,
             )
     except GitResolutionError as err:
-        eff_warn_only = bool(resolve_param_from_config("warn_only", warn_only, False))
+        eff_warn_only = _resolve_git_error_warn_only(
+            [eidos_dir],
+            head=head,
+            uncommitted=uncommitted,
+            warn_only=warn_only,
+        )
         if not eff_warn_only:
             fail_cli(
                 str(err),

@@ -60,6 +60,12 @@ def _resolve_delta_doc_or_fail(
         fail_cli(f"SpecDelta '{delta_id}' not found under '{eidos_dir}/deltas'.", json_output=json_output)
 
     doc = parse_spec_file(file_path)
+    if doc.doc_type == "unknown":
+        detail = "; ".join(doc.errors) if doc.errors else "missing or unrecognized specification type"
+        fail_cli(
+            f"Failed to read or parse SpecDelta '{file_path}': {detail}",
+            json_output=json_output,
+        )
     if doc.doc_type != "delta/mutation":
         living_id = doc.doc_id or delta_id
         fail_cli(
@@ -610,17 +616,19 @@ def delta_status_cmd(
     if delta_id and new_status:
         with cli_error_boundary(json_output=json_output):
             ok, msg, file_path, old_status = set_delta_status(eidos_dir, delta_id, new_status)
+        requested_status = new_status.strip().lower()
         if json_output:
-            echo_json(
-                {
-                    "success": ok,
-                    "message": msg,
-                    "delta_id": delta_id,
-                    "previous_status": old_status,
-                    "status": new_status.strip().lower(),
-                    "path": str(file_path) if file_path else None,
-                }
-            )
+            payload: dict[str, Any] = {
+                "success": ok,
+                "message": msg,
+                "delta_id": delta_id,
+                "previous_status": old_status,
+                "status": requested_status if ok else old_status,
+                "path": str(file_path) if file_path else None,
+            }
+            if not ok:
+                payload["requested_status"] = requested_status
+            echo_json(payload)
             if not ok:
                 raise typer.Exit(code=1)
             return

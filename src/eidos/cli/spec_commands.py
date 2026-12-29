@@ -174,6 +174,12 @@ def validate(
         None,
         help="Path to the directory containing .md specifications (defaults to ./eidos).",
     ),
+    path: Path | None = typer.Option(
+        None,
+        "--path",
+        "-p",
+        help="Path to the eidos specifications directory or workspace.",
+    ),
     fail_on_warnings: bool = typer.Option(
         False,
         "--fail-on-warnings/--no-fail-on-warnings",
@@ -186,8 +192,19 @@ def validate(
     ),
 ):
     """Validate all specification documents against their schemas and verify cross-references."""
+    if target_path is not None and path is not None:
+        fail_cli(
+            "Cannot combine positional TARGET_PATH with --path/-p; pass either a positional path or --path/-p.",
+            json_output=json_output,
+            extra_json={"is_clean": False},
+        )
+    active_param = "path" if path is not None else "target_path"
+    effective_target = path if path is not None else target_path
+    explicit_sub = effective_target is not None
+    explicit_any = explicit_sub or is_explicit_cli_path(effective_target, param_name=active_param)
+
     cwd_res = Path.cwd().resolve()
-    if not is_explicit_cli_path(target_path, param_name="target_path"):
+    if not explicit_any:
         all_projects = discover_workspace_eidos_dirs(cwd_res)
         root_eidos = cwd_res / "eidos"
         nested_projects = [p for p in all_projects if p != root_eidos]
@@ -301,16 +318,17 @@ def validate(
                 if any_failed:
                     raise typer.Exit(code=1)
                 return
-            target_path = all_projects[0]
+            effective_target = all_projects[0]
 
     cli_ws = resolve_cli_workspace(
-        target_path,
+        effective_target,
         require_eidos=False,
         strict_config=False,
         reject_symlinks=True,
         require_exists=True,
         json_output=json_output,
-        param_name="target_path",
+        param_name=active_param,
+        explicit_target=explicit_sub,
         extra_error_json={"is_clean": False},
     )
     raw_eidos = cli_ws.raw_eidos_dir
@@ -461,6 +479,8 @@ def spec_show_cmd(
         doc = parse_spec_file(file_path)
     if doc.doc_type == "delta/mutation":
         _fail_is_spec_delta(doc.doc_id or target_clean)
+    if doc.doc_type == "unknown" and doc.errors:
+        fail_cli(f"Failed to read or parse specification '{file_path}': {'; '.join(doc.errors)}")
 
     grid = Table.grid(padding=(0, 2))
     grid.add_column(style="bold cyan", justify="right")

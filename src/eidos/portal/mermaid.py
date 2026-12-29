@@ -183,7 +183,8 @@ def _neutralize_mermaid_directives(text: str) -> str:
 
 def _escape_mermaid_html_text(text: str) -> str:
     """HTML-escape text for Mermaid v12 htmlLabels without emitting `&#x27;` (which Mermaid mangles)."""
-    return html.escape(_neutralize_mermaid_directives(text), quote=True).replace("&#x27;", "'")
+    single_line = re.sub(r"[\r\n]+", " ", str(text or ""))
+    return html.escape(_neutralize_mermaid_directives(single_line), quote=True).replace("&#x27;", "'")
 
 
 def _escape_mermaid_edge_label(text: str) -> str:
@@ -1087,30 +1088,36 @@ def _extract_or_generate_flow_mermaid(
             lines.append(f"  {clt}->>{clt}: {msg}")
         return "\n".join(lines)
     else:
+        dict_steps = [s for s in steps if isinstance(s, dict)]
+        if not dict_steps:
+            return "flowchart LR\n  Start --> End"
         lines = ["flowchart LR"]
-        for i, s in enumerate(steps):
-            if not isinstance(s, dict):
-                continue
+        step_node_ids: list[str] = []
+        used_step_ids: set[str] = set()
+        for i, s in enumerate(dict_steps):
             raw_step_num = s.get("step") if s.get("step") is not None else (i + 1)
-            step_id = re.sub(r"[^a-zA-Z0-9_]", "_", str(raw_step_num)).strip("_") or str(i + 1)
+            base_slug = re.sub(r"[^a-zA-Z0-9_]+", "_", str(raw_step_num)).strip("_") or str(i + 1)
+            node_id = f"step{base_slug}"
+            if node_id in used_step_ids:
+                suffix_n = 2
+                while f"{node_id}_{suffix_n}" in used_step_ids:
+                    suffix_n += 1
+                node_id = f"{node_id}_{suffix_n}"
+            used_step_ids.add(node_id)
+            step_node_ids.append(node_id)
             step_label_num = _escape_mermaid_html_text(str(raw_step_num))
-            title = _escape_mermaid_html_text(re.sub(r"[\r\n]+", " ", str(s.get("title") or f"Step {raw_step_num}")))
+            title = _escape_mermaid_html_text(str(s.get("title") or f"Step {raw_step_num}"))
             raw_screen = re.sub(r"[\r\n]+", " ", str(s.get("screen") or ""))
             scr_text = _escape_mermaid_html_text(_resolve_screen_label(raw_screen)) if raw_screen else ""
             scr_label = f"<br/><small>{scr_text}</small>" if scr_text else ""
-            raw_outcome = re.sub(r"[\r\n]+", " ", str(s.get("outcome") or ""))
-            outcome_label = f"<br/><i>{_escape_mermaid_html_text(raw_outcome)}</i>" if raw_outcome else ""
-            lines.append(f'  step{step_id}["<b>Step {step_label_num}: {title}</b>{scr_label}{outcome_label}"]')
-        for i in range(len(steps) - 1):
-            s_curr = steps[i] if isinstance(steps[i], dict) else {}
-            s_next = steps[i + 1] if isinstance(steps[i + 1], dict) else {}
+            raw_outcome = str(s.get("outcome") or "")
+            outcome_label = f"<br/><i>{_escape_mermaid_html_text(raw_outcome)}</i>" if raw_outcome.strip() else ""
+            lines.append(f'  {node_id}["<b>Step {step_label_num}: {title}</b>{scr_label}{outcome_label}"]')
+        for i in range(len(dict_steps) - 1):
+            s_curr = dict_steps[i]
             raw_trigger = re.sub(r"[\r\n]+", " ", str(s_curr.get("action") or "next")).replace("|", "/")
             if len(raw_trigger) > 28:
                 raw_trigger = raw_trigger[:25] + "..."
             trigger = _escape_mermaid_edge_label(raw_trigger)
-            curr_raw = s_curr.get("step") if s_curr.get("step") is not None else (i + 1)
-            next_raw = s_next.get("step") if s_next.get("step") is not None else (i + 2)
-            curr_id = re.sub(r"[^a-zA-Z0-9_]", "_", str(curr_raw)).strip("_") or str(i + 1)
-            next_id = re.sub(r"[^a-zA-Z0-9_]", "_", str(next_raw)).strip("_") or str(i + 2)
-            lines.append(f'  step{curr_id} -->|"{trigger}"| step{next_id}')
+            lines.append(f'  {step_node_ids[i]} -->|"{trigger}"| {step_node_ids[i + 1]}')
         return "\n".join(lines)

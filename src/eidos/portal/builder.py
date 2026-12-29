@@ -5,6 +5,7 @@ import os
 import re
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 import orjson
 
@@ -290,6 +291,36 @@ def _build_chunked_bootstrap_payload(
     return bootstrap
 
 
+def _prune_stale_portal_files(
+    out_path: Path,
+    *,
+    single_file: bool,
+    written_specs: set[str],
+    written_assets: set[str],
+) -> None:
+    """Prune stale specs/*.json chunks and prior hashed assets/portal-*.{js,css} files on rebuild."""
+    specs_dir = out_path / "specs"
+    if specs_dir.is_dir() and not specs_dir.is_symlink():
+        for entry in list(specs_dir.iterdir()):
+            if entry.is_symlink() or not entry.is_file():
+                continue
+            if entry.suffix == ".json" and (single_file or entry.name not in written_specs):
+                entry.unlink()
+        if single_file and not any(specs_dir.iterdir()):
+            specs_dir.rmdir()
+
+    assets_dir = out_path / "assets"
+    if assets_dir.is_dir() and not assets_dir.is_symlink():
+        for entry in list(assets_dir.iterdir()):
+            if entry.is_symlink() or not entry.is_file():
+                continue
+            is_portal_asset = entry.name.startswith("portal-") and entry.suffix in (".js", ".css")
+            if is_portal_asset and (single_file or entry.name not in written_assets):
+                entry.unlink()
+        if single_file and not any(assets_dir.iterdir()):
+            assets_dir.rmdir()
+
+
 def build_static_portal(eidos_dir: Path, output_dir: Path, *, single_file: bool = False) -> Path:
     """Export the Eidos Living Web Portal as a local static site (chunked by default, or --single-file)."""
     if eidos_dir.is_symlink() or _has_symlink_loop(eidos_dir):
@@ -331,6 +362,10 @@ def build_static_portal(eidos_dir: Path, output_dir: Path, *, single_file: bool 
             validate_contained_path(d_path, root=out_path, error_cls=ValueError)
             if d_path.exists() and not d_path.is_dir():
                 raise ValueError(f"Output directory path '{d_path}' exists and is not a directory.")
+    else:
+        for d_path in (out_path / "assets", out_path / "specs"):
+            if d_path.is_symlink():
+                raise ValueError(f"Output directory path '{d_path}' is a symbolic link; refusing to modify.")
 
     # 1. Generate full portal data payload and deduplicate spec bodies in memory
     raw_data = get_portal_data(eidos_path)
@@ -347,10 +382,13 @@ def build_static_portal(eidos_dir: Path, output_dir: Path, *, single_file: bool 
 
     # 3. Prepare either single-file archive or chunked local static site (zero remote URLs)
     template_html = get_portal_html_template()
+    favicon_svg = get_portal_favicon_svg()
     if single_file:
         safe_json = _serialize_script_json(data)
+        inline_favicon_href = f"data:image/svg+xml,{quote(favicon_svg.strip(), safe='')}"
+        single_file_html = template_html.replace('href="/favicon.ico"', f'href="{inline_favicon_href}"')
         injected_data_script = f"<script>window.__EIDOS_DATA__ = {safe_json};</script>\n</head>"
-        static_html = template_html.replace("</head>", injected_data_script, 1)
+        static_html = single_file_html.replace("</head>", injected_data_script, 1)
     else:
         assets_dir = out_path / "assets"
         specs_dir = out_path / "specs"
@@ -390,15 +428,24 @@ def build_static_portal(eidos_dir: Path, output_dir: Path, *, single_file: bool 
 
     _queue_or_write_portal_bytes(index_file, static_html.encode("utf-8"), root=out_path, pending_writes=pending_writes)
     _queue_or_write_portal_bytes(
-        favicon_file, get_portal_favicon_svg().encode("utf-8"), root=out_path, pending_writes=pending_writes
+        favicon_file, favicon_svg.encode("utf-8"), root=out_path, pending_writes=pending_writes
     )
 
-    # 4. Commit validated directories and files atomically via safe_fs
+    # 4. Commit validated directories and files atomically via safe_fs, then prune stale build outputs
     safe_mkdir(out_path, root=out_path, error_cls=ValueError)
     if not single_file:
         safe_mkdir(out_path / "assets", root=out_path, error_cls=ValueError)
         safe_mkdir(out_path / "specs", root=out_path, error_cls=ValueError)
     for target_file, payload_bytes, target_root in pending_writes:
         safe_write_bytes(target_file, payload_bytes, root=target_root, error_cls=ValueError)
+
+    written_specs = {target.name for target, _, _ in pending_writes if target.parent == out_path / "specs"}
+    written_assets = {target.name for target, _, _ in pending_writes if target.parent == out_path / "assets"}
+    _prune_stale_portal_files(
+        out_path,
+        single_file=single_file,
+        written_specs=written_specs,
+        written_assets=written_assets,
+    )
 
     return out_path

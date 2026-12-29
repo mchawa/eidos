@@ -26,8 +26,37 @@ export const getTierStyle = (tierId?: string) => {
   }
 };
 
+const FLOWCHART_MERMAID_RESERVED_IDS = new Set<string>([
+  "callback",
+  "call",
+  "class",
+  "classdef",
+  "click",
+  "default",
+  "direction",
+  "end",
+  "flowchart",
+  "graph",
+  "href",
+  "link",
+  "links",
+  "linkstyle",
+  "style",
+  "subgraph",
+]);
+
 export function sanitizeNodeSlug(id: string): string {
-  return id.replace(/[^a-zA-Z0-9_]/g, "_");
+  const cleaned = String(id ?? "")
+    .trim()
+    .replace(/[^A-Za-z0-9_]+/g, "_")
+    .replace(/^_+|_+$/g, "");
+  if (!cleaned) {
+    return "node";
+  }
+  if (/^[0-9]/.test(cleaned) || FLOWCHART_MERMAID_RESERVED_IDS.has(cleaned.toLowerCase())) {
+    return `n_${cleaned}`;
+  }
+  return cleaned;
 }
 
 export function extractContainerDepIds(

@@ -5,7 +5,7 @@ import os
 import re
 from pathlib import Path
 
-from eidos.core.spec.parser import dump_spec_document
+from eidos.core.spec.parser import _parse_spec_content, dump_spec_document
 from eidos.core.spec.references import _find_enclosing_git_root
 from eidos.core.spec.validator import SpecValidator
 from eidos.core.workspace.assets import render_spec_template
@@ -13,7 +13,7 @@ from eidos.core.workspace.project import (
     _has_symlink_loop,
     validate_contained_path,
 )
-from eidos.core.workspace.safe_fs import safe_mkdir, safe_write_bytes, safe_write_text
+from eidos.core.workspace.safe_fs import safe_mkdir, safe_unlink, safe_write_bytes, safe_write_text
 
 _PROJECT_ROOT_MARKERS = (
     ".git",
@@ -223,11 +223,53 @@ def init_repository(
         ci_file = repo_root / rel_ci_path
         validate_contained_path(ci_file, root=repo_root, error_cls=ValueError)
 
+    # Pre-validate rendered system.md in-memory before mutating disk so dialect/schema errors leave zero partial writes.
+    sys_content: str | None = None
+    if title:
+        clean_title = title.strip()
+        raw_slug = re.sub(r"[^A-Z0-9_-]+", "-", (clean_title or "SYSTEM").upper()).strip("-") or "SYSTEM"
+        sys_id = raw_slug if raw_slug.startswith("SYS-") else f"SYS-{raw_slug}"
+        sys_title = clean_title or sys_id
+        sys_heading = re.sub(r"\s+", " ", sys_title).strip() or sys_id
+        sys_fm = {
+            "type": "product/system",
+            "id": sys_id,
+            "title": sys_title,
+            "status": "draft",
+            "archetypes": ["service"],
+        }
+        sys_body = render_spec_template("product/system", heading=sys_heading)
+        sys_content = dump_spec_document(sys_fm, sys_body)
+        in_mem_sys = _parse_spec_content(sys_file, sys_content)
+        pre_errors = SpecValidator().validate_document(in_mem_sys, root_dir=eidos_dir)
+        if pre_errors:
+            return False, f"Scaffolded specifications failed validation: {'; '.join(pre_errors)}", []
+
+    eidos_existed = eidos_dir.exists()
+    cache_existed = (eidos_dir / ".cache").exists()
+    newly_created_dirs: list[Path] = []
+    newly_created_files: list[Path] = []
+
+    def _record_missing_dirs(target_dir: Path) -> None:
+        cur = target_dir
+        while True:
+            if not cur.exists():
+                newly_created_dirs.append(cur)
+            if cur == eidos_dir or cur.parent == cur:
+                break
+            cur = cur.parent
+
+    if not eidos_existed:
+        newly_created_dirs.append(eidos_dir)
+    for d in skeleton_dirs:
+        _record_missing_dirs(d)
+
     for d in skeleton_dirs:
         safe_mkdir(d, root=eidos_dir, error_cls=ValueError)
         gitkeep = d / ".gitkeep"
         if not gitkeep.exists():
             safe_write_bytes(gitkeep, b"", root=eidos_dir, error_cls=ValueError)
+            newly_created_files.append(gitkeep)
         if gitkeep not in created_files:
             created_files.append(gitkeep)
 
@@ -240,38 +282,36 @@ def init_repository(
         if not dirnames and not filenames:
             gitkeep = p / ".gitkeep"
             validate_contained_path(gitkeep, root=eidos_dir, error_cls=ValueError)
+            if not gitkeep.exists():
+                newly_created_files.append(gitkeep)
             safe_write_bytes(gitkeep, b"", root=eidos_dir, error_cls=ValueError)
             if gitkeep not in created_files:
                 created_files.append(gitkeep)
 
     # Ensure self-contained eidos/.gitignore
-    _ensure_eidos_gitignore(eidos_dir)
     gitignore_file = eidos_dir / ".gitignore"
-    if gitignore_file.exists() and gitignore_file not in created_files:
-        created_files.append(gitignore_file)
+    gitignore_existed = gitignore_file.exists()
+    _ensure_eidos_gitignore(eidos_dir)
+    if gitignore_file.exists():
+        if not gitignore_existed:
+            newly_created_files.append(gitignore_file)
+        if gitignore_file not in created_files:
+            created_files.append(gitignore_file)
 
     # Root system.md: scaffold product/system frontmatter when title is provided,
     # otherwise create 0-byte system.md ready for user authoring.
-    if title:
-        clean_title = title.strip()
-        raw_slug = re.sub(r"[^A-Z0-9_-]+", "-", (clean_title or "SYSTEM").upper()).strip("-") or "SYSTEM"
-        sys_id = raw_slug if raw_slug.startswith("SYS-") else f"SYS-{raw_slug}"
-        sys_title = clean_title or sys_id
-        sys_fm = {
-            "type": "product/system",
-            "id": sys_id,
-            "title": sys_title,
-            "status": "draft",
-            "archetypes": ["service"],
-        }
-        sys_body = render_spec_template("product/system", heading=sys_title)
-        safe_write_text(sys_file, dump_spec_document(sys_fm, sys_body), root=eidos_dir, error_cls=ValueError)
-    elif not sys_file.exists():
+    sys_existed = sys_file.exists()
+    if sys_content is not None:
+        safe_write_text(sys_file, sys_content, root=eidos_dir, error_cls=ValueError)
+        if not sys_existed:
+            newly_created_files.append(sys_file)
+    elif not sys_existed:
         safe_write_bytes(sys_file, b"", root=eidos_dir, error_cls=ValueError)
+        newly_created_files.append(sys_file)
     if sys_file not in created_files:
         created_files.append(sys_file)
 
-    # Validate directory immediately
+    # Validate directory immediately; roll back any newly created skeleton artifacts on failure
     validator = SpecValidator()
     report = validator.validate_directory(eidos_dir)
     if not report.is_clean:
@@ -280,7 +320,26 @@ def init_repository(
             errs.extend(elist)
         for b in report.broken_references:
             errs.append(f"Broken ref: {b}")
-        return False, f"Scaffolded specifications failed validation: {'; '.join(errs)}", created_files
+        for f_rm in reversed(newly_created_files):
+            with contextlib.suppress(OSError, ValueError):
+                safe_unlink(f_rm, root=eidos_dir, missing_ok=True, error_cls=ValueError)
+        cache_dir = eidos_dir / ".cache"
+        if not cache_existed and cache_dir.is_dir() and not cache_dir.is_symlink():
+            for cache_entry in sorted(cache_dir.rglob("*"), key=lambda p: len(p.parts), reverse=True):
+                if cache_entry.is_file() or cache_entry.is_symlink():
+                    with contextlib.suppress(OSError):
+                        cache_entry.unlink(missing_ok=True)
+                elif cache_entry.is_dir():
+                    with contextlib.suppress(OSError):
+                        cache_entry.rmdir()
+            with contextlib.suppress(OSError):
+                cache_dir.rmdir()
+        for d_rm in sorted(set(newly_created_dirs), key=lambda p: len(p.parts), reverse=True):
+            if d_rm.is_dir() and not d_rm.is_symlink():
+                with contextlib.suppress(OSError):
+                    if not any(d_rm.iterdir()):
+                        d_rm.rmdir()
+        return False, f"Scaffolded specifications failed validation: {'; '.join(errs)}", []
 
     # Optional turnkey CI workflow template (non-destructive unless force=True)
     if ci_file is not None and (not ci_file.exists() or force):

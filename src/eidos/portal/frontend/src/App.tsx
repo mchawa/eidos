@@ -11,7 +11,7 @@ import { MemoryView } from "@/components/views/MemoryView";
 import { CommandDialog, type CommandItem } from "@/components/ui/command";
 import type { PortalData, SpecDriftStatus } from "@/types";
 import { SPEC_NAV_EVENT, resolveSpecTarget, type SpecNavDetail } from "@/lib/specNav";
-import { loadSpecChunk, registerSpecChunks } from "@/lib/specChunks";
+import { hydrateDeltaMutations, loadSpecChunk, registerSpecChunks } from "@/lib/specChunks";
 import { safeDecodeURIComponent } from "@/lib/utils";
 import {
   EntityLabelProvider,
@@ -91,9 +91,13 @@ class ViewErrorBoundary extends React.Component<
 
 export function projectPortalData(raw: PortalData): PortalData {
   const bodyById = new Map<string, string>();
+  const mutationsById = new Map<string, any[]>();
   (raw.specs || []).forEach((s) => {
     if (s.id && typeof s.body === "string" && s.body.length > 0) {
       bodyById.set(s.id, s.body);
+    }
+    if (s.id && Array.isArray(s.frontmatter?.mutations) && s.frontmatter.mutations.length > 0) {
+      mutationsById.set(s.id, s.frontmatter.mutations);
     }
   });
 
@@ -128,7 +132,12 @@ export function projectPortalData(raw: PortalData): PortalData {
   };
   for (const [k, list] of Object.entries(raw.deltas || {})) {
     if (Array.isArray(list)) {
-      hydratedDeltas[k] = withBody(list);
+      hydratedDeltas[k] = withBody(list).map((d) => {
+        const fmMutations = mutationsById.get(d.id);
+        if (!fmMutations) return d;
+        const mergedMutations = hydrateDeltaMutations(d.mutations, fmMutations);
+        return mergedMutations !== d.mutations ? { ...d, mutations: mergedMutations } : d;
+      });
     }
   }
 
@@ -156,10 +165,10 @@ export function isEntityInTabCollection(
   entityId: string
 ): boolean {
   if (!data || tab === "catalog" || tab === "home") return true;
-  const upper = entityId.trim().toUpperCase();
+  const upper = String(entityId ?? "").trim().toUpperCase();
   if (!upper) return false;
   const hasId = (list?: ReadonlyArray<{ id?: string }>): boolean =>
-    Boolean(list?.some((item) => item?.id && item.id.toUpperCase() === upper));
+    Boolean(list?.some((item) => item?.id != null && String(item.id).toUpperCase() === upper));
 
   switch (tab) {
     case "architecture":
@@ -361,9 +370,9 @@ export function App() {
 
       if (upper.startsWith("DEC-")) {
         const matchedDec = (data?.decisions || []).find(
-          (d) => d.id && d.id.toUpperCase() === upper
+          (d) => d?.id != null && String(d.id).toUpperCase() === upper
         );
-        const ownerId = matchedDec?.source_id || matchedDec?.source_entity;
+        const ownerId = String(matchedDec?.source_id ?? matchedDec?.source_entity ?? "").trim();
         if (ownerId && ownerId.toUpperCase() !== upper) {
           const ownerTab: TabKey =
             matchedDec?.source_type === "persona"
@@ -766,14 +775,16 @@ export function App() {
 
     // Architectural Decisions (DEC-*)
     (data.decisions || []).forEach((dec) => {
-      if (dec.id && !seenIds.has(dec.id)) {
-        seenIds.add(dec.id);
+      const decId = String(dec?.id ?? "");
+      if (decId && !seenIds.has(decId)) {
+        seenIds.add(decId);
         const ownerTitle = resolveEntityTitle(dec.source_id, labelIndex, "Architecture");
+        const decSummary = String(dec.decision ?? "").slice(0, 80);
         items.push({
-          id: dec.id,
-          title: formatDisplayTitle(dec.title, dec.id),
-          subtitle: `${ownerTitle} • ${dec.decision?.slice(0, 80) || ""}`,
-          searchText: `${dec.id} ${dec.title} ${dec.decision || ""} ${dec.rationale || ""} ${dec.source_id || ""} ${ownerTitle}`.toLowerCase(),
+          id: decId,
+          title: formatDisplayTitle(dec.title, decId),
+          subtitle: `${ownerTitle} • ${decSummary}`,
+          searchText: `${decId} ${dec.title ?? ""} ${dec.decision ?? ""} ${dec.rationale ?? ""} ${dec.source_id ?? ""} ${ownerTitle}`.toLowerCase(),
           category: "decisions",
           raw: dec,
         });
@@ -782,12 +793,13 @@ export function App() {
 
     // Invariants
     (data.invariants || []).forEach((inv) => {
-      seenIds.add(inv.id);
+      const invId = String(inv?.id ?? "");
+      seenIds.add(invId);
       items.push({
-        id: inv.id,
+        id: invId,
         title: humanizeInvariantTitle(inv),
-        subtitle: inv.rule,
-        searchText: `${inv.id} ${inv.title || ""} ${inv.category || ""} ${inv.rule || ""} ${inv.test_binding || ""}`.toLowerCase(),
+        subtitle: String(inv.rule ?? ""),
+        searchText: `${invId} ${inv.title ?? ""} ${inv.category ?? ""} ${inv.rule ?? ""} ${inv.test_binding ?? ""}`.toLowerCase(),
         category: "invariants",
         raw: inv,
       });
@@ -798,13 +810,14 @@ export function App() {
       Array.isArray(bucket) ? bucket : []
     );
     deltasList.forEach((d) => {
-      if (!d?.id || seenIds.has(d.id)) return;
-      seenIds.add(d.id);
+      const deltaId = String(d?.id ?? "");
+      if (!deltaId || seenIds.has(deltaId)) return;
+      seenIds.add(deltaId);
       items.push({
-        id: d.id,
-        title: formatDisplayTitle(d.title, d.id),
+        id: deltaId,
+        title: formatDisplayTitle(d.title, deltaId),
         subtitle: formatStatus(d.status),
-        searchText: `${d.id} ${d.title} ${d.status} ${d.motivation || ""} ${extractHeadings(d.body)}`.toLowerCase(),
+        searchText: `${deltaId} ${d.title ?? ""} ${d.status ?? ""} ${d.motivation ?? ""} ${extractHeadings(d.body)}`.toLowerCase(),
         category: "deltas",
         raw: d,
       });
@@ -812,12 +825,13 @@ export function App() {
 
     // Policies
     (data.policies || []).forEach((pol) => {
-      seenIds.add(pol.id);
+      const polId = String(pol?.id ?? "");
+      seenIds.add(polId);
       items.push({
-        id: pol.id,
-        title: formatDisplayTitle(pol.title, pol.id),
-        subtitle: pol.invariants?.[0]?.rule || humanizeToken(pol.category),
-        searchText: `${pol.id} ${pol.title} ${pol.category} ${extractHeadings(pol.body)}`.toLowerCase(),
+        id: polId,
+        title: formatDisplayTitle(pol.title, polId),
+        subtitle: String(pol.invariants?.[0]?.rule ?? "") || humanizeToken(pol.category),
+        searchText: `${polId} ${pol.title ?? ""} ${pol.category ?? ""} ${extractHeadings(pol.body)}`.toLowerCase(),
         category: "policies",
         raw: pol,
       });
@@ -825,12 +839,13 @@ export function App() {
 
     // Domains
     (data.domains || []).forEach((dom) => {
-      seenIds.add(dom.id);
+      const domId = String(dom?.id ?? "");
+      seenIds.add(domId);
       items.push({
-        id: dom.id,
-        title: formatDisplayTitle(dom.title, dom.id),
-        subtitle: dom.mission,
-        searchText: `${dom.id} ${dom.title} ${dom.mission || ""} ${extractHeadings(dom.body)}`.toLowerCase(),
+        id: domId,
+        title: formatDisplayTitle(dom.title, domId),
+        subtitle: String(dom.mission ?? ""),
+        searchText: `${domId} ${dom.title ?? ""} ${dom.mission ?? ""} ${extractHeadings(dom.body)}`.toLowerCase(),
         category: "domains",
         raw: dom,
       });
@@ -838,12 +853,13 @@ export function App() {
 
     // Capabilities
     (data.capabilities || []).forEach((cap) => {
-      seenIds.add(cap.id);
+      const capId = String(cap?.id ?? "");
+      seenIds.add(capId);
       items.push({
-        id: cap.id,
-        title: formatDisplayTitle(cap.title, cap.id),
-        subtitle: cap.summary,
-        searchText: `${cap.id} ${cap.title || ""} ${cap.summary || ""} ${extractHeadings(cap.body)}`.toLowerCase(),
+        id: capId,
+        title: formatDisplayTitle(cap.title, capId),
+        subtitle: String(cap.summary ?? ""),
+        searchText: `${capId} ${cap.title ?? ""} ${cap.summary ?? ""} ${extractHeadings(cap.body)}`.toLowerCase(),
         category: "capabilities",
         raw: cap,
       });
@@ -851,12 +867,13 @@ export function App() {
 
     // Personas
     (data.personas || []).forEach((per) => {
-      seenIds.add(per.id);
+      const perId = String(per?.id ?? "");
+      seenIds.add(perId);
       items.push({
-        id: per.id,
-        title: formatDisplayTitle(per.title, per.id),
-        subtitle: per.role || humanizeToken(per.archetype),
-        searchText: `${per.id} ${per.title} ${per.role || ""} ${extractHeadings(per.body)}`.toLowerCase(),
+        id: perId,
+        title: formatDisplayTitle(per.title, perId),
+        subtitle: String(per.role ?? "") || humanizeToken(per.archetype),
+        searchText: `${perId} ${per.title ?? ""} ${per.role ?? ""} ${extractHeadings(per.body)}`.toLowerCase(),
         category: "personas",
         raw: per,
       });
@@ -864,12 +881,14 @@ export function App() {
 
     // Explorations
     (data.explorations || []).forEach((exp) => {
-      seenIds.add(exp.id);
+      const expId = String(exp?.id ?? "");
+      seenIds.add(expId);
+      const hypSummary = String(exp.hypothesis ?? "").slice(0, 80);
       items.push({
-        id: exp.id,
-        title: formatDisplayTitle(exp.title, exp.id),
-        subtitle: `${formatStatus(exp.status)} • ${exp.hypothesis?.slice(0, 80) || ""}`,
-        searchText: `${exp.id} ${exp.title} ${exp.status} ${exp.hypothesis || ""} ${extractHeadings(exp.body)}`.toLowerCase(),
+        id: expId,
+        title: formatDisplayTitle(exp.title, expId),
+        subtitle: `${formatStatus(exp.status)} • ${hypSummary}`,
+        searchText: `${expId} ${exp.title ?? ""} ${exp.status ?? ""} ${exp.hypothesis ?? ""} ${extractHeadings(exp.body)}`.toLowerCase(),
         category: "explorations",
         raw: exp,
       });
@@ -877,10 +896,11 @@ export function App() {
 
     // Team Operational Memories (MEM-*)
     (data.memories || []).forEach((mem) => {
-      seenIds.add(mem.id);
+      const memId = String(mem?.id ?? "");
+      seenIds.add(memId);
       const targetsText = [
-        ...(mem.targets?.entities || []),
-        ...(mem.targets?.paths || []),
+        ...(Array.isArray(mem.targets?.entities) ? mem.targets.entities : []),
+        ...(Array.isArray(mem.targets?.paths) ? mem.targets.paths : []),
       ].join(" ");
       const memStateLabel =
         mem.status === "promoted"
@@ -890,10 +910,10 @@ export function App() {
           : formatMemoryFreshness(mem.freshness);
       const cleanSummary = mem.summary ? formatHumanProse(mem.summary, labelIndex).slice(0, 80) : "";
       items.push({
-        id: mem.id,
-        title: formatHumanProse(formatDisplayTitle(mem.title, mem.id), labelIndex),
+        id: memId,
+        title: formatHumanProse(formatDisplayTitle(mem.title, memId), labelIndex),
         subtitle: `${formatMemoryCategory(mem.category)} • ${memStateLabel}${cleanSummary ? ` • ${cleanSummary}` : ""}`,
-        searchText: `${mem.id} ${mem.title} ${mem.category} ${mem.status} ${mem.freshness} ${mem.summary || ""} ${targetsText} ${extractHeadings(mem.body)}`.toLowerCase(),
+        searchText: `${memId} ${mem.title ?? ""} ${mem.category ?? ""} ${mem.status ?? ""} ${mem.freshness ?? ""} ${mem.summary ?? ""} ${targetsText} ${extractHeadings(mem.body)}`.toLowerCase(),
         category: "memories",
         raw: mem,
       });
@@ -907,19 +927,20 @@ export function App() {
       ...(data.screens || []),
       ...(data.flows || []),
     ].forEach((de: any) => {
-      if (de.id && !seenIds.has(de.id)) {
-        seenIds.add(de.id);
+      const deId = String(de?.id ?? "");
+      if (deId && !seenIds.has(deId)) {
+        seenIds.add(deId);
         const sub =
-          de.route ||
+          String(de.route ?? "") ||
           (de.platform ? humanizeToken(de.platform) : "") ||
           (de.category ? humanizeToken(de.category) : "") ||
           (de.flow_type ? formatFlowType(de.flow_type) : "") ||
           "Design System";
         items.push({
-          id: de.id,
-          title: formatDisplayTitle(de.title, de.id),
+          id: deId,
+          title: formatDisplayTitle(de.title, deId),
           subtitle: sub,
-          searchText: `${de.id} ${de.title || ""} ${de.route || ""} ${de.category || ""}`.toLowerCase(),
+          searchText: `${deId} ${de.title ?? ""} ${de.route ?? ""} ${de.category ?? ""}`.toLowerCase(),
           category: "design",
           raw: de,
         });
@@ -927,14 +948,15 @@ export function App() {
     });
 
     // Specs not already indexed under a specialized category
-    data.specs.forEach((s) => {
-      if (!seenIds.has(s.id)) {
-        seenIds.add(s.id);
+    (data.specs || []).forEach((s) => {
+      const specId = String(s?.id ?? "");
+      if (specId && !seenIds.has(specId)) {
+        seenIds.add(specId);
         items.push({
-          id: s.id,
-          title: formatDisplayTitle(s.title, s.id),
+          id: specId,
+          title: formatDisplayTitle(s.title, specId),
           subtitle: formatSpecType(s.type),
-          searchText: `${s.id} ${s.title} ${s.path} ${extractHeadings(s.body)}`.toLowerCase(),
+          searchText: `${specId} ${s.title ?? ""} ${s.path ?? ""} ${extractHeadings(s.body)}`.toLowerCase(),
           category: "specs",
           raw: s,
         });

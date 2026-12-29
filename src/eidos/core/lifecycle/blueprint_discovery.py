@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-import contextlib
 import os
 import re
+import tomllib
 from pathlib import Path
 from typing import Any
 
@@ -180,11 +180,17 @@ def _inspect_manifest_container(cur: Path, root: Path, filenames: list[str]) -> 
             continue
 
         if fn == "pyproject.toml":
-            import tomllib
-
             try:
                 text = full.read_text(encoding="utf-8", errors="ignore")
-            except OSError:
+                parsed_toml = tomllib.loads(text)
+            except (OSError, tomllib.TOMLDecodeError, ValueError):
+                continue
+            raw_proj = parsed_toml.get("project")
+            proj_tbl = raw_proj if isinstance(raw_proj, dict) else {}
+            raw_tool = parsed_toml.get("tool")
+            raw_poetry = raw_tool.get("poetry") if isinstance(raw_tool, dict) else None
+            poetry_tbl = raw_poetry if isinstance(raw_poetry, dict) else {}
+            if not proj_tbl and not poetry_tbl:
                 continue
             py_web_deps = {
                 "fastapi",
@@ -199,20 +205,8 @@ def _inspect_manifest_container(cur: Path, root: Path, filenames: list[str]) -> 
                 "gunicorn",
                 "hypercorn",
             }
-            parsed_toml: dict[str, Any] = {}
-            with contextlib.suppress(tomllib.TOMLDecodeError, ValueError):
-                parsed_toml = tomllib.loads(text)
-            raw_proj = parsed_toml.get("project")
-            proj_tbl = raw_proj if isinstance(raw_proj, dict) else {}
-            raw_tool = parsed_toml.get("tool")
-            raw_poetry = raw_tool.get("poetry") if isinstance(raw_tool, dict) else None
-            poetry_tbl = raw_poetry if isinstance(raw_poetry, dict) else {}
             raw_title = proj_tbl.get("name") or poetry_tbl.get("name")
-            if isinstance(raw_title, str) and raw_title.strip():
-                title = raw_title.strip()
-            else:
-                m_name = re.search(r'^\s*name\s*=\s*["\']([^"\']+)["\']', text, re.MULTILINE)
-                title = m_name.group(1) if m_name else dir_label
+            title = raw_title.strip() if isinstance(raw_title, str) and raw_title.strip() else dir_label
 
             py_dep_names: set[str] = set()
             for raw_dep in proj_tbl.get("dependencies") or ():
@@ -288,7 +282,14 @@ def _inspect_manifest_container(cur: Path, root: Path, filenames: list[str]) -> 
             except OSError:
                 continue
             m_mod = re.search(r"^\s*module\s+(\S+)", text, re.MULTILINE)
-            title = m_mod.group(1).rstrip("/").split("/")[-1] if m_mod else dir_label
+            if m_mod:
+                mod_path = m_mod.group(1).strip('"`').rstrip("/")
+                mod_parts = [seg for seg in mod_path.split("/") if seg]
+                if len(mod_parts) > 1 and re.fullmatch(r"v\d+", mod_parts[-1]):
+                    mod_parts.pop()
+                title = mod_parts[-1] if mod_parts else dir_label
+            else:
+                title = dir_label
             ctype = "service" if (cur / "cmd").is_dir() else "library"
             found.append(
                 {
@@ -304,12 +305,14 @@ def _inspect_manifest_container(cur: Path, root: Path, filenames: list[str]) -> 
         if fn == "Cargo.toml":
             try:
                 text = full.read_text(encoding="utf-8", errors="ignore")
-            except OSError:
+                parsed_cargo = tomllib.loads(text)
+            except (OSError, tomllib.TOMLDecodeError, ValueError):
                 continue
-            if "[package]" not in text:
+            raw_pkg = parsed_cargo.get("package")
+            if not isinstance(raw_pkg, dict) or not raw_pkg:
                 continue
-            m_name = re.search(r'^\s*name\s*=\s*["\']([^"\']+)["\']', text, re.MULTILINE)
-            title = m_name.group(1) if m_name else dir_label
+            raw_name = raw_pkg.get("name")
+            title = raw_name.strip() if isinstance(raw_name, str) and raw_name.strip() else dir_label
             ctype = "cli" if (cur / "src" / "main.rs").is_file() else "library"
             found.append(
                 {

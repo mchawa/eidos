@@ -454,8 +454,15 @@ def extract_mermaid_blocks(body: str) -> list[MermaidBlock]:
 
     tokens = _MD_MERMAID_PARSER.parse(neutralize_inline_tilde_spans(normalized))
     blocks: list[MermaidBlock] = []
+    blockquote_depth = 0
 
     for tok in tokens:
+        if tok.type == "blockquote_open":
+            blockquote_depth += 1
+            continue
+        if tok.type == "blockquote_close":
+            blockquote_depth = max(0, blockquote_depth - 1)
+            continue
         if tok.type != "fence" or tok.map is None:
             continue
         info = (tok.info or "").strip()
@@ -467,10 +474,15 @@ def extract_mermaid_blocks(body: str) -> list[MermaidBlock]:
         fence_len = len(tok.markup) if tok.markup else 3
         end_idx = end_line - 1
         end_text = lines[end_idx].strip() if 0 <= end_idx < len(lines) else ""
-        # Strip leading blockquote markers when the fence lives inside a blockquote
-        if tok.level > 0:
-            end_text = re.sub(r"^(?:>\s*)+", "", end_text).strip()
-        closed = (end_line - start_line >= 2) and len(end_text) >= fence_len and set(end_text) == {fence_char}
+        # Strip leading blockquote markers only when the fence actually lives inside a blockquote
+        if blockquote_depth > 0:
+            end_text = re.sub(rf"^(?:>[ \t]*){{1,{blockquote_depth}}}", "", end_text).strip()
+        content_lines = tok.content.count("\n") + (1 if tok.content and not tok.content.endswith("\n") else 0)
+        closed = (
+            (end_line - start_line - content_lines >= 2)
+            and len(end_text) >= fence_len
+            and set(end_text) == {fence_char}
+        )
         raw_code = tok.content[:-1] if tok.content.endswith("\n") else tok.content
         body_line = start_line + 2 if (closed or start_line + 1 < len(lines)) else start_line + 1
         blocks.append(
@@ -634,7 +646,7 @@ def _validate_mermaid_structural(code: str) -> tuple[bool, str]:
             continue
         effective_lines.append(line)
         if not header:
-            header = line.split()[0].lower()
+            header = line.split()[0].split(";", 1)[0].lower()
 
     if not header:
         return False, "Mermaid diagram block contains no diagram declaration."
@@ -667,11 +679,14 @@ def _validate_mermaid_structural(code: str) -> tuple[bool, str]:
     # Check block nesting balance (`subgraph` / sequence blocks vs `end`) across ';'-separated statements
     if header in ("flowchart", "graph", "sequencediagram"):
         open_blocks = 0
-        for line_no_comment in unquoted_lines[1:]:
+        for line_idx, line_no_comment in enumerate(unquoted_lines):
             stripped_line = line_no_comment.strip()
             if not stripped_line:
                 continue
-            for stmt in split_mermaid_statements(stripped_line):
+            stmts = split_mermaid_statements(stripped_line)
+            if line_idx == 0:
+                stmts = stmts[1:]
+            for stmt in stmts:
                 stmt_s = stmt.strip()
                 if not stmt_s:
                     continue

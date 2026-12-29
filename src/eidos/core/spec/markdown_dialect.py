@@ -20,15 +20,16 @@ from markdown_it.token import Token
 
 CANONICAL_ALERT_TYPES: frozenset[str] = frozenset({"NOTE", "TIP", "IMPORTANT", "WARNING", "CAUTION"})
 
-_MD_LINT_PARSER = MarkdownIt("commonmark", {"html": True}).enable(["table", "strikethrough"])
+_MD_LINT_PARSER = MarkdownIt("commonmark", {"html": True}).enable(["table", "strikethrough"]).disable("text_join")
 
 _ALERT_MARKER_RE = re.compile(r"^\[!([A-Za-z0-9_-]+)\]([+-])?(.*)$")
-_WIKILINK_RE = re.compile(r"!?\[\[[^\[\]\r\n]+\]\]")
+_WIKILINK_RE = re.compile(r"(?:!|(?<![A-Za-z0-9_)\]]))\[\[[^\[\]\r\n]+\]\]")
 _MKDOCS_ADMONITION_RE = re.compile(r"^(?:!!!|\?\?\?\+?)[ \t]+[A-Za-z0-9_-]+")
 _PANDOC_FENCED_DIV_RE = re.compile(r"^:{3,}(?:[ \t]+|\{|$)")
 _PANDOC_ATTR_INNER_RE = re.compile(r"[.#][A-Za-z0-9_.:=# \t-]+")
-_GITLAB_MULTILINE_QUOTE_RE = re.compile(r"^>>>(?:[ \t]|$)")
+_GITLAB_MULTILINE_QUOTE_RE = re.compile(r"^>>>[ \t]*$")
 _FOOTNOTE_RE = re.compile(r"\[\^[^\[\s\]]+\]")
+_ESCAPED_SYNTAX_CHARS: frozenset[str] = frozenset("[]^{}!?:")
 
 
 @dataclass(frozen=True)
@@ -73,7 +74,7 @@ def _has_pandoc_attr_list(text_line: str) -> bool:
 
 
 def _iter_plain_text_lines(inline_tok: Token, base_line: int) -> list[tuple[int, str]]:
-    """Reconstruct prose lines from an ``inline`` token, replacing inline code/image/HTML spans with a neutral sentinel."""
+    """Reconstruct prose lines from an ``inline`` token, neutralizing inline code/image/HTML spans and escapes."""
     children = getattr(inline_tok, "children", None) or []
     if not children:
         return [(base_line, getattr(inline_tok, "content", ""))]
@@ -90,9 +91,23 @@ def _iter_plain_text_lines(inline_tok: Token, base_line: int) -> list[tuple[int,
             cur_parts.append("_")
         elif ctype == "text":
             cur_parts.append(child.content)
+        elif ctype == "text_special":
+            if child.info == "escape":
+                if child.content == "\\":
+                    cur_parts.append("\\")
+                elif child.content in _ESCAPED_SYNTAX_CHARS:
+                    cur_parts.append("\x00")
+                else:
+                    cur_parts.append(child.content)
+            else:
+                cur_parts.append("\x00")
         elif ctype == "html_inline":
             if _is_pure_html_comment(child.content):
-                cur_line += child.content.count("\n")
+                nl_count = child.content.count("\n")
+                if nl_count:
+                    lines_out.append((cur_line, "".join(cur_parts)))
+                    cur_parts = []
+                    cur_line += nl_count
             else:
                 cur_parts.append("_")
     lines_out.append((cur_line, "".join(cur_parts)))
@@ -215,9 +230,14 @@ def lint_markdown_dialect(body: str) -> list[DialectViolation]:
                 fence_len = len(tok.markup) if tok.markup else 3
                 end_idx = end_ln - 1
                 end_text = raw_lines[end_idx].strip() if 0 <= end_idx < len(raw_lines) else ""
-                if tok.level > 0:
-                    end_text = re.sub(r"^(?:>\s*)+", "", end_text).strip()
-                closed = (end_ln - start_ln >= 2) and len(end_text) >= fence_len and set(end_text) == {fence_char}
+                if blockquote_depth > 0:
+                    end_text = re.sub(rf"^(?:>[ \t]*){{1,{blockquote_depth}}}", "", end_text).strip()
+                content_lines = tok.content.count("\n") + (1 if tok.content and not tok.content.endswith("\n") else 0)
+                closed = (
+                    (end_ln - start_ln - content_lines >= 2)
+                    and len(end_text) >= fence_len
+                    and set(end_text) == {fence_char}
+                )
                 if not closed:
                     _add(
                         "unclosed_fence",
@@ -250,7 +270,7 @@ def lint_markdown_dialect(body: str) -> list[DialectViolation]:
         if ttype != "inline":
             continue
 
-        # Inspect inline children for raw HTML tags and non-portable syntax outside inline code spans
+        # Inspect inline children for raw HTML tags outside inline code spans
         child_line = line_1
         for child in tok.children or ():
             if child.type in ("softbreak", "hardbreak"):
@@ -268,22 +288,21 @@ def lint_markdown_dialect(body: str) -> list[DialectViolation]:
                         child_line,
                         f"Raw inline HTML/JSX '{tag_preview}' is forbidden; wrap literal placeholders in backticks or use CommonMark syntax.",
                     )
-            elif child.type == "text":
-                txt = child.content
-                if _WIKILINK_RE.search(txt):
-                    _add(
-                        "obsidian_wikilink",
-                        child_line,
-                        "Obsidian '[[wikilink]]' / '![[embed]]' syntax is forbidden; use standard Markdown links '[label](./file.md)'.",
-                    )
-                if "]" in txt and "[^" in txt and _FOOTNOTE_RE.search(txt):
-                    _add(
-                        "footnote_syntax",
-                        child_line,
-                        "Markdown footnote syntax ('[^id]') is not portable across CommonMark viewers; inline the note or use a standard section.",
-                    )
 
         prose_lines = _iter_plain_text_lines(tok, line_1)
+        for pline, ptext in prose_lines:
+            if "[[" in ptext and _WIKILINK_RE.search(ptext):
+                _add(
+                    "obsidian_wikilink",
+                    pline,
+                    "Obsidian '[[wikilink]]' / '![[embed]]' syntax is forbidden; use standard Markdown links '[label](./file.md)'.",
+                )
+            if "]" in ptext and "[^" in ptext and _FOOTNOTE_RE.search(ptext):
+                _add(
+                    "footnote_syntax",
+                    pline,
+                    "Markdown footnote syntax ('[^id]') is not portable across CommonMark viewers; inline the note or use a standard section.",
+                )
 
         # Heading attribute lists ({#id .class})
         if in_heading and prose_lines:

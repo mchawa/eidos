@@ -62,7 +62,7 @@ export function requestSpecNavigation(
 
 function pathSegments(path: string): string[] {
   const stack: string[] = [];
-  for (const seg of path.split("#")[0].split("/")) {
+  for (const seg of path.split("/")) {
     if (!seg || seg === ".") continue;
     if (seg === "..") {
       if (stack.length > 0) stack.pop();
@@ -74,9 +74,11 @@ function pathSegments(path: string): string[] {
 }
 
 function normalizeSourcePath(sourcePath: string): string {
-  const clean = safeDecodeURIComponent(sourcePath)
+  const withoutFrag = String(sourcePath || "")
     .trim()
-    .split("#")[0]
+    .replace(/(\.md)#.*$/i, "$1");
+  const clean = safeDecodeURIComponent(withoutFrag)
+    .trim()
     .replace(/\\/g, "/");
   if (!clean) return "";
   const eidosIdx = clean.startsWith("/") ? clean.lastIndexOf("/eidos/") : -1;
@@ -88,7 +90,7 @@ function resolveRelativeSpecSegmentsNormalized(
   normalizedTarget: string,
   normalizedSource: string
 ): { segments: string[]; sourceHasEidos: boolean } | null {
-  const targetPath = normalizedTarget.split("#")[0].trim();
+  const targetPath = normalizedTarget.trim();
   if (
     !normalizedSource ||
     !targetPath ||
@@ -133,7 +135,8 @@ export function resolveRelativeSpecPath(
 ): string | null {
   const normSource = normalizeSourcePath(String(sourcePath || ""));
   if (!normSource) return null;
-  const normTarget = safeDecodeURIComponent(String(rawTarget || ""))
+  const rawWithoutFrag = String(rawTarget || "").trim().split("#")[0];
+  const normTarget = safeDecodeURIComponent(rawWithoutFrag)
     .trim()
     .replace(/\\/g, "/");
   const resolved = resolveRelativeSpecSegmentsNormalized(normTarget, normSource);
@@ -178,26 +181,45 @@ export function resolveSpecTarget<T extends SpecLike>(
   rawTarget: string,
   sourcePath?: string
 ): T | undefined {
-  const rawNormalized = safeDecodeURIComponent(rawTarget).replace(/[\u0000-\u001F]+/g, "").trim();
-  const target = rawNormalized.replace(/^#/, "").replace(/\\/g, "/");
-  if (!target) return undefined;
+  const rawClean = String(rawTarget || "").replace(/[\u0000-\u001F]+/g, "").trim();
+  if (!rawClean) return undefined;
 
-  const byId = specs.find((s) => s.id === target) ?? specs.find((s) => s.id.toLowerCase() === target.toLowerCase());
+  const rawDecoded = safeDecodeURIComponent(rawClean).replace(/[\u0000-\u001F]+/g, "").trim();
+  const idCandidate = rawDecoded.replace(/^#/, "").replace(/\\/g, "/");
+  if (!idCandidate) return undefined;
+
+  const byId =
+    specs.find((s) => s.id === idCandidate) ??
+    specs.find((s) => s.id.toLowerCase() === idCandidate.toLowerCase());
   if (byId) return byId;
 
-  if (target.startsWith("//") || rawNormalized.startsWith("\\")) {
+  if (
+    rawClean.startsWith("//") ||
+    rawClean.startsWith("\\") ||
+    rawDecoded.startsWith("//") ||
+    rawDecoded.startsWith("\\")
+  ) {
     return undefined;
   }
 
-  const isRootedTarget = target.startsWith("/");
-  const eidosIdx = isRootedTarget ? target.lastIndexOf("/eidos/") : -1;
+  // Split #fragment BEFORE percent-decoding so filenames containing encoded `%23` (e.g. `cap%20%231.md`) resolve cleanly.
+  const rawPathOnly = rawClean.split("#")[0].trim();
+  if (!isSpecDocumentPath(rawPathOnly)) return undefined;
+
+  const decodedPath = safeDecodeURIComponent(rawPathOnly)
+    .replace(/[\u0000-\u001F]+/g, "")
+    .trim()
+    .replace(/\\/g, "/");
+  if (!decodedPath || decodedPath.startsWith("//")) return undefined;
+
+  const isRootedTarget = decodedPath.startsWith("/");
+  const eidosIdx = isRootedTarget ? decodedPath.lastIndexOf("/eidos/") : -1;
   const normalizedDocTarget =
     eidosIdx >= 0
-      ? target.slice(eidosIdx + 1)
+      ? decodedPath.slice(eidosIdx + 1)
       : isRootedTarget
-      ? target.replace(/^\/+/, "")
-      : target;
-  if (!isSpecDocumentPath(normalizedDocTarget)) return undefined;
+      ? decodedPath.replace(/^\/+/, "")
+      : decodedPath;
 
   const normSource = sourcePath ? normalizeSourcePath(sourcePath) : "";
   const isExplicitRelative =

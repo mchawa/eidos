@@ -18,6 +18,10 @@ from eidos.portal.explorations import (
     _add_unique as _add_unique,
 )
 from eidos.portal.explorations import (
+    _coerce_portal_str,
+    _coerce_portal_str_list,
+)
+from eidos.portal.explorations import (
     _extract_exploration_fields as _extract_exploration_fields,
 )
 from eidos.portal.explorations import (
@@ -72,6 +76,58 @@ _DEFAULT_INVARIANT_META: tuple[str, str, str] = (
     "architecture",
     "Container operational invariant.",
 )
+
+
+def _coerce_invariant_entries(raw_invs: Any) -> list[dict[str, Any]]:
+    """Normalize a frontmatter invariants list, coercing scalar text fields to strings."""
+    if not isinstance(raw_invs, list):
+        return []
+    out: list[dict[str, Any]] = []
+    for item in raw_invs:
+        if not isinstance(item, dict):
+            continue
+        inv_copy = dict(item)
+        inv_copy["id"] = _coerce_portal_str(inv_copy.get("id"))
+        inv_copy["rule"] = _coerce_portal_str(inv_copy.get("rule"))
+        if "test_binding" in inv_copy:
+            inv_copy["test_binding"] = _coerce_portal_str(inv_copy.get("test_binding"))
+        out.append(inv_copy)
+    return out
+
+
+def _coerce_decision_entry(dec: dict[str, Any]) -> dict[str, Any]:
+    """Normalize a single frontmatter decision dict so text fields are strings."""
+    d_entry = dict(dec)
+    for field in ("id", "title", "decision", "rationale"):
+        if field in d_entry:
+            d_entry[field] = _coerce_portal_str(d_entry.get(field))
+    if "graduated_from" in d_entry:
+        d_entry["graduated_from"] = _coerce_portal_str(d_entry.get("graduated_from"))
+    if "rejected_alternatives" in d_entry:
+        raw_alts = d_entry.get("rejected_alternatives")
+        norm_alts: list[Any] = []
+        if isinstance(raw_alts, list):
+            for ra in raw_alts:
+                if isinstance(ra, dict):
+                    ra_copy = dict(ra)
+                    if "option" in ra_copy:
+                        ra_copy["option"] = _coerce_portal_str(ra_copy.get("option"))
+                    if "reason_rejected" in ra_copy:
+                        ra_copy["reason_rejected"] = _coerce_portal_str(ra_copy.get("reason_rejected"))
+                    norm_alts.append(ra_copy)
+                else:
+                    coerced_alt = _coerce_portal_str(ra).strip()
+                    if coerced_alt:
+                        norm_alts.append(coerced_alt)
+        d_entry["rejected_alternatives"] = norm_alts
+    return d_entry
+
+
+def _coerce_decision_entries(raw_decs: Any) -> list[dict[str, Any]]:
+    """Normalize a frontmatter decisions list, coercing scalar text fields to strings."""
+    if not isinstance(raw_decs, list):
+        return []
+    return [_coerce_decision_entry(x) for x in raw_decs if isinstance(x, dict)]
 
 
 def build_validation_summary(report: ValidationReport, repo_root_resolved: Path) -> dict[str, Any]:
@@ -135,15 +191,18 @@ def _build_portal_architecture_payload(
     contracts: list[dict[str, Any]] = []
     for ct in specs_by_type.get("tech/contract", []):
         fm = ct["frontmatter"]
-        ct_path = str(ct.get("path") or "") or None
+        ct_id = _coerce_portal_str(ct.get("id"))
+        ct_path = _coerce_portal_str(ct.get("path")) or None
+        custom_proto = _coerce_portal_str(fm.get("custom_protocol")).strip()
         contracts.append(
             {
-                "id": ct["id"],
-                "title": ct["title"],
-                "protocol": fm.get("protocol", "cli_args"),
-                "custom_protocol": str(fm.get("custom_protocol")).strip() if fm.get("custom_protocol") else None,
-                "container": resolve_ref_id(fm.get("container", "N/A"), source_file_path=ct_path) or "N/A",
-                "specification_file": fm.get("specification_file", "N/A"),
+                "id": ct_id,
+                "title": _coerce_portal_str(ct.get("title"), ct_id),
+                "protocol": _coerce_portal_str(fm.get("protocol"), "cli_args"),
+                "custom_protocol": custom_proto or None,
+                "container": resolve_ref_id(_coerce_portal_str(fm.get("container"), "N/A"), source_file_path=ct_path)
+                or "N/A",
+                "specification_file": _coerce_portal_str(fm.get("specification_file"), "N/A"),
                 "description": ct["body"],
             }
         )
@@ -151,58 +210,64 @@ def _build_portal_architecture_payload(
     components_by_container: dict[str, list[dict[str, Any]]] = {}
     for pc in specs_by_type.get("tech/component", []):
         p_fm = pc.get("frontmatter", {})
-        pc_path = str(pc.get("path") or "") or None
-        target_cnt = comp_to_cnt.get(pc["id"]) or resolve_ref_id(p_fm.get("container", ""), source_file_path=pc_path)
+        pc_id = _coerce_portal_str(pc.get("id"))
+        pc_path = _coerce_portal_str(pc.get("path")) or None
+        target_cnt = comp_to_cnt.get(pc_id) or resolve_ref_id(
+            _coerce_portal_str(p_fm.get("container")), source_file_path=pc_path
+        )
         comp_resp = extract_markdown_section_summary(pc.get("body", ""), r"^Responsibility$")
-        raw_p_invs = p_fm.get("invariants")
-        raw_p_decs = p_fm.get("decisions")
+        raw_p_src = p_fm.get("source_path", "")
+        coerced_p_src: str | list[str] = (
+            _coerce_portal_str_list(raw_p_src) if isinstance(raw_p_src, list) else _coerce_portal_str(raw_p_src)
+        )
+        raw_p_domain = _coerce_portal_str(p_fm.get("domain"))
         comp_item_dict = {
-            "id": pc["id"],
-            "title": p_fm.get("title", pc["id"]),
+            "id": pc_id,
+            "title": _coerce_portal_str(p_fm.get("title"), pc_id),
             "responsibility": comp_resp,
-            "source_path": p_fm.get("source_path", ""),
+            "source_path": coerced_p_src,
             "file_path": pc.get("path", ""),
             "spec_path": pc.get("path", ""),
-            "domain": resolve_ref_id(p_fm.get("domain", ""), source_file_path=pc_path) if p_fm.get("domain") else "",
-            "dependencies": list(ast_consumes_by_comp.get(pc["id"], [])),
-            "consumes_components": list(ast_consumes_by_comp.get(pc["id"], [])),
-            "invariants": [x for x in raw_p_invs if isinstance(x, dict)] if isinstance(raw_p_invs, list) else [],
-            "decisions": [x for x in raw_p_decs if isinstance(x, dict)] if isinstance(raw_p_decs, list) else [],
-            "status": p_fm.get("status", "active"),
+            "domain": resolve_ref_id(raw_p_domain, source_file_path=pc_path) if raw_p_domain else "",
+            "dependencies": list(ast_consumes_by_comp.get(pc_id, [])),
+            "consumes_components": list(ast_consumes_by_comp.get(pc_id, [])),
+            "invariants": _coerce_invariant_entries(p_fm.get("invariants")),
+            "decisions": _coerce_decision_entries(p_fm.get("decisions")),
+            "status": _coerce_portal_str(p_fm.get("status"), "active"),
             "description": pc.get("body", ""),
         }
         if target_cnt:
             components_by_container.setdefault(target_cnt, []).append(comp_item_dict)
 
     def _coerce_contract_refs(raw_val: Any, source_file_path: str | None) -> list[str]:
-        if isinstance(raw_val, str):
-            val = raw_val.strip()
-            return [resolve_ref_id(val, source_file_path=source_file_path)] if val else []
-        if not isinstance(raw_val, list):
-            return []
-        refs: list[str] = []
-        for item in raw_val:
-            if isinstance(item, str):
-                s = item.strip()
+        if isinstance(raw_val, list):
+            refs: list[str] = []
+            for item in raw_val:
+                if isinstance(item, dict):
+                    s = _coerce_portal_str(item.get("id")).strip()
+                else:
+                    s = _coerce_portal_str(item).strip()
                 if s:
                     refs.append(resolve_ref_id(s, source_file_path=source_file_path))
-            elif isinstance(item, dict):
-                raw_id = item.get("id")
-                if isinstance(raw_id, str) and raw_id.strip():
-                    refs.append(resolve_ref_id(raw_id.strip(), source_file_path=source_file_path))
-        return refs
+            return refs
+        val = _coerce_portal_str(raw_val).strip()
+        return [resolve_ref_id(val, source_file_path=source_file_path)] if val else []
 
     components: list[dict[str, Any]] = []
     for c in specs_by_type.get("tech/container", []):
         fm = c["frontmatter"]
-        c_path = str(c.get("path") or "") or None
+        doc_id = _coerce_portal_str(c.get("id"))
+        c_path = _coerce_portal_str(c.get("path")) or None
         raw_src = fm.get("source_path", "N/A")
-        src_path_str = ", ".join(str(p) for p in raw_src) if isinstance(raw_src, list) else str(raw_src)
+        src_path_str = (
+            ", ".join(_coerce_portal_str_list(raw_src))
+            if isinstance(raw_src, list)
+            else _coerce_portal_str(raw_src, "N/A")
+        )
         resp = (
             extract_markdown_section_summary(c.get("body", ""), r"^Architectural Boundary$")
-            or f"Core architectural container for {c['id']}."
+            or f"Core architectural container for {doc_id}."
         )
-        doc_id = c["id"]
         internal_components = [dict(pc_dict) for pc_dict in components_by_container.get(doc_id, [])]
 
         raw_ctrs = fm.get("contracts")
@@ -214,15 +279,13 @@ def _build_portal_architecture_payload(
                 else:
                     norm_ctrs[ck] = cv
 
-        raw_c_invs = fm.get("invariants")
-        raw_c_decs = fm.get("decisions")
         comp_dict = {
-            "id": c["id"],
-            "title": fm.get("title", c["id"]),
-            "container_type": fm.get("container_type", "library"),
-            "runtime": fm.get("runtime", "N/A"),
+            "id": doc_id,
+            "title": _coerce_portal_str(fm.get("title"), doc_id),
+            "container_type": _coerce_portal_str(fm.get("container_type"), "library"),
+            "runtime": _coerce_portal_str(fm.get("runtime"), "N/A"),
             "source_path": src_path_str,
-            "domain": resolve_ref_id(fm.get("domain", "N/A"), source_file_path=c_path) or "N/A",
+            "domain": resolve_ref_id(_coerce_portal_str(fm.get("domain"), "N/A"), source_file_path=c_path) or "N/A",
             "responsibility": resp,
             "summary": resp,
             "internal_components": internal_components,
@@ -231,28 +294,9 @@ def _build_portal_architecture_payload(
                 "external_services": [],
             },
             "contracts": norm_ctrs,
-            "invariants": [x for x in raw_c_invs if isinstance(x, dict)] if isinstance(raw_c_invs, list) else [],
-            "decisions": [
-                {
-                    **x,
-                    **(
-                        {
-                            "rejected_alternatives": [
-                                ra for ra in x["rejected_alternatives"] if isinstance(ra, (dict, str))
-                            ]
-                            if isinstance(x.get("rejected_alternatives"), list)
-                            else []
-                        }
-                        if "rejected_alternatives" in x
-                        else {}
-                    ),
-                }
-                for x in raw_c_decs
-                if isinstance(x, dict)
-            ]
-            if isinstance(raw_c_decs, list)
-            else [],
-            "tier": fm.get("tier"),
+            "invariants": _coerce_invariant_entries(fm.get("invariants")),
+            "decisions": _coerce_decision_entries(fm.get("decisions")),
+            "tier": _coerce_portal_str(fm.get("tier")) or None,
             "description": c["body"],
         }
         tier_id, tier_name = _classify_container_tier(comp_dict)
@@ -280,8 +324,21 @@ def _build_portal_business_payload(
     domains: list[dict[str, Any]] = []
     for s in specs_by_type.get("product/domain", []):
         d = dict(s["frontmatter"])
-        d["id"] = str(d.get("id") or s.get("id") or "")
-        d["title"] = d.get("title") or s.get("title") or d["id"]
+        d["id"] = _coerce_portal_str(d.get("id")) or _coerce_portal_str(s.get("id"))
+        d["title"] = _coerce_portal_str(d.get("title")) or _coerce_portal_str(s.get("title")) or d["id"]
+        if "classification" in d:
+            d["classification"] = _coerce_portal_str(d.get("classification"))
+        if "status" in d:
+            d["status"] = _coerce_portal_str(d.get("status"))
+        if isinstance(d.get("boundaries"), dict):
+            bnd = dict(d["boundaries"])
+            if "responsibilities" in bnd:
+                bnd["responsibilities"] = _coerce_portal_str_list(bnd.get("responsibilities"))
+            if "out_of_scope" in bnd:
+                bnd["out_of_scope"] = _coerce_portal_str_list(bnd.get("out_of_scope"))
+            d["boundaries"] = bnd
+        if "decisions" in d:
+            d["decisions"] = _coerce_decision_entries(d.get("decisions"))
         d["body"] = s.get("body", "")
         d["path"] = s.get("path", "")
         d["mission"] = (
@@ -294,97 +351,118 @@ def _build_portal_business_payload(
     capabilities: list[dict[str, Any]] = []
     for s in specs_by_type.get("product/capability", []):
         c = dict(s["frontmatter"])
-        c["id"] = str(c.get("id") or s.get("id") or "")
-        s_path = str(s.get("path") or "") or None
-        if isinstance(c.get("domain"), str) and c["domain"].strip():
-            c["domain"] = resolve_ref_id(c["domain"], source_file_path=s_path) or c["domain"]
+        c["id"] = _coerce_portal_str(c.get("id")) or _coerce_portal_str(s.get("id"))
+        s_path = _coerce_portal_str(s.get("path")) or None
+        raw_cap_domain = _coerce_portal_str(c.get("domain")).strip()
+        if raw_cap_domain:
+            c["domain"] = resolve_ref_id(raw_cap_domain, source_file_path=s_path) or raw_cap_domain
+        elif "domain" in c:
+            c["domain"] = ""
+        if "status" in c:
+            c["status"] = _coerce_portal_str(c.get("status"))
+        if "version" in c:
+            c["version"] = _coerce_portal_str(c.get("version"))
         if isinstance(c.get("business"), dict):
             biz = dict(c["business"])
+            if "jtbd" in biz:
+                biz["jtbd"] = _coerce_portal_str(biz.get("jtbd"))
             if isinstance(biz.get("policies"), list):
                 biz["policies"] = [
-                    (resolve_ref_id(str(p_ref), source_file_path=s_path) or str(p_ref))
-                    if isinstance(p_ref, str)
-                    else p_ref
+                    resolve_ref_id(p_str, source_file_path=s_path) or p_str
                     for p_ref in biz["policies"]
+                    if (p_str := _coerce_portal_str(p_ref).strip())
                 ]
             if isinstance(biz.get("personas"), list):
                 biz["personas"] = [
-                    (resolve_ref_id(str(per_ref), source_file_path=s_path) or str(per_ref))
-                    if isinstance(per_ref, str)
-                    else per_ref
+                    resolve_ref_id(per_str, source_file_path=s_path) or per_str
                     for per_ref in biz["personas"]
+                    if (per_str := _coerce_portal_str(per_ref).strip())
                 ]
             c["business"] = biz
         c["body"] = s.get("body", "")
         c["path"] = s.get("path", "")
-        c["title"] = c.get("title") or s.get("title") or c["id"] or "Capability"
+        c["title"] = _coerce_portal_str(c.get("title")) or _coerce_portal_str(s.get("title")) or c["id"] or "Capability"
         c["summary"] = extract_markdown_section_summary(s.get("body", ""), r"^Job To Be Done\b")
         raw_tech = c.get("technical")
-        tech_dict = raw_tech if isinstance(raw_tech, dict) else {}
-        raw_cap_invs = tech_dict.get("invariants")
-        c["invariants"] = [x for x in raw_cap_invs if isinstance(x, dict)] if isinstance(raw_cap_invs, list) else []
+        tech_dict = dict(raw_tech) if isinstance(raw_tech, dict) else {}
+        if tech_dict:
+            for list_key in ("containers", "components", "contracts"):
+                if list_key in tech_dict:
+                    tech_dict[list_key] = _coerce_portal_str_list(tech_dict.get(list_key))
+            if "invariants" in tech_dict:
+                tech_dict["invariants"] = _coerce_invariant_entries(tech_dict.get("invariants"))
+            c["technical"] = tech_dict
+        c["invariants"] = _coerce_invariant_entries(tech_dict.get("invariants"))
+        if "decisions" in c:
+            c["decisions"] = _coerce_decision_entries(c.get("decisions"))
         capabilities.append(c)
 
     personas: list[dict[str, Any]] = []
     for s in specs_by_type.get("product/persona", []):
         p = dict(s["frontmatter"])
-        p["id"] = str(p.get("id") or s.get("id") or "")
-        p["title"] = p.get("title") or s.get("title") or p["id"] or "Persona"
+        p["id"] = _coerce_portal_str(p.get("id")) or _coerce_portal_str(s.get("id"))
+        p["title"] = _coerce_portal_str(p.get("title")) or _coerce_portal_str(s.get("title")) or p["id"] or "Persona"
         p["body"] = s.get("body", "")
         p["path"] = s.get("path", "")
-        raw_role = p.get("role_type")
-        p["role"] = str(raw_role).replace("_", " ").title() if raw_role else "Actor Persona"
-        p["archetype"] = str(raw_role) if raw_role else "persona"
+        raw_role = _coerce_portal_str(p.get("role_type")).strip()
+        if "role_type" in p:
+            p["role_type"] = raw_role
+        p["role"] = raw_role.replace("_", " ").title() if raw_role else "Actor Persona"
+        p["archetype"] = raw_role if raw_role else "persona"
+        for list_key in ("goals", "pain_points", "interaction_modes"):
+            if list_key in p:
+                p[list_key] = _coerce_portal_str_list(p.get(list_key))
+        if "decisions" in p:
+            p["decisions"] = _coerce_decision_entries(p.get("decisions"))
         personas.append(p)
 
     policies: list[dict[str, Any]] = []
     for s in specs_by_type.get("product/policy", []):
         pol = dict(s["frontmatter"])
-        pol["id"] = str(pol.get("id") or s.get("id") or "")
-        pol["title"] = str(pol.get("title") or s.get("title") or pol["id"])
-        pol["category"] = str(pol.get("category") or "governance")
-        raw_pol_invs = pol.get("invariants")
-        if isinstance(raw_pol_invs, list):
-            norm_pol_invs: list[dict[str, Any]] = []
-            for inv_item in raw_pol_invs:
-                if isinstance(inv_item, dict):
-                    inv_copy = dict(inv_item)
-                    inv_copy["id"] = str(inv_copy.get("id") or "")
-                    inv_copy["rule"] = str(inv_copy.get("rule") or "")
-                    norm_pol_invs.append(inv_copy)
-            pol["invariants"] = norm_pol_invs
-        else:
-            pol["invariants"] = []
+        pol["id"] = _coerce_portal_str(pol.get("id")) or _coerce_portal_str(s.get("id"))
+        pol["title"] = _coerce_portal_str(pol.get("title")) or _coerce_portal_str(s.get("title")) or pol["id"]
+        pol["category"] = _coerce_portal_str(pol.get("category"), "governance")
+        if "severity" in pol:
+            pol["severity"] = _coerce_portal_str(pol.get("severity"))
+        if "status" in pol:
+            pol["status"] = _coerce_portal_str(pol.get("status"))
+        pol["invariants"] = _coerce_invariant_entries(pol.get("invariants"))
+        if "decisions" in pol:
+            pol["decisions"] = _coerce_decision_entries(pol.get("decisions"))
         pol["body"] = s.get("body", "")
         pol["path"] = s.get("path", "")
         policies.append(pol)
 
     spec_title_by_id: dict[str, str] = {
-        str(s.get("id") or ""): str(s.get("title") or "") for s in specs if s.get("id") and s.get("title")
+        _coerce_portal_str(s.get("id")): _coerce_portal_str(s.get("title"))
+        for s in specs
+        if s.get("id") and s.get("title")
     }
     invariants: list[dict[str, Any]] = []
     for inv_ent in arch_idx.get_entities(entity_type="invariant"):
-        iid = str(inv_ent.get("id") or "").strip()
+        iid = _coerce_portal_str(inv_ent.get("id")).strip()
         if not iid:
             continue
-        src_doc_type = str(inv_ent.get("source_doc_type") or "")
-        src_id = str(inv_ent.get("source_id") or "")
+        src_doc_type = _coerce_portal_str(inv_ent.get("source_doc_type"))
+        src_id = _coerce_portal_str(inv_ent.get("source_id"))
         rule = inv_ent.get("rule")
-        tb = inv_ent.get("test_binding") or "N/A"
+        tb = _coerce_portal_str(inv_ent.get("test_binding"), "N/A")
         inv_title = _humanize_token(iid) or iid
         src_title = spec_title_by_id.get(src_id) or _humanize_token(src_id)
         src_label, default_cat, default_rule = _INVARIANT_DOC_DEFAULTS.get(src_doc_type, _DEFAULT_INVARIANT_META)
         inv_entry: dict[str, Any] = {
             "id": iid,
             "title": inv_title,
-            "rule": str(rule or default_rule),
-            "category": (inv_ent.get("category") or default_cat) if src_doc_type == "product/policy" else default_cat,
+            "rule": _coerce_portal_str(rule, default_rule),
+            "category": _coerce_portal_str(inv_ent.get("category"), default_cat)
+            if src_doc_type == "product/policy"
+            else default_cat,
             "source_type": f"{src_label} ({src_id})",
             "source_title": src_title,
             "test_binding": tb,
         }
         if src_doc_type == "product/policy":
-            inv_entry["severity"] = inv_ent.get("severity") or "blocking"
+            inv_entry["severity"] = _coerce_portal_str(inv_ent.get("severity"), "blocking")
         invariants.append(inv_entry)
 
     return domains, capabilities, personas, policies, invariants
@@ -410,12 +488,13 @@ def _collect_portal_decisions(
         for dec in dec_list:
             if not isinstance(dec, dict):
                 continue
-            did = dec.get("id")
+            d_entry = _coerce_decision_entry(dec)
+            did = _coerce_portal_str(d_entry.get("id"))
             if did and did in seen_dec_ids:
                 continue
             if did:
                 seen_dec_ids.add(did)
-            d_entry = dict(dec)
+                d_entry["id"] = did
             d_entry["source_entity"] = source_entity
             d_entry["source_id"] = source_entity
             d_entry["source_type"] = source_type
@@ -470,25 +549,41 @@ def _build_portal_deltas_and_explorations(
     raw_deltas = specs_by_type.get("delta/mutation", [])
     for d in raw_deltas:
         fm = d["frontmatter"]
-        status = str(fm.get("status", "proposed")).lower()
+        status = _coerce_portal_str(fm.get("status"), "proposed").strip().lower()
         raw_muts = fm.get("mutations", [])
         if not isinstance(raw_muts, list):
             raw_muts = []
-        muts = [normalize_delta_mutation(m) if isinstance(m, dict) else m for m in raw_muts]
+        muts: list[Any] = []
+        for m in raw_muts:
+            if isinstance(m, dict):
+                nm = normalize_delta_mutation(m)
+                for m_field in ("operation", "target", "title", "details"):
+                    if m_field in nm:
+                        nm[m_field] = _coerce_portal_str(nm.get(m_field))
+                muts.append(nm)
+            else:
+                muts.append(m)
         d_path_norm = str(d.get("path", "")).replace("\\", "/")
         derived_affects, derived_blast_radius = arch_idx.compute_delta_impact(mutations=muts, sync=False)
         raw_d_intent = fm.get("intent")
         d_intent = raw_d_intent if isinstance(raw_d_intent, dict) else {}
+        raw_vcs = fm.get("vcs")
+        vcs_dict: dict[str, Any] | None = None
+        if isinstance(raw_vcs, dict):
+            vcs_dict = dict(raw_vcs)
+            if "branch" in vcs_dict:
+                vcs_dict["branch"] = _coerce_portal_str(vcs_dict.get("branch"))
+        d_id = _coerce_portal_str(d.get("id"))
         delta_item = {
-            "id": d["id"],
-            "title": d["title"],
+            "id": d_id,
+            "title": _coerce_portal_str(d.get("title"), d_id),
             "status": status,
-            "kind": str(d_intent.get("kind") or "feature"),
-            "motivation": str(d_intent.get("motivation") or ""),
+            "kind": _coerce_portal_str(d_intent.get("kind"), "feature"),
+            "motivation": _coerce_portal_str(d_intent.get("motivation")),
             "mutations": muts,
             "affects": derived_affects,
             "blast_radius": derived_blast_radius,
-            "vcs": fm.get("vcs"),
+            "vcs": vcs_dict,
             "is_archived": "deltas/archive/" in d_path_norm,
             "body": d["body"],
             "path": d.get("path", ""),
@@ -500,6 +595,9 @@ def _build_portal_deltas_and_explorations(
         fm = exp["frontmatter"]
         raw_dec = fm.get("decision")
         decision_dict: dict[str, Any] = dict(raw_dec) if isinstance(raw_dec, dict) else {}
+        for dec_str_key in ("outcome", "learnings", "findings", "recommendation"):
+            if dec_str_key in decision_dict:
+                decision_dict[dec_str_key] = _coerce_portal_str(decision_dict.get(dec_str_key))
         exp_body = exp.get("body", "")
         hypothesis = _extract_exploration_summary(
             exp_body,
@@ -513,26 +611,26 @@ def _build_portal_deltas_and_explorations(
             r"\bFindings\b",
             "Findings",
         )
-        outcome = decision_dict.get("outcome") or (
-            fm.get("status") if fm.get("status") in ("adopted", "discarded", "pivoted") else ""
+        exp_status = _coerce_portal_str(fm.get("status"), "proposed").strip()
+        outcome = _coerce_portal_str(decision_dict.get("outcome")).strip() or (
+            exp_status if exp_status in ("adopted", "discarded", "pivoted") else ""
         )
         exp_rel_path = str(exp.get("path") or "")
         raw_res_deltas = decision_dict.get("resulting_deltas") or []
-        if isinstance(raw_res_deltas, str):
-            raw_delta_refs = [raw_res_deltas] if raw_res_deltas.strip() else []
-        elif isinstance(raw_res_deltas, list):
-            raw_delta_refs = [str(d) for d in raw_res_deltas if d]
+        if isinstance(raw_res_deltas, list):
+            raw_delta_refs = _coerce_portal_str_list(raw_res_deltas)
         else:
-            raw_delta_refs = []
+            single_delta_ref = _coerce_portal_str(raw_res_deltas).strip()
+            raw_delta_refs = [single_delta_ref] if single_delta_ref else []
         resulting_deltas: list[str] = []
         for raw_d in raw_delta_refs:
-            resolved_d = resolve_ref_id(raw_d, source_file_path=exp_rel_path) or str(raw_d).strip()
+            resolved_d = resolve_ref_id(raw_d, source_file_path=exp_rel_path) or raw_d
             _add_unique(resulting_deltas, resolved_d)
         exit_criteria, findings, recommendation = _extract_exploration_fields(
             fm=fm,
             body=exp_body,
             decision_dict=decision_dict,
-            outcome=str(outcome or ""),
+            outcome=outcome,
             resulting_deltas=resulting_deltas,
             findings=findings,
         )
@@ -546,11 +644,12 @@ def _build_portal_deltas_and_explorations(
         if resulting_deltas:
             decision_dict["resulting_deltas"] = resulting_deltas
         exp_path_norm = str(exp.get("path", "")).replace("\\", "/")
+        exp_id = _coerce_portal_str(exp.get("id"))
         explorations.append(
             {
-                "id": exp["id"],
-                "title": exp["title"],
-                "status": fm.get("status", "proposed"),
+                "id": exp_id,
+                "title": _coerce_portal_str(exp.get("title"), exp_id),
+                "status": exp_status,
                 "is_archived": "explorations/archive/" in exp_path_norm,
                 "hypothesis": hypothesis,
                 "exit_criteria": exit_criteria,
@@ -701,21 +800,19 @@ def get_portal_data(eidos_dir: Path) -> dict[str, Any]:
     for doc in report.documents:
         rel_path = _to_repo_rel_posix(doc.file_path, repo_root_resolved)
         doc_fm = doc.frontmatter if isinstance(doc.frontmatter, dict) else {}
+        doc_id = _coerce_portal_str(doc.doc_id)
+        doc_title = _coerce_portal_str(doc.title, doc_id)
         doc_body = doc.body
         if doc.doc_type == "delta/mutation":
-            doc_status = str(doc_fm.get("status", "proposed")).strip().lower()
+            doc_status = _coerce_portal_str(doc_fm.get("status"), "proposed").strip().lower()
             if doc_status in ("applied", "rejected"):
                 raw_intent = doc_fm.get("intent")
                 intent_dict = raw_intent if isinstance(raw_intent, dict) else {}
-                mot = str(intent_dict.get("motivation") or "").strip()
-                doc_body = (
-                    f"= SpecDelta: {doc.title or doc.doc_id}\n\n{mot}\n"
-                    if mot
-                    else f"= SpecDelta: {doc.title or doc.doc_id}\n"
-                )
+                mot = _coerce_portal_str(intent_dict.get("motivation")).strip()
+                doc_body = f"# SpecDelta: {doc_title}\n\n{mot}\n" if mot else f"# SpecDelta: {doc_title}\n"
         item = {
-            "id": doc.doc_id,
-            "title": doc.title or doc.doc_id,
+            "id": doc_id,
+            "title": doc_title,
             "type": doc.doc_type,
             "schema": doc.schema_ref,
             "path": rel_path,
@@ -731,12 +828,16 @@ def get_portal_data(eidos_dir: Path) -> dict[str, Any]:
     arch_doc = next((s for s in specs if s["type"] == "tech/architecture"), None)
     sys_doc = next((s for s in specs if s["type"] == "product/system"), None)
     system_title = (
-        (sys_doc["frontmatter"].get("title") if sys_doc else None)
-        or (arch_doc["frontmatter"].get("title") if arch_doc else None)
-        or getattr(project, "system_title", None)
+        _coerce_portal_str(sys_doc["frontmatter"].get("title") if sys_doc else None)
+        or _coerce_portal_str(arch_doc["frontmatter"].get("title") if arch_doc else None)
+        or _coerce_portal_str(getattr(project, "system_title", None))
         or "Living Architecture System"
     )
-    system_id = (sys_doc["id"] if sys_doc else None) or getattr(project, "system_id", "SYS-001")
+    system_id = (
+        _coerce_portal_str(sys_doc["id"] if sys_doc else None)
+        or _coerce_portal_str(getattr(project, "system_id", None))
+        or "SYS-001"
+    )
 
     from eidos.core.index.graph.graph_index import get_architectural_index
     from eidos.core.index.graph.traversal import compute_governance_health
