@@ -74,7 +74,7 @@ def _write_system_spec(eidos_dir: Path, sys_id: str = "SYS-DEMO", title: str = "
 
 @_POSIX_ONLY
 def test_sec1_in_repo_ancestor_symlink_rejected_across_all_chokepoints(tmp_path: Path) -> None:
-    """SEC-1: In-repo ancestor symlink (repo/evil_sym -> repo) never bypasses containment or SQLite chokepoints."""
+    """INV-LEXICAL-FIRST-SYMLINK-CONTAINMENT (SEC-1): In-repo ancestor symlink (repo/evil_sym -> repo) never bypasses containment or SQLite chokepoints."""
     repo = tmp_path / "repo"
     _init_git_repo(repo)
     eidos_dir = repo / "eidos"

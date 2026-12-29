@@ -299,6 +299,7 @@ def test_vcs2_classify_design_changes_deduplicates_labels() -> None:
 
 
 def test_lang9_adapter_capability_truth_and_per_extension_effective_capabilities(tmp_path: Path) -> None:
+    """INV-LANGUAGE-ADAPTER-CAPABILITY-TRUTH (LANG-9): LanguageAdapterSpec extensions and effective_capabilities stay truthful with zero covered/unanalyzed overlap."""
     # Unanalyzed extensions (.sql, .pyi, .csx) are not mapped to AST-symbol adapters
     for ext in (".sql", ".pyi", ".csx"):
         assert get_language_adapter(ext) is None

@@ -462,7 +462,7 @@ def test_vcs10_delta_impact_catalog_and_recommendations_exclude_inactive(tmp_pat
 
 
 def test_mini_refactor_3_ast_guardrail_active_entity_views_and_json_valid() -> None:
-    """Guardrail: governed graph/validator modules never hardcode ('deprecated', 'retired') or unguarded json_extract."""
+    """INV-ACTIVE-ENTITY-SQL-VIEW-GUARDRAIL: governed graph/validator modules never hardcode ('deprecated', 'retired') or unguarded json_extract."""
     targets = [
         REPO_ROOT / "src/eidos/core/spec/boundary_validator.py",
         REPO_ROOT / "src/eidos/core/index/graph/fts_query.py",
@@ -844,13 +844,21 @@ def test_vcs9_docs_explicit_governed_opt_in_precedes_doc_classification() -> Non
     assert cls_owned.code_files == ["docs/openapi.yaml"]
     assert cls_owned.doc_files == ["docs/guide.md"]
 
-    # Broad structural_globs=("docs/**",) still keeps docs/guide.md as doc_files (non-governed extension)
+    # Broad structural_globs=("docs/**",) explicitly targeting docs/ promotes governed YAML while keeping .md in doc_files
     cls_broad = classify_changed_files(
         ["docs/openapi.yaml", "docs/guide.md"],
         repo_config=EidosConfig(drift=DriftConfig(structural_globs=("docs/**",))),
     )
     assert cls_broad.code_files == ["docs/openapi.yaml"]
     assert cls_broad.doc_files == ["docs/guide.md"]
+
+    # Repo-wide **/*.yaml wildcard without explicit docs/ prefix still preserves INV-DRIFT-IAC-CONFIG-STRUCTURAL docs/** exclusion
+    cls_repo_wide = classify_changed_files(
+        ["docs/guide.yaml", "app/config.yaml"],
+        repo_config=EidosConfig(drift=DriftConfig(structural_globs=("**/*.yaml",))),
+    )
+    assert cls_repo_wide.code_files == ["app/config.yaml"]
+    assert cls_repo_wide.doc_files == ["docs/guide.yaml"]
 
 
 # ---------------------------------------------------------------------------

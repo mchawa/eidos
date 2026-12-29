@@ -300,7 +300,7 @@ def test_hypothesis_malformed_draft_frontmatter_always_validates_against_portal_
     persona_goals: Any,
     policy_invs: Any,
 ) -> None:
-    """Property test: arbitrary malformed draft frontmatter ALWAYS produces a schema-valid portal payload."""
+    """INV-PORTAL-DRAFT-FRONTMATTER-FUZZ-SCHEMA: arbitrary malformed draft frontmatter ALWAYS produces a schema-valid portal payload."""
     with tempfile.TemporaryDirectory() as td:
         repo = Path(td)
         init_repository(repo, title="Fuzz Portal System", force=True)

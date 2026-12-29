@@ -21,6 +21,7 @@ from eidos.core.index.ast.iac import (
     YAML_CONFIG_EXTS,
     _is_leaf_config_source_pattern,
 )
+from eidos.core.index.ast_diff import AST_DIFF_EXTS, DESIGN_EXTS
 from eidos.core.index.graph.storage import is_active_entity_status
 from eidos.core.index.sync.code_graph import resolve_unindexed_file_owners
 from eidos.core.spec.parser import extract_frontmatter
@@ -759,37 +760,7 @@ def classify_changed_files(
     """Classify file paths into code, living specs, deltas, tests, docs, and other."""
     classification = ChangedFilesClassification()
 
-    code_extensions = {
-        ".py",
-        ".ts",
-        ".tsx",
-        ".mts",
-        ".cts",
-        ".js",
-        ".jsx",
-        ".mjs",
-        ".cjs",
-        ".css",
-        ".scss",
-        ".sass",
-        ".less",
-        ".html",
-        ".vue",
-        ".svelte",
-        ".go",
-        ".rs",
-        ".java",
-        ".c",
-        ".cpp",
-        ".h",
-        ".hpp",
-        ".cs",
-        ".rb",
-        ".php",
-        ".swift",
-        ".kt",
-        ".kts",
-    }
+    code_extensions = AST_DIFF_EXTS | DESIGN_EXTS | {".html"}
 
     effective_root = (repo_root or Path.cwd()).resolve()
     if eidos_dir is not None:
@@ -832,6 +803,12 @@ def classify_changed_files(
         )
     else:
         eff_owned_cfg_patterns = ()
+    docs_opt_in_patterns = tuple(
+        b
+        for p in (*structural_globs, *eff_owned_cfg_patterns)
+        for b in expand_brace_globs(str(p).strip())
+        if b.replace("\\", "/").lstrip("./").lower().startswith("docs/")
+    )
 
     candidate_attr_paths: list[str] = []
     parsed_files: list[
@@ -899,7 +876,12 @@ def classify_changed_files(
             sfx in YAML_CONFIG_EXTS and not is_excluded_lockfile and (matches_structural_glob or matches_owned_cfg)
         )
         is_governed_code = (sfx in code_extensions) or is_structural_iac or is_structural_yaml
-        is_explicit_governed_opt_in = is_governed_code and (matches_structural_glob or matches_owned_cfg)
+        is_explicit_governed_opt_in = (
+            is_governed_code
+            and (matches_structural_glob or matches_owned_cfg)
+            and bool(docs_opt_in_patterns)
+            and is_excluded_by_config(rel_str_norm, docs_opt_in_patterns)
+        )
         is_doc = (
             sfx in {".md", ".rst"} or (bool(parts and parts[0] == "docs") and sfx in _DOCS_STATIC_EXTENSIONS)
         ) and not is_explicit_governed_opt_in
