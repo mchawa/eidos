@@ -400,6 +400,166 @@ $defs:
       unverifiable:
         $ref: "#/$defs/non_negative_int"
 
+  LanguageCapabilitiesFlags:
+    type: object
+    additionalProperties: false
+    required:
+      - ast_symbols
+      - visibility
+      - structural_members
+      - import_resolution
+      - barrel_consumers
+      - same_package_consumers
+      - test_spans
+      - public_surface
+      - http_topology
+      - unresolved_import_diagnostics
+    properties:
+      ast_symbols:
+        type: boolean
+      visibility:
+        type: boolean
+      structural_members:
+        type: boolean
+      import_resolution:
+        type: boolean
+      barrel_consumers:
+        type: boolean
+      same_package_consumers:
+        type: boolean
+      test_spans:
+        type: boolean
+      public_surface:
+        type: boolean
+      http_topology:
+        type: boolean
+      unresolved_import_diagnostics:
+        type: boolean
+
+  LanguageCapabilityEntry:
+    type: object
+    additionalProperties: false
+    required:
+      - name
+      - display_name
+      - tier
+      - file_count
+      - extensions
+      - capabilities
+    properties:
+      name:
+        type: string
+      display_name:
+        type: string
+      tier:
+        type: string
+        enum:
+          - tier1_semantic
+          - tier2_syntactic
+      file_count:
+        $ref: "#/$defs/non_negative_int"
+      extensions:
+        $ref: "#/$defs/string_array"
+      capabilities:
+        $ref: "#/$defs/LanguageCapabilitiesFlags"
+
+  LanguageCapabilityTiers:
+    type: object
+    additionalProperties: false
+    required:
+      - languages
+      - detected_tiers
+      - tier_counts
+      - total_files
+      - covered_files
+      - unmapped_file_count
+      - unmapped_extensions
+    properties:
+      languages:
+        type: array
+        items:
+          $ref: "#/$defs/LanguageCapabilityEntry"
+      detected_tiers:
+        type: object
+        additionalProperties:
+          type: string
+          enum:
+            - tier1_semantic
+            - tier2_syntactic
+      tier_counts:
+        type: object
+        additionalProperties: false
+        required:
+          - tier1_semantic
+          - tier2_syntactic
+        properties:
+          tier1_semantic:
+            $ref: "#/$defs/non_negative_int"
+          tier2_syntactic:
+            $ref: "#/$defs/non_negative_int"
+      total_files:
+        $ref: "#/$defs/non_negative_int"
+      covered_files:
+        $ref: "#/$defs/non_negative_int"
+      unmapped_file_count:
+        $ref: "#/$defs/non_negative_int"
+      unmapped_extensions:
+        type: object
+        additionalProperties:
+          $ref: "#/$defs/non_negative_int"
+
+  UnanalyzedOwnedFilesSummary:
+    type: object
+    additionalProperties: false
+    required:
+      - count
+      - by_extension
+      - sample_files
+    properties:
+      count:
+        $ref: "#/$defs/non_negative_int"
+      by_extension:
+        type: object
+        additionalProperties:
+          $ref: "#/$defs/non_negative_int"
+      sample_files:
+        $ref: "#/$defs/string_array"
+
+  UnresolvedLangImportsSummary:
+    type: object
+    additionalProperties: false
+    required:
+      - total_imports
+      - unresolved_count
+      - sample_prefixes
+      - sample_locations
+    properties:
+      total_imports:
+        $ref: "#/$defs/non_negative_int"
+      unresolved_count:
+        $ref: "#/$defs/non_negative_int"
+      sample_prefixes:
+        $ref: "#/$defs/string_array"
+      sample_locations:
+        $ref: "#/$defs/string_array"
+
+  AnalysisCoverage:
+    type: object
+    additionalProperties: false
+    required:
+      - language_capability_tiers
+      - unanalyzed_owned_files
+      - unresolved_local_imports_by_lang
+    properties:
+      language_capability_tiers:
+        $ref: "#/$defs/LanguageCapabilityTiers"
+      unanalyzed_owned_files:
+        $ref: "#/$defs/UnanalyzedOwnedFilesSummary"
+      unresolved_local_imports_by_lang:
+        type: object
+        additionalProperties:
+          $ref: "#/$defs/UnresolvedLangImportsSummary"
+
   GovernanceHealth:
     type: object
     additionalProperties: false
@@ -526,6 +686,8 @@ $defs:
         type: array
         items:
           $ref: "#/$defs/ShadowBoundaryViolation"
+      analysis_coverage:
+        $ref: "#/$defs/AnalysisCoverage"
 
   SpecEdge:
     type: object

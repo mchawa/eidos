@@ -466,7 +466,7 @@ def test_standalone_blocks_casts_malformed_and_declaration_edge_cases() -> None:
 
 
 def test_sql_lexer_linear_time_adversarial_inputs() -> None:
-    """20k+ char adversarial unclosed quotes, dollar tags, nested comments, brackets, and BEGIN blocks run in < 200ms."""
+    """20k+ char adversarial unclosed quotes, dollar tags, nested comments, brackets, and BEGIN blocks run in < 500ms."""
     payloads = [
         "'" + "a" * 20_000,
         "'" + "\\'" * 10_000,
@@ -491,7 +491,8 @@ def test_sql_lexer_linear_time_adversarial_inputs() -> None:
         decls = parse_sql_ddl_declarations(payload)
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
         assert isinstance(decls, list)
-        assert elapsed_ms < 200.0, f"Adversarial SQL input took {elapsed_ms:.1f}ms (>= 200ms): {payload[:40]!r}"
+        # 500ms absorbs coverage.py + xdist worker CPU contention (~25ms uninstrumented) while catching O(N^2) (>10s).
+        assert elapsed_ms < 500.0, f"Adversarial SQL input took {elapsed_ms:.1f}ms (>= 500ms): {payload[:40]!r}"
 
 
 @settings(max_examples=100, deadline=None)

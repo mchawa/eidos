@@ -886,10 +886,10 @@ def test_bindings_index_containment_and_reconcile_edge_cases(tmp_path: Path) -> 
             "INSERT INTO entities (id, type, title, status, file_path, data_json) VALUES (?, 'invariant', ?, 'active', 'eidos/cap.md', ?);",
             [
                 (
-                    "INV-TB-RECON-01",
+                    "INV-TB-RECON-01",  # eidos:fixture
                     "R1",
                     json.dumps({"test_binding": "tests/test_demo.py::test_covers_inv"}),
-                ),  # eidos:fixture
+                ),
                 ("INV-TB-BARE-02", "R2", json.dumps({"test_binding": "tests/test_demo.py"})),  # eidos:fixture
                 ("INV-TB-BAD-03", "R3", json.dumps({"test_binding": "::invalid"})),  # eidos:fixture
                 ("INV-TB-ESC-04", "R4", json.dumps({"test_binding": "../outside.py::test_x"})),  # eidos:fixture
@@ -897,8 +897,8 @@ def test_bindings_index_containment_and_reconcile_edge_cases(tmp_path: Path) -> 
             ],
         )
         conn.execute(
-            "INSERT INTO symbol_mappings VALUES ('../outside.py', 'INV-TB-ESC-04', 'test_binding');"
-        )  # eidos:fixture
+            "INSERT INTO symbol_mappings VALUES ('../outside.py', 'INV-TB-ESC-04', 'test_binding');"  # eidos:fixture
+        )
         conn.execute(
             "INSERT INTO edges (source_id, target_id, rel_type, provenance, evidence) "
             "VALUES ('tests/test_demo.py::test_bare', 'INV-TB-BARE-02', 'asserts', 'ast_symbol', 'seed');"  # eidos:fixture
