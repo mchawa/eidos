@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from eidos.core.index.ast_diff import DESIGN_EXTS, STYLE_EXTS, classify_design_changes, has_structural_changes
-from eidos.core.index.graph.storage import get_cached_spec_document
+from eidos.core.index.graph.storage import get_cached_spec_document, is_active_entity_status
 from eidos.core.lifecycle.delta_engine import is_delta_ready_to_apply, verify_delta_mutations
 from eidos.core.lifecycle.delta_verifier import _evaluate_declarative_postcondition
 from eidos.core.spec.boundary_validator import evaluate_import_boundaries, format_boundary_violation_message
@@ -25,6 +25,7 @@ from eidos.vcs.invariants import (
     detect_orphan_invariants,
     extract_invariants_and_verify,
 )
+from eidos.vcs.report import _record_historical_replay_delta_warning, _record_unfulfilled_delta_errors
 from eidos.vcs.snapshot import (
     DriftEvalContext,
     _canonicalize_delta_target,
@@ -379,9 +380,10 @@ def _evaluate_spec_code_coverage(
     uncovered_components: list[tuple[str, str, str]] = []
     uncovered_direct_components: list[tuple[str, str, str]] = []
 
-    design_entities: list[dict[str, Any]] = []
-    if ctx.idx is not None:
-        design_entities = [e for e in ctx.idx.get_entities() if str(e.get("type", "")).startswith("design/")]
+    raw_ents = ctx.idx.get_entities() if ctx.idx is not None else ()
+    design_entities = [
+        e for e in raw_ents if str(e.get("type", "")).startswith("design/") and is_active_entity_status(e.get("status"))
+    ]
     owners_by_file: dict[str, set[str]] = {}
     design_owner_mappings = list(code_stage.all_comp_mappings)
     mapped_design_files = {c for c, _, _ in design_owner_mappings}
@@ -883,6 +885,7 @@ def _verify_newly_applied_deltas(
                     for m_idx, fm_item, _reason in unres
                     if _target_superseded(str(fm_item.target), eff_df_rel, apply_sha)
                 }
+                head_unres = list(unres)
                 unres, snap_canon, snap_child = _verify_delta_at_apply_commit(
                     ctx,
                     apply_sha=apply_sha,
@@ -899,6 +902,9 @@ def _verify_newly_applied_deltas(
                     snap_alias_cache=snap_alias_cache,
                 )
                 if not unres:
+                    _record_historical_replay_delta_warning(
+                        validation_report, df_rel, ver_rep.delta_id, apply_sha, head_unres, remap_path=ctx.remap_path
+                    )
                     _record_verified_targets(
                         ver_rep,
                         decl_muts,
@@ -910,14 +916,9 @@ def _verify_newly_applied_deltas(
                     )
                     continue
 
-            err_bucket = validation_report.schema_errors.setdefault(df_rel, [])
-            if ver_rep is not None and unres:
-                for _m_idx, fm_item, reason in unres:
-                    err_bucket.append(
-                        f"Unfulfilled SpecDelta mutation [{fm_item.action} {fm_item.target}] in '{ver_rep.delta_id}': {ctx.remap_path(reason)}"
-                    )
-            else:
-                err_bucket.append(ctx.remap_path(ver_msg))
+            _record_unfulfilled_delta_errors(
+                validation_report, df_rel, ver_rep, unres, ver_msg, remap_path=ctx.remap_path
+            )
             applied_delta_drift = True
     finally:
         for snap_obj in commit_snap_cache.values():

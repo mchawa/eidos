@@ -52,6 +52,8 @@ def _has_symlink_loop_local(path: Path) -> bool:
         path.stat()
     except OSError as exc:
         return exc.errno == errno.ELOOP or getattr(exc, "winerror", None) == 1921
+    except ValueError:
+        return False
     return False
 
 
@@ -64,13 +66,33 @@ def _safe_resolve_path(path: Path) -> Path | None:
 
 
 def _safe_has_git_marker(directory: Path) -> bool:
-    """Return True if ``directory / '.git'`` exists, suppressing OS errors (e.g. ENAMETOOLONG/EACCES)."""
-    with contextlib.suppress(OSError):
+    """Return True if ``directory / '.git'`` exists, suppressing OS and path-value errors."""
+    with contextlib.suppress(OSError, ValueError):
         return (directory / ".git").exists()
     return False
 
 
-def _find_enclosing_git_root_for_path(path: Path, *, include_self: bool = False) -> Path | None:
+def _has_eidos_project_marker_local(directory: Path) -> bool:
+    """Return True if ``directory / 'eidos'`` contains canonical Eidos living-spec or config markers."""
+    cand = directory / "eidos"
+    with contextlib.suppress(OSError, ValueError):
+        if not cand.is_dir():
+            return False
+        if (cand / "system.md").is_file() or (cand / CONFIG_FILENAME).is_file():
+            return True
+        return any(
+            (cand / sub).is_dir()
+            for sub in ("architecture", "domains", "policies", "personas", "design", "deltas", "explorations")
+        )
+    return False
+
+
+def _find_enclosing_git_root_for_path(
+    path: Path,
+    *,
+    include_self: bool = False,
+    stop_at_hostile_symlink: bool = False,
+) -> Path | None:
     """Return the outermost non-symlink ``.git`` repo root enclosing ``path`` (walking top-down before ``..``)."""
     raw = Path(path)
     uncollapsed = raw if raw.is_absolute() else (Path.cwd() / raw)
@@ -81,6 +103,7 @@ def _find_enclosing_git_root_for_path(path: Path, *, include_self: bool = False)
     anchor = uncollapsed.anchor
     cur = Path(anchor) if anchor else Path(".")
     start_idx = 1 if anchor else 0
+    seen_eidos_project = False
     for idx in range(start_idx, limit):
         part = parts[idx]
         if part == "..":
@@ -88,8 +111,26 @@ def _find_enclosing_git_root_for_path(path: Path, *, include_self: bool = False)
         if part in ("", "."):
             continue
         cur = cur / part
-        if not _is_symlink_or_junction(cur) and _safe_has_git_marker(cur):
+        is_sym = _is_symlink_or_junction(cur)
+        if is_sym:
+            if not stop_at_hostile_symlink or _is_root_mount_exemption(cur):
+                continue
+            if seen_eidos_project or cur.name in ("eidos", ".spec", "specs", "spec"):
+                return None
+            sym_res = _safe_resolve_path(cur)
+            par_res = _safe_resolve_path(cur.parent)
+            is_dir = False
+            with contextlib.suppress(OSError, ValueError):
+                is_dir = cur.is_dir()
+            if sym_res is None or not is_dir:
+                return None
+            if par_res is not None and (par_res == sym_res or par_res.is_relative_to(sym_res)):
+                return None
+            continue
+        if _safe_has_git_marker(cur):
             return cur
+        if stop_at_hostile_symlink and not _is_root_mount_exemption(cur) and _has_eidos_project_marker_local(cur):
+            seen_eidos_project = True
     return None
 
 
@@ -209,12 +250,12 @@ def _is_junction_path(p: Path) -> bool:
     """Return True if ``p`` is a Windows NTFS directory junction / mount point reparse point."""
     is_junc_fn = getattr(os.path, "isjunction", None)
     if is_junc_fn is not None:
-        with contextlib.suppress(OSError):
+        with contextlib.suppress(OSError, ValueError):
             if is_junc_fn(p):
                 return True
     mount_tag = getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", None)
     if mount_tag is not None:
-        with contextlib.suppress(OSError):
+        with contextlib.suppress(OSError, ValueError):
             st = os.lstat(p)
             if getattr(st, "st_reparse_tag", 0) == mount_tag:
                 return True
@@ -239,7 +280,7 @@ def _is_junction_entry(entry: os.DirEntry[str]) -> bool:
 
 def _is_symlink_or_junction(p: Path) -> bool:
     """Return True if ``p`` is a symbolic link or Windows NTFS directory junction."""
-    with contextlib.suppress(OSError):
+    with contextlib.suppress(OSError, ValueError):
         if p.is_symlink():
             return True
     return _is_junction_path(p)

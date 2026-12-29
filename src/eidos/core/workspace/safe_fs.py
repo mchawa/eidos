@@ -4,12 +4,18 @@ from __future__ import annotations
 
 import contextlib
 import errno
+import hashlib
 import os
 import secrets
 import stat
 import sys
 from pathlib import Path
 
+from eidos.core.workspace.config import (
+    _ambient_stop_ancestors,
+    _find_enclosing_git_root_for_path,
+    _is_root_mount_exemption,
+)
 from eidos.core.workspace.project_paths import (
     _has_symlink_loop,
     _is_symlink_or_junction,
@@ -39,12 +45,20 @@ def _ensure_single_dir_step(cur: Path, *, error_cls: type[Exception]) -> None:
         raise error_cls(f"Directory path '{cur}' is not a regular directory after creation.")
 
 
-def _create_missing_chain(target: Path, *, error_cls: type[Exception]) -> None:
+def _create_missing_chain(
+    target: Path,
+    *,
+    error_cls: type[Exception],
+    allow_existing_mount_ancestors: bool = False,
+) -> None:
     """Walk up to the deepest existing ancestor of ``target``, verify it is a directory, then create missing steps.
 
     Assumes ``validate_contained_path`` has already verified every ancestor above ``target`` against
     unauthorized symlinks while honoring explicit roots, ambient stops, and OS root-mount exemptions.
     """
+    enclosing_git = _find_enclosing_git_root_for_path(target, include_self=False, stop_at_hostile_symlink=True)
+    git_stop = enclosing_git if (enclosing_git is not None and target.is_relative_to(enclosing_git)) else None
+    ambient_stops = set() if (allow_existing_mount_ancestors or git_stop is not None) else _ambient_stop_ancestors()
     missing: list[Path] = []
     cur = target
     while True:
@@ -53,6 +67,15 @@ def _create_missing_chain(target: Path, *, error_cls: type[Exception]) -> None:
                 f"Directory path '{cur}' traverses a symbolic link (symlink); refusing to create directory."
             )
         if _is_symlink_or_junction(cur):
+            is_approved_ancestor = (
+                cur != target
+                and (git_stop is None or (cur != git_stop and not cur.is_relative_to(git_stop)))
+                and (allow_existing_mount_ancestors or cur in ambient_stops or _is_root_mount_exemption(cur))
+            )
+            if is_approved_ancestor and cur.exists():
+                if not cur.is_dir():
+                    raise error_cls(f"Parent path '{cur}' exists and is not a directory.")
+                break
             raise error_cls(
                 f"Directory path '{cur}' traverses a symbolic link (symlink); refusing to create directory."
             )
@@ -100,7 +123,7 @@ def safe_mkdir(
             rel_parts = res_target.relative_to(res_root).parts
 
         if not base_dir.exists():
-            _create_missing_chain(base_dir, error_cls=error_cls)
+            _create_missing_chain(base_dir, error_cls=error_cls, allow_existing_mount_ancestors=True)
         elif not base_dir.is_dir():
             raise error_cls(f"Root path '{root}' exists and is not a directory.")
 
@@ -150,6 +173,24 @@ def _unlink_with_nt_readonly_retry(path: Path, *, is_symlink: bool = False) -> N
             raise
 
 
+def _build_temp_filename(target_name: str, token: str) -> str:
+    """Build a dot-prefixed atomic temp filename bounded to <=255 UTF-8 bytes even for long OS-legal names."""
+    suffix = f".{token}.tmp"
+    raw_bytes = target_name.encode("utf-8", errors="surrogateescape")
+    if len(raw_bytes) <= 235 and len(target_name) <= 235:
+        return f".{target_name}{suffix}"
+    digest = hashlib.sha256(raw_bytes).hexdigest()[:12]
+    prefix_chars: list[str] = []
+    used = 0
+    for ch in target_name:
+        ch_len = len(ch.encode("utf-8", errors="surrogateescape"))
+        if used + ch_len > 120:
+            break
+        prefix_chars.append(ch)
+        used += ch_len
+    return f".{''.join(prefix_chars)}.{digest}{suffix}"
+
+
 def safe_write_bytes(
     path: Path,
     data: bytes,
@@ -194,7 +235,7 @@ def safe_write_bytes(
     tmp_path: Path | None = None
     try:
         for _ in range(32):
-            cand = target.parent / f".{target.name}.{secrets.token_hex(6)}.tmp"
+            cand = target.parent / _build_temp_filename(target.name, secrets.token_hex(6))
             try:
                 fd = os.open(str(cand), open_flags, create_mode)
             except FileExistsError:

@@ -19,6 +19,8 @@ _HTML_ENTITY_TAIL_RE = re.compile(r"&(?:[A-Za-z][A-Za-z0-9]*|#[0-9]+|#x[0-9a-fA-
 _MERMAID_NUM_ENTITY_TAIL_RE = re.compile(r"#[0-9]+$")
 _STYLE_STMT_HEAD_RE = re.compile(r"^\s*(?:style|classDef|linkStyle)\b", flags=re.IGNORECASE)
 _CSS_HEX_COLOR_TAIL_RE = re.compile(r"(?:fill|stroke|color|background)\s*:\s*#[0-9]+$", flags=re.IGNORECASE)
+_LABEL_QUOTE_PREFIX_RE = re.compile(r"^[\s\[(/\\>|`]*$")
+_SEQ_MSG_PREFIX_RE = re.compile(r"(?:<<?--?>>?|--?>>?|--?[x)]|->)\s*[^:|\n]*:")
 
 
 def strip_mermaid_leading_bom_and_frontmatter(raw_code: str) -> str:
@@ -58,28 +60,74 @@ def split_mermaid_statements(line: str) -> list[str]:
     """Split a Mermaid line on unquoted ';' delimiters while preserving entities inside closed labels."""
     parts: list[str] = []
     cur: list[str] = []
-    in_q = False
+    in_quote = ""
     bracket_stack: list[str] = []
+    bracket_pos_stack: list[int] = []
     in_pipe = False
     i = 0
     n = len(line)
     while i < n:
         ch = line[i]
-        if in_q:
+        if in_quote == "'":
             cur.append(ch)
-            if ch == '"':
-                in_q = False
+            if ch == "'":
+                in_quote = ""
             i += 1
             continue
-        if ch == '"':
-            in_q = True
+        if in_quote == '"':
+            if ch == ";":
+                cur_s = "".join(cur)
+                after = line[i + 1 :]
+                if (
+                    _NEXT_DIRECTIVE_RE.match(after)
+                    and not _NEXT_DIRECTIVE_RE.match(cur_s)
+                    and (
+                        (not bracket_stack and not in_pipe)
+                        or not _has_closing_delimiter_ahead(after, bracket_stack, in_pipe)
+                    )
+                ):
+                    parts.append(cur_s)
+                    cur = []
+                    in_quote = ""
+                    bracket_stack.clear()
+                    bracket_pos_stack.clear()
+                    in_pipe = False
+                    i += 1
+                    continue
+            cur.append(ch)
+            if ch == '"':
+                in_quote = ""
+            i += 1
+            continue
+        if ch == "'":
+            prev_ch = line[i - 1] if i > 0 else ""
+            next_sq = line.find("'", i + 1)
+            next_semi = line.find(";", i + 1)
+            if not prev_ch.isalnum() and next_sq != -1 and (next_semi == -1 or next_sq < next_semi):
+                in_quote = "'"
+            cur.append(ch)
+        elif ch == '"':
+            cur_s = "".join(cur)
+            has_close_dq = line.find('"', i + 1) != -1
+            is_style_stmt = bool(_STYLE_STMT_HEAD_RE.match(cur_s))
+            is_seq_msg = bool(_SEQ_MSG_PREFIX_RE.search(cur_s))
+            in_unquoted_label = bool(
+                bracket_stack
+                and bracket_stack[-1] in ("[", "(")
+                and bracket_pos_stack
+                and not _LABEL_QUOTE_PREFIX_RE.fullmatch(cur_s[bracket_pos_stack[-1] :])
+            )
+            if has_close_dq and not is_style_stmt and not is_seq_msg and not in_unquoted_label:
+                in_quote = '"'
             cur.append(ch)
         elif ch in _CLOSE_BY_OPEN:
             bracket_stack.append(ch)
             cur.append(ch)
+            bracket_pos_stack.append(len(cur))
         elif ch in "])}":
             if bracket_stack:
                 bracket_stack.pop()
+                bracket_pos_stack.pop()
             cur.append(ch)
         elif ch == "|":
             in_pipe = not in_pipe
@@ -106,6 +154,7 @@ def split_mermaid_statements(line: str) -> list[str]:
                 parts.append(cur_s)
                 cur = []
                 bracket_stack.clear()
+                bracket_pos_stack.clear()
                 in_pipe = False
         else:
             cur.append(ch)

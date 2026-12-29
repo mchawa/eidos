@@ -19,6 +19,8 @@ from eidos.core.index.graph.storage import (
     parse_json_dict,
     resolve_repo_root_from_conn,
 )
+from eidos.core.index.languages.base import ImportKind
+from eidos.core.index.languages.js_ts import classify_js_ts_import_specifier
 from eidos.core.index.sync.polyglot_manifests import (
     _discover_package_json_imports,
     _is_external_pkg_import_for_file,
@@ -946,6 +948,8 @@ def _classify_unresolved_js_ts_import(
         return None
     clean_spec = _strip_js_ts_spec_query_hash(spec)
     if not clean_spec or posixpath.splitext(clean_spec)[1].lower() in _STATIC_ASSET_EXTS:
+        return None
+    if classify_js_ts_import_specifier(clean_spec) is ImportKind.VIRTUAL:
         return None
     root_seg = clean_spec.split("/", 1)[0]
     if root_seg in _NODE_BUILTIN_MODULES:

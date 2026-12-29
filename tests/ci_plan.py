@@ -77,12 +77,12 @@ DEDUP_HISTORY_ONLY_PREFIXES: tuple[str, ...] = (
 )
 
 # Explicit non-code, non-test-read config files where only prek hooks apply.
-# Note: .github/dependabot.yml is tested by tests/test_ci_plan.py, and .devcontainer/ is
-# NOT excluded by eidos drift (so only known non-code .devcontainer files are listed here).
+# Note: .github/dependabot.yml is tested by tests/test_ci_plan.py, .devcontainer/devcontainer.json
+# is tested by tests/test_context_storage_and_workspace_hardening.py, and .devcontainer/ is NOT
+# excluded by eidos drift (so only known non-code, non-test-read .devcontainer files are listed here).
 PREK_ONLY_EXACT: frozenset[str] = frozenset(
     {
         "prek.toml",
-        ".devcontainer/devcontainer.json",
         ".devcontainer/devcontainer-lock.json",
         ".devcontainer/post-create.sh",
     }
@@ -101,6 +101,13 @@ WHEEL_E2E_TESTS: frozenset[str] = frozenset(
 PORTAL_E2E_TESTS: frozenset[str] = frozenset(
     {
         "tests/smoke_portal_browser.py",
+    }
+)
+
+FRONTEND_CONSUMED_TESTS: frozenset[str] = frozenset(
+    {
+        "tests/fixtures/mermaid_click_vectors.json",
+        "tests/fixtures/mermaid_node_slug_vectors.json",
     }
 )
 
@@ -204,12 +211,13 @@ def classify_changed_files(paths: list[str]) -> dict[str, bool]:
             flags["run_wheel_e2e"] = True
             continue
 
-        # 4. Release & Dependabot workflows/config & Dev Container Features (read by pytest)
+        # 4. Release & Dependabot workflows/config & Dev Container config/features (read by pytest)
         if p in {
             ".github/workflows/release.yml",
             ".github/workflows/dependabot-auto-merge.yml",
             ".github/workflows/dependabot-portal-bundle.yml",
             ".github/dependabot.yml",
+            ".devcontainer/devcontainer.json",
         } or p.startswith("devcontainer-features/"):
             flags["run_prek"] = True
             flags["run_validate"] = True
@@ -299,6 +307,8 @@ def classify_changed_files(paths: list[str]) -> dict[str, bool]:
             flags["run_validate"] = True
             flags["run_validate_python"] = True
             flags["run_test"] = True
+            if p in FRONTEND_CONSUMED_TESTS:
+                flags["run_frontend_tests"] = True
             if p in WHEEL_E2E_TESTS:
                 flags["run_wheel_e2e"] = True
             if p in PORTAL_E2E_TESTS:

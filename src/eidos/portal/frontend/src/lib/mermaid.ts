@@ -60,46 +60,106 @@ function hasClosingDelimiterAhead(after: string, bracketStack: string[], inPipe:
   return false;
 }
 
+const LABEL_QUOTE_PREFIX_RE = /^[\s\[(/\\>|`]*$/;
+const SEQ_MSG_PREFIX_RE = /(?:<<?--?>>?|--?>>?|--?[x)]|->)\s*[^:|\n]*:/;
+const STYLE_STMT_HEAD_RE = /^\s*(?:style|classDef|linkStyle)\b/i;
+const NEXT_DIRECTIVE_RE = /^\s*(?:click|links?|callback)\b/i;
+
 function splitMermaidStatements(line: string): string[] {
   const parts: string[] = [];
   let cur = "";
-  let inQuote = false;
+  let inQuote: "" | '"' | "'" = "";
   const bracketStack: string[] = [];
+  const bracketPosStack: number[] = [];
   let inPipe = false;
   for (let i = 0; i < line.length; i += 1) {
     const ch = line[i];
-    if (inQuote) {
+    if (inQuote === "'") {
       cur += ch;
-      if (ch === '"') {
-        inQuote = false;
+      if (ch === "'") {
+        inQuote = "";
       }
       continue;
     }
-    if (ch === '"') {
-      inQuote = true;
+    if (inQuote === '"') {
+      if (ch === ";") {
+        const after = line.slice(i + 1);
+        if (
+          NEXT_DIRECTIVE_RE.test(after) &&
+          !NEXT_DIRECTIVE_RE.test(cur) &&
+          ((bracketStack.length === 0 && !inPipe) ||
+            !hasClosingDelimiterAhead(after, bracketStack, inPipe))
+        ) {
+          parts.push(cur);
+          cur = "";
+          inQuote = "";
+          bracketStack.length = 0;
+          bracketPosStack.length = 0;
+          inPipe = false;
+          continue;
+        }
+      }
+      cur += ch;
+      if (ch === '"') {
+        inQuote = "";
+      }
+      continue;
+    }
+    if (ch === "'") {
+      const prevCh = i > 0 ? line[i - 1] : "";
+      const nextSq = line.indexOf("'", i + 1);
+      const nextSemi = line.indexOf(";", i + 1);
+      if (
+        !/[\p{L}\p{N}]/u.test(prevCh) &&
+        nextSq !== -1 &&
+        (nextSemi === -1 || nextSq < nextSemi)
+      ) {
+        inQuote = "'";
+      }
+      cur += ch;
+    } else if (ch === '"') {
+      const hasCloseDq = line.indexOf('"', i + 1) !== -1;
+      const isStyleStmt = STYLE_STMT_HEAD_RE.test(cur);
+      const isSeqMsg = SEQ_MSG_PREFIX_RE.test(cur);
+      const topBracket =
+        bracketStack.length > 0 ? bracketStack[bracketStack.length - 1] : "";
+      const inUnquotedLabel =
+        (topBracket === "[" || topBracket === "(") &&
+        bracketPosStack.length > 0 &&
+        !LABEL_QUOTE_PREFIX_RE.test(cur.slice(bracketPosStack[bracketPosStack.length - 1]));
+      if (hasCloseDq && !isStyleStmt && !isSeqMsg && !inUnquotedLabel) {
+        inQuote = '"';
+      }
       cur += ch;
     } else if (ch === "[" || ch === "(" || ch === "{") {
       bracketStack.push(ch);
       cur += ch;
+      bracketPosStack.push(cur.length);
     } else if (ch === "]" || ch === ")" || ch === "}") {
-      if (bracketStack.length > 0) bracketStack.pop();
+      if (bracketStack.length > 0) {
+        bracketStack.pop();
+        bracketPosStack.pop();
+      }
       cur += ch;
     } else if (ch === "|") {
       inPipe = !inPipe;
       cur += ch;
     } else if (ch === ";") {
       const after = line.slice(i + 1);
-      const nextIsDirective = /^\s*(?:click|links?|callback)\b/i.test(after);
+      const nextIsDirective = NEXT_DIRECTIVE_RE.test(after);
       const isHtmlEntity = /&(?:[A-Za-z][A-Za-z0-9]*|#[0-9]+|#x[0-9a-fA-F]+)$/.test(cur);
       const isMermaidNumEntity =
         /#[0-9]+$/.test(cur) &&
-        !/^\s*(?:style|classDef|linkStyle)\b/i.test(cur) &&
+        !STYLE_STMT_HEAD_RE.test(cur) &&
         !/(?:fill|stroke|color|background)\s*:\s*#[0-9]+$/i.test(cur);
       let keepEntity = false;
       if (isHtmlEntity || isMermaidNumEntity) {
         if (!nextIsDirective) {
           keepEntity = true;
-        } else if ((bracketStack.length > 0 || inPipe) && hasClosingDelimiterAhead(after, bracketStack, inPipe)) {
+        } else if (
+          (bracketStack.length > 0 || inPipe) &&
+          hasClosingDelimiterAhead(after, bracketStack, inPipe)
+        ) {
           keepEntity = true;
         }
       }
@@ -109,6 +169,7 @@ function splitMermaidStatements(line: string): string[] {
         parts.push(cur);
         cur = "";
         bracketStack.length = 0;
+        bracketPosStack.length = 0;
         inPipe = false;
       }
     } else {
@@ -281,16 +342,289 @@ export function isUnsafeMermaidClickStatement(stmt: string): boolean {
   return false;
 }
 
+const MERMAID_SHAPE_YAML_QUOTE_PRECEDERS = new Set([
+  "",
+  " ",
+  "\t",
+  "\r",
+  "\n",
+  ":",
+  ",",
+  "{",
+  "[",
+  "?",
+  "-",
+]);
+const MERMAID_SHAPE_IMG_KEY_RE = /(?:^|[\s,{;?])['"]?img['"]?\s*(?::|\n|\r|$)/i;
+const MERMAID_SHAPE_IMG_TYPE_RE = /(?:^|[\s,{;?])['"]?shape['"]?\s*:\s*['"]?image/i;
+const MERMAID_SHAPE_YAML_EXPLICIT_KEY_RE = /(?:^|[\n,{[])\s*\?(?:\s|$)/;
+const MERMAID_SHAPE_YAML_INDIRECTION_RE =
+  /(?:^|[\s,{:[?-])(?:[&*][^\s,{}[\]]|!(?:\s|[^\s,{}[\]])|<<\s*:)|:\s*[|>]|(?:^|\n)%/;
+
+const MERMAID_SHAPE_SAFE_ESCAPES: Record<string, string> = {
+  '"': '"',
+  "\\": "\\",
+  "/": "/",
+  n: "\n",
+  t: "\t",
+  r: "\r",
+  " ": " ",
+};
+
+function scanMermaidShapeYaml(inner: string): {
+  unsafe: boolean;
+  structural: string;
+  normalized: string;
+} {
+  if (inner.includes("\u2028") || inner.includes("\u2029")) {
+    return { unsafe: true, structural: "", normalized: "" };
+  }
+  let structural = "";
+  let normalized = "";
+  let i = 0;
+  const n = inner.length;
+  while (i < n) {
+    const ch = inner[i];
+    const prev = i > 0 ? inner[i - 1] : "";
+    if (ch === "#" && (i === 0 || /\s/.test(prev))) {
+      while (i < n && inner[i] !== "\n") {
+        i += 1;
+      }
+      if (i < n) {
+        structural += "\n";
+        normalized += "\n";
+        i += 1;
+      } else {
+        structural += " ";
+        normalized += " ";
+      }
+      continue;
+    }
+    if (ch === '"' && MERMAID_SHAPE_YAML_QUOTE_PRECEDERS.has(prev)) {
+      let j = i + 1;
+      let decoded = "";
+      let closed = false;
+      while (j < n) {
+        const c = inner[j];
+        if (c === "\\") {
+          if (j + 1 >= n) {
+            return { unsafe: true, structural: "", normalized: "" };
+          }
+          const nxt = inner[j + 1];
+          const mapped = MERMAID_SHAPE_SAFE_ESCAPES[nxt];
+          if (mapped === undefined) {
+            // Fail closed on \u, \U, \x, \0, line-continuation, or any non-trivial YAML escape.
+            return { unsafe: true, structural: "", normalized: "" };
+          }
+          decoded += mapped;
+          j += 2;
+          continue;
+        }
+        if (c === '"') {
+          closed = true;
+          j += 1;
+          break;
+        }
+        decoded += c;
+        j += 1;
+      }
+      if (!closed) {
+        return { unsafe: true, structural: "", normalized: "" };
+      }
+      const trimmedLower = decoded.trim().toLowerCase();
+      if (trimmedLower === "img") {
+        let k = j;
+        while (k < n) {
+          if (inner[k] === " " || inner[k] === "\t" || inner[k] === "\r") {
+            k += 1;
+          } else if (inner[k] === "#") {
+            while (k < n && inner[k] !== "\n") k += 1;
+          } else {
+            break;
+          }
+        }
+        if (k >= n || inner[k] === ":" || inner[k] === "\n") {
+          return { unsafe: true, structural: "", normalized: "" };
+        }
+      }
+      structural += " ";
+      normalized += `"${decoded.replace(/"/g, " ")}"`;
+      i = j;
+      continue;
+    }
+    if (ch === "'" && MERMAID_SHAPE_YAML_QUOTE_PRECEDERS.has(prev)) {
+      let j = i + 1;
+      let decoded = "";
+      let closed = false;
+      while (j < n) {
+        const c = inner[j];
+        if (c === "'") {
+          if (j + 1 < n && inner[j + 1] === "'") {
+            decoded += "'";
+            j += 2;
+            continue;
+          }
+          closed = true;
+          j += 1;
+          break;
+        }
+        decoded += c;
+        j += 1;
+      }
+      if (!closed) {
+        return { unsafe: true, structural: "", normalized: "" };
+      }
+      const trimmedLower = decoded.trim().toLowerCase();
+      if (trimmedLower === "img") {
+        let k = j;
+        while (k < n) {
+          if (inner[k] === " " || inner[k] === "\t" || inner[k] === "\r") {
+            k += 1;
+          } else if (inner[k] === "#") {
+            while (k < n && inner[k] !== "\n") k += 1;
+          } else {
+            break;
+          }
+        }
+        if (k >= n || inner[k] === ":" || inner[k] === "\n") {
+          return { unsafe: true, structural: "", normalized: "" };
+        }
+      }
+      structural += " ";
+      normalized += `"${decoded.replace(/"/g, " ")}"`;
+      i = j;
+      continue;
+    }
+    structural += ch;
+    normalized += ch;
+    i += 1;
+  }
+  return { unsafe: false, structural, normalized };
+}
+
+function isUnsafeMermaidShapeData(inner: string): boolean {
+  if (MERMAID_SHAPE_IMG_KEY_RE.test(inner) || MERMAID_SHAPE_IMG_TYPE_RE.test(inner)) {
+    return true;
+  }
+  const scanned = scanMermaidShapeYaml(inner);
+  if (scanned.unsafe) {
+    return true;
+  }
+  return (
+    MERMAID_SHAPE_IMG_KEY_RE.test(scanned.normalized) ||
+    MERMAID_SHAPE_IMG_TYPE_RE.test(scanned.normalized) ||
+    MERMAID_SHAPE_YAML_EXPLICIT_KEY_RE.test(scanned.structural) ||
+    MERMAID_SHAPE_YAML_INDIRECTION_RE.test(scanned.structural)
+  );
+}
+
+function stripUnsafeMermaidImageShapes(code: string): string {
+  if (!code.includes("@{")) {
+    return code;
+  }
+  let out = "";
+  let i = 0;
+  const n = code.length;
+  while (i < n) {
+    if (code[i] === "@" && i + 1 < n && code[i + 1] === "{") {
+      let j = i + 2;
+      let inDoubleQuote = false;
+      let inSingleQuote = false;
+      let braceDepth = 1;
+      let firstUnquotedClose = -1;
+      while (j < n && braceDepth > 0) {
+        const ch = code[j];
+        const prev = j === i + 2 ? "" : code[j - 1];
+        if (inDoubleQuote) {
+          if (ch === "\\" && j + 1 < n) {
+            j += 2;
+            continue;
+          }
+          if (ch === '"') inDoubleQuote = false;
+        } else if (inSingleQuote) {
+          if (ch === "'") {
+            if (j + 1 < n && code[j + 1] === "'") {
+              j += 2;
+              continue;
+            }
+            inSingleQuote = false;
+          }
+        } else if (ch === "#" && (j === i + 2 || /\s/.test(prev))) {
+          while (j < n && code[j] !== "\n") {
+            if (code[j] === "}" && firstUnquotedClose < 0) {
+              firstUnquotedClose = j;
+            }
+            j += 1;
+          }
+          continue;
+        } else if (ch === '"' && MERMAID_SHAPE_YAML_QUOTE_PRECEDERS.has(prev)) {
+          inDoubleQuote = true;
+        } else if (ch === "'" && MERMAID_SHAPE_YAML_QUOTE_PRECEDERS.has(prev)) {
+          inSingleQuote = true;
+        } else if (ch === "{") {
+          braceDepth += 1;
+        } else if (ch === "}") {
+          if (firstUnquotedClose < 0) firstUnquotedClose = j;
+          braceDepth -= 1;
+        }
+        j += 1;
+      }
+      let mj = i + 2;
+      let inMermaidDq = false;
+      let mermaidClosed = false;
+      while (mj < n) {
+        const mc = code[mj];
+        if (mc === '"') {
+          inMermaidDq = !inMermaidDq;
+        } else if (mc === "}" && !inMermaidDq) {
+          mj += 1;
+          mermaidClosed = true;
+          break;
+        }
+        mj += 1;
+      }
+      const yamlEnd =
+        braceDepth === 0 ? j : firstUnquotedClose >= 0 ? firstUnquotedClose + 1 : n;
+      const mermaidEnd = mj;
+      const yamlInner =
+        yamlEnd > i + 2 && code[yamlEnd - 1] === "}"
+          ? code.slice(i + 2, yamlEnd - 1)
+          : code.slice(i + 2, yamlEnd);
+      const mermaidInner =
+        mermaidEnd > i + 2 && code[mermaidEnd - 1] === "}"
+          ? code.slice(i + 2, mermaidEnd - 1)
+          : code.slice(i + 2, mermaidEnd);
+      const unsafeYaml = isUnsafeMermaidShapeData(yamlInner);
+      const unsafeMermaid =
+        mermaidInner !== yamlInner && isUnsafeMermaidShapeData(mermaidInner);
+      if (unsafeYaml || unsafeMermaid) {
+        i = mermaidClosed || !unsafeYaml ? Math.max(yamlEnd, mermaidEnd) : yamlEnd;
+        continue;
+      }
+      out += code.slice(i, yamlEnd);
+      i = yamlEnd;
+      continue;
+    }
+    out += code[i];
+    i += 1;
+  }
+  return out;
+}
+
 export function sanitizeMermaidCode(rawCode: string): string {
   // Normalize CR / CRLF line endings first so bare `\r` cannot bypass frontmatter, directive, or click checks.
-  // Iteratively strip leading whitespace/BOM, Mermaid v12 YAML frontmatter (without requiring symmetric fence
-  // indentation), closed/unclosed `%%{...` directives, and unsafe click statements to a fixed point.
+  // Iteratively strip leading whitespace/BOM, Mermaid v12 YAML frontmatter, `%%}%%...` comment lines that
+  // Mermaid's detectDirective deletes before matching `%%{...}%%` (blocking `%%%}%%\n%{init:...}%%` reassembly),
+  // closed/unclosed `%%{...` directives, Mermaid v12 `@{ ... img ... }` image shapes, and unsafe click statements.
   let cleaned = (rawCode || "").replace(/\r\n?/g, "\n");
   while (true) {
-    const withoutDirectives = cleaned
-      .replace(/^[\s\uFEFF]+/, "")
-      .replace(/^---[^\S\n]*\n(?:[\s\S]*?\n)?[^\S\n]*---[^\S\n]*(?:\n|$)/, "")
-      .replace(/%%\{[\s\S]*?(?:\}%%|$)/g, "");
+    const withoutDirectives = stripUnsafeMermaidImageShapes(
+      cleaned
+        .replace(/^[\s\uFEFF]+/, "")
+        .replace(/^---[^\S\n]*\n(?:[\s\S]*?\n)?[^\S\n]*---[^\S\n]*(?:\n|$)/, "")
+        .replace(/%%\}%%[^\n]*(?:\n|$)/g, "")
+        .replace(/%%\{[\s\S]*?(?:\}%%|$)/g, ""),
+    );
     const cleanedLines: string[] = [];
     for (const line of withoutDirectives.split("\n")) {
       const stmts = splitMermaidStatements(line);
@@ -406,6 +740,7 @@ const MERMAID_SVG_FORBIDDEN_TAGS = new Set<string>([
   "animatemotion",
   "animatetransform",
   "handler",
+  "math",
 ]);
 
 // Option A strict HTML allowlist inside Mermaid `<foreignObject>` label subtrees:
@@ -563,6 +898,7 @@ const SVG_ALLOWED_CSS_PROPS = new Set<string>([
   "cursor",
   "pointer-events",
   "animation",
+  "animation-name",
   "transition-duration",
   "transform",
   "scale",
@@ -595,11 +931,241 @@ const SAFE_HSL_COLOR_RE =
 const BOUNDED_LENGTH_RE = /^(\d+(?:\.\d+)?)(px|em|rem|%)$/i;
 const UNITLESS_NUMBER_RE = /^\d+(?:\.\d+)?$/;
 
+type CssTokenKind =
+  | "ws"
+  | "string"
+  | "bad-string"
+  | "escape"
+  | "at"
+  | "lbrace"
+  | "rbrace"
+  | "lparen"
+  | "rparen"
+  | "lbracket"
+  | "rbracket"
+  | "semi"
+  | "colon"
+  | "comma"
+  | "word"
+  | "delim";
+
+interface CssToken {
+  kind: CssTokenKind;
+  value: string;
+}
+
+const CSS_SINGLE_CHAR_TOKENS: Readonly<Record<string, CssTokenKind>> = {
+  "{": "lbrace",
+  "}": "rbrace",
+  "(": "lparen",
+  ")": "rparen",
+  "[": "lbracket",
+  "]": "rbracket",
+  ";": "semi",
+  ":": "colon",
+  ",": "comma",
+};
+
+function isCssWordChar(ch: string): boolean {
+  const code = ch.charCodeAt(0);
+  return (
+    (code >= 0x30 && code <= 0x39) ||
+    (code >= 0x41 && code <= 0x5a) ||
+    (code >= 0x61 && code <= 0x7a) ||
+    ch === "_" ||
+    ch === "-" ||
+    code >= 0x80
+  );
+}
+
+/**
+ * Explicit single-pass character/token CSS tokenizer.
+ * Strips CSS comments directly during lexing so comment reassembly across nested
+ * comment boundaries is structurally impossible, and preserves exact
+ * token boundaries for strings, escapes, at-keywords, brackets, parens, and combinators.
+ */
+function tokenizeCss(cssText: string): CssToken[] {
+  const tokens: CssToken[] = [];
+  const n = cssText.length;
+  let i = 0;
+  const pushWs = (): void => {
+    if (tokens.length === 0 || tokens[tokens.length - 1].kind !== "ws") {
+      tokens.push({ kind: "ws", value: " " });
+    }
+  };
+  while (i < n) {
+    const ch = cssText[i];
+    const code = ch.charCodeAt(0);
+    if (ch === "/" && i + 1 < n && cssText[i + 1] === "*") {
+      i += 2;
+      while (i < n && !(cssText[i] === "*" && i + 1 < n && cssText[i + 1] === "/")) {
+        i += 1;
+      }
+      if (i + 1 < n) i += 2;
+      continue;
+    }
+    if (ch === " " || ch === "\t" || ch === "\n" || ch === "\r" || ch === "\f") {
+      i += 1;
+      while (i < n && " \t\n\r\f".includes(cssText[i])) i += 1;
+      pushWs();
+      continue;
+    }
+    if (code < 0x20 || code === 0x7f) {
+      i += 1;
+      pushWs();
+      continue;
+    }
+    if (ch === "\\") {
+      const start = i;
+      i += 1;
+      if (i < n) i += 1;
+      tokens.push({ kind: "escape", value: cssText.slice(start, i) });
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      const quote = ch;
+      const start = i;
+      i += 1;
+      let closed = false;
+      let hasEscape = false;
+      while (i < n) {
+        const sc = cssText[i];
+        if (sc === "\\" && i + 1 < n) {
+          hasEscape = true;
+          i += 2;
+          continue;
+        }
+        if (sc === "\n" || sc === "\r" || sc === "\f") break;
+        if (sc === quote) {
+          i += 1;
+          closed = true;
+          break;
+        }
+        i += 1;
+      }
+      tokens.push(
+        closed && !hasEscape
+          ? { kind: "string", value: cssText.slice(start, i) }
+          : { kind: "bad-string", value: "" },
+      );
+      continue;
+    }
+    if (ch === "@" && i + 1 < n && isCssWordChar(cssText[i + 1])) {
+      const start = i;
+      i += 1;
+      while (i < n && isCssWordChar(cssText[i])) i += 1;
+      tokens.push({ kind: "at", value: cssText.slice(start, i) });
+      continue;
+    }
+    const singleKind = CSS_SINGLE_CHAR_TOKENS[ch];
+    if (singleKind) {
+      tokens.push({ kind: singleKind, value: ch });
+      i += 1;
+      continue;
+    }
+    if (isCssWordChar(ch)) {
+      const start = i;
+      i += 1;
+      while (i < n && isCssWordChar(cssText[i])) i += 1;
+      tokens.push({ kind: "word", value: cssText.slice(start, i) });
+      continue;
+    }
+    tokens.push({ kind: "delim", value: ch });
+    i += 1;
+  }
+  return tokens;
+}
+
+function trimCssTokens(tokens: CssToken[]): CssToken[] {
+  let start = 0;
+  let end = tokens.length;
+  while (start < end && tokens[start].kind === "ws") start += 1;
+  while (end > start && tokens[end - 1].kind === "ws") end -= 1;
+  return tokens.slice(start, end);
+}
+
+function serializeCssTokens(tokens: CssToken[]): string {
+  const trimmed = trimCssTokens(tokens);
+  let out = "";
+  let prev: CssToken | null = null;
+  for (const tok of trimmed) {
+    if (prev) {
+      const needsGap =
+        (prev.kind === "word" && tok.kind === "word") ||
+        (prev.kind === "at" && (tok.kind === "word" || tok.kind === "at")) ||
+        (prev.kind === "delim" &&
+          tok.kind === "delim" &&
+          ((prev.value === "/" && tok.value === "*") ||
+            (prev.value === "*" && tok.value === "/")));
+      if (needsGap) out += " ";
+    }
+    out += tok.value;
+    prev = tok;
+  }
+  return out;
+}
+
+function splitCssTokenList(
+  tokens: CssToken[],
+  splitKind: "semi" | "comma",
+): { items: CssToken[][]; balanced: boolean } {
+  const items: CssToken[][] = [];
+  let cur: CssToken[] = [];
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  let balanced = true;
+  for (const tok of tokens) {
+    if (tok.kind === "lparen") {
+      parenDepth += 1;
+      cur.push(tok);
+    } else if (tok.kind === "rparen") {
+      if (parenDepth === 0) balanced = false;
+      else parenDepth -= 1;
+      cur.push(tok);
+    } else if (tok.kind === "lbracket") {
+      bracketDepth += 1;
+      cur.push(tok);
+    } else if (tok.kind === "rbracket") {
+      if (bracketDepth === 0) balanced = false;
+      else bracketDepth -= 1;
+      cur.push(tok);
+    } else if (tok.kind === splitKind && parenDepth === 0 && bracketDepth === 0) {
+      items.push(cur);
+      cur = [];
+    } else {
+      cur.push(tok);
+    }
+  }
+  if (parenDepth !== 0 || bracketDepth !== 0) {
+    balanced = false;
+  }
+  if (cur.length > 0) {
+    items.push(cur);
+  }
+  return { items, balanced };
+}
+
+function stripCssCommentsSinglePass(raw: string): string {
+  let out = "";
+  let i = 0;
+  const n = raw.length;
+  while (i < n) {
+    if (raw[i] === "/" && i + 1 < n && raw[i + 1] === "*") {
+      i += 2;
+      while (i < n && !(raw[i] === "*" && i + 1 < n && raw[i + 1] === "/")) i += 1;
+      if (i + 1 < n) i += 2;
+      continue;
+    }
+    out += raw[i];
+    i += 1;
+  }
+  return out;
+}
+
 function decodeCssEscapes(raw: string): string {
-  let cur = raw;
+  let cur = stripCssCommentsSinglePass(raw);
   for (let pass = 0; pass < 4; pass += 1) {
-    const next = cur
-      .replace(/\/\*[\s\S]*?(?:\*\/|$)/g, "")
+    const next = stripCssCommentsSinglePass(cur)
       .replace(/\\([0-9a-fA-F]{1,6})(?:\r\n|[ \t\r\n\f])?/g, (_, hex: string) => {
         const cp = Number.parseInt(hex, 16);
         return Number.isFinite(cp) && cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : "";
@@ -609,43 +1175,6 @@ function decodeCssEscapes(raw: string): string {
     cur = next;
   }
   return cur;
-}
-
-function splitCssDeclarations(cssText: string): string[] {
-  const out: string[] = [];
-  let cur = "";
-  let quote = "";
-  let parenDepth = 0;
-  for (let i = 0; i < cssText.length; i += 1) {
-    const ch = cssText[i];
-    if (quote) {
-      cur += ch;
-      if (ch === "\\" && i + 1 < cssText.length) {
-        i += 1;
-        cur += cssText[i];
-      } else if (ch === quote) {
-        quote = "";
-      }
-      continue;
-    }
-    if (ch === '"' || ch === "'") {
-      quote = ch;
-      cur += ch;
-    } else if (ch === "(") {
-      parenDepth += 1;
-      cur += ch;
-    } else if (ch === ")") {
-      if (parenDepth > 0) parenDepth -= 1;
-      cur += ch;
-    } else if (ch === ";" && parenDepth === 0) {
-      out.push(cur);
-      cur = "";
-    } else {
-      cur += ch;
-    }
-  }
-  if (cur.trim()) out.push(cur);
-  return out;
 }
 
 function hasOnlySafeLocalUrlRefs(decodedVal: string): boolean {
@@ -791,30 +1320,68 @@ const FOREIGN_OBJECT_CSS_VALIDATORS: Record<string, (val: string) => string | nu
   border: validateSafeCssBorder,
 };
 
-function sanitizeForeignObjectCss(rawStyle: string): string {
-  const withoutComments = rawStyle.replace(/\/\*[\s\S]*?(?:\*\/|$)/g, "");
-  const kept: string[] = [];
-  for (const decl of splitCssDeclarations(withoutComments)) {
-    const colonIdx = decl.indexOf(":");
-    if (colonIdx <= 0) continue;
-    const rawProp = decl.slice(0, colonIdx).trim();
-    const rawVal = decl.slice(colonIdx + 1).trim();
-    if (!rawProp || !rawVal) continue;
+function findTopLevelColon(tokens: CssToken[]): number {
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  for (let i = 0; i < tokens.length; i += 1) {
+    const kind = tokens[i].kind;
+    if (kind === "lparen") parenDepth += 1;
+    else if (kind === "rparen" && parenDepth > 0) parenDepth -= 1;
+    else if (kind === "lbracket") bracketDepth += 1;
+    else if (kind === "rbracket" && bracketDepth > 0) bracketDepth -= 1;
+    else if (kind === "colon" && parenDepth === 0 && bracketDepth === 0) return i;
+  }
+  return -1;
+}
 
-    if (rawProp.includes("\\") || rawVal.includes("\\")) continue;
-    const prop = decodeCssEscapes(rawProp).replace(/[\u0000-\u001F\u007F]+/g, "").trim().toLowerCase();
+function hasUnsafeDeclToken(tokens: CssToken[]): boolean {
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  for (const tok of tokens) {
+    if (
+      tok.kind === "escape" ||
+      tok.kind === "bad-string" ||
+      tok.kind === "lbrace" ||
+      tok.kind === "rbrace" ||
+      tok.kind === "at"
+    ) {
+      return true;
+    }
+    if (tok.kind === "lparen") parenDepth += 1;
+    else if (tok.kind === "rparen") {
+      if (parenDepth === 0) return true;
+      parenDepth -= 1;
+    } else if (tok.kind === "lbracket") bracketDepth += 1;
+    else if (tok.kind === "rbracket") {
+      if (bracketDepth === 0) return true;
+      bracketDepth -= 1;
+    }
+  }
+  return parenDepth !== 0 || bracketDepth !== 0;
+}
+
+function sanitizeForeignObjectCss(rawStyle: string): string {
+  const tokens = tokenizeCss(rawStyle);
+  const { items } = splitCssTokenList(tokens, "semi");
+  const kept: string[] = [];
+  for (const declTokens of items) {
+    const colonIdx = findTopLevelColon(declTokens);
+    if (colonIdx <= 0) continue;
+    const propTokens = trimCssTokens(declTokens.slice(0, colonIdx));
+    const valTokens = trimCssTokens(declTokens.slice(colonIdx + 1));
+    if (propTokens.length === 0 || valTokens.length === 0) continue;
+    if (hasUnsafeDeclToken(propTokens) || hasUnsafeDeclToken(valTokens)) continue;
+
+    const prop = serializeCssTokens(propTokens).toLowerCase();
     const validator = Object.prototype.hasOwnProperty.call(FOREIGN_OBJECT_CSS_VALIDATORS, prop)
       ? FOREIGN_OBJECT_CSS_VALIDATORS[prop]
       : undefined;
     if (!validator) continue;
 
-    const decodedVal = decodeCssEscapes(rawVal)
-      .replace(/[\u0000-\u001F\u007F]+/g, " ")
-      .replace(/\s+/g, " ")
-      .trim();
-    const importantMatch = /\s*!\s*important\s*$/i.exec(decodedVal);
+    const normalizedVal = serializeCssTokens(valTokens).replace(/\s+/g, " ").trim();
+    const importantMatch = /\s*!\s*important\s*$/i.exec(normalizedVal);
     const isImportant = Boolean(importantMatch);
-    const coreVal = (importantMatch ? decodedVal.slice(0, importantMatch.index) : decodedVal).trim();
+    const coreVal = (importantMatch ? normalizedVal.slice(0, importantMatch.index) : normalizedVal).trim();
     if (!coreVal || coreVal.length > 128 || /[\\;{}@<>'"]/.test(coreVal)) continue;
 
     const validated = validator(coreVal);
@@ -849,347 +1416,445 @@ function hasUnsafeCssFunctionOrScheme(decodedVal: string): boolean {
   );
 }
 
-function hasBalancedCssQuotes(value: string): boolean {
-  let quote = "";
-  for (let i = 0; i < value.length; i += 1) {
-    const ch = value[i];
-    if (quote) {
-      if (ch === quote) quote = "";
-    } else if (ch === '"' || ch === "'") {
-      quote = ch;
+function rewriteKeyframeAnimationTokens(
+  valTokens: CssToken[],
+  keyframeMap: ReadonlyMap<string, string>,
+): CssToken[] {
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  return valTokens.map((tok) => {
+    if (tok.kind === "lparen") parenDepth += 1;
+    else if (tok.kind === "rparen" && parenDepth > 0) parenDepth -= 1;
+    else if (tok.kind === "lbracket") bracketDepth += 1;
+    else if (tok.kind === "rbracket" && bracketDepth > 0) bracketDepth -= 1;
+    else if (
+      tok.kind === "word" &&
+      parenDepth === 0 &&
+      bracketDepth === 0 &&
+      keyframeMap.has(tok.value)
+    ) {
+      return { kind: "word", value: keyframeMap.get(tok.value)! };
     }
-  }
-  return quote === "";
+    return tok;
+  });
 }
 
-function sanitizeSvgCss(rawStyle: string): string {
-  const withoutComments = rawStyle.replace(/\/\*[\s\S]*?(?:\*\/|$)/g, "");
+function sanitizeSvgCssTokens(
+  tokens: CssToken[],
+  keyframeMap?: ReadonlyMap<string, string>,
+): string {
+  const { items } = splitCssTokenList(tokens, "semi");
   const kept: string[] = [];
-  for (const decl of splitCssDeclarations(withoutComments)) {
-    const colonIdx = decl.indexOf(":");
+  for (const declTokens of items) {
+    const colonIdx = findTopLevelColon(declTokens);
     if (colonIdx <= 0) continue;
-    const rawProp = decl.slice(0, colonIdx).trim();
-    const rawVal = decl.slice(colonIdx + 1).trim();
-    if (!rawProp || !rawVal) continue;
-    if (rawProp.includes("\\") || rawVal.includes("\\")) continue;
+    const propTokens = trimCssTokens(declTokens.slice(0, colonIdx));
+    const rawValTokens = trimCssTokens(declTokens.slice(colonIdx + 1));
+    if (propTokens.length === 0 || rawValTokens.length === 0) continue;
+    if (hasUnsafeDeclToken(propTokens) || hasUnsafeDeclToken(rawValTokens)) continue;
 
-    const prop = decodeCssEscapes(rawProp).replace(/[\u0000-\u001F\u007F]+/g, "").trim().toLowerCase();
+    const prop = serializeCssTokens(propTokens).toLowerCase();
     if (!SVG_ALLOWED_CSS_PROPS.has(prop)) continue;
 
-    const decodedVal = decodeCssEscapes(rawVal).replace(/[\u0000-\u001F\u007F]+/g, " ").trim();
-    if (!decodedVal || /[\\;{}@<>]/.test(decodedVal) || !hasBalancedCssQuotes(decodedVal)) continue;
-    if (hasUnsafeCssFunctionOrScheme(decodedVal) || VIEWPORT_UNIT_RE.test(decodedVal)) {
-      continue;
-    }
+    const valTokens =
+      (prop === "animation" || prop === "animation-name") && keyframeMap && keyframeMap.size > 0
+        ? rewriteKeyframeAnimationTokens(rawValTokens, keyframeMap)
+        : rawValTokens;
+    const val = serializeCssTokens(valTokens);
+    if (!val || /[\\;{}@<>]/.test(val)) continue;
+    if (hasUnsafeCssFunctionOrScheme(val) || VIEWPORT_UNIT_RE.test(val)) continue;
 
-    const compactVal = decodedVal.replace(/\s+/g, "").toLowerCase();
-    if (/url\s*\(/i.test(decodedVal) || compactVal.includes("url(")) {
-      if (!SVG_LOCAL_URL_PROPS.has(prop) || !hasOnlySafeLocalUrlRefs(decodedVal)) continue;
+    const compactVal = val.replace(/\s+/g, "").toLowerCase();
+    if (/url\s*\(/i.test(val) || compactVal.includes("url(")) {
+      if (!SVG_LOCAL_URL_PROPS.has(prop) || !hasOnlySafeLocalUrlRefs(val)) continue;
     }
-    kept.push(`${prop}: ${decodedVal}`);
+    kept.push(`${prop}: ${val}`);
   }
   return kept.join("; ");
 }
 
-function stripUnsafeCssAtRules(cssText: string): string {
-  let out = "";
-  let i = 0;
-  const n = cssText.length;
-  let outerQuote = "";
-  while (i < n) {
-    const curCh = cssText[i];
-    if (outerQuote) {
-      out += curCh;
-      if (curCh === "\\" && i + 1 < n) {
-        i += 1;
-        out += cssText[i];
-      } else if (curCh === outerQuote) {
-        outerQuote = "";
-      }
-      i += 1;
-      continue;
-    }
-    if (curCh === '"' || curCh === "'") {
-      outerQuote = curCh;
-      out += curCh;
-      i += 1;
-      continue;
-    }
-    if (curCh === "@") {
-      let end = i + 1;
-      let quote = "";
-      while (end < n) {
-        const ch = cssText[end];
-        if (quote) {
-          if (ch === "\\" && end + 1 < n) {
-            end += 2;
-            continue;
-          }
-          if (ch === quote) quote = "";
-        } else if (ch === '"' || ch === "'") {
-          quote = ch;
-        } else if (ch === ";" || ch === "{" || ch === "}") {
-          break;
-        }
-        end += 1;
-      }
-      const head = decodeCssEscapes(cssText.slice(i, end)).trimStart().toLowerCase();
-      if (/^@(?:-webkit-)?keyframes\b/.test(head)) {
-        out += curCh;
-        i += 1;
-        continue;
-      }
-      if (end < n && cssText[end] === "{") {
-        let depth = 1;
-        let k = end + 1;
-        let bQuote = "";
-        while (k < n && depth > 0) {
-          const ch = cssText[k];
-          if (bQuote) {
-            if (ch === "\\" && k + 1 < n) {
-              k += 2;
-              continue;
-            }
-            if (ch === bQuote) bQuote = "";
-          } else if (ch === '"' || ch === "'") {
-            bQuote = ch;
-          } else if (ch === "{") {
-            depth += 1;
-          } else if (ch === "}") {
-            depth -= 1;
-          }
-          k += 1;
-        }
-        i = k;
-        continue;
-      }
-      i = end < n && cssText[end] === ";" ? end + 1 : end;
-      continue;
-    }
-    out += curCh;
-    i += 1;
-  }
-  return out;
+function sanitizeSvgCss(rawStyle: string): string {
+  return sanitizeSvgCssTokens(tokenizeCss(rawStyle));
 }
 
-function findMatchingCssBrace(cssText: string, openIdx: number): number {
-  let depth = 1;
-  let i = openIdx + 1;
-  let quote = "";
-  while (i < cssText.length && depth > 0) {
-    const ch = cssText[i];
-    if (quote) {
-      if (ch === "\\" && i + 1 < cssText.length) {
-        i += 2;
-        continue;
-      }
-      if (ch === quote) quote = "";
-    } else if (ch === '"' || ch === "'") {
-      quote = ch;
-    } else if (ch === "{") {
-      depth += 1;
-    } else if (ch === "}") {
-      depth -= 1;
-      if (depth === 0) return i;
-    }
-    i += 1;
-  }
-  return cssText.length;
-}
-
-function findNextTopLevelCssChar(cssText: string, start: number, target: string): number {
-  let quote = "";
-  let parenDepth = 0;
-  for (let i = start; i < cssText.length; i += 1) {
-    const ch = cssText[i];
-    if (quote) {
-      if (ch === "\\" && i + 1 < cssText.length) {
-        i += 1;
-        continue;
-      }
-      if (ch === quote) quote = "";
-      continue;
-    }
-    if (ch === '"' || ch === "'") {
-      quote = ch;
-    } else if (ch === "(") {
-      parenDepth += 1;
-    } else if (ch === ")") {
-      if (parenDepth > 0) parenDepth -= 1;
-    } else if (ch === target && parenDepth === 0) {
-      return i;
-    }
-  }
-  return -1;
-}
-
-const SAFE_KEYFRAMES_PRELUDE_RE = /^@keyframes\s+[A-Za-z0-9_-]+$/i;
+const RESERVED_KEYFRAME_NAMES = new Set<string>([
+  "none",
+  "initial",
+  "inherit",
+  "unset",
+  "revert",
+  "revert-layer",
+  "linear",
+  "ease",
+  "ease-in",
+  "ease-out",
+  "ease-in-out",
+  "step-start",
+  "step-end",
+  "infinite",
+  "normal",
+  "reverse",
+  "alternate",
+  "alternate-reverse",
+  "forwards",
+  "backwards",
+  "both",
+  "running",
+  "paused",
+]);
+const SAFE_KEYFRAME_IDENT_RE = /^[A-Za-z0-9_-]+$/;
 const UNSAFE_CSS_SELECTOR_PSEUDO_RE = /:\s*(?:has|is|where|not|matches|host|host-context)\s*\(/i;
 const GLOBAL_DOCUMENT_SELECTOR_RE =
   /(?:^|[\s>+~,(])(?:html|body|head|script|style|iframe|link|meta|:root)(?=$|[\s>+~.,:#[)])/i;
 
-function splitCssSelectorList(rawSelector: string): string[] {
-  const parts: string[] = [];
-  let cur = "";
-  let quote = "";
+const SELECTOR_TOP_DELIMS = new Set<string>(["#", ".", "*", ">", "+", "~", "&"]);
+const SELECTOR_ATTR_DELIMS = new Set<string>(["=", "~", "|", "^", "$", "*", "-", "_", ".", "#"]);
+const SELECTOR_PAREN_DELIMS = new Set<string>(["+", "-", "*", ".", "#", ">"]);
+
+function isCombinatorDelim(tok: CssToken | undefined): boolean {
+  return Boolean(
+    tok && tok.kind === "delim" && (tok.value === ">" || tok.value === "+" || tok.value === "~"),
+  );
+}
+
+/**
+ * Return true if the first top-level combinator following a root compound selector
+ * (ending at or after `startIdx`) is a sibling combinator (`+` or `~`), which would
+ * escape `#scopeId` to style sibling elements in the host document.
+ */
+function hasRootSiblingCombinator(item: CssToken[], startIdx: number): boolean {
   let parenDepth = 0;
   let bracketDepth = 0;
-  for (let i = 0; i < rawSelector.length; i += 1) {
-    const ch = rawSelector[i];
-    if (quote) {
-      cur += ch;
-      if (ch === "\\" && i + 1 < rawSelector.length) {
-        i += 1;
-        cur += rawSelector[i];
-      } else if (ch === quote) {
-        quote = "";
+  let k = startIdx;
+  while (k < item.length) {
+    const tok = item[k];
+    if (tok.kind === "lparen") parenDepth += 1;
+    else if (tok.kind === "rparen" && parenDepth > 0) parenDepth -= 1;
+    else if (tok.kind === "lbracket") bracketDepth += 1;
+    else if (tok.kind === "rbracket" && bracketDepth > 0) bracketDepth -= 1;
+    else if (parenDepth === 0 && bracketDepth === 0) {
+      if (tok.kind === "ws" || isCombinatorDelim(tok)) {
+        while (k < item.length && item[k].kind === "ws") k += 1;
+        if (k >= item.length) return false;
+        return item[k].kind === "delim" && (item[k].value === "+" || item[k].value === "~");
+      }
+    }
+    k += 1;
+  }
+  return false;
+}
+
+function isValidSelectorItemTokens(item: CssToken[], isNested: boolean): boolean {
+  if (item.length === 0) return false;
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  let prevTopCombinator = false;
+  for (let i = 0; i < item.length; i += 1) {
+    const tok = item[i];
+    if (
+      tok.kind === "escape" ||
+      tok.kind === "bad-string" ||
+      tok.kind === "at" ||
+      tok.kind === "lbrace" ||
+      tok.kind === "rbrace" ||
+      tok.kind === "semi"
+    ) {
+      return false;
+    }
+    if (tok.kind === "lparen") {
+      parenDepth += 1;
+      prevTopCombinator = false;
+      continue;
+    }
+    if (tok.kind === "rparen") {
+      if (parenDepth === 0) return false;
+      parenDepth -= 1;
+      continue;
+    }
+    if (tok.kind === "lbracket") {
+      bracketDepth += 1;
+      prevTopCombinator = false;
+      continue;
+    }
+    if (tok.kind === "rbracket") {
+      if (bracketDepth === 0) return false;
+      bracketDepth -= 1;
+      continue;
+    }
+    if (bracketDepth > 0) {
+      if (
+        tok.kind !== "word" &&
+        tok.kind !== "ws" &&
+        tok.kind !== "string" &&
+        !(tok.kind === "delim" && SELECTOR_ATTR_DELIMS.has(tok.value))
+      ) {
+        return false;
       }
       continue;
     }
-    if (ch === '"' || ch === "'") {
-      quote = ch;
-      cur += ch;
-    } else if (ch === "(") {
-      parenDepth += 1;
-      cur += ch;
-    } else if (ch === ")") {
-      parenDepth = Math.max(0, parenDepth - 1);
-      cur += ch;
-    } else if (ch === "[") {
-      bracketDepth += 1;
-      cur += ch;
-    } else if (ch === "]") {
-      bracketDepth = Math.max(0, bracketDepth - 1);
-      cur += ch;
-    } else if (ch === "," && parenDepth === 0 && bracketDepth === 0) {
-      if (cur.trim()) parts.push(cur.trim());
-      cur = "";
-    } else {
-      cur += ch;
+    if (parenDepth > 0) {
+      if (
+        tok.kind !== "word" &&
+        tok.kind !== "ws" &&
+        tok.kind !== "string" &&
+        tok.kind !== "comma" &&
+        !(tok.kind === "delim" && SELECTOR_PAREN_DELIMS.has(tok.value))
+      ) {
+        return false;
+      }
+      continue;
     }
-  }
-  if (cur.trim()) parts.push(cur.trim());
-  return parts;
-}
-
-function isSafeCssSelectorItem(sel: string): boolean {
-  if (!sel || sel.includes("\\")) return false;
-  const decoded = decodeCssEscapes(sel).replace(/[\u0000-\u001F\u007F]+/g, " ").trim();
-  if (!decoded || /[\\;{}@<>]/.test(decoded) || !hasBalancedCssQuotes(decoded)) return false;
-  if (hasUnsafeCssFunctionOrScheme(decoded)) return false;
-  if (UNSAFE_CSS_SELECTOR_PSEUDO_RE.test(decoded) || GLOBAL_DOCUMENT_SELECTOR_RE.test(decoded)) {
+    if (tok.kind === "ws") continue;
+    if (tok.kind === "delim") {
+      if (!SELECTOR_TOP_DELIMS.has(tok.value)) return false;
+      if (tok.value === "&") {
+        if (!isNested || i !== 0 || hasRootSiblingCombinator(item, 1)) return false;
+        prevTopCombinator = false;
+        continue;
+      }
+      if (tok.value === ">" || tok.value === "+" || tok.value === "~") {
+        if (prevTopCombinator) return false;
+        prevTopCombinator = true;
+        continue;
+      }
+      prevTopCombinator = false;
+      continue;
+    }
+    if (tok.kind === "word" || tok.kind === "colon") {
+      prevTopCombinator = false;
+      continue;
+    }
     return false;
   }
-  return true;
+  return parenDepth === 0 && bracketDepth === 0 && !prevTopCombinator;
 }
 
-function startsWithScopeId(sel: string, scopeId: string): boolean {
-  const prefix = `#${scopeId}`;
-  if (!sel.startsWith(prefix)) return false;
-  if (sel.length === prefix.length) return true;
-  return /[\s>+~.:[,]/.test(sel[prefix.length]);
-}
+function sanitizeSelectorTokens(
+  preludeTokens: CssToken[],
+  options: { scopeId?: string; isNested: boolean; inKeyframes?: boolean },
+): string | null {
+  const trimmed = trimCssTokens(preludeTokens);
+  if (trimmed.length === 0) return null;
+  const { items, balanced } = splitCssTokenList(trimmed, "comma");
+  if (!balanced) return null;
 
-function sanitizeTopLevelCssSelector(rawSelector: string, scopeId?: string): string | null {
-  const trimmed = rawSelector.trim();
-  if (!trimmed || trimmed.includes("\\")) return null;
-  if (trimmed.startsWith("@")) {
-    return SAFE_KEYFRAMES_PRELUDE_RE.test(trimmed) ? trimmed : null;
+  if (options.inKeyframes) {
+    const validStops: string[] = [];
+    for (const rawStop of items) {
+      const stopToks = trimCssTokens(rawStop);
+      if (stopToks.some((t) => t.kind === "escape" || t.kind === "bad-string")) continue;
+      const stopStr = serializeCssTokens(stopToks);
+      if (/^(?:from|to|\d+(?:\.\d+)?%)$/i.test(stopStr)) {
+        validStops.push(stopStr);
+      }
+    }
+    return validStops.length > 0 ? validStops.join(", ") : null;
   }
+
   const kept: string[] = [];
-  for (const item of splitCssSelectorList(trimmed)) {
-    if (!isSafeCssSelectorItem(item)) continue;
-    if (scopeId && !startsWithScopeId(item, scopeId)) {
-      kept.push(`#${scopeId} ${item}`);
+  for (const rawItem of items) {
+    const item = trimCssTokens(rawItem);
+    if (!isValidSelectorItemTokens(item, options.isNested)) continue;
+    // Reject leading sibling combinators (`+` / `~`) at both top-level and nested scope roots.
+    if (item[0].kind === "delim" && (item[0].value === "+" || item[0].value === "~")) {
+      continue;
+    }
+    const alreadyScoped = Boolean(
+      !options.isNested &&
+        options.scopeId &&
+        item.length >= 2 &&
+        item[0].kind === "delim" &&
+        item[0].value === "#" &&
+        item[1].kind === "word" &&
+        item[1].value === options.scopeId,
+    );
+    if (alreadyScoped && hasRootSiblingCombinator(item, 2)) {
+      continue;
+    }
+
+    const normalized = serializeCssTokens(item);
+    if (
+      !normalized ||
+      hasUnsafeCssFunctionOrScheme(normalized) ||
+      UNSAFE_CSS_SELECTOR_PSEUDO_RE.test(normalized) ||
+      GLOBAL_DOCUMENT_SELECTOR_RE.test(normalized)
+    ) {
+      continue;
+    }
+    if (!options.isNested && options.scopeId && !alreadyScoped) {
+      kept.push(`#${options.scopeId} ${normalized}`);
     } else {
-      kept.push(item);
+      kept.push(normalized);
     }
   }
   return kept.length > 0 ? kept.join(", ") : null;
 }
 
-function sanitizeNestedCssSelector(rawSelector: string, inKeyframes: boolean): string | null {
-  const trimmed = rawSelector.trim();
-  if (!trimmed || trimmed.includes("\\")) return null;
-  if (inKeyframes) {
-    const stops = splitCssSelectorList(trimmed);
-    const valid = stops.filter((s) => /^(?:from|to|\d+(?:\.\d+)?%)$/i.test(s));
-    return valid.length > 0 ? valid.join(", ") : null;
+function findMatchingTokenBrace(tokens: CssToken[], openIdx: number): number {
+  let depth = 1;
+  for (let i = openIdx + 1; i < tokens.length; i += 1) {
+    if (tokens[i].kind === "lbrace") depth += 1;
+    else if (tokens[i].kind === "rbrace") {
+      depth -= 1;
+      if (depth === 0) return i;
+    }
   }
-  const kept = splitCssSelectorList(trimmed).filter(isSafeCssSelectorItem);
-  return kept.length > 0 ? kept.join(", ") : null;
+  return tokens.length;
 }
 
-function sanitizeCssBlockBody(body: string, depth = 0, inKeyframes = false): string {
+function sanitizeCssBlockTokens(
+  tokens: CssToken[],
+  depth: number,
+  inKeyframes: boolean,
+  keyframeMap: ReadonlyMap<string, string>,
+): string {
   if (depth > 8) return "";
-  const firstOpen = findNextTopLevelCssChar(body, 0, "{");
+  const firstOpen = tokens.findIndex((t) => t.kind === "lbrace");
   if (firstOpen < 0) {
-    return sanitizeSvgCss(body);
+    return inKeyframes ? "" : sanitizeSvgCssTokens(tokens, keyframeMap);
   }
 
   let out = "";
   let pos = 0;
-  while (pos < body.length) {
-    const openIdx = findNextTopLevelCssChar(body, pos, "{");
+  while (pos < tokens.length) {
+    let openIdx = -1;
+    for (let k = pos; k < tokens.length; k += 1) {
+      if (tokens[k].kind === "lbrace") {
+        openIdx = k;
+        break;
+      }
+    }
     if (openIdx < 0) {
-      const cleanTail = sanitizeSvgCss(body.slice(pos));
-      if (cleanTail) {
-        out += out ? ` ${cleanTail}` : cleanTail;
+      if (!inKeyframes) {
+        const cleanTail = sanitizeSvgCssTokens(tokens.slice(pos), keyframeMap);
+        if (cleanTail) out += out ? ` ${cleanTail}` : cleanTail;
       }
       break;
     }
-    const closeIdx = findMatchingCssBrace(body, openIdx);
-    const prelude = body.slice(pos, openIdx);
+    const closeIdx = findMatchingTokenBrace(tokens, openIdx);
+    const prelude = tokens.slice(pos, openIdx);
 
-    // Split prelude at the last top-level semicolon: anything before it is bare CSS Nesting
-    // declarations (sanitized via sanitizeSvgCss); only the remainder is the nested selector.
     let lastSemi = -1;
-    let searchFrom = 0;
-    while (searchFrom < prelude.length) {
-      const semi = findNextTopLevelCssChar(prelude, searchFrom, ";");
-      if (semi < 0) break;
-      lastSemi = semi;
-      searchFrom = semi + 1;
+    let parenDepth = 0;
+    let bracketDepth = 0;
+    for (let k = 0; k < prelude.length; k += 1) {
+      const kind = prelude[k].kind;
+      if (kind === "lparen") parenDepth += 1;
+      else if (kind === "rparen" && parenDepth > 0) parenDepth -= 1;
+      else if (kind === "lbracket") bracketDepth += 1;
+      else if (kind === "rbracket" && bracketDepth > 0) bracketDepth -= 1;
+      else if (kind === "semi" && parenDepth === 0 && bracketDepth === 0) lastSemi = k;
     }
-    if (lastSemi >= 0) {
-      const cleanDecls = sanitizeSvgCss(prelude.slice(0, lastSemi));
-      if (cleanDecls) {
-        out += `${cleanDecls}; `;
+    if (!inKeyframes && lastSemi >= 0) {
+      const cleanDecls = sanitizeSvgCssTokens(prelude.slice(0, lastSemi), keyframeMap);
+      if (cleanDecls) out += `${cleanDecls}; `;
+    }
+    const nestedSelTokens = lastSemi >= 0 ? prelude.slice(lastSemi + 1) : prelude;
+    const innerTokens = tokens.slice(openIdx + 1, closeIdx);
+    const safeNestedSel = sanitizeSelectorTokens(nestedSelTokens, {
+      isNested: true,
+      inKeyframes,
+    });
+    if (safeNestedSel) {
+      const cleanInner = sanitizeCssBlockTokens(innerTokens, depth + 1, false, keyframeMap);
+      if (cleanInner) {
+        out += `${safeNestedSel}{${cleanInner}}`;
       }
     }
-    const rawNestedSelector = lastSemi >= 0 ? prelude.slice(lastSemi + 1) : prelude;
-    const inner = body.slice(openIdx + 1, closeIdx);
-    const cleanInner = sanitizeCssBlockBody(inner, depth + 1, false);
-    const safeNestedSelector = sanitizeNestedCssSelector(rawNestedSelector, inKeyframes);
-    if (safeNestedSelector && cleanInner) {
-      out += `${safeNestedSelector}{${cleanInner}}`;
-    }
-    pos = closeIdx < body.length ? closeIdx + 1 : body.length;
+    pos = closeIdx < tokens.length ? closeIdx + 1 : tokens.length;
   }
   return out;
 }
 
+type ParsedTopLevelCssRule =
+  | { kind: "keyframes"; scopedName: string; bodyTokens: CssToken[] }
+  | { kind: "style"; preludeTokens: CssToken[]; bodyTokens: CssToken[] };
+
 function sanitizeSvgStyleSheet(cssText: string, scopeId?: string): string {
-  const stripped = stripUnsafeCssAtRules(cssText.replace(/\/\*[\s\S]*?(?:\*\/|$)/g, ""));
-  let out = "";
+  const tokens = tokenizeCss(cssText);
+  const rules: ParsedTopLevelCssRule[] = [];
+  const keyframeMap = new Map<string, string>();
+  const n = tokens.length;
   let i = 0;
-  const n = stripped.length;
+
   while (i < n) {
-    const openIdx = findNextTopLevelCssChar(stripped, i, "{");
-    if (openIdx < 0) {
-      break;
+    while (i < n && (tokens[i].kind === "ws" || tokens[i].kind === "semi")) i += 1;
+    if (i >= n) break;
+
+    if (tokens[i].kind === "at") {
+      const atWord = tokens[i].value.toLowerCase();
+      let j = i + 1;
+      let parenDepth = 0;
+      let bracketDepth = 0;
+      while (j < n) {
+        const kind = tokens[j].kind;
+        if (kind === "lparen") parenDepth += 1;
+        else if (kind === "rparen" && parenDepth > 0) parenDepth -= 1;
+        else if (kind === "lbracket") bracketDepth += 1;
+        else if (kind === "rbracket" && bracketDepth > 0) bracketDepth -= 1;
+        else if (kind === "lbrace" || (kind === "semi" && parenDepth === 0 && bracketDepth === 0)) {
+          break;
+        }
+        j += 1;
+      }
+      if (j >= n || tokens[j].kind === "semi") {
+        i = j < n ? j + 1 : n;
+        continue;
+      }
+      const closeIdx = findMatchingTokenBrace(tokens, j);
+      if (atWord === "@keyframes" && scopeId) {
+        const nameTokens = tokens.slice(i + 1, j).filter((t) => t.kind !== "ws");
+        if (
+          nameTokens.length === 1 &&
+          nameTokens[0].kind === "word" &&
+          SAFE_KEYFRAME_IDENT_RE.test(nameTokens[0].value) &&
+          !RESERVED_KEYFRAME_NAMES.has(nameTokens[0].value.toLowerCase())
+        ) {
+          const rawName = nameTokens[0].value;
+          const scopedName = rawName.startsWith(`${scopeId}-`) ? rawName : `${scopeId}-${rawName}`;
+          keyframeMap.set(rawName, scopedName);
+          rules.push({
+            kind: "keyframes",
+            scopedName,
+            bodyTokens: tokens.slice(j + 1, closeIdx),
+          });
+        }
+      }
+      i = closeIdx < n ? closeIdx + 1 : n;
+      continue;
     }
-    const closeIdx = findMatchingCssBrace(stripped, openIdx);
-    const rawSelector = stripped.slice(i, openIdx);
-    const safeSelector = sanitizeTopLevelCssSelector(rawSelector, scopeId);
-    if (safeSelector) {
-      const isKeyframes = safeSelector.toLowerCase().startsWith("@keyframes");
-      const cleanBody = sanitizeCssBlockBody(stripped.slice(openIdx + 1, closeIdx), 0, isKeyframes);
+
+    let j = i;
+    while (j < n && tokens[j].kind !== "lbrace") j += 1;
+    if (j >= n) break;
+    const closeIdx = findMatchingTokenBrace(tokens, j);
+    rules.push({
+      kind: "style",
+      preludeTokens: tokens.slice(i, j),
+      bodyTokens: tokens.slice(j + 1, closeIdx),
+    });
+    i = closeIdx < n ? closeIdx + 1 : n;
+  }
+
+  let out = "";
+  for (const rule of rules) {
+    if (rule.kind === "keyframes") {
+      const cleanBody = sanitizeCssBlockTokens(rule.bodyTokens, 0, true, keyframeMap);
       if (cleanBody) {
-        out += `${safeSelector}{${cleanBody}}`;
+        out += `@keyframes ${rule.scopedName}{${cleanBody}}`;
+      }
+    } else {
+      const safeSelector = sanitizeSelectorTokens(rule.preludeTokens, {
+        scopeId,
+        isNested: false,
+      });
+      if (safeSelector) {
+        const cleanBody = sanitizeCssBlockTokens(rule.bodyTokens, 0, false, keyframeMap);
+        if (cleanBody) {
+          out += `${safeSelector}{${cleanBody}}`;
+        }
       }
     }
-    i = closeIdx < n ? closeIdx + 1 : n;
   }
   return out;
 }
@@ -1349,6 +2014,21 @@ function sanitizeSvgElementAttrs(el: Element): void {
   }
 }
 
+function sanitizeSvgTextOnlyMetadata(el: Element): void {
+  for (const child of Array.from(el.querySelectorAll("*"))) {
+    const childTag = child.localName.toLowerCase();
+    if (MERMAID_SVG_FORBIDDEN_TAGS.has(childTag) || FOREIGN_OBJECT_DROP_SUBTREE_TAGS.has(childTag)) {
+      child.remove();
+    }
+  }
+  for (const attr of Array.from(el.attributes)) {
+    if (attr.name.toLowerCase() !== "id") {
+      el.removeAttribute(attr.name);
+    }
+  }
+  el.textContent = el.textContent || "";
+}
+
 function sanitizeSvgSubtree(parent: Element, scopeId?: string): void {
   for (const el of Array.from(parent.children)) {
     const tag = el.localName.toLowerCase();
@@ -1368,6 +2048,10 @@ function sanitizeSvgSubtree(parent: Element, scopeId?: string): void {
     sanitizeSvgElementAttrs(el);
     if (tag === "foreignobject") {
       sanitizeForeignObjectSubtree(el, true);
+      continue;
+    }
+    if (tag === "desc" || tag === "title") {
+      sanitizeSvgTextOnlyMetadata(el);
       continue;
     }
     sanitizeSvgSubtree(el, scopeId);
@@ -1403,6 +2087,8 @@ function sanitizeMermaidSvg(rawSvg: string, scopeId?: string): string {
   return wrap.innerHTML;
 }
 
+const MERMAID_RENDER_TIMEOUT_MS = 10_000;
+
 export function buildMermaidConfig(dark: boolean): MermaidConfig {
   return {
     startOnLoad: false,
@@ -1412,6 +2098,22 @@ export function buildMermaidConfig(dark: boolean): MermaidConfig {
     theme: dark ? "dark" : "default",
     securityLevel: "strict",
     htmlLabels: true,
+    secure: [
+      "secure",
+      "securityLevel",
+      "startOnLoad",
+      "maxTextSize",
+      "suppressErrorRendering",
+      "maxEdges",
+      "themeCSS",
+      "fontFamily",
+      "altFontFamily",
+      "theme",
+      "themeVariables",
+      "htmlLabels",
+      "flowchart",
+      "dompurifyConfig",
+    ],
     dompurifyConfig: {
       FORBID_TAGS: [...MERMAID_FORBIDDEN_DOMPURIFY_TAGS],
       FORBID_ATTR: [...MERMAID_FORBIDDEN_LABEL_ATTRS],
@@ -1455,14 +2157,15 @@ export function getConfiguredMermaid(dark: boolean): Promise<MermaidApi> {
  * ArchitectureView C4 diagrams, standalone MermaidDiagram views, and embedded Markdown diagrams.
  *
  * Enforces `sanitizeMermaidCode()`, `securityLevel: "strict"`, hardened `dompurifyConfig`,
- * deterministic SVG post-sanitization (`sanitizeMermaidSvg()`), empty-input rejection,
- * theme-change-aware initialization, collision-safe monotonic SVG IDs, and orphan `#d<id>`
- * temporary DOM node cleanup on failure.
+ * `secure` directive lockdown, deterministic SVG post-sanitization (`sanitizeMermaidSvg()`),
+ * render timeout protection, empty-input rejection, theme-change-aware initialization,
+ * collision-safe monotonic SVG IDs, and orphan `#d<id>` temporary DOM node cleanup on failure.
  */
 export function renderMermaidSvg(
   id: string,
   rawCode: string,
   dark: boolean,
+  options?: { timeoutMs?: number },
 ): Promise<{ svg: string }> {
   const safeCode = sanitizeMermaidCode(rawCode);
   if (!safeCode) {
@@ -1478,8 +2181,22 @@ export function renderMermaidSvg(
     }
     svgIdSequence += 1;
     const uniqueId = `eidos-mermaid-${sanitizeSvgIdPrefix(id)}-${svgIdSequence}`;
+    const timeoutMs =
+      typeof options?.timeoutMs === "number" &&
+      Number.isFinite(options.timeoutMs) &&
+      options.timeoutMs > 0
+        ? options.timeoutMs
+        : MERMAID_RENDER_TIMEOUT_MS;
+    let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
     try {
-      const result = await mermaid.render(uniqueId, safeCode);
+      const renderPromise = mermaid.render(uniqueId, safeCode);
+      renderPromise.catch(() => undefined);
+      const timeoutPromise = new Promise<never>((_, reject) => {
+        timeoutHandle = setTimeout(() => {
+          reject(new Error(`Mermaid diagram rendering timed out after ${timeoutMs}ms.`));
+        }, timeoutMs);
+      });
+      const result = await Promise.race([renderPromise, timeoutPromise]);
       if (typeof document !== "undefined") {
         document.getElementById(`d${uniqueId}`)?.remove();
       }
@@ -1487,6 +2204,10 @@ export function renderMermaidSvg(
     } catch (err) {
       cleanupOrphanMermaidErrorNodes(uniqueId);
       throw err;
+    } finally {
+      if (timeoutHandle !== undefined) {
+        clearTimeout(timeoutHandle);
+      }
     }
   });
 }

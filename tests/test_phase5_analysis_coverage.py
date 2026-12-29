@@ -215,7 +215,8 @@ def _seed_polyglot_repo(repo: Path) -> Path:
         "def run_worker\n  rb_help\nend\n",
     )
 
-    # 9. Non-AST owned files (.sql, .proto, .graphql, .prisma) + ignored static/lock/deprecated files
+    # 9. Structural IaC (.tf) + Non-AST owned files (.sql, .proto, .graphql, .prisma) + ignored static/lock/deprecated files
+    _write(repo / "infra" / "main.tf", 'resource "aws_s3_bucket" "orders" {}\n')
     _write(repo / "db" / "migrations" / "001_init.sql", "CREATE TABLE orders (id INT);\n")
     _write(repo / "db" / "migrations" / "002_idx.sql", "CREATE INDEX idx_orders ON orders(id);\n")
     _write(repo / "db" / "schema.prisma", "model Order { id Int @id }\n")
@@ -237,7 +238,7 @@ def _seed_polyglot_repo(repo: Path) -> Path:
     )
     _write(
         ed / "architecture" / "containers" / "schemas.md",
-        _container_md("CNT-SCHEMAS", "Schemas and Migrations", ["db", "proto", "schemas"], tier="persistence"),
+        _container_md("CNT-SCHEMAS", "Schemas and Migrations", ["infra", "db", "proto", "schemas"], tier="persistence"),
     )
     _write(
         ed / "architecture" / "containers" / "legacy.md",
@@ -292,7 +293,7 @@ def test_inv_analysis_coverage_honesty(tmp_path: Path, monkeypatch: pytest.Monke
 
     cov = health["analysis_coverage"]
 
-    # 4. language_capability_tiers: Tier 1 semantic vs Tier 2 syntactic (Ruby & IaC .sql) + unmapped (.proto/.prisma/.graphql)
+    # 4. language_capability_tiers: Tier 1 semantic vs Tier 2 syntactic (Ruby & IaC .tf) + unmapped (.sql/.proto/.prisma/.graphql)
     lct = cov["language_capability_tiers"]
     tiers = lct["detected_tiers"]
     for t1_lang in ("dotnet", "go", "js_ts", "jvm", "php", "python", "rust"):
@@ -303,9 +304,14 @@ def test_inv_analysis_coverage_honesty(tmp_path: Path, monkeypatch: pytest.Monke
     assert langs_by_name["ruby"]["file_count"] == 2
     assert langs_by_name["ruby"]["capabilities"]["ast_symbols"] is True
     assert langs_by_name["ruby"]["capabilities"]["structural_members"] is False
+    assert langs_by_name["ruby"]["capabilities"]["unresolved_import_diagnostics"] is True
+    assert langs_by_name["iac"]["file_count"] == 1
+    assert langs_by_name["iac"]["extensions"] == [".tf"]
+    assert langs_by_name["iac"]["capabilities"]["structural_members"] is False
+    assert langs_by_name["jvm"]["capabilities"]["unresolved_import_diagnostics"] is True
     assert langs_by_name["python"]["file_count"] == 3
     assert langs_by_name["js_ts"]["file_count"] == 2
-    assert lct["unmapped_extensions"] == {".graphql": 1, ".prisma": 1, ".proto": 1}
+    assert lct["unmapped_extensions"] == {".graphql": 1, ".prisma": 1, ".proto": 1, ".sql": 2}
 
     # 5. unanalyzed_owned_files: exact extension counts & sorted samples (excludes .png/.gitkeep/README.md/deprecated)
     uof = cov["unanalyzed_owned_files"]
@@ -463,9 +469,13 @@ def test_empty_repo_and_explicit_override_and_exclusions(tmp_path: Path, monkeyp
         max_samples=2,
     )
     assert cov_explicit["language_capability_tiers"]["detected_tiers"] == {
-        "iac": "tier2_syntactic",
         "python": "tier1_semantic",
         "ruby": "tier2_syntactic",
+    }
+    assert cov_explicit["language_capability_tiers"]["unmapped_extensions"] == {
+        ".md": 1,
+        ".sql": 2,
+        "<none>": 1,
     }
     assert cov_explicit["unanalyzed_owned_files"]["count"] == 3
     assert cov_explicit["unanalyzed_owned_files"]["by_extension"] == {".sql": 2, "<none>": 1}

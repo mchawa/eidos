@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import contextlib
 import http.client
 import os
 import re
+import stat
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -270,7 +272,8 @@ def resolve_plugin_root(project_dir: Path | None = None) -> Path:
     """Resolve the enclosing Git root for plugin operations in monorepos."""
     from eidos.core.workspace.project import _has_eidos_markers, find_git_root, find_repo_root
 
-    base_dir = (project_dir or Path.cwd()).resolve()
+    raw_base = project_dir or Path.cwd()
+    base_dir = _safe_resolve_or_none(raw_base) or raw_base
     git_root = find_git_root(base_dir)
     if project_dir is None:
         return git_root or base_dir
@@ -284,8 +287,41 @@ def resolve_plugin_root(project_dir: Path | None = None) -> Path:
 _resolve_plugin_root = resolve_plugin_root
 
 
+def _is_symlink_or_inaccessible(path: Path) -> bool:
+    """Return True when ``path`` is a symlink/junction or cannot be lstat'd (fail-closed across Python 3.11-3.15)."""
+    try:
+        st = os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except (OSError, ValueError):
+        return True
+    if stat.S_ISLNK(st.st_mode):
+        return True
+    is_junc = getattr(path, "is_junction", None)
+    if callable(is_junc):
+        try:
+            return bool(is_junc())
+        except (OSError, ValueError):
+            return True
+    return False
+
+
+def _safe_is_dir(path: Path) -> bool:
+    """Return ``path.is_dir()`` while suppressing ``OSError`` and ``ValueError``."""
+    with contextlib.suppress(OSError, ValueError):
+        return path.is_dir()
+    return False
+
+
+def _safe_is_file(path: Path) -> bool:
+    """Return ``path.is_file()`` while suppressing ``OSError`` and ``ValueError``."""
+    with contextlib.suppress(OSError, ValueError):
+        return path.is_file()
+    return False
+
+
 def _has_symlink_segment(root: Path, rel_path: str | Path) -> bool:
-    """Return True if any segment from ``root`` through ``rel_path`` is a symlink or escapes ``root``."""
+    """Return True if any segment from ``root`` through ``rel_path`` is a symlink, unreadable, or escapes ``root``."""
     rel = Path(str(rel_path).replace("\\", "/"))
     if rel.is_absolute():
         return True
@@ -296,17 +332,17 @@ def _has_symlink_segment(root: Path, rel_path: str | Path) -> bool:
         if part == "..":
             return True
         cur = cur / part
-        if cur.is_symlink():
+        if _is_symlink_or_inaccessible(cur):
             return True
     return False
 
 
 def has_eidos_skills_lock_entry(root: Path, *, skill_name: str | None = None) -> bool:
     """Return True strictly when non-symlink root ``skills-lock.json`` records an Eidos skill (or ``skill_name``)."""
-    if root.is_symlink():
+    if _is_symlink_or_inaccessible(root):
         return False
     lock_path = root / SKILLS_LOCK_FILENAME
-    if lock_path.is_symlink() or not lock_path.is_file():
+    if _is_symlink_or_inaccessible(lock_path) or not _safe_is_file(lock_path):
         return False
     root_res, lock_res = _safe_resolve_or_none(root), _safe_resolve_or_none(lock_path)
     if root_res is not None and (lock_res is None or not lock_res.is_relative_to(root_res)):
@@ -332,7 +368,7 @@ def _discover_installed_eidos_skills(root: Path) -> list[Path]:
     skill_roots: list[Path] = []
     if not _has_symlink_segment(root, ".agents/skills"):
         canonical_skills_dir = root / ".agents" / "skills"
-        if canonical_skills_dir.is_dir():
+        if _safe_is_dir(canonical_skills_dir):
             skill_roots.append(canonical_skills_dir)
 
     try:
@@ -345,12 +381,12 @@ def _discover_installed_eidos_skills(root: Path) -> list[Path]:
             not name.startswith(".")
             or name == ".agents"
             or name in _EXCLUDED_SKILL_ROOT_DIRS
-            or entry.is_symlink()
-            or not entry.is_dir()
+            or _is_symlink_or_inaccessible(entry)
+            or not _safe_is_dir(entry)
         ):
             continue
         skills_dir = entry / "skills"
-        if skills_dir.is_symlink() or not skills_dir.is_dir():
+        if _is_symlink_or_inaccessible(skills_dir) or not _safe_is_dir(skills_dir):
             continue
         skill_roots.append(skills_dir)
 
@@ -359,10 +395,10 @@ def _discover_installed_eidos_skills(root: Path) -> list[Path]:
     for skill_name in EIDOS_SKILL_NAMES:
         for skills_root in skill_roots:
             skill_dir = skills_root / skill_name
-            if skill_dir.is_symlink() or not skill_dir.is_dir():
+            if _is_symlink_or_inaccessible(skill_dir) or not _safe_is_dir(skill_dir):
                 continue
             skill_md = skill_dir / "SKILL.md"
-            if skill_md.is_symlink() or not skill_md.is_file():
+            if _is_symlink_or_inaccessible(skill_md) or not _safe_is_file(skill_md):
                 continue
             md_res = _safe_resolve_or_none(skill_md)
             if md_res is None or not md_res.is_relative_to(root_res) or md_res in seen_resolved:
@@ -374,9 +410,14 @@ def _discover_installed_eidos_skills(root: Path) -> list[Path]:
 
 def find_installed_eidos_skill(project_dir: Path | None = None, *, resolve_git_root: bool = True) -> Path | None:
     """Locate installed ``eidos/SKILL.md`` (or companion ``EIDOS_SKILL_NAMES``) in ``.agents/skills/`` or ``.<client>/skills/``."""
-    if project_dir is not None and project_dir.is_symlink():
+    if project_dir is not None and _is_symlink_or_inaccessible(project_dir):
         return None
-    root = _resolve_plugin_root(project_dir=project_dir) if resolve_git_root else (project_dir or Path.cwd()).resolve()
+    raw_dir = project_dir or Path.cwd()
+    root = (
+        _resolve_plugin_root(project_dir=project_dir)
+        if resolve_git_root
+        else (_safe_resolve_or_none(raw_dir) or raw_dir)
+    )
     installed = _discover_installed_eidos_skills(root)
     return installed[0] if installed else None
 

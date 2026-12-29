@@ -20,6 +20,22 @@ from eidos.core.spec.models import SpecDocument, ValidationReport
 _TRPC_EXTS = frozenset({".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"})
 _MCP_EXTS = frozenset({".json", ".yaml", ".yml", ".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts"})
 _SUPPORTED_RPC_SG_LANGS = frozenset({"typescript", "tsx", "javascript", "python"})
+_POLYGLOT_SG_LANG_BY_SUFFIX: dict[str, str] = {
+    ".tsx": "tsx",
+    ".ts": "typescript",
+    ".mts": "typescript",
+    ".cts": "typescript",
+    ".js": "javascript",
+    ".jsx": "javascript",
+    ".mjs": "javascript",
+    ".cjs": "javascript",
+    ".go": "go",
+    ".rs": "rust",
+    ".java": "java",
+    ".kt": "kotlin",
+    ".kts": "kotlin",
+    ".cs": "csharp",
+}
 
 _TRPC_PROC_VERBS = frozenset({"query", "mutation", "subscription"})
 _TRPC_ROUTER_LEAF_RE = re.compile(r"^(?:[A-Za-z_$][A-Za-z0-9_$]*[Rr]outer[A-Za-z0-9_$]*|router)$")
@@ -56,6 +72,21 @@ def _sg_parse_rpc_root(raw_text: str, lang: str) -> Any | None:
         return parse_sg_root(raw_text, lang).root()
     except (RuntimeError, ValueError):
         return None
+
+
+def _sg_tree_has_syntax_error(root: Any) -> bool:
+    """Return True if a Tree-sitter AST contains an ``ERROR`` node or missing closing delimiter leaf."""
+    if root.find(kind="ERROR") is not None:
+        return True
+    stack = [root]
+    while stack:
+        node = stack.pop()
+        if node.is_leaf():
+            if not node.text() and node.kind() in ("}", ")", "]"):
+                return True
+        else:
+            stack.extend(node.children())
+    return False
 
 
 def _unquote_js_string_node(node: Any) -> str | None:
@@ -137,14 +168,24 @@ def _ts_call_has_closed_args(call_node: Any) -> bool:
     return args is not None and args.text().rstrip().endswith(")")
 
 
-def _extract_ts_router_objects(expr_node: Any) -> list[Any]:
-    """Return nested router ``object`` AST nodes from a plain object, ``router({...})``, or ``mergeRouters(...)`` expr."""
+def _extract_ts_router_objects(
+    expr_node: Any,
+    *,
+    var_router_objs: dict[str, list[Any]] | None = None,
+    seen_vars: frozenset[str] = frozenset(),
+) -> list[Any]:
+    """Return nested router ``object`` AST nodes from a plain object, ``router({...})``, ``mergeRouters(...)``, or bound identifier."""
     node = _unwrap_ts_expr(expr_node)
     if node is None:
         return []
     kind = node.kind()
     if kind == "object":
         return [node]
+    if kind == "identifier" and var_router_objs:
+        vname = node.text().strip()
+        if vname in var_router_objs and vname not in seen_vars:
+            return list(var_router_objs[vname])
+        return []
     if kind != "call_expression" or not _ts_call_has_closed_args(node):
         return []
     leaf = _ts_call_leaf_name(node)
@@ -153,7 +194,7 @@ def _extract_ts_router_objects(expr_node: Any) -> list[Any]:
     if _is_trpc_merge_helper_name(leaf):
         objs: list[Any] = []
         for arg in named_args:
-            objs.extend(_extract_ts_router_objects(arg))
+            objs.extend(_extract_ts_router_objects(arg, var_router_objs=var_router_objs, seen_vars=seen_vars))
         return objs
     if _is_trpc_router_helper_name(leaf) and named_args:
         first = _unwrap_ts_expr(named_args[0])
@@ -207,13 +248,18 @@ def _walk_trpc_object_node(
             named = _named_non_comment(child)
             if not named:
                 continue
-            target_n = named[0]
-            nested_list = _extract_ts_router_objects(target_n)
+            target_n = _unwrap_ts_expr(named[0])
+            if target_n is None:
+                continue
+            nested_list = _extract_ts_router_objects(
+                target_n,
+                var_router_objs=var_router_objs,
+                seen_vars=seen_vars,
+            )
             next_seen = seen_vars
-            if not nested_list and var_router_objs and target_n.kind() == "identifier":
+            if target_n.kind() == "identifier":
                 vname = target_n.text().strip()
-                if vname in var_router_objs and vname not in seen_vars:
-                    nested_list = var_router_objs[vname]
+                if var_router_objs and vname in var_router_objs:
                     next_seen = seen_vars | {vname}
             for nested_obj in nested_list:
                 abs_brace = nested_obj.range().start.index + offset_delta
@@ -256,12 +302,16 @@ def _walk_trpc_object_node(
             if not key_name or not key_name.strip():
                 continue
             dotted_key = f"{prefix}.{key_name}" if prefix else key_name
-            nested_objs = _extract_ts_router_objects(val_n)
+            unwrapped_val = _unwrap_ts_expr(val_n)
+            nested_objs = _extract_ts_router_objects(
+                val_n,
+                var_router_objs=var_router_objs,
+                seen_vars=seen_vars,
+            )
             next_seen = seen_vars
-            if not nested_objs and var_router_objs and val_n.kind() == "identifier":
-                vname = val_n.text().strip()
-                if vname in var_router_objs and vname not in seen_vars:
-                    nested_objs = var_router_objs[vname]
+            if unwrapped_val is not None and unwrapped_val.kind() == "identifier":
+                vname = unwrapped_val.text().strip()
+                if var_router_objs and vname in var_router_objs:
                     next_seen = seen_vars | {vname}
             if nested_objs:
                 for nested_obj in nested_objs:
@@ -334,16 +384,34 @@ def _extract_trpc_file_procedures_ast(raw_text: str, suffix: str) -> list[tuple[
 
     var_router_objs: dict[str, list[Any]] = {}
     var_obj_positions: dict[str, set[int]] = {}
+    var_val_call_positions: dict[str, int] = {}
+    var_decls: list[tuple[str, Any]] = []
     for decl in root.find_all(kind="variable_declarator"):
         name_n = decl.field("name")
         val_n = decl.field("value")
         if name_n is None or val_n is None or name_n.kind() != "identifier":
             continue
-        objs = _extract_ts_router_objects(val_n)
-        if objs:
-            vname = name_n.text().strip()
-            var_router_objs[vname] = objs
-            var_obj_positions[vname] = {o.range().start.index for o in objs}
+        var_decls.append((name_n.text().strip(), val_n))
+
+    for _ in range(max(1, len(var_decls))):
+        progressed = False
+        for vname, val_n in var_decls:
+            objs = _extract_ts_router_objects(
+                val_n,
+                var_router_objs=var_router_objs,
+                seen_vars=frozenset({vname}),
+            )
+            if objs:
+                new_pos = {o.range().start.index for o in objs}
+                if var_obj_positions.get(vname) != new_pos:
+                    var_router_objs[vname] = objs
+                    var_obj_positions[vname] = new_pos
+                    unwrapped_val = _unwrap_ts_expr(val_n)
+                    if unwrapped_val is not None and unwrapped_val.kind() == "call_expression":
+                        var_val_call_positions[vname] = unwrapped_val.range().start.index
+                    progressed = True
+        if not progressed:
+            break
 
     referenced_vars: set[str] = set()
     if var_router_objs:
@@ -354,12 +422,17 @@ def _extract_trpc_file_procedures_ast(raw_text: str, suffix: str) -> list[tuple[
                 args_n = call.field("arguments")
                 if args_n is not None:
                     for arg in _named_non_comment(args_n):
-                        if arg.kind() == "identifier" and arg.text().strip() in var_router_objs:
-                            referenced_vars.add(arg.text().strip())
+                        unwrapped_arg = _unwrap_ts_expr(arg)
+                        if (
+                            unwrapped_arg is not None
+                            and unwrapped_arg.kind() == "identifier"
+                            and unwrapped_arg.text().strip() in var_router_objs
+                        ):
+                            referenced_vars.add(unwrapped_arg.text().strip())
                         else:
-                            router_obj_nodes.extend(_extract_ts_router_objects(arg))
+                            router_obj_nodes.extend(_extract_ts_router_objects(arg, var_router_objs=var_router_objs))
             elif _is_trpc_router_helper_name(leaf):
-                router_obj_nodes.extend(_extract_ts_router_objects(call))
+                router_obj_nodes.extend(_extract_ts_router_objects(call, var_router_objs=var_router_objs))
         seen_scan_pos: set[int] = set()
         for obj_n in router_obj_nodes:
             pos_id = obj_n.range().start.index
@@ -367,7 +440,7 @@ def _extract_trpc_file_procedures_ast(raw_text: str, suffix: str) -> list[tuple[
                 continue
             seen_scan_pos.add(pos_id)
             for pair in obj_n.find_all(kind="pair"):
-                vn = pair.field("value")
+                vn = _unwrap_ts_expr(pair.field("value"))
                 if vn is not None and vn.kind() == "identifier" and vn.text().strip() in var_router_objs:
                     referenced_vars.add(vn.text().strip())
             for sh in obj_n.find_all(kind="shorthand_property_identifier"):
@@ -375,12 +448,21 @@ def _extract_trpc_file_procedures_ast(raw_text: str, suffix: str) -> list[tuple[
                     referenced_vars.add(sh.text().strip())
             for sp in obj_n.find_all(kind="spread_element"):
                 named = _named_non_comment(sp)
-                if named and named[0].kind() == "identifier" and named[0].text().strip() in var_router_objs:
-                    referenced_vars.add(named[0].text().strip())
+                if named:
+                    unwrapped_sp = _unwrap_ts_expr(named[0])
+                    if (
+                        unwrapped_sp is not None
+                        and unwrapped_sp.kind() == "identifier"
+                        and unwrapped_sp.text().strip() in var_router_objs
+                    ):
+                        referenced_vars.add(unwrapped_sp.text().strip())
 
     deferred_positions: set[int] = set()
+    deferred_call_positions: set[int] = set()
     for rv in referenced_vars:
         deferred_positions.update(var_obj_positions.get(rv, set()))
+        if rv in var_val_call_positions:
+            deferred_call_positions.add(var_val_call_positions[rv])
 
     file_pairs: list[tuple[str, str]] = []
     visited_router_braces: set[int] = set()
@@ -407,19 +489,15 @@ def _extract_trpc_file_procedures_ast(raw_text: str, suffix: str) -> list[tuple[
 
     # 2. Standard router({...}) and mergeRouters(...) call expressions in pre-order
     for call in root.find_all(kind="call_expression"):
+        if call.range().start.index in deferred_call_positions:
+            continue
         if not _ts_call_has_closed_args(call):
             continue
         leaf = _ts_call_leaf_name(call)
         is_merge = _is_trpc_merge_helper_name(leaf)
         if not (_is_trpc_router_helper_name(leaf) or is_merge):
             continue
-        objs_to_walk = list(_extract_ts_router_objects(call))
-        if is_merge and var_router_objs:
-            args_n = call.field("arguments")
-            if args_n is not None:
-                for arg in _named_non_comment(args_n):
-                    if arg.kind() == "identifier" and arg.text().strip() in var_router_objs:
-                        objs_to_walk.extend(var_router_objs[arg.text().strip()])
+        objs_to_walk = list(_extract_ts_router_objects(call, var_router_objs=var_router_objs))
         for obj in objs_to_walk:
             pos = obj.range().start.index
             if pos in visited_router_braces or (not is_merge and pos in deferred_positions):
@@ -469,7 +547,8 @@ def _check_rpc_source_syntax_if_empty(
     report: ValidationReport,
 ) -> None:
     """Fail closed when a source file yields zero contract symbols due to syntax errors."""
-    if suffix == ".py":
+    low = suffix.lower()
+    if low == ".py":
         try:
             _parse_python_ast(raw_text)
         except (SyntaxError, ValueError) as exc:
@@ -477,8 +556,14 @@ def _check_rpc_source_syntax_if_empty(
                 f"Invalid {protocol_label} specification_file in {doc.file_path.name}: '{path.name}' failed to parse ({exc})"
             )
         return
-    root = _sg_parse_rpc_root(raw_text, _sg_lang_for_js_ts(suffix))
-    if root is not None and root.find(kind="ERROR") is not None:
+    sg_lang = _POLYGLOT_SG_LANG_BY_SUFFIX.get(low)
+    if not sg_lang or not raw_text:
+        return
+    try:
+        root = parse_sg_root(raw_text, sg_lang).root()
+    except (RuntimeError, ValueError):
+        return
+    if _sg_tree_has_syntax_error(root):
         report.broken_references.append(
             f"Invalid {protocol_label} specification_file in {doc.file_path.name}: '{path.name}' contains syntax errors and yielded no symbols"
         )
@@ -1012,7 +1097,7 @@ def verify_mcp_contract(doc: SpecDocument, spec_file: Path | list[Path], report:
             if raw_text is None:
                 continue
             tools, resources, prompts = extract_mcp_symbols_from_text(suffix, raw_text)
-            if not (tools or resources or prompts) and suffix != ".py":
+            if not (tools or resources or prompts):
                 _check_rpc_source_syntax_if_empty(doc, path, suffix, raw_text, "MCP", report)
             all_symbols.extend([*tools, *resources, *prompts])
 

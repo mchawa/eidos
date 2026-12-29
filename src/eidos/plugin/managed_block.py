@@ -24,7 +24,13 @@ from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from eidos.core.spec.markdown_blocks import mask_commonmark_code_blocks, split_commonmark_lines
+from eidos.core.spec.markdown_blocks import (
+    is_fence_token_closed,
+    mask_commonmark_code_blocks,
+    normalize_commonmark_newlines,
+    parse_commonmark_tokens,
+    split_commonmark_lines,
+)
 from eidos.core.workspace.project import atomic_write_bytes, check_not_symlink
 from eidos.core.workspace.safe_fs import safe_unlink
 
@@ -224,6 +230,32 @@ def _atomic_write(path: Path, data: bytes, *, root: Path | None = None) -> None:
     )
 
 
+def _find_unclosed_eof_fence(text: str) -> tuple[str, int, int] | None:
+    """Return ``(fence_char, fence_len, start_line_1based)`` if a top-level CommonMark fence is unclosed at EOF."""
+    if not text or ("```" not in text and "~~~" not in text):
+        return None
+    normalized = normalize_commonmark_newlines(text)
+    raw_lines = normalized.split("\n")
+    tokens = parse_commonmark_tokens(
+        normalized,
+        allow_html=True,
+        enable_gfm=False,
+        parse_inline=False,
+        neutralize_inline_tildes=True,
+    )
+    for tok in tokens:
+        if (
+            tok.type == "fence"
+            and tok.level == 0
+            and tok.map is not None
+            and not is_fence_token_closed(tok, raw_lines, blockquote_depth=0)
+        ):
+            fence_char = tok.markup[0] if tok.markup else "`"
+            fence_len = len(tok.markup) if tok.markup else 3
+            return (fence_char, fence_len, tok.map[0] + 1)
+    return None
+
+
 def upsert_managed_block(
     path: Path,
     name: str,
@@ -266,6 +298,19 @@ def upsert_managed_block(
         block = _find_managed_block_in_searchable(text, searchable, name)
     except ValueError as exc:
         return BlockResult(BlockStatus.MALFORMED, path, detail=str(exc))
+
+    if block is None and text.strip():
+        unclosed_fence = _find_unclosed_eof_fence(text)
+        if unclosed_fence is not None:
+            fence_char, fence_len, fence_line = unclosed_fence
+            return BlockResult(
+                BlockStatus.MALFORMED,
+                path,
+                detail=(
+                    f"unclosed fenced code block ({fence_char * fence_len} at line {fence_line}) extends to EOF; "
+                    "close the fence before running 'eidos init'"
+                ),
+            )
 
     targets: dict[str, str] = (
         {t: d for t, d in block.targets.items() if keep_target is None or keep_target(t, d)} if block else {}

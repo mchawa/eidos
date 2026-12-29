@@ -565,9 +565,13 @@ def _detect_cli_eidos_symlink_error(eidos_dir: Path, raw_eidos: Path, config_rep
     """Return a containment diagnostic when ``eidos_dir`` is a symlink, traverses a symlink, or loops."""
     from eidos.core.workspace.config import CONFIG_FILENAME, _find_symlink_parent_for_config
     from eidos.core.workspace.project import _has_symlink_loop
+    from eidos.core.workspace.workspace_context import _find_lexical_symlink_escape
 
     if _has_symlink_loop(eidos_dir) or _has_symlink_loop(raw_eidos):
         return f"Specifications directory '{eidos_dir}' traverses a symbolic link (symlink loop)."
+    lex_sym = _find_lexical_symlink_escape(raw_eidos, allow_toplevel_repo_symlink=False)
+    if lex_sym is not None:
+        return f"Specifications directory '{eidos_dir}' traverses a symbolic link (symlink: '{lex_sym}')."
     sym_parent = _find_symlink_parent_for_config(raw_eidos / CONFIG_FILENAME, repo_root=config_repo_root)
     if sym_parent is not None:
         return f"Specifications directory '{eidos_dir}' traverses a symbolic link (symlink: '{sym_parent}')."
@@ -647,6 +651,7 @@ def resolve_cli_eidos_dir(
     """Resolve the active ``eidos/`` specification directory for CLI commands (supporting global -p and monorepo sub-projects)."""
     from eidos.core.workspace.config import CONFIG_FILENAME
     from eidos.core.workspace.project import _has_symlink_loop, find_git_root, find_repo_root
+    from eidos.core.workspace.workspace_context import _find_lexical_symlink_escape
 
     explicit_sub = explicit_target or _is_subcommand_cli_path(target_path, param_name=param_name)
     global_path = get_global_cli_path()
@@ -659,7 +664,14 @@ def resolve_cli_eidos_dir(
             if resolved_hints:
                 return resolved_hints[0]
         resolved = Path("eidos")
-        if _safe_is_symlink(resolved) or _has_symlink_loop(resolved) or has_eidos_markers(resolved):
+        cwd_now = Path.cwd()
+        if (
+            _safe_is_symlink(resolved)
+            or _has_symlink_loop(resolved)
+            or _has_symlink_loop(cwd_now)
+            or _find_lexical_symlink_escape(cwd_now) is not None
+            or has_eidos_markers(resolved)
+        ):
             return resolved
         repo_root_cand = find_repo_root()
         repo_eidos = repo_root_cand / "eidos"
@@ -674,7 +686,11 @@ def resolve_cli_eidos_dir(
         if has_eidos_markers(Path(".")):
             return Path(".")
         return resolved
-    if _safe_is_symlink(target_path) or _has_symlink_loop(target_path):
+    if (
+        _safe_is_symlink(target_path)
+        or _has_symlink_loop(target_path)
+        or _find_lexical_symlink_escape(target_path, allow_toplevel_repo_symlink=False) is not None
+    ):
         return target_path
     child_eidos = target_path / "eidos"
     child_eidos_is_spec = (

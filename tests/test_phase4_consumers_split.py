@@ -479,7 +479,7 @@ def test_consumers_barrels_edge_branches(tmp_path: Path, monkeypatch: pytest.Mon
     sum_mix.add_symbol("default", "default", "body_changed")
     sum_mix.add_symbol("compute", "compute", "body_changed")
 
-    # Explicit ESM named without reexported
+    # Explicit ESM named import without re-export MUST NOT propagate as a public barrel export (VCS-6)
     b_named_only = consumers_symbols._JsTsImportBinding(named={"compute": {"compute"}}, has_any_matched_stmt=True)
     prop_named = consumers_barrels._resolve_barrel_propagated_symbols(
         idx=SimpleNamespace(root=tmp_path),
@@ -492,7 +492,7 @@ def test_consumers_barrels_edge_branches(tmp_path: Path, monkeypatch: pytest.Mon
         smap=None,
         py_rs_alias_cache={},
     )
-    assert [p[:2] for p in prop_named] == [("compute", "compute")]
+    assert prop_named == []
 
     # namespace_exports + has_wildcard_reexport both skip `default`
     b_ns_wc = consumers_symbols._JsTsImportBinding(

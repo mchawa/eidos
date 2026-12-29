@@ -107,7 +107,11 @@ _AUTH_EXPLICIT_AUTHORIZE_RE = re.compile(
     r"(?:\[\s*Authorize(?:\s*\(([^)]*)\))?\s*\]|\b(?:Authorize|RequireAuthorization)\s*\(([^)]*)\))"
 )
 _AUTH_COL_NOT_ANON_RE = re.compile(
-    r"\b(?:no|not)\s+(?:anonymous|public|unauthenticated|allowanonymous)\b",
+    r"\b(?:no|not)\s+[\[`'\"@ ]*(?:anonymous|public|unauthenticated|allowanonymous)\b[\]`'\"()]*",
+    re.IGNORECASE,
+)
+_NEGATED_EXPLICIT_ANON_RE = re.compile(
+    r"\b(?:no|not)\s+[\[`'\"@ ]*(?:allowanonymous|permitall|public)\b[\]`'\"()]*",
     re.IGNORECASE,
 )
 _AUTH_COL_ANON_RE = re.compile(
@@ -618,30 +622,31 @@ class ContractParityValidator:
             *,
             require_auth_name: bool,
         ) -> tuple[str, tuple[str, ...], tuple[str, ...]] | None:
-            if _AUTH_EXPLICIT_ALLOW_ANON_RE.search(snippet):
+            cleaned_snippet = _NEGATED_EXPLICIT_ANON_RE.sub("", snippet)
+            if _AUTH_EXPLICIT_ALLOW_ANON_RE.search(cleaned_snippet):
                 return ("allow_anonymous", (), ())
 
             # Spring annotations (@PermitAll, @PreAuthorize, @Secured, @RolesAllowed)
-            sp_anon, sp_auth, sp_pols, sp_roles = _parse_spring_auth_annotations(snippet)
+            sp_anon, sp_auth, sp_pols, sp_roles = _parse_spring_auth_annotations(cleaned_snippet)
             if sp_anon:
                 return ("allow_anonymous", (), ())
             if sp_auth:
                 return ("authorize", tuple(sp_pols), tuple(sp_roles))
 
             # NestJS decorators (@Public(), @UseGuards(...), @Roles(...))
-            ns_pub, ns_auth, ns_guards, ns_roles = _parse_nestjs_auth_decorators(snippet)
+            ns_pub, ns_auth, ns_guards, ns_roles = _parse_nestjs_auth_decorators(cleaned_snippet)
             if ns_pub:
                 return ("allow_anonymous", (), ())
             if ns_auth:
                 return ("authorize", tuple(ns_guards), tuple(ns_roles))
 
             # FastAPI Security(...) / Depends(...)
-            fa_deps = _extract_fastapi_auth_deps(snippet, require_auth_name=require_auth_name)
+            fa_deps = _extract_fastapi_auth_deps(cleaned_snippet, require_auth_name=require_auth_name)
             if fa_deps:
                 return ("authorize", tuple(fa_deps), ())
 
             # ASP.NET Core [Authorize(...)] / RequireAuthorization(...)
-            auth_matches = list(_AUTH_EXPLICIT_AUTHORIZE_RE.finditer(snippet))
+            auth_matches = list(_AUTH_EXPLICIT_AUTHORIZE_RE.finditer(cleaned_snippet))
             if auth_matches:
                 policies: list[str] = []
                 roles: list[str] = []
@@ -655,11 +660,17 @@ class ContractParityValidator:
             return None
 
         if auth_cell:
+            if _AUTH_COL_NOT_ANON_RE.search(auth_cell):
+                cell_explicit = _extract_explicit(auth_cell, require_auth_name=False)
+                if cell_explicit is not None and cell_explicit[0] == "authorize":
+                    return cell_explicit
+                row_explicit = _extract_explicit(text, require_auth_name=True)
+                if row_explicit is not None and row_explicit[0] == "authorize":
+                    return row_explicit
+                return ("authorize", (), ())
             cell_explicit = _extract_explicit(auth_cell, require_auth_name=False)
             if cell_explicit is not None:
                 return cell_explicit
-            if _AUTH_COL_NOT_ANON_RE.search(auth_cell):
-                return ("authorize", (), ())
             if _AUTH_COL_ANON_RE.search(auth_cell):
                 return ("allow_anonymous", (), ())
             if _AUTH_COL_AUTH_RE.search(auth_cell):
@@ -847,7 +858,7 @@ class ContractParityValidator:
         for sf, content in file_contents:
             sf_eps = extract_http_endpoints_with_metadata(indexer, sf, content, base_controllers=cs_bases)
             sf_suf = sf.suffix.lower()
-            if not sf_eps and sf_suf in (".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts"):
+            if not sf_eps and sf_suf in _REST_HTTP_SOURCE_EXTS:
                 _check_rpc_source_syntax_if_empty(doc, sf, sf_suf, content, "REST HTTP", report)
             for ep in sf_eps:
                 code_endpoints.setdefault((ep.method, ep.path), []).append(ep)

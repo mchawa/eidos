@@ -217,15 +217,20 @@ def _extract_design_systems(
         for st in raw_steps if isinstance(raw_steps, list) else []:
             if isinstance(st, dict):
                 st_copy = dict(st)
+                if "step" in st_copy:
+                    raw_step = st_copy.get("step")
+                    if isinstance(raw_step, int) and not isinstance(raw_step, bool):
+                        st_copy["step"] = raw_step
+                    else:
+                        coerced_step = _coerce_portal_str(raw_step).strip()
+                        st_copy["step"] = coerced_step if coerced_step else str(len(steps) + 1)
                 for text_key in ("title", "action", "outcome"):
                     if text_key in st_copy:
                         st_copy[text_key] = _coerce_portal_str(st_copy.get(text_key))
-                raw_scr = _coerce_portal_str(st_copy.get("screen")).strip()
-                if raw_scr:
-                    st_copy["screen"] = _res(raw_scr, source_file_path=fl_path) or raw_scr
-                raw_clt = _coerce_portal_str(st_copy.get("client")).strip()
-                if raw_clt:
-                    st_copy["client"] = _res(raw_clt, source_file_path=fl_path) or raw_clt
+                for ref_key in ("screen", "client", "target_screen"):
+                    if ref_key in st_copy:
+                        raw_ref = _coerce_portal_str(st_copy.get(ref_key)).strip()
+                        st_copy[ref_key] = (_res(raw_ref, source_file_path=fl_path) or raw_ref) if raw_ref else ""
                 steps.append(st_copy)
         body = fl.get("body", "")
         mermaid_steps = [s for s in steps if isinstance(s, dict)]

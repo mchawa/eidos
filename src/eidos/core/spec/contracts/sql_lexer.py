@@ -103,6 +103,55 @@ class SqlToken:
     line: int = 1
 
 
+_SQL_POST_STRING_KEYWORDS: frozenset[str] = (
+    frozenset({"NOT", "NULL", "AS", "AND", "OR", "IS", "IN", "ON", "THEN", "ELSE", "END", "WHEN"})
+    | frozenset({"FROM", "WHERE", "GROUP", "ORDER", "HAVING", "LIMIT", "OFFSET", "UNION", "INTERSECT", "EXCEPT"})
+    | frozenset({"DEFAULT", "PRIMARY", "UNIQUE", "CHECK", "REFERENCES", "COLLATE", "CONSTRAINT", "COMMENT"})
+    | frozenset({"GENERATED", "WITHOUT", "STRICT", "USING", "RETURNING", "SET", "VALUES", "INTO", "ASC", "DESC"})
+    | frozenset({"NULLS", "LIKE", "ILIKE", "SIMILAR", "BETWEEN", "CASE", "COMMIT", "GO", "DELIMITER", "ENGINE"})
+    | frozenset({"CHARACTER", "CHARSET", "AUTO_INCREMENT", "UNSIGNED"})
+)
+
+
+def _has_mysql_closing_quote_ahead(text: str, after_pos: int, quote: str) -> bool:
+    """Bounded O(1) lookahead after ``\\'`` followed by space/tab/comma to distinguish MySQL escapes from PG trailing ``\\``."""
+    n = len(text)
+    first_ch = text[after_pos]
+    j = after_pos + 1 if first_ch == "," else after_pos
+    while j < n and text[j] in (" ", "\t"):
+        j += 1
+    if j >= n or text[j] in "\r\n,);]|+=:<>!/-*":
+        return False
+    ch = text[j]
+    if ch == quote:
+        return first_ch != "," and (j + 1 >= n or text[j + 1] in _SQL_STRING_CLOSE_FOLLOW)
+    leading_sql_kw = False
+    if first_ch != "," and ch in _ASCII_IDENT_START:
+        w_end = j + 1
+        while w_end < n and text[w_end] in _ASCII_NUM_CONT:
+            w_end += 1
+        leading_sql_kw = text[j:w_end].upper() in _SQL_POST_STRING_KEYWORDS
+    limit, k, quote_count = min(n, j + 256), j, 0
+    while k < limit:
+        c = text[k]
+        if c in ("\r", "\n", ";") or (quote_count == 0 and c in (",", ")") and (leading_sql_kw or first_ch == ",")):
+            break
+        if c == "\\" and k + 1 < limit:
+            if text[k + 1] == quote:
+                return True
+            k += 2
+            continue
+        if c == quote:
+            if k + 1 < limit and text[k + 1] == quote:
+                k += 2
+                continue
+            quote_count += 1
+            if quote_count == 1 and (k + 1 >= n or text[k + 1] in _SQL_STRING_CLOSE_FOLLOW):
+                return True
+        k += 1
+    return quote_count % 2 == 1
+
+
 def scan_doubled_quote(
     text: str,
     start: int,
@@ -116,6 +165,7 @@ def scan_doubled_quote(
     i = start
     buf: list[str] = []
     newlines = 0
+    saw_mysql_quote_escape = False
     while i < n:
         ch = text[i]
         if allow_backslash and ch == "\\" and i + 1 < n:
@@ -127,6 +177,15 @@ def scan_doubled_quote(
                     continue
                 if nxt == quote:
                     if i + 2 >= n or text[i + 2] in _SQL_STRING_CLOSE_FOLLOW:
+                        if saw_mysql_quote_escape or (
+                            i + 2 < n
+                            and text[i + 2] in (" ", "\t", ",")
+                            and _has_mysql_closing_quote_ahead(text, i + 2, quote)
+                        ):
+                            saw_mysql_quote_escape = True
+                            buf.append(quote)
+                            i += 2
+                            continue
                         # PostgreSQL/SQLite trailing literal backslash (e.g. DEFAULT '\' NOT NULL, '\'::text).
                         buf.append(ch)
                         i += 1
@@ -134,6 +193,7 @@ def scan_doubled_quote(
                     if text[i + 2] == quote:
                         if i + 3 >= n or text[i + 3] in _SQL_STRING_CLOSE_FOLLOW:
                             # MySQL escaped quote immediately before the closing quote (e.g. '\'hello\'').
+                            saw_mysql_quote_escape = True
                             buf.append(quote)
                             i += 2
                             continue
@@ -142,6 +202,7 @@ def scan_doubled_quote(
                         i += 1
                         continue
                     # MySQL escaped quote inside string content (e.g. 'it\'s ...').
+                    saw_mysql_quote_escape = True
                     buf.append(quote)
                     i += 2
                     continue
@@ -621,13 +682,14 @@ def split_sql_tokens_into_statements(tokens: Sequence[SqlToken]) -> list[list[Sq
         if up == "BEGIN":
             prev_is_label = i > 0 and _is_punct(tokens[i - 1], ":") and not (i > 1 and _is_punct(tokens[i - 2], ":"))
             next_is_tx = i + 1 < n and tokens[i + 1].kind == "ident" and tokens[i + 1].text.upper() in _TX_NEXT_KEYWORDS
+            next_is_catch = i + 1 < n and tokens[i + 1].kind == "ident" and tokens[i + 1].text.upper() == "CATCH"
             next_is_stop = (
                 i + 1 >= n
                 or tokens[i + 1].kind == "delimiter"
                 or (tokens[i + 1].kind == "punct" and tokens[i + 1].text in _BEGIN_STOP_PUNCT)
             )
             if (
-                (stmt_start or begin_depth > 0 or in_routine_stmt or prev_is_label)
+                (stmt_start or begin_depth > 0 or in_routine_stmt or prev_is_label or next_is_catch)
                 and not _is_ident_usage_prev(tokens, i)
                 and not next_is_tx
                 and not next_is_stop
@@ -650,11 +712,22 @@ def split_sql_tokens_into_statements(tokens: Sequence[SqlToken]) -> list[list[Sq
                 i += 2
                 continue
             if nxt_up in _END_TRY_CATCH_FOLLOW:
+                next_idx = i + 2
+                has_semi = nxt_up == "TRY" and next_idx < n and _is_punct(tokens[next_idx], ";")
+                catch_idx = next_idx + 1 if has_semi else next_idx
+                followed_by_catch = (
+                    nxt_up == "TRY" and _is_kw(tokens, catch_idx, "BEGIN") and _is_kw(tokens, catch_idx + 1, "CATCH")
+                )
                 if begin_depth > 0:
                     begin_depth -= 1
-                    in_routine_stmt = in_routine_stmt and begin_depth > 0
+                    if not followed_by_catch:
+                        in_routine_stmt = in_routine_stmt and begin_depth > 0
                 current.extend((tok, tokens[i + 1]))
-                i += 2
+                if followed_by_catch and has_semi:
+                    current.append(tokens[next_idx])
+                    i = catch_idx
+                else:
+                    i += 2
                 continue
             if case_depth > 0:
                 case_depth -= 1

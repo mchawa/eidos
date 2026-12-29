@@ -7,16 +7,20 @@ from pathlib import Path
 from typing import Any, cast
 
 import fast_yaml
-from markdown_it import MarkdownIt
 from markdown_it.token import Token
 
+from eidos.core.spec.markdown_blocks import (
+    find_code_block_line_ranges,
+    iter_markdown_fence_blocks,
+    match_fence_open,
+    neutralize_inline_tilde_spans,
+    parse_commonmark_tokens,
+    split_commonmark_lines,
+)
 from eidos.core.spec.models import TYPE_TO_SCHEMA_NAME, SpecDocument
 
 _OPENING_DELIMITER_RE = re.compile(r"\A---[ \t]*(?:\r?\n|\Z)")
 _CLOSING_DELIMITER_RE = re.compile(r"^---[ \t]*(?:\r?\n|\Z)", re.MULTILINE)
-_MARKDOWN_TILDE_TICK_FENCE_RE = re.compile(r"^([ \t]*)(`{3,}|~{3,})([^\r\n]*)$")
-
-_MD_PARSER = MarkdownIt("commonmark", {"html": False}).enable(["table", "strikethrough"])
 
 
 class YamlError(ValueError):
@@ -137,9 +141,7 @@ def parse_spec_file(path: Path) -> SpecDocument:
 
 def parse_markdown_tokens(text: str) -> list[Token]:
     """Parse CommonMark + GFM Markdown body text into ``markdown-it-py`` AST tokens."""
-    if not text:
-        return []
-    return _MD_PARSER.parse(text)
+    return parse_commonmark_tokens(text, allow_html=False, enable_gfm=True, parse_inline=True)
 
 
 _NON_ROOT_SPEC_SUBDIRS = (
@@ -227,61 +229,51 @@ def match_markdown_fence_open(line: str, *, max_indent: int | None = None) -> tu
     Rejects backtick fences containing backticks in the info string (CommonMark §4.5) and
     inline tilde spans like ``~~~foo~~~`` that carry a matching closing tilde run on the same line.
     """
-    m_md = _MARKDOWN_TILDE_TICK_FENCE_RE.match(line)
-    if not m_md:
-        return None
-    indent, fence, info = m_md.group(1), m_md.group(2), m_md.group(3)
-    if max_indent is not None and len(indent.expandtabs(4)) > max_indent:
-        return None
-    fence_char = fence[0]
-    fence_len = len(fence)
-    if fence_char == "`" and "`" in info:
-        return None
-    if fence_char == "~" and ("~" * fence_len) in info:
-        return None
-    return fence_char, fence_len, info
-
-
-def _is_matching_fence_close(line: str, fence_char: str, min_len: int) -> bool:
-    stripped = line.strip()
-    return len(stripped) >= min_len and set(stripped) == {fence_char}
+    return match_fence_open(line, max_indent=max_indent)
 
 
 def strip_markdown_comments(text: str) -> str:
-    """Strip HTML comments (``<!-- ... -->``) outside fenced code blocks and inline code spans."""
+    """Strip HTML comments (``<!-- ... -->``) outside CommonMark fenced code blocks and inline code spans."""
     if not text or "<!--" not in text:
         return text
-    lines = text.splitlines(keepends=True)
+    line_pairs = split_commonmark_lines(text)
+    fence_ranges = find_code_block_line_ranges(text, include_indented=False, neutralize_inline_tildes=True)
+
     out: list[str] = []
-    in_fence_char: str | None = None
-    in_fence_len = 0
+    r_idx = 0
+    r_len = len(fence_ranges)
     in_comment = False
 
-    for raw_line in lines:
-        line_no_nl = raw_line.rstrip("\r\n")
-        nl = raw_line[len(line_no_nl) :]
-
-        if in_fence_char is not None:
-            if _is_matching_fence_close(line_no_nl, in_fence_char, in_fence_len):
-                in_fence_char = None
-                in_fence_len = 0
-            out.append(raw_line)
+    for line_idx, (line_no_nl, nl) in enumerate(line_pairs):
+        while r_idx < r_len and fence_ranges[r_idx][1] <= line_idx:
+            r_idx += 1
+        in_fence = r_idx < r_len and fence_ranges[r_idx][0] <= line_idx < fence_ranges[r_idx][1]
+        if in_fence and not in_comment:
+            out.append(line_no_nl + nl)
             continue
-
-        if not in_comment:
-            fence = match_markdown_fence_open(line_no_nl, max_indent=3)
-            if fence is not None:
-                in_fence_char, in_fence_len, _ = fence
-                out.append(raw_line)
-                continue
 
         if not in_comment and "<!--" not in line_no_nl:
-            out.append(raw_line)
+            out.append(line_no_nl + nl)
             continue
+
+        # Pre-index backtick runs once per line in O(len(line)) for CommonMark §6.1 O(N) inline code spans.
+        runs_by_len: dict[int, list[tuple[int, int]]] = {}
+        cursor_by_len: dict[int, int] = {}
+        n = len(line_no_nl)
+        if "`" in line_no_nl:
+            p = 0
+            while p < n:
+                if line_no_nl[p] == "`":
+                    q = p + 1
+                    while q < n and line_no_nl[q] == "`":
+                        q += 1
+                    runs_by_len.setdefault(q - p, []).append((p, q))
+                    p = q
+                else:
+                    p += 1
 
         buf: list[str] = []
         i = 0
-        n = len(line_no_nl)
         saw_comment = in_comment
         while i < n:
             if in_comment:
@@ -293,16 +285,23 @@ def strip_markdown_comments(text: str) -> str:
                 i = close_pos + 3
                 continue
             if line_no_nl[i] == "`":
-                j = i
+                j = i + 1
                 while j < n and line_no_nl[j] == "`":
                     j += 1
-                ticks = line_no_nl[i:j]
-                close_code = line_no_nl.find(ticks, j)
-                if close_code != -1:
-                    buf.append(line_no_nl[i : close_code + len(ticks)])
-                    i = close_code + len(ticks)
+                k = j - i
+                bucket = runs_by_len.get(k, ())
+                c = cursor_by_len.get(k, 0)
+                b_len = len(bucket)
+                while c < b_len and bucket[c][0] <= i:
+                    c += 1
+                cursor_by_len[k] = c
+                if c < b_len:
+                    c_end = bucket[c][1]
+                    buf.append(line_no_nl[i:c_end])
+                    cursor_by_len[k] = c + 1
+                    i = c_end
                 else:
-                    buf.append(ticks)
+                    buf.append(line_no_nl[i:j])
                     i = j
                 continue
             if line_no_nl.startswith("<!--", i):
@@ -325,104 +324,82 @@ def strip_markdown_comments(text: str) -> str:
     return "".join(out)
 
 
-def _is_inline_tilde_span_line(line: str) -> bool:
-    """Return True for lines like ``~~~strike~~~`` that CommonMark would misparse as a tilde code fence."""
-    m = _MARKDOWN_TILDE_TICK_FENCE_RE.match(line)
-    if not m:
-        return False
-    indent, fence, info = m.group(1), m.group(2), m.group(3)
-    return len(indent.expandtabs(4)) <= 3 and fence[0] == "~" and fence in info
-
-
-def neutralize_inline_tilde_spans(text: str) -> str:
-    """Escape leading inline tilde spans (``~~~foo~~~``) outside real fences so CommonMark never opens a fence."""
-    if not text or "~~~" not in text:
-        return text
-    lines = text.splitlines(keepends=True)
-    out: list[str] = []
-    in_fence_char: str | None = None
-    in_fence_len = 0
-    for raw_line in lines:
-        line_no_nl = raw_line.rstrip("\r\n")
-        if in_fence_char is not None:
-            if _is_matching_fence_close(line_no_nl, in_fence_char, in_fence_len):
-                in_fence_char = None
-                in_fence_len = 0
-            out.append(raw_line)
-            continue
-        fence_open = match_markdown_fence_open(line_no_nl, max_indent=3)
-        if fence_open is not None:
-            in_fence_char, in_fence_len, _ = fence_open
-            out.append(raw_line)
-            continue
-        if _is_inline_tilde_span_line(line_no_nl):
-            tilde_pos = raw_line.find("~")
-            out.append(raw_line[:tilde_pos] + "\\" + raw_line[tilde_pos:])
-            continue
-        out.append(raw_line)
-    return "".join(out)
-
-
 def _neutralize_unclosed_fences(text: str) -> str:
     """Replace lone unclosed fence delimiters and inline tilde spans so draft specs never swallow trailing sections."""
     if not text or ("```" not in text and "~~~" not in text):
         return text
-    lines = text.splitlines(keepends=True)
-    out: list[str] = []
-    idx = 0
-    total = len(lines)
-    while idx < total:
-        raw_line = lines[idx]
-        line_no_nl = raw_line.rstrip("\r\n")
-        fence_open = match_markdown_fence_open(line_no_nl, max_indent=3)
-        if fence_open is not None:
-            fence_char, min_len, _info = fence_open
-            close_idx = idx + 1
-            while close_idx < total:
-                if _is_matching_fence_close(lines[close_idx], fence_char, min_len):
-                    break
-                close_idx += 1
-            if close_idx < total:
-                out.extend(lines[idx : close_idx + 1])
-                idx = close_idx + 1
-            else:
-                out.append("\n" if raw_line.endswith("\n") else "")
-                idx += 1
-            continue
-        if _is_inline_tilde_span_line(line_no_nl):
-            tilde_pos = raw_line.find("~")
-            out.append(raw_line[:tilde_pos] + "\\" + raw_line[tilde_pos:])
-            idx += 1
-            continue
-        out.append(raw_line)
-        idx += 1
-    return "".join(out)
+    current = neutralize_inline_tilde_spans(text)
+    line_pairs = split_commonmark_lines(current)
+    total_lines = len(line_pairs)
+    if total_lines == 0:
+        return current
+
+    # Bounded CommonMark AST passes handle normal draft specs with 1..4 lone unclosed fences
+    # while preserving container-nested and <=3-space CommonMark fence semantics.
+    for _ in range(4):
+        unclosed_starts = [
+            block.start_line
+            for block in iter_markdown_fence_blocks(current, neutralize_inline_tildes=False)
+            if not block.closed and 0 <= block.start_line < total_lines
+        ]
+        if not unclosed_starts:
+            return current
+        for start_idx in unclosed_starts:
+            line_pairs[start_idx] = ("", line_pairs[start_idx][1])
+        current = "".join(body + ending for body, ending in line_pairs)
+
+    # Strictly O(N) fallback when adversarial inputs contain > 4 unclosed fences.
+    suffix_max_bt = [0] * total_lines
+    suffix_max_tilde = [0] * total_lines
+    max_bt = 0
+    max_tilde = 0
+    for idx in range(total_lines - 1, -1, -1):
+        suffix_max_bt[idx] = max_bt
+        suffix_max_tilde[idx] = max_tilde
+        stripped = line_pairs[idx][0].lstrip(" \t>").rstrip(" \t")
+        if len(stripped) >= 3:
+            if set(stripped) == {"`"}:
+                max_bt = max(max_bt, len(stripped))
+            elif set(stripped) == {"~"}:
+                max_tilde = max(max_tilde, len(stripped))
+
+    for idx in range(total_lines):
+        body, ending = line_pairs[idx]
+        opened = match_fence_open(body.lstrip(" \t>"), max_indent=None)
+        if opened is not None:
+            f_char, f_len, _ = opened
+            avail = suffix_max_bt[idx] if f_char == "`" else suffix_max_tilde[idx]
+            if avail < f_len:
+                line_pairs[idx] = ("", ending)
+    return "".join(body + ending for body, ending in line_pairs)
 
 
 def strip_markdown_fenced_blocks(text: str) -> str:
-    """Strip CommonMark fenced code blocks (`` ``` `` and ``~~~``) from Markdown text."""
+    """Strip CommonMark fenced code blocks (`` ``` `` and ``~~~``) from Markdown text, including list/blockquote fences."""
     if not text or ("```" not in text and "~~~" not in text):
         return text
-    lines = text.splitlines(keepends=True)
+    line_pairs = split_commonmark_lines(text)
+    total_lines = len(line_pairs)
+    ranges: list[tuple[int, int]] = []
+    for block in iter_markdown_fence_blocks(text, neutralize_inline_tildes=True):
+        # Strip closed and container-bounded fences, never letting a lone unclosed fence swallow to EOF.
+        if block.closed or block.end_line < total_lines:
+            start = max(0, block.start_line)
+            end = min(total_lines, block.end_line)
+            if start < end:
+                ranges.append((start, end))
+    if not ranges:
+        return text
+    ranges.sort()
     out: list[str] = []
-    idx = 0
-    total = len(lines)
-    while idx < total:
-        raw_line = lines[idx]
-        line_no_nl = raw_line.rstrip("\r\n")
-        fence_open = match_markdown_fence_open(line_no_nl, max_indent=3)
-        if fence_open is not None:
-            fence_char, min_len, _info = fence_open
-            close_idx = idx + 1
-            while close_idx < total:
-                if _is_matching_fence_close(lines[close_idx], fence_char, min_len):
-                    break
-                close_idx += 1
-            if close_idx < total:
-                idx = close_idx + 1
-                continue
-        out.append(raw_line)
-        idx += 1
+    r_idx = 0
+    r_len = len(ranges)
+    for idx, (body, ending) in enumerate(line_pairs):
+        while r_idx < r_len and ranges[r_idx][1] <= idx:
+            r_idx += 1
+        if r_idx < r_len and ranges[r_idx][0] <= idx < ranges[r_idx][1]:
+            continue
+        out.append(body + ending)
     return "".join(out)
 
 
@@ -437,7 +414,7 @@ def scan_markdown_h2_sections(body: str) -> tuple[list[tuple[str, str]], bool]:
         return [], False
 
     lines = normalized.split("\n")
-    tokens = _MD_PARSER.parse(_neutralize_unclosed_fences(normalized))
+    tokens = parse_markdown_tokens(_neutralize_unclosed_fences(normalized))
 
     h2_positions: list[tuple[int, int, str]] = []
     leading_h1_end = 0
@@ -473,7 +450,7 @@ def scan_markdown_h2_sections(body: str) -> tuple[list[tuple[str, str]], bool]:
 
 def _first_prose_paragraph(section_text: str) -> str:
     """Extract and collapse the first non-empty prose paragraph or bullet item from a Markdown section."""
-    tokens = _MD_PARSER.parse(_neutralize_unclosed_fences(section_text))
+    tokens = parse_markdown_tokens(_neutralize_unclosed_fences(section_text))
     skip_depth = 0
     in_paragraph = False
     for tok in tokens:

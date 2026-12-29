@@ -172,8 +172,197 @@ def _is_unsafe_mermaid_click_statement(stmt: str) -> bool:
     return False
 
 
+_MERMAID_SHAPE_YAML_QUOTE_PRECEDERS = frozenset({"", " ", "\t", "\r", "\n", ":", ",", "{", "[", "?", "-"})
+_MERMAID_SHAPE_IMG_KEY_RE = re.compile(r"(?:^|[\s,{;?])['\"]?img['\"]?\s*(?::|\n|\r|$)", flags=re.IGNORECASE)
+_MERMAID_SHAPE_IMG_TYPE_RE = re.compile(r"(?:^|[\s,{;?])['\"]?shape['\"]?\s*:\s*['\"]?image", flags=re.IGNORECASE)
+_MERMAID_SHAPE_YAML_EXPLICIT_KEY_RE = re.compile(r"(?:^|[\n,{[])\s*\?(?:\s|$)")
+_MERMAID_SHAPE_YAML_INDIRECTION_RE = re.compile(
+    r"(?:^|[\s,{:[?-])(?:[&*][^\s,{}[\]]|!(?:\s|[^\s,{}[\]])|<<\s*:)|:\s*[|>]|(?:^|\n)%"
+)
+_MERMAID_SHAPE_SAFE_ESCAPES: dict[str, str] = {
+    '"': '"',
+    "\\": "\\",
+    "/": "/",
+    "n": "\n",
+    "t": "\t",
+    "r": "\r",
+    " ": " ",
+}
+
+
+def _is_yaml_img_key_followed_by_colon(inner: str, pos: int) -> bool:
+    """Return True if a quoted ``img`` scalar at ``pos`` is followed (ignoring spaces/comments) by ``:``, ``\\n``, or EOF."""
+    k = pos
+    n = len(inner)
+    while k < n:
+        if inner[k] in (" ", "\t", "\r"):
+            k += 1
+        elif inner[k] == "#":
+            while k < n and inner[k] != "\n":
+                k += 1
+        else:
+            break
+    return k >= n or inner[k] in (":", "\n")
+
+
+def _scan_mermaid_shape_yaml(inner: str) -> tuple[bool, str, str]:
+    """Scan Mermaid v12 ``@{ ... }`` YAML content in linear time; returns ``(unsafe, structural, normalized)``."""
+    if "\u2028" in inner or "\u2029" in inner:
+        return True, "", ""
+    structural: list[str] = []
+    normalized: list[str] = []
+    i = 0
+    n = len(inner)
+    while i < n:
+        ch = inner[i]
+        prev = inner[i - 1] if i > 0 else ""
+        if ch == "#" and (i == 0 or prev.isspace()):
+            while i < n and inner[i] != "\n":
+                i += 1
+            sep = "\n" if i < n else " "
+            structural.append(sep)
+            normalized.append(sep)
+            if i < n:
+                i += 1
+            continue
+        if ch in ('"', "'") and prev in _MERMAID_SHAPE_YAML_QUOTE_PRECEDERS:
+            j = i + 1
+            decoded_parts: list[str] = []
+            closed = False
+            while j < n:
+                c = inner[j]
+                if ch == '"' and c == "\\":
+                    if j + 1 >= n:
+                        return True, "", ""
+                    mapped = _MERMAID_SHAPE_SAFE_ESCAPES.get(inner[j + 1])
+                    if mapped is None:
+                        return True, "", ""
+                    decoded_parts.append(mapped)
+                    j += 2
+                    continue
+                if c == ch:
+                    if ch == "'" and j + 1 < n and inner[j + 1] == "'":
+                        decoded_parts.append("'")
+                        j += 2
+                        continue
+                    closed = True
+                    j += 1
+                    break
+                decoded_parts.append(c)
+                j += 1
+            if not closed:
+                return True, "", ""
+            decoded = "".join(decoded_parts)
+            if decoded.strip().lower() == "img" and _is_yaml_img_key_followed_by_colon(inner, j):
+                return True, "", ""
+            structural.append(" ")
+            normalized.append(f'"{decoded.replace(chr(34), " ")}"')
+            i = j
+            continue
+        structural.append(ch)
+        normalized.append(ch)
+        i += 1
+    return False, "".join(structural), "".join(normalized)
+
+
+def _is_unsafe_mermaid_shape_data(inner: str) -> bool:
+    """Return True if a Mermaid v12 ``@{ ... }`` shape metadata block can trigger image loading."""
+    if _MERMAID_SHAPE_IMG_KEY_RE.search(inner) or _MERMAID_SHAPE_IMG_TYPE_RE.search(inner):
+        return True
+    unsafe, structural, normalized = _scan_mermaid_shape_yaml(inner)
+    if unsafe:
+        return True
+    return bool(
+        _MERMAID_SHAPE_IMG_KEY_RE.search(normalized)
+        or _MERMAID_SHAPE_IMG_TYPE_RE.search(normalized)
+        or _MERMAID_SHAPE_YAML_EXPLICIT_KEY_RE.search(structural)
+        or _MERMAID_SHAPE_YAML_INDIRECTION_RE.search(structural)
+    )
+
+
+def _strip_unsafe_mermaid_image_shapes(code: str) -> str:
+    """Strip Mermaid v12 ``@{ ... img ... }`` image-shape metadata blocks before rendering."""
+    if "@{" not in code:
+        return code
+    out: list[str] = []
+    i = 0
+    n = len(code)
+    while i < n:
+        if code[i] == "@" and i + 1 < n and code[i + 1] == "{":
+            j = i + 2
+            in_double_quote = False
+            in_single_quote = False
+            brace_depth = 1
+            first_unquoted_close = -1
+            while j < n and brace_depth > 0:
+                ch = code[j]
+                prev = "" if j == i + 2 else code[j - 1]
+                if in_double_quote:
+                    if ch == "\\" and j + 1 < n:
+                        j += 2
+                        continue
+                    if ch == '"':
+                        in_double_quote = False
+                elif in_single_quote:
+                    if ch == "'":
+                        if j + 1 < n and code[j + 1] == "'":
+                            j += 2
+                            continue
+                        in_single_quote = False
+                elif ch == "#" and (j == i + 2 or prev.isspace()):
+                    while j < n and code[j] != "\n":
+                        if code[j] == "}" and first_unquoted_close < 0:
+                            first_unquoted_close = j
+                        j += 1
+                    continue
+                elif ch == '"' and prev in _MERMAID_SHAPE_YAML_QUOTE_PRECEDERS:
+                    in_double_quote = True
+                elif ch == "'" and prev in _MERMAID_SHAPE_YAML_QUOTE_PRECEDERS:
+                    in_single_quote = True
+                elif ch == "{":
+                    brace_depth += 1
+                elif ch == "}":
+                    if first_unquoted_close < 0:
+                        first_unquoted_close = j
+                    brace_depth -= 1
+                j += 1
+            mj = i + 2
+            in_mermaid_dq = False
+            mermaid_closed = False
+            while mj < n:
+                mc = code[mj]
+                if mc == '"':
+                    in_mermaid_dq = not in_mermaid_dq
+                elif mc == "}" and not in_mermaid_dq:
+                    mj += 1
+                    mermaid_closed = True
+                    break
+                mj += 1
+            yaml_end = j if brace_depth == 0 else (first_unquoted_close + 1 if first_unquoted_close >= 0 else n)
+            mermaid_end = mj
+            yaml_inner = (
+                code[i + 2 : yaml_end - 1] if yaml_end > i + 2 and code[yaml_end - 1] == "}" else code[i + 2 : yaml_end]
+            )
+            mermaid_inner = (
+                code[i + 2 : mermaid_end - 1]
+                if mermaid_end > i + 2 and code[mermaid_end - 1] == "}"
+                else code[i + 2 : mermaid_end]
+            )
+            unsafe_yaml = _is_unsafe_mermaid_shape_data(yaml_inner)
+            unsafe_mermaid = mermaid_inner != yaml_inner and _is_unsafe_mermaid_shape_data(mermaid_inner)
+            if unsafe_yaml or unsafe_mermaid:
+                i = max(yaml_end, mermaid_end) if (mermaid_closed or not unsafe_yaml) else yaml_end
+                continue
+            out.append(code[i:yaml_end])
+            i = yaml_end
+            continue
+        out.append(code[i])
+        i += 1
+    return "".join(out)
+
+
 def _sanitize_mermaid_block(raw_code: str) -> str:
-    """Strip unsafe Mermaid directives (`%%{init:...}%%`, YAML frontmatter config) and unsafe click/link/callback directives."""
+    """Strip unsafe Mermaid directives (`%%{init:...}%%`, YAML frontmatter config), `@{ img }` shapes, and unsafe clicks."""
     cleaned = re.sub(r"\r\n?", "\n", raw_code or "")
     while True:
         next_cleaned = re.sub(r"^[\s\ufeff]+", "", cleaned)
@@ -182,7 +371,11 @@ def _sanitize_mermaid_block(raw_code: str) -> str:
             "",
             next_cleaned,
         )
+        # Strip Mermaid detectDirective's `%%}%%...` comment lines BEFORE `%%{...}%%` inside the fixed-point
+        # loop so `%%%}%%\n%{init:...}%%` can never reassemble a live directive across comment removal.
+        next_cleaned = re.sub(r"%%\}%%[^\n]*(?:\n|\Z)", "", next_cleaned)
         next_cleaned = re.sub(r"%%\{[\s\S]*?(?:\}%%|\Z)", "", next_cleaned)
+        next_cleaned = _strip_unsafe_mermaid_image_shapes(next_cleaned)
         safe_lines: list[str] = []
         for line in next_cleaned.split("\n"):
             stmts = _split_mermaid_statements(line)

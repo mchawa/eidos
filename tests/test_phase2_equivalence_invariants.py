@@ -224,12 +224,37 @@ def _snapshot_index_tables(conn: sqlite3.Connection) -> dict[str, set[tuple[Any,
             "SELECT file_a, file_b, cochange_count, weighted_score, last_commit_ts FROM git_cochange_pairs;"
         ).fetchall()
     }
+    indexed_files = {
+        (str(r["rel_path"]), str(r["doc_type"] or ""))
+        for r in conn.execute("SELECT rel_path, doc_type FROM indexed_files;").fetchall()
+    }
     return {
         "entities": entities,
         "edges": edges,
         "code_symbols": code_symbols,
         "git_cochange_pairs": git_cochange_pairs,
+        "indexed_files": indexed_files,
     }
+
+
+def _write_param_component(eidos_dir: Path, *, test_binding: str | None) -> None:
+    tb_line = f"    test_binding: {test_binding}\n" if test_binding else ""
+    _write(
+        eidos_dir / "architecture" / "components" / "cmp-param.md",
+        "---\n"
+        "type: tech/component\n"
+        "id: CMP-PARAM\n"
+        "title: Param Component\n"
+        "container: CNT-PY-A\n"
+        "status: active\n"
+        "source_path: src/py_a/alpha.py\n"
+        "invariants:\n"
+        "  - id: INV-P2-PARAM\n"  # eidos:fixture
+        "    rule: Parametrized invariant binding stays synced across spec-only edits.\n"
+        f"{tb_line}"
+        "---\n\n"
+        "# Param Component\n",
+    )
 
 
 def _write_infra_component(eidos_dir: Path, *, bind_yaml_as_test: bool, status: str = "active") -> None:
@@ -355,6 +380,13 @@ def test_inv_index_incremental_force_equivalence() -> None:
             st.booleans(),
         ),
         st.tuples(st.just("commit_cochange"), st.integers(1, 4)),
+        st.tuples(st.just("rollover_cochange_window"), st.integers(2, 4)),
+        st.tuples(st.just("edit_symlink_test"), st.integers(1, 4)),
+        st.tuples(st.just("retarget_symlink_equal_mtime"), st.booleans()),
+        st.tuples(
+            st.just("edit_param_test_binding"),
+            st.sampled_from(["case1", "case2", "baz", "missing", "clear"]),
+        ),
         st.tuples(
             st.just("unshallow"),
         ),
@@ -398,6 +430,20 @@ def test_inv_index_incremental_force_equivalence() -> None:
                 ("rename_del_ts_test", "rename"),
                 ("edit_tsconfig", "symlink_v2"),
                 ("del_py_src", 0),
+            ],
+        )
+        @example(
+            start_shallow=False,
+            ops=[
+                ("rollover_cochange_window", 3),
+                ("edit_symlink_test", 1),
+                ("retarget_symlink_equal_mtime", True),
+                ("retarget_symlink_equal_mtime", False),
+                ("edit_param_test_binding", "case1"),
+                ("edit_param_test_binding", "baz"),
+                ("edit_param_test_binding", "case2"),
+                ("edit_param_test_binding", "missing"),
+                ("edit_param_test_binding", "clear"),
             ],
         )
         def _check(start_shallow: bool, ops: list[tuple[Any, ...]]) -> None:
@@ -592,6 +638,87 @@ def test_inv_index_incremental_force_equivalence() -> None:
                                 f"def compute_beta(val: int) -> int:\n    return val * {uniq + 1}\n",
                             )
                             _commit_all(repo, f"cochange op {step_seq}", ts=cur_ts)
+                        elif kind == "rollover_cochange_window":
+                            _, n_filler = op
+                            cfg_path = eidos_dir / "eidos.yaml"
+                            if not cfg_path.exists():
+                                _write(
+                                    cfg_path,
+                                    "version: 1\ncontext:\n  cochange:\n    window_commits: 6\n",
+                                )
+                                idx_inc.sync()
+                            for k_fill in range(n_filler):
+                                cur_ts += 3600
+                                _write(
+                                    repo / "src" / "py_o" / "filler_rollover.py",
+                                    f"ROLLOVER = {step_seq * 10 + k_fill}\n",
+                                )
+                                _commit_all(repo, f"rollover filler {step_seq}_{k_fill}", ts=cur_ts)
+                            observed_signals.add("cochange_window_rollover")
+                        elif kind == "edit_symlink_test":
+                            _, variant = op
+                            if os.name != "nt":
+                                real_test = repo / "other" / "test_real_sym.py"
+                                link_test = repo / "tests" / "test_sym_link.py"
+                                if not real_test.exists():
+                                    _write(real_test, "def test_real_sym():\n    assert 1 == 1\n")
+                                if not link_test.is_symlink():
+                                    link_test.parent.mkdir(parents=True, exist_ok=True)
+                                    link_test.symlink_to(Path("..") / "other" / "test_real_sym.py")
+                                    idx_inc.sync()
+                                prev_mtime = real_test.stat().st_mtime
+                                _write(
+                                    real_test,
+                                    f"def test_real_sym():\n    assert {step_seq + variant} >= 0\n",
+                                )
+                                bumped = prev_mtime + 2.0
+                                os.utime(real_test, (bumped, bumped))
+                                observed_signals.add("symlink_test_edited")
+                        elif kind == "retarget_symlink_equal_mtime":
+                            _, pick_b = op
+                            if os.name != "nt":
+                                target_a = repo / "other" / "sym_a.py"
+                                target_b = repo / "other" / "sym_b.py"
+                                link_src = repo / "src" / "py_a" / "sym_link.py"
+                                fixed_mtime = 1_760_000_500.0
+                                if not target_a.exists():
+                                    _write(target_a, "def sym_target_a() -> int:\n    return 1\n")
+                                    os.utime(target_a, (fixed_mtime, fixed_mtime))
+                                if not target_b.exists():
+                                    _write(target_b, "def sym_target_b() -> int:\n    return 2\n")
+                                    os.utime(target_b, (fixed_mtime, fixed_mtime))
+                                if not link_src.is_symlink():
+                                    link_src.symlink_to(Path("..") / ".." / "other" / "sym_a.py")
+                                    idx_inc.sync()
+                                link_src.unlink()
+                                rel_target = Path("..") / ".." / "other" / ("sym_b.py" if pick_b else "sym_a.py")
+                                link_src.symlink_to(rel_target)
+                                observed_signals.add("symlink_retargeted_equal_mtime")
+                        elif kind == "edit_param_test_binding":
+                            _, mode = op
+                            param_test = repo / "tests" / "test_param_equiv.py"
+                            if not param_test.exists():
+                                _write(
+                                    param_test,
+                                    "import pytest\n\n"
+                                    '@pytest.mark.parametrize("case", ["case1", "case2"])\n'
+                                    "def test_bar(case):\n"
+                                    '    """INV-P2-PARAM"""\n'  # eidos:fixture
+                                    '    assert case in ("case1", "case2")\n\n'
+                                    "def test_baz():\n"
+                                    '    """INV-P2-PARAM"""\n'  # eidos:fixture
+                                    "    assert True\n",
+                                )
+                                idx_inc.sync()
+                            tb_map: dict[str, str | None] = {
+                                "case1": "tests/test_param_equiv.py::test_bar[case1]",
+                                "case2": "tests/test_param_equiv.py::test_bar[case2]",
+                                "baz": "tests/test_param_equiv.py::test_baz",
+                                "missing": "tests/test_param_equiv.py::test_missing",
+                                "clear": None,
+                            }
+                            _write_param_component(eidos_dir, test_binding=tb_map[mode])
+                            observed_signals.add("param_test_binding_edited")
                         elif kind == "unshallow" and is_shallow:
                             _git(repo, "fetch", "--unshallow", "--quiet")
                             is_shallow = False
@@ -627,7 +754,7 @@ def test_inv_index_incremental_force_equivalence() -> None:
                 if any(s[0] == "configs/cfg.yaml" for s in inc_snap["code_symbols"]):
                     observed_signals.add("yaml_symbols")
 
-                for table_name in ("entities", "edges", "code_symbols", "git_cochange_pairs"):
+                for table_name in ("entities", "edges", "code_symbols", "git_cochange_pairs", "indexed_files"):
                     assert inc_snap[table_name] == force_snap[table_name], (
                         f"Table '{table_name}' diverged between incremental sync() and fresh sync(force=True) "
                         f"(start_shallow={start_shallow}, ops={ops!r}):\n"
@@ -637,14 +764,21 @@ def test_inv_index_incremental_force_equivalence() -> None:
 
         _check()
 
-    assert {
+    required_signals = {
         "unshallowed",
         "cochange_pairs",
         "cochange_edges",
         "ts_v2_dep",
         "yaml_symbols",
         "gitattrs_toggled",
-    }.issubset(observed_signals), f"Non-vacuity check failed; missing signals: {observed_signals}"
+        "cochange_window_rollover",
+        "param_test_binding_edited",
+    }
+    if os.name != "nt":
+        required_signals.update({"symlink_test_edited", "symlink_retargeted_equal_mtime"})
+    assert required_signals.issubset(observed_signals), (
+        f"Non-vacuity check failed; missing signals: {required_signals - observed_signals}"
+    )
 
 
 def test_cochange_live_subdir_gitattributes_unexclude_equivalence(tmp_path: Path) -> None:

@@ -8,8 +8,9 @@ import posixpath
 import re
 from collections.abc import Iterable
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
+from eidos.core.index.ast.iac import IAC_CONFIG_SYMBOL_KINDS
 from eidos.core.index.ast.indexer import get_ast_indexer
 from eidos.core.index.ast.lexers import blank_comments_outside_strings, parse_sg_root
 from eidos.core.index.ast.preprocess import (
@@ -37,7 +38,67 @@ from eidos.vcs.consumers_symbols import (
     _JsTsImportBinding,
     _norm_path,
 )
-from eidos.vcs.structural import _clean_symbol_name, _covered_by_reexports
+
+_OVERLOAD_SUFFIX_RE = re.compile(r"(?<=[A-Za-z0-9_$`])(?:[<#(\[]|:(?!:)).*$")
+_CPP_OPERATOR_RE = re.compile(
+    r"operator(?:\s*(?:<=>|<<=|>>=|->\*|==|!=|<=|>=|<<|>>|&&|\|\||\+\+|--|->"
+    r"|\+=|-=|\*=|/=|%=|\^=|&=|\|=|\(\)|\[\]|[+\-*/%^&|~!=<>,])"
+    r"|\s+(?:new\[\]|delete\[\]|new|delete|co_await)(?![A-Za-z0-9_])"
+    r'|\s*""\s*[A-Za-z_][A-Za-z0-9_]*)(?=\Z|\s*(?:[<#(\[]|:(?!:)))'
+)
+
+
+def _strip_overload_suffix(raw_name: str) -> str:
+    """Strip overload/generic suffixes from the leaf symbol while preserving qualifiers and C++ operator names."""
+    s = raw_name.strip()
+    n, leaf_start, angle, bracket, quoted, i = len(s), 0, 0, 0, False, 0
+    while i < n:
+        if i == leaf_start and not (angle or bracket or quoted) and (m := _CPP_OPERATOR_RE.match(s, i)):
+            return f"{s[:leaf_start]}{m.group(0)}".strip()
+        ch = s[i]
+        if ch == "`":
+            quoted = not quoted
+        elif not quoted:
+            if ch in "<>":
+                angle += 1 if ch == "<" else (-1 if angle > 0 and (i == 0 or s[i - 1] not in "=-") else 0)
+            elif ch in "[]":
+                bracket += 1 if ch == "[" else (-1 if bracket > 0 else 0)
+            elif not (angle or bracket):
+                if ch == ".":
+                    leaf_start = i + 1
+                elif s.startswith("::", i):
+                    leaf_start = i = i + 2
+                    continue
+                elif ch in "(#:":
+                    break
+        i += 1
+    prefix, leaf = s[:leaf_start], s[leaf_start:]
+    return f"{prefix}{_OVERLOAD_SUFFIX_RE.sub('', leaf).strip()}".strip() if leaf else prefix.strip()
+
+
+def _clean_symbol_name(diff: Any, key: tuple[Any, ...]) -> str:
+    """Resolve a qualified symbol name from a symbol-map key, stripping overload suffixes only from code leaf names."""
+    if len(key) >= 3:
+        kind = str(key[0]).strip() if key[0] else ""
+        parent = str(key[1]).strip() if key[1] else ""
+        raw_leaf = str(key[2]).strip()
+        clean_base = (
+            re.sub(r"#\d+$", "", raw_leaf) if kind in IAC_CONFIG_SYMBOL_KINDS else _strip_overload_suffix(raw_leaf)
+        )
+        try:
+            return str(diff.qualified_name((key[0], parent, clean_base, *key[3:]))).strip()
+        except (AttributeError, TypeError, ValueError, IndexError, KeyError):
+            return f"{parent}.{clean_base}" if parent and clean_base else (clean_base or parent)
+    try:
+        return _strip_overload_suffix(str(diff.qualified_name(key)))
+    except (AttributeError, TypeError, ValueError, IndexError, KeyError):
+        return _strip_overload_suffix(str(key[-1]) if key else "")
+
+
+def _covered_by_reexports(clean_name: str, reexports: set[str]) -> bool:
+    """True when ``clean_name`` or its enclosing top-level symbol is present as a boundary re-export."""
+    return clean_name in reexports or ("." in clean_name and clean_name.split(".", 1)[0] in reexports)
+
 
 _BARREL_FILENAMES = frozenset(
     {
@@ -54,7 +115,118 @@ _BARREL_FILENAMES = frozenset(
         "lib.rs",
     }
 )
-_WILDCARD_REEXPORT_RE = re.compile(r"(?:export\s+\*\s+from\b|import\s+\*|::\s*\*)")
+_WILDCARD_REEXPORT_RE = re.compile(r"(?:export\s+\*\s+from\b|import\s+\*|\bpub(?:\s*\([^)]*\))?\s+use\b[^;]*::\s*\*)")
+
+
+def _extract_rust_pub_wildcard_keys(raw_text: str) -> list[str]:
+    """Return ``<mod>::*`` keys for public Rust ``pub use ...::*;`` wildcard re-export declarations."""
+    if not raw_text or "*" not in raw_text or "use" not in raw_text:
+        return []
+    keys: list[str] = []
+    seen: set[str] = set()
+    with contextlib.suppress(RuntimeError, ValueError):
+        rs_root = parse_sg_root(raw_text, "rust").root()
+
+        def _walk_wc(node: Any, prefix: str = "") -> None:
+            nk = node.kind()
+            if nk == "use_wildcard":
+                raw_txt = node.text().strip()
+                mod_part = raw_txt[:-3].strip() if raw_txt.endswith("::*") else raw_txt.rstrip("*").rstrip(":").strip()
+                full_mod = f"{prefix}::{mod_part}" if (prefix and mod_part) else (mod_part or prefix)
+                if full_mod:
+                    wc_key = f"{full_mod}::*"
+                    if wc_key not in seen:
+                        seen.add(wc_key)
+                        keys.append(wc_key)
+            elif nk == "scoped_use_list":
+                p_node, l_node = node.field("path"), node.field("list")
+                p_txt = p_node.text().strip() if p_node is not None else ""
+                next_prefix = f"{prefix}::{p_txt}" if (prefix and p_txt) else (p_txt or prefix)
+                if l_node is not None:
+                    _walk_wc(l_node, next_prefix)
+            elif nk == "use_list":
+                for ch in node.children():
+                    if ch.kind() in ("use_wildcard", "scoped_use_list", "use_list"):
+                        _walk_wc(ch, prefix)
+
+        for udecl in rs_root.find_all(kind="use_declaration"):
+            vis_node = next((c for c in udecl.children() if c.kind() == "visibility_modifier"), None)
+            if vis_node is None or re.fullmatch(r"pub\s*\(\s*(?:in\s+)?self\s*\)", vis_node.text().strip()):
+                continue
+            if (arg := udecl.field("argument")) is not None:
+                _walk_wc(arg)
+    return keys
+
+
+def _resolve_rust_wildcard_target(
+    norm_cf: str,
+    wc_key: str,
+    known: set[str],
+    repo_root: Path | None,
+) -> str | None:
+    """Resolve a Rust ``<mod>::*`` wildcard key from ``norm_cf`` to its target module file path."""
+    raw_mod = wc_key[:-3].lstrip(":").strip() if wc_key.endswith("::*") else ""
+    if not raw_mod:
+        return None
+    rust_specs = (
+        [raw_mod]
+        if (raw_mod in ("crate", "self", "super") or raw_mod.startswith(("crate::", "self::", "super::")))
+        else [f"self::{raw_mod}", f"crate::{raw_mod}", raw_mod]
+    )
+    for rspec in rust_specs:
+        target = _resolve_rust_import_file(norm_cf, rspec, known)
+        if target and target != norm_cf:
+            return target
+    if repo_root is None:
+        return None
+    root_res = repo_root.resolve()
+    segs = [s for s in raw_mod.split("::") if s]
+    base_name = posixpath.basename(norm_cf)
+    src_dir = posixpath.dirname(norm_cf)
+    is_mod_root = base_name in ("lib.rs", "main.rs", "mod.rs")
+    mod_dir = src_dir if is_mod_root else posixpath.splitext(norm_cf)[0]
+    crate_dir = src_dir
+    cur = src_dir
+    while cur:
+        if (repo_root / cur / "lib.rs").is_file() or (repo_root / cur / "main.rs").is_file():
+            crate_dir = cur
+            break
+        cur = posixpath.dirname(cur)
+    base_dirs: list[tuple[str, list[str]]] = []
+    if segs and segs[0] == "crate":
+        base_dirs.append((crate_dir, segs[1:]))
+    elif segs and segs[0] == "self":
+        base_dirs.append((mod_dir, segs[1:]))
+    elif segs and segs[0] == "super":
+        n_super = 0
+        while n_super < len(segs) and segs[n_super] == "super":
+            n_super += 1
+        ups = n_super if is_mod_root else (n_super - 1)
+        parts = [p for p in src_dir.split("/") if p]
+        if ups <= len(parts):
+            base_dirs.append(("/".join(parts[: len(parts) - ups]), segs[n_super:]))
+    elif segs:
+        base_dirs.append((mod_dir, segs))
+        if crate_dir != mod_dir:
+            base_dirs.append((crate_dir, segs))
+    rs_probes: list[str] = []
+    for bdir, rel_segs in base_dirs:
+        if rel_segs:
+            prefix = f"{bdir}/{'/'.join(rel_segs)}".strip("/") if bdir else "/".join(rel_segs)
+            rs_probes.extend([f"{prefix}.rs", f"{prefix}/mod.rs"])
+        else:
+            rs_probes.extend([f"{bdir}/mod.rs" if bdir else "mod.rs", f"{bdir}/lib.rs" if bdir else "lib.rs"])
+    for raw_p in rs_probes:
+        cand_rel = _norm_path(raw_p)
+        if not cand_rel or cand_rel == norm_cf or cand_rel.startswith(".."):
+            continue
+        if cand_rel in known:
+            return cand_rel
+        cand_fs = repo_root / cand_rel
+        with contextlib.suppress(OSError, ValueError):
+            if cand_fs.is_file() and cand_fs.resolve().is_relative_to(root_res):
+                return cand_rel
+    return None
 
 
 def _barrel_reexport_tokens(sym_name: str, sym_tok: str) -> set[str]:
@@ -84,8 +256,8 @@ def _is_facade_candidate(mid_file: str, mid_owner: str, target_file: str, target
     return posixpath.dirname(mid_file) == posixpath.dirname(target_file)
 
 
-def _is_wildcard_barrel(idx: Any, mid_file: str) -> bool:
-    """True when a barrel file contains wildcard re-export syntax (``export * from``, ``import *``, ``::*``)."""
+def _is_wildcard_barrel(idx: Any, mid_file: str, *, target_file: str | None = None) -> bool:
+    """True when a barrel file contains wildcard re-export syntax (``export * from``, ``import *``, ``pub use ...::*``)."""
     if posixpath.basename(mid_file).lower() not in _BARREL_FILENAMES:
         return False
     root = getattr(idx, "root", None)
@@ -95,7 +267,20 @@ def _is_wildcard_barrel(idx: Any, mid_file: str) -> bool:
     if not barrel_path.is_file():
         return False
     with contextlib.suppress(OSError):
-        return bool(_WILDCARD_REEXPORT_RE.search(barrel_path.read_text(encoding="utf-8", errors="replace")))
+        raw_text = barrel_path.read_text(encoding="utf-8", errors="replace")
+        if mid_file.lower().endswith(".rs"):
+            wc_keys = _extract_rust_pub_wildcard_keys(raw_text)
+            if not wc_keys:
+                return False
+            if target_file is None:
+                return True
+            norm_mid = _norm_path(mid_file)
+            norm_tgt = _norm_path(target_file)
+            return any(
+                _resolve_rust_wildcard_target(norm_mid, wk, {norm_mid, norm_tgt}, Path(root)) == norm_tgt
+                for wk in wc_keys
+            )
+        return bool(_WILDCARD_REEXPORT_RE.search(raw_text))
     return False
 
 
@@ -107,6 +292,7 @@ def _expand_polyglot_wildcard_reexports(
     *,
     repo_root: Path | None = None,
     known_files: set[str] | None = None,
+    ts_context: Any = None,
     by_key: dict[str, set[str]] | None = None,
     _visited: set[str] | None = None,
 ) -> set[str]:
@@ -180,7 +366,14 @@ def _expand_polyglot_wildcard_reexports(
                 direct.add(c)
         if nested_wcs:
             nested_exp = _expand_polyglot_wildcard_reexports(
-                target_rel, nested_wcs, smap, side, repo_root=repo_root, known_files=known, _visited=visited
+                target_rel,
+                nested_wcs,
+                smap,
+                side,
+                repo_root=repo_root,
+                known_files=known,
+                ts_context=ts_context,
+                _visited=visited,
             )
             direct.update(
                 n
@@ -198,7 +391,7 @@ def _expand_polyglot_wildcard_reexports(
             spec = wc_key[2:].strip()
             if not spec:
                 continue
-            target = resolve_import_target_file(norm_cf, spec, known, {}, repo_root=repo_root)
+            target = resolve_import_target_file(norm_cf, spec, known, {}, repo_root=repo_root, ts_context=ts_context)
             if not target and repo_root is not None:
                 if spec.startswith("."):
                     base = posixpath.normpath(posixpath.join(posixpath.dirname(norm_cf), spec))
@@ -259,7 +452,10 @@ def _expand_polyglot_wildcard_reexports(
             else:
                 if target in norm_versions:
                     raw_t = norm_versions[target]
-                    merged_bmap = {**smap.get(raw_t, side), **smap.get_boundary(raw_t, side)}
+                    merged_bmap = {
+                        **(smap.get(raw_t, side) if hasattr(smap, "get") else {}),
+                        **smap.get_boundary(raw_t, side),
+                    }
                 else:
                     merged_bmap = {**public_symbol_map(t_src, target), **boundary_symbol_map(t_src, target)}
                 direct_names = _collect_bmap_names(target, merged_bmap, skip_private=True)
@@ -271,58 +467,7 @@ def _expand_polyglot_wildcard_reexports(
                 by_key.setdefault(wc_key, set()).update(direct_names)
 
         elif suffix == ".rs" and wc_key.endswith("::*"):
-            raw_mod = wc_key[:-3].lstrip(":").strip()
-            if not raw_mod:
-                continue
-            rust_specs = (
-                [raw_mod]
-                if (raw_mod in ("crate", "self", "super") or raw_mod.startswith(("crate::", "self::", "super::")))
-                else [f"self::{raw_mod}", f"crate::{raw_mod}", raw_mod]
-            )
-            for rspec in rust_specs:
-                target = _resolve_rust_import_file(norm_cf, rspec, known)
-                if target:
-                    break
-            if not target and repo_root is not None:
-                segs = [s for s in raw_mod.split("::") if s]
-                base_name = posixpath.basename(norm_cf)
-                src_dir = posixpath.dirname(norm_cf)
-                is_mod_root = base_name in ("lib.rs", "main.rs", "mod.rs")
-                mod_dir = src_dir if is_mod_root else posixpath.splitext(norm_cf)[0]
-                crate_dir = src_dir
-                cur = src_dir
-                while cur:
-                    if (repo_root / cur / "lib.rs").is_file() or (repo_root / cur / "main.rs").is_file():
-                        crate_dir = cur
-                        break
-                    cur = posixpath.dirname(cur)
-                base_dirs: list[tuple[str, list[str]]] = []
-                if segs and segs[0] == "crate":
-                    base_dirs.append((crate_dir, segs[1:]))
-                elif segs and segs[0] == "self":
-                    base_dirs.append((mod_dir, segs[1:]))
-                elif segs and segs[0] == "super":
-                    n_super = 0
-                    while n_super < len(segs) and segs[n_super] == "super":
-                        n_super += 1
-                    ups = n_super if is_mod_root else (n_super - 1)
-                    parts = [p for p in src_dir.split("/") if p]
-                    if ups <= len(parts):
-                        base_dirs.append(("/".join(parts[: len(parts) - ups]), segs[n_super:]))
-                elif segs:
-                    base_dirs.append((mod_dir, segs))
-                    if crate_dir != mod_dir:
-                        base_dirs.append((crate_dir, segs))
-                rs_probes: list[str] = []
-                for bdir, rel_segs in base_dirs:
-                    if rel_segs:
-                        prefix = f"{bdir}/{'/'.join(rel_segs)}".strip("/") if bdir else "/".join(rel_segs)
-                        rs_probes.extend([f"{prefix}.rs", f"{prefix}/mod.rs"])
-                    else:
-                        rs_probes.extend(
-                            [f"{bdir}/mod.rs" if bdir else "mod.rs", f"{bdir}/lib.rs" if bdir else "lib.rs"]
-                        )
-                target = _probe_rel_candidates(rs_probes)
+            target = _resolve_rust_wildcard_target(norm_cf, wc_key, known, repo_root)
             if not target or target == norm_cf:
                 continue
             t_bmap = (
@@ -585,6 +730,16 @@ def _collect_facade_candidates(
     return candidate_token_files, facade_candidates
 
 
+class _ReadOnlySmapStub:
+    """Minimal ``smap`` adapter allowing wildcard expansion against on-disk files when ``smap`` is None."""
+
+    _versions: ClassVar[dict[str, Any]] = {}
+
+    @staticmethod
+    def get_boundary(_cf: str, _side: int) -> dict[tuple[Any, ...], str]:
+        return {}
+
+
 def _resolve_barrel_propagated_symbols(
     *,
     idx: Any,
@@ -608,7 +763,7 @@ def _resolve_barrel_propagated_symbols(
             propagated.append((orig_s, exp_s, exp_t, exp_ex, kinds))
 
     if mid_binding is not None and not mid_binding.has_dynamic_or_cjs:
-        if mid_binding.reexported or (mid_binding.is_explicit_esm and mid_binding.named):
+        if mid_binding.reexported:
             for sym_name, _sym_tok in summary.symbol_tokens.items():
                 is_member = "." in sym_name or "::" in sym_name
                 root_name = sym_name.split(".", 1)[0] if is_member else sym_name
@@ -617,8 +772,6 @@ def _resolve_barrel_propagated_symbols(
                 exposed_roots: set[str] = set()
                 if root_name in mid_binding.reexported:
                     exposed_roots.update(mid_binding.reexported[root_name])
-                elif mid_binding.is_explicit_esm and root_name in mid_binding.named and not mid_binding.reexported:
-                    exposed_roots.add(root_name)
                 if (
                     root_name == "default" or root_name in summary.default_export_symbols
                 ) and "default" in mid_binding.reexported:
@@ -655,6 +808,33 @@ def _resolve_barrel_propagated_symbols(
                 if any(tok in mid_tokens for tok in _barrel_reexport_tokens(sym_name, sym_tok)):
                     sym_exact = summary.symbol_exact_tokens.get(sym_name, "")
                     _add_prop(sym_name, sym_name, sym_tok, sym_exact, summary.symbol_kinds[sym_name])
+    elif mid_file.lower().endswith(".rs"):
+        py_rs_aliases, py_rs_unaliased = _get_py_rs_reexport_aliases(mid_file, idx_root, py_rs_alias_cache)
+        rs_wc_exported: set[str] = set()
+        if idx_root is not None:
+            with contextlib.suppress(OSError):
+                raw_rs = (Path(idx_root) / mid_file).read_text(encoding="utf-8", errors="replace")
+                rs_wc_keys = _extract_rust_pub_wildcard_keys(raw_rs)
+                if rs_wc_keys:
+                    eff_smap = smap if (smap is not None and hasattr(smap, "get_boundary")) else _ReadOnlySmapStub()
+                    wc_set = set(rs_wc_keys)
+                    for side in (0, 1):
+                        exp = _expand_polyglot_wildcard_reexports(
+                            mid_file, wc_set, eff_smap, side, repo_root=Path(idx_root)
+                        )
+                        rs_wc_exported.update(n for n in exp if not _is_wildcard_reexport_key(n))
+        for sym_name, sym_tok in summary.symbol_tokens.items():
+            sym_exact = summary.symbol_exact_tokens.get(sym_name, "")
+            is_member = "." in sym_name or "::" in sym_name
+            sep = "::" if "::" in sym_name and "." not in sym_name else "."
+            root_name = sym_name.split(sep, 1)[0] if is_member else sym_name
+            suffix_part = sym_name[len(root_name) :] if is_member else ""
+            if root_name in rs_wc_exported or sym_name in rs_wc_exported or root_name in py_rs_unaliased:
+                _add_prop(sym_name, sym_name, sym_tok, sym_exact, summary.symbol_kinds[sym_name])
+            for alias in sorted(py_rs_aliases.get(root_name, ())):
+                exp_sym = f"{alias}{suffix_part}"
+                exp_exact = alias if (not is_member or sym_exact == root_name) else sym_exact
+                _add_prop(sym_name, exp_sym, exp_exact.lower(), exp_exact, summary.symbol_kinds[sym_name])
     elif _is_wildcard_barrel(idx, mid_file):
         py_rs_aliases, _py_rs_unaliased = _get_py_rs_reexport_aliases(mid_file, idx_root, py_rs_alias_cache)
         for sym_name, sym_tok in summary.symbol_tokens.items():

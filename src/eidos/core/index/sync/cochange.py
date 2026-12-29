@@ -643,26 +643,40 @@ def sync_git_cochange(
         half_life_days=half_life_days,
     )
 
+    def _write_state(
+        *,
+        last_head_sha: str,
+        status: str,
+        shallow_sig: str = "",
+        gitattributes_sig: str = "",
+        commits_ingested: int | str = 0,
+        commits_scanned: int | str = 0,
+        total_weighted_commits: str = "0.0",
+        anchor_ts: int | str = 0,
+        extra: Sequence[tuple[str, str]] = (),
+    ) -> None:
+        rows = [
+            ("last_head_sha", last_head_sha),
+            ("status", status),
+            ("config_sig", config_sig),
+            ("shallow_sig", shallow_sig),
+            ("gitattributes_sig", gitattributes_sig),
+            *extra,
+            ("window_commits", str(window_commits)),
+            ("max_files_per_commit", str(max_files_per_commit)),
+            ("half_life_days", str(half_life_days)),
+            ("commits_ingested", str(commits_ingested)),
+            ("commits_scanned", str(commits_scanned)),
+            ("total_weighted_commits", total_weighted_commits),
+            ("anchor_ts", str(anchor_ts)),
+        ]
+        conn.executemany("INSERT OR REPLACE INTO git_cochange_state (key, value) VALUES (?, ?);", rows)
+
     if not enabled:
         conn.execute("DELETE FROM git_file_commits;")
         conn.execute("DELETE FROM git_cochange_pairs;")
         conn.execute("DELETE FROM edges WHERE provenance = 'git_cochange';")
-        conn.executemany(
-            "INSERT OR REPLACE INTO git_cochange_state (key, value) VALUES (?, ?);",
-            [
-                ("last_head_sha", ""),
-                ("status", "disabled"),
-                ("config_sig", config_sig),
-                ("shallow_sig", ""),
-                ("gitattributes_sig", ""),
-                ("window_commits", str(window_commits)),
-                ("max_files_per_commit", str(max_files_per_commit)),
-                ("half_life_days", str(half_life_days)),
-                ("commits_ingested", "0"),
-                ("total_weighted_commits", "0.0"),
-                ("anchor_ts", "0"),
-            ],
-        )
+        _write_state(last_head_sha="", status="disabled")
         return {"mode": "disabled", "commits_scanned": 0, "projected_edges": 0}
 
     resolved_root = repo_root.resolve()
@@ -678,22 +692,7 @@ def sync_git_cochange(
         conn.execute("DELETE FROM git_file_commits;")
         conn.execute("DELETE FROM git_cochange_pairs;")
         conn.execute("DELETE FROM edges WHERE provenance = 'git_cochange';")
-        conn.executemany(
-            "INSERT OR REPLACE INTO git_cochange_state (key, value) VALUES (?, ?);",
-            [
-                ("last_head_sha", ""),
-                ("status", "non_git"),
-                ("config_sig", config_sig),
-                ("shallow_sig", ""),
-                ("gitattributes_sig", ""),
-                ("window_commits", str(window_commits)),
-                ("max_files_per_commit", str(max_files_per_commit)),
-                ("half_life_days", str(half_life_days)),
-                ("commits_ingested", "0"),
-                ("total_weighted_commits", "0.0"),
-                ("anchor_ts", "0"),
-            ],
-        )
+        _write_state(last_head_sha="", status="non_git")
         return {"mode": "non_git", "commits_scanned": 0, "projected_edges": 0}
 
     state = _read_state_map(conn)
@@ -730,11 +729,13 @@ def sync_git_cochange(
     prev_anchor_ts = 0
     prev_total_w = 0.0
     prev_ingested = 0
+    prev_scanned = 0
     if not force and same_cfg and same_shallow and same_gitattrs and last_head and prev_status == "ok":
         try:
             prev_anchor_ts = int(state.get("anchor_ts", "0"))
             prev_total_w = float(state.get("total_weighted_commits", "0.0"))
             prev_ingested = int(state.get("commits_ingested", "0"))
+            prev_scanned = max(prev_ingested, int(state.get("commits_scanned", str(prev_ingested))))
             state_valid = True
         except ValueError:
             state_valid = False
@@ -753,6 +754,7 @@ def sync_git_cochange(
         prev_anchor_ts = 0
         prev_total_w = 0.0
         prev_ingested = 0
+        prev_scanned = 0
 
     try:
         sub_rel = git_source_root.relative_to(git_root.resolve()).as_posix()
@@ -797,16 +799,28 @@ def sync_git_cochange(
     res, git_failed = _run_git_log(f"{last_head}..{head_sha}" if incremental else head_sha)
     if not git_failed and res is not None:
         commits = _parse_git_log_name_only(res.stdout, subproject_prefix=subproject_prefix)
-        if incremental and any(
+        needs_window_rebuild = incremental and (prev_scanned + len(commits) > window_commits)
+        needs_gitattrs_rebuild = incremental and any(
             f == ".gitattributes" or f.endswith("/.gitattributes") for _, _, raw_files in commits for f in raw_files
-        ):
+        )
+        if needs_gitattrs_rebuild or (needs_window_rebuild and len(commits) < window_commits):
             incremental = False
             prev_anchor_ts = 0
             prev_total_w = 0.0
             prev_ingested = 0
+            prev_scanned = 0
             res, git_failed = _run_git_log(head_sha)
             if not git_failed and res is not None:
                 commits = _parse_git_log_name_only(res.stdout, subproject_prefix=subproject_prefix)
+            else:
+                commits = []
+        elif needs_window_rebuild:
+            # Incremental range alone saturates window_commits, so commits already holds the full latest window.
+            incremental = False
+            prev_anchor_ts = 0
+            prev_total_w = 0.0
+            prev_ingested = 0
+            prev_scanned = 0
     else:
         commits = []
 
@@ -815,36 +829,23 @@ def sync_git_cochange(
             conn.execute("DELETE FROM git_file_commits;")
             conn.execute("DELETE FROM git_cochange_pairs;")
             conn.execute("DELETE FROM edges WHERE provenance = 'git_cochange';")
-            err_ingested, err_total_w, err_anchor = "0", "0.0", "0"
+            err_ingested, err_scanned, err_total_w, err_anchor = "0", "0", "0.0", "0"
         else:
             err_ingested = str(prev_ingested)
+            err_scanned = str(prev_scanned)
             err_total_w = repr(prev_total_w)
             err_anchor = str(prev_anchor_ts)
-        conn.executemany(
-            "INSERT OR REPLACE INTO git_cochange_state (key, value) VALUES (?, ?);",
-            [
-                ("last_head_sha", head_sha),
-                ("status", "git_error"),
-                ("config_sig", config_sig),
-                ("shallow_sig", current_shallow_sig),
-                ("gitattributes_sig", current_gitattrs_sig),
-                ("window_commits", str(window_commits)),
-                ("max_files_per_commit", str(max_files_per_commit)),
-                ("half_life_days", str(half_life_days)),
-                ("commits_ingested", err_ingested),
-                ("total_weighted_commits", err_total_w),
-                ("anchor_ts", err_anchor),
-            ],
+        _write_state(
+            last_head_sha=head_sha,
+            status="git_error",
+            shallow_sig=current_shallow_sig,
+            gitattributes_sig=current_gitattrs_sig,
+            commits_ingested=err_ingested,
+            commits_scanned=err_scanned,
+            total_weighted_commits=err_total_w,
+            anchor_ts=err_anchor,
         )
         return {"mode": "git_error", "commits_scanned": 0, "projected_edges": 0}
-
-    # When an incremental range already saturates window_commits, commits holds the full latest
-    # sliding window; switch to full rebuild so stale pre-window state is pruned.
-    if incremental and len(commits) >= window_commits:
-        incremental = False
-        prev_anchor_ts = 0
-        prev_total_w = 0.0
-        prev_ingested = 0
 
     max_commit_ts = max((ts for _, ts, _ in commits), default=0)
 
@@ -852,21 +853,14 @@ def sync_git_cochange(
         conn.execute("DELETE FROM git_file_commits;")
         conn.execute("DELETE FROM git_cochange_pairs;")
         conn.execute("DELETE FROM edges WHERE provenance = 'git_cochange';")
-        conn.executemany(
-            "INSERT OR REPLACE INTO git_cochange_state (key, value) VALUES (?, ?);",
-            [
-                ("last_head_sha", head_sha),
-                ("status", "shallow_or_young"),
-                ("config_sig", config_sig),
-                ("shallow_sig", current_shallow_sig),
-                ("gitattributes_sig", current_gitattrs_sig),
-                ("window_commits", str(window_commits)),
-                ("max_files_per_commit", str(max_files_per_commit)),
-                ("half_life_days", str(half_life_days)),
-                ("commits_ingested", str(len(commits))),
-                ("total_weighted_commits", "0.0"),
-                ("anchor_ts", str(max_commit_ts)),
-            ],
+        _write_state(
+            last_head_sha=head_sha,
+            status="shallow_or_young",
+            shallow_sig=current_shallow_sig,
+            gitattributes_sig=current_gitattrs_sig,
+            commits_ingested=len(commits),
+            commits_scanned=len(commits),
+            anchor_ts=max_commit_ts,
         )
         return {"mode": "shallow_skip", "commits_scanned": len(commits), "projected_edges": 0}
 
@@ -1007,22 +1001,16 @@ def sync_git_cochange(
             extra_rel_files=non_ignored_candidates,
         )
     )
-    conn.executemany(
-        "INSERT OR REPLACE INTO git_cochange_state (key, value) VALUES (?, ?);",
-        [
-            ("last_head_sha", head_sha),
-            ("status", "ok"),
-            ("config_sig", config_sig),
-            ("shallow_sig", current_shallow_sig),
-            ("gitattributes_sig", final_gitattrs_sig),
-            ("gitattributes_watched_dirs", watched_dirs_val),
-            ("window_commits", str(window_commits)),
-            ("max_files_per_commit", str(max_files_per_commit)),
-            ("half_life_days", str(half_life_days)),
-            ("commits_ingested", str(prev_ingested + ingested_commits)),
-            ("total_weighted_commits", repr(prev_total_w + added_w)),
-            ("anchor_ts", str(new_anchor_ts)),
-        ],
+    _write_state(
+        last_head_sha=head_sha,
+        status="ok",
+        shallow_sig=current_shallow_sig,
+        gitattributes_sig=final_gitattrs_sig,
+        commits_ingested=prev_ingested + ingested_commits,
+        commits_scanned=prev_scanned + len(commits),
+        total_weighted_commits=repr(prev_total_w + added_w),
+        anchor_ts=new_anchor_ts,
+        extra=[("gitattributes_watched_dirs", watched_dirs_val)],
     )
 
     projected = project_component_cochange_edges(conn, repo_root=resolved_root, ws_exclude=ws_exclude)

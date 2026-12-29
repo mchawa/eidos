@@ -986,9 +986,25 @@ def verify_websocket_contract(
                 return False
             return any(re.search(rf"(?<![A-Za-z0-9_]){re.escape(m)}(?![A-Za-z0-9_])", line) for m in hub_method_auth)
 
+        from eidos.core.spec.contracts.schema import CONTRAST_CUE_RE, split_markdown_table_cells
+
+        def _strip_ws_row_contrast(row_text: str) -> str:
+            if "|" in row_text:
+                parts = split_markdown_table_cells(row_text)
+                if parts:
+                    cleaned: list[str] = []
+                    for part in parts:
+                        m_c = CONTRAST_CUE_RE.search(part)
+                        cleaned.append(part[: m_c.start()] if m_c else part)
+                    return " | ".join(cleaned)
+            m_c = CONTRAST_CUE_RE.search(row_text)
+            return row_text[: m_c.start()] if m_c else row_text
+
         for sec_chunk in iter_contract_interface_sections(body):
             for raw_line, _cells, auth_cell in iter_section_lines_with_auth_column(sec_chunk, _has_hub_method):
-                auth_exp = parse_doc_auth(raw_line, auth_cell)
+                m_ac = CONTRAST_CUE_RE.search(auth_cell) if auth_cell else None
+                clean_auth_cell = auth_cell[: m_ac.start()].strip() if (m_ac and m_ac.start() > 0) else auth_cell
+                auth_exp = parse_doc_auth(_strip_ws_row_contrast(raw_line.strip()), clean_auth_cell)
                 if auth_exp is None:
                     continue
                 for mname, (code_mode, code_pols, code_roles) in hub_method_auth.items():

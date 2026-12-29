@@ -7862,3 +7862,176 @@ def test_drift_cross_layer_review_advisory(tmp_path: Path, monkeypatch) -> None:
     assert mono_clr["CNT-A-CORE"]["triggers"][0]["spec_path"] == "packages/pkg_a/eidos/architecture/components/svc.md"
     assert mono_clr["CNT-B-CORE"]["project_root"] == "packages/pkg_b"
     assert mono_clr["CNT-B-CORE"]["target_path"] == "packages/pkg_b/eidos/architecture/containers/core.md"
+
+
+def test_stacked_delta_historical_replay_emits_squash_safety_warning(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Option A: applied SpecDeltas passing only via historical commit replay emit a squash-safety warning."""
+    import subprocess
+    from types import SimpleNamespace
+
+    from eidos.core.spec.models import ValidationReport
+    from eidos.vcs.report import _record_historical_replay_delta_warning, _record_unfulfilled_delta_errors
+
+    # 1. Unit coverage for truncation (>3 items), deduplication, path remapping, and fallback error branch
+    vr = ValidationReport()
+    head_unres = [
+        (i, SimpleNamespace(action="modify", target=f"CMP-T{i}"), f"/tmp/snap/eidos/c{i}.md missing token_{i}")
+        for i in range(4)
+    ]
+    remap = lambda s: s.replace("/tmp/snap/", "")  # noqa: E731
+    msg1 = _record_historical_replay_delta_warning(
+        vr, "/tmp/snap/eidos/deltas/dlt-1.md", "DLT-1", "abcdef1234567890", head_unres, remap_path=remap
+    )
+    msg2 = _record_historical_replay_delta_warning(
+        vr, "/tmp/snap/eidos/deltas/dlt-1.md", "DLT-1", "abcdef1234567890", head_unres, remap_path=remap
+    )
+    assert msg1 == msg2
+    assert len(vr.warnings) == 1
+    assert msg1.startswith("eidos/deltas/dlt-1.md: Applied SpecDelta 'DLT-1' passed only via historical commit replay")
+    assert "abcdef123456" in msg1
+    assert "(+1 more)" in msg1
+    assert "/tmp/snap/" not in msg1
+    assert "Squash-merging" in msg1
+
+    _record_unfulfilled_delta_errors(
+        vr, "eidos/deltas/dlt-2.md", None, None, "/tmp/snap/eidos/missing.md", remap_path=remap
+    )
+    assert vr.schema_errors["eidos/deltas/dlt-2.md"] == ["eidos/missing.md"]
+
+    # 2. End-to-end Git test: multi-commit stacked deltas where DLT-2 overwrites DLT-1's body.contains text
+    repo = tmp_path / "squash_warn_repo"
+    repo.mkdir()
+    eidos_dir = repo / "eidos"
+
+    def _git(*args: str) -> str:
+        proc = subprocess.run(["git", *args], cwd=repo, capture_output=True, text=True, check=True)
+        return proc.stdout.strip()
+
+    _git("init", "-b", "main")
+    _git("config", "user.email", "dev@eidos.dev")
+    _git("config", "user.name", "Dev")
+
+    (eidos_dir / "architecture" / "containers").mkdir(parents=True)
+    (eidos_dir / "architecture" / "components").mkdir(parents=True)
+    (eidos_dir / "deltas").mkdir(parents=True)
+    (repo / "src" / "app").mkdir(parents=True)
+
+    (eidos_dir / "architecture" / "system-architecture.md").write_text(
+        "---\ntype: tech/architecture\nid: ARCH-APP\ntitle: App\nstatus: active\n"
+        "c4_context:\n  actors: []\n  external_systems: []\n---\n# App\n",
+        encoding="utf-8",
+    )
+    (eidos_dir / "architecture" / "containers" / "app.md").write_text(
+        "---\ntype: tech/container\nid: CNT-APP\ntitle: App\nstatus: active\n"
+        "container_type: service\nruntime: Python 3.12\nsource_path: src/app\n---\n# App\n",
+        encoding="utf-8",
+    )
+    cmp_mod = eidos_dir / "architecture" / "components" / "mod.md"
+    cmp_mod.write_text(
+        "---\ntype: tech/component\nid: CMP-MOD\ntitle: Mod\nstatus: active\nversion: '1.0.0'\n"
+        "container: CNT-APP\nsource_path: src/app/mod.py\n---\n# Mod\n\nInitial text.\n",
+        encoding="utf-8",
+    )
+    (repo / "src" / "app" / "mod.py").write_text("def run() -> int:\n    return 1\n", encoding="utf-8")
+    _git("add", ".")
+    _git("commit", "-m", "chore: baseline")
+    c0 = _git("rev-parse", "HEAD")
+
+    # C1: Apply DLT-1 expecting version 1.1.0 and old_phrase
+    cmp_mod.write_text(
+        "---\ntype: tech/component\nid: CMP-MOD\ntitle: Mod\nstatus: active\nversion: '1.1.0'\n"
+        "container: CNT-APP\nsource_path: src/app/mod.py\n---\n# Mod\n\nImplements old_phrase behavior.\n",
+        encoding="utf-8",
+    )
+    (eidos_dir / "deltas" / "dlt-2026-901-first-aaaa.md").write_text(
+        "---\ntype: delta/mutation\nid: DLT-2026-901-FIRST-AAAA\ntitle: First change\nstatus: applied\n"
+        "intent:\n  kind: feature\n  motivation: Add old_phrase.\n"
+        "mutations:\n  - operation: modify\n    target: CMP-MOD\n"
+        "    details: Add old_phrase and bump version to 1.1.0.\n"
+        "    expect:\n      frontmatter:\n        version: '1.1.0'\n"
+        "      body:\n        contains:\n          - old_phrase\n"
+        "---\n# First change\n",
+        encoding="utf-8",
+    )
+    _git("add", ".")
+    _git("commit", "-m", "feat: apply DLT-901")
+    c1 = _git("rev-parse", "HEAD")
+
+    # C2a (SemVer-only supersession): DLT-2 bumps version to 1.2.0 while preserving old_phrase -> ZERO replay warnings
+    _git("checkout", "-b", "semver-only", c1)
+    cmp_mod.write_text(
+        "---\ntype: tech/component\nid: CMP-MOD\ntitle: Mod\nstatus: active\nversion: '1.2.0'\n"
+        "container: CNT-APP\nsource_path: src/app/mod.py\n---\n# Mod\n\nImplements old_phrase and new_phrase behavior.\n",
+        encoding="utf-8",
+    )
+    (eidos_dir / "deltas" / "dlt-2026-902-semver-bbbb.md").write_text(
+        "---\ntype: delta/mutation\nid: DLT-2026-902-SEMVER-BBBB\ntitle: SemVer bump\nstatus: applied\n"
+        "intent:\n  kind: feature\n  motivation: Bump version keeping old_phrase.\n"
+        "mutations:\n  - operation: modify\n    target: CMP-MOD\n"
+        "    details: Bump version to 1.2.0 and add new_phrase.\n"
+        "    expect:\n      frontmatter:\n        version: '1.2.0'\n"
+        "      body:\n        contains:\n          - new_phrase\n"
+        "---\n# SemVer bump\n",
+        encoding="utf-8",
+    )
+    _git("add", ".")
+    _git("commit", "-m", "feat: apply DLT-902 preserving old_phrase")
+    c2_semver = _git("rev-parse", "HEAD")
+
+    res_semver = detect_drift(repo_root=repo, eidos_dir=eidos_dir, base_ref=c0, head_ref=c2_semver)
+    assert res_semver.is_clean is True, res_semver.validation_errors
+    assert res_semver.validation_warnings == []
+
+    # C2b (Prose rewrite requiring historical replay): DLT-3 drops old_phrase -> passes replay WITH squash-safety warning
+    _git("checkout", "-b", "rewrite-branch", c1)
+    cmp_mod.write_text(
+        "---\ntype: tech/component\nid: CMP-MOD\ntitle: Mod\nstatus: active\nversion: '1.2.0'\n"
+        "container: CNT-APP\nsource_path: src/app/mod.py\n---\n# Mod\n\nImplements rewritten_phrase behavior.\n",
+        encoding="utf-8",
+    )
+    (eidos_dir / "deltas" / "dlt-2026-903-rewrite-cccc.md").write_text(
+        "---\ntype: delta/mutation\nid: DLT-2026-903-REWRITE-CCCC\ntitle: Rewrite wording\nstatus: applied\n"
+        "intent:\n  kind: enabler\n  motivation: Reword old_phrase to rewritten_phrase.\n"
+        "mutations:\n  - operation: modify\n    target: CMP-MOD\n"
+        "    details: Replace old_phrase with rewritten_phrase.\n"
+        "    expect:\n      frontmatter:\n        version: '1.2.0'\n"
+        "      body:\n        contains:\n          - rewritten_phrase\n"
+        "---\n# Rewrite wording\n",
+        encoding="utf-8",
+    )
+    _git("add", ".")
+    _git("commit", "-m", "refactor: apply DLT-903 rewriting old_phrase")
+    c2_rewrite = _git("rev-parse", "HEAD")
+
+    res_replay = detect_drift(repo_root=repo, eidos_dir=eidos_dir, base_ref=c0, head_ref=c2_rewrite)
+    assert res_replay.is_clean is True, res_replay.validation_errors
+    assert res_replay.drift_detected is False
+    assert res_replay.validation_errors == []
+    assert len(res_replay.validation_warnings) == 1
+    warn_text = res_replay.validation_warnings[0]
+    assert "DLT-2026-901-FIRST-AAAA" in warn_text
+    assert c1[:12] in warn_text
+    assert "[modify CMP-MOD]" in warn_text
+    assert "old_phrase" in warn_text
+    assert "Squash-merging" in warn_text
+    assert "eidos_drift_snap" not in warn_text
+
+    # CLI without --fail-on-warnings exits 0 (advisory); WITH --fail-on-warnings exits 1 pre-merge!
+    monkeypatch.chdir(repo)
+    cli_ok = runner.invoke(app, ["drift", "--base", c0, "--head", c2_rewrite, "--json"])
+    assert cli_ok.exit_code == 0, cli_ok.stdout
+    payload_ok = orjson.loads(cli_ok.stdout)
+    assert payload_ok["is_clean"] is True
+    assert any("DLT-2026-901-FIRST-AAAA" in w for w in payload_ok["validation_warnings"])
+
+    cli_fail = runner.invoke(app, ["drift", "--base", c0, "--head", c2_rewrite, "--fail-on-warnings", "--json"])
+    assert cli_fail.exit_code == 1, cli_fail.stdout
+    payload_fail = orjson.loads(cli_fail.stdout)
+    assert any("Squash-merging" in w for w in payload_fail["validation_warnings"])
+
+    cli_semver_fail_flag = runner.invoke(
+        app, ["drift", "--base", c0, "--head", c2_semver, "--fail-on-warnings", "--json"]
+    )
+    assert cli_semver_fail_flag.exit_code == 0, cli_semver_fail_flag.stdout

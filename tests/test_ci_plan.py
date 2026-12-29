@@ -89,7 +89,6 @@ ALL_TRUE = _flags(
         (
             [
                 "prek.toml",
-                ".devcontainer/devcontainer.json",
                 ".devcontainer/devcontainer-lock.json",
                 ".devcontainer/post-create.sh",
                 ".vscode/settings.json",
@@ -100,13 +99,14 @@ ALL_TRUE = _flags(
         ([".devcontainer/setup.py"], ALL_TRUE),
         # LICENSE -> prek + wheel-e2e (embedded by Hatchling)
         (["LICENSE"], _flags(wheel=True)),
-        # release & dependabot workflows / dependabot.yml / devcontainer-features -> prek + validate_python + test
+        # release & dependabot workflows / dependabot.yml / devcontainer.json / devcontainer-features -> prek + validate_python + test
         (
             [
                 ".github/workflows/release.yml",
                 ".github/workflows/dependabot-auto-merge.yml",
                 ".github/workflows/dependabot-portal-bundle.yml",
                 ".github/dependabot.yml",
+                ".devcontainer/devcontainer.json",
                 "devcontainer-features/src/eidos/install.sh",
             ],
             _flags(validate=True, val_py=True, test=True),
@@ -160,6 +160,15 @@ ALL_TRUE = _flags(
         (
             ["tests/test_drift.py"],
             _flags(validate=True, val_py=True, test=True),
+        ),
+        # Vitest-consumed Mermaid vector fixtures -> also runs frontend Vitest
+        (
+            ["tests/fixtures/mermaid_click_vectors.json"],
+            _flags(validate=True, fe_tests=True, val_py=True, test=True),
+        ),
+        (
+            ["tests/fixtures/mermaid_node_slug_vectors.json"],
+            _flags(validate=True, fe_tests=True, val_py=True, test=True),
         ),
         # Windows/wheel smoke tests or conftest -> also runs wheel-e2e
         (
