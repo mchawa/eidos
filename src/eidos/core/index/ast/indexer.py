@@ -9,6 +9,7 @@ from typing import Any, ClassVar
 
 from eidos.core.index.ast.constants import (
     _compact_variable_signature,
+    extract_js_ts_cjs_and_default_symbols,
     extract_polyglot_constants_and_types,
 )
 from eidos.core.index.ast.iac import IAC_CONFIG_SYMBOL_KINDS as IAC_CONFIG_SYMBOL_KINDS
@@ -81,11 +82,15 @@ from eidos.core.index.ast.test_spans import (
     scan_and_strip_ts_calls as scan_and_strip_ts_calls,
 )
 from eidos.core.index.ast.visibility import (
+    _collect_ruby_explicit_method_vis,
     _evaluate_boundary_export,
     _evaluate_symbol_visibility,
     _extract_ts_exported_names,
     _is_rust_test_or_private_mod_item,
     _is_ts_enclosing_object_exported,
+    _resolve_ruby_method_visibility,
+    _ts_enclosing_namespace_name,
+    _ts_exported_class_expr_name,
     _ts_variable_binding_names,
     _unwrap_js_parens,
 )
@@ -143,6 +148,7 @@ class AstGrepIndexer(BaseAstIndexer):
             "method",
             "singleton_method",
             "local_function_statement",
+            "constructor_declaration",
         }
     )
 
@@ -157,11 +163,20 @@ class AstGrepIndexer(BaseAstIndexer):
         node_header_sig: Any,
         py_dunder_all: set[str] | None,
         ts_exports: set[str] | None,
-    ) -> tuple[dict[str, Any], list[tuple[str, int, int]], dict[str, bool], set[str], dict[tuple[int, int], bool]]:
-        """Extract top-level classes, structs, enums, interfaces, and C# positional record parameters."""
+    ) -> tuple[
+        dict[str, Any],
+        list[tuple[str, int, int]],
+        dict[str, bool],
+        set[str],
+        dict[tuple[int, int], bool],
+        set[tuple[int, int]],
+    ]:
+        """Extract top-level classes, structs, enums, interfaces, TS namespaces, and C# positional record parameters."""
         ts_class_kinds = [
+            "internal_module",
             "class_declaration",
             "abstract_class_declaration",
+            "class",
             "enum_declaration",
             "interface_declaration",
             "type_alias_declaration",
@@ -170,8 +185,8 @@ class AstGrepIndexer(BaseAstIndexer):
             "python": ["class_definition"],
             "typescript": ts_class_kinds,
             "tsx": ts_class_kinds,
-            "javascript": ["class_declaration"],
-            "jsx": ["class_declaration"],
+            "javascript": ["class_declaration", "class"],
+            "jsx": ["class_declaration", "class"],
             "rust": ["struct_item", "enum_item", "trait_item"],
             "go": ["type_spec"],
             "java": ["class_declaration", "interface_declaration", "enum_declaration", "record_declaration"],
@@ -196,6 +211,7 @@ class AstGrepIndexer(BaseAstIndexer):
         interface_or_trait_names: set[str] = set()
         type_entries: list[tuple[Any, CodeSymbol]] = []
         type_by_span: dict[tuple[int, int], CodeSymbol] = {}
+        namespace_spans: set[tuple[int, int]] = set()
         record_param_syms: dict[int, list[CodeSymbol]] = {}
         for ck in class_kinds:
             for m in node.find_all(kind=ck):
@@ -212,7 +228,10 @@ class AstGrepIndexer(BaseAstIndexer):
                     anc = anc.parent()
                 if nested_in_fn:
                     continue
-                cname = self._node_name(m, lang)
+                if ck == "class" and lang in ("typescript", "tsx", "javascript", "jsx"):
+                    cname = _ts_exported_class_expr_name(m)
+                else:
+                    cname = self._node_name(m, lang)
                 if not cname:
                     continue
                 rng = m.range()
@@ -262,6 +281,9 @@ class AstGrepIndexer(BaseAstIndexer):
                     else:
                         kind_label = "class"
                     sig = hdr_sig
+                elif ck == "internal_module":
+                    kind_label = "namespace"
+                    sig = hdr_sig
                 else:
                     kind_label = (
                         "interface"
@@ -286,6 +308,7 @@ class AstGrepIndexer(BaseAstIndexer):
                     if missing_decos:
                         sig = f"{' '.join(missing_decos)} {sig}"
                 doc = _extract_python_docstring(m) if lang == "python" else None
+                ns_parent = _ts_enclosing_namespace_name(m) if lang in ("typescript", "tsx") else None
                 sym = CodeSymbol(
                     name=cname,
                     kind=kind_label,
@@ -293,6 +316,7 @@ class AstGrepIndexer(BaseAstIndexer):
                     line_start=dec_start + line_offset,
                     line_end=rng.end.line + 1 + line_offset,
                     docstring=doc,
+                    parent_symbol=ns_parent,
                     signature=sig,
                 )
                 if lang == "rust" and _is_rust_test_or_private_mod_item(m):
@@ -310,7 +334,10 @@ class AstGrepIndexer(BaseAstIndexer):
                 class_is_public[cname] = bool(class_is_public.get(cname, False) or sym.is_public)
                 symbols.append(sym)
                 type_entries.append((m, sym))
-                type_by_span[(rng.start.index, rng.end.index)] = sym
+                span_key = (rng.start.index, rng.end.index)
+                type_by_span[span_key] = sym
+                if ck == "internal_module":
+                    namespace_spans.add(span_key)
                 class_nodes.setdefault(cname, m)
                 class_ranges.append((cname, rng.start.index, rng.end.index))
                 if lang == "csharp" and ck == "record_declaration":
@@ -363,7 +390,14 @@ class AstGrepIndexer(BaseAstIndexer):
             for _, t_sym in type_entries:
                 class_is_public[t_sym.name] = bool(class_is_public.get(t_sym.name, False) or t_sym.is_public)
         class_span_is_public = {span: bool(t_sym.is_public) for span, t_sym in type_by_span.items()}
-        return class_nodes, class_ranges, class_is_public, interface_or_trait_names, class_span_is_public
+        return (
+            class_nodes,
+            class_ranges,
+            class_is_public,
+            interface_or_trait_names,
+            class_span_is_public,
+            namespace_spans,
+        )
 
     def _extract_sg_callable_symbols(
         self,
@@ -381,8 +415,9 @@ class AstGrepIndexer(BaseAstIndexer):
         class_is_public: dict[str, bool],
         interface_or_trait_names: set[str],
         class_span_is_public: dict[tuple[int, int], bool] | None = None,
+        namespace_spans: set[tuple[int, int]] | None = None,
     ) -> None:
-        """Extract top-level functions, methods, and C# members across all supported Tree-sitter languages."""
+        """Extract top-level functions, methods, constructors, and C# members across supported Tree-sitter languages."""
         ts_fn_kinds = [
             "function_signature",
             "method_signature",
@@ -400,12 +435,13 @@ class AstGrepIndexer(BaseAstIndexer):
             "jsx": js_fn_kinds,
             "rust": ["function_signature_item", "function_item"],
             "go": ["function_declaration", "method_declaration", "method_elem"],
-            "java": ["method_declaration"],
+            "java": ["method_declaration", "constructor_declaration"],
             "kotlin": ["function_declaration"],
             "c": ["function_definition", "declaration"],
             "cpp": ["field_declaration", "declaration", "function_definition"],
             "csharp": [
                 "method_declaration",
+                "constructor_declaration",
                 "property_declaration",
                 "event_declaration",
                 "event_field_declaration",
@@ -419,6 +455,7 @@ class AstGrepIndexer(BaseAstIndexer):
 
         cpp_member_vis: dict[tuple[str, str], bool] = {}
         ts_overload_sig_targets: set[tuple[str, str]] = set()
+        rb_explicit_vis = _collect_ruby_explicit_method_vis(node) if lang == "ruby" else {}
 
         for fk in fn_kinds:
             for m in node.find_all(kind=fk):
@@ -509,7 +546,12 @@ class AstGrepIndexer(BaseAstIndexer):
                     ):
                         continue
 
-                kind_label = "method" if parent_cls or "method" in fk else "function"
+                parent_is_ns = bool(parent_span is not None and namespace_spans and parent_span in namespace_spans)
+                if parent_is_ns:
+                    parent_cls = _ts_enclosing_namespace_name(m) or parent_cls
+                    kind_label = "function"
+                else:
+                    kind_label = "method" if parent_cls or "method" in fk else "function"
                 sig = node_header_sig(m, rng)
                 if lang == "csharp" and fk in (
                     "property_declaration",
@@ -559,29 +601,7 @@ class AstGrepIndexer(BaseAstIndexer):
                     else:
                         cpp_member_is_private = cpp_member_vis.get((parent_cls, fname), False)
                 if lang == "ruby":
-                    rb_vis = "public"
-                    p_node = m.parent()
-                    if p_node is not None and p_node.kind() == "argument_list":
-                        p_node = p_node.parent()
-                    if p_node is not None and p_node.kind() == "call":
-                        m_field = p_node.field("method")
-                        if m_field is not None:
-                            m_txt = m_field.text().strip()
-                            if m_txt in ("private", "protected", "public"):
-                                rb_vis = m_txt
-                            elif m_txt == "private_class_method":
-                                rb_vis = "private"
-                    elif fk == "method":
-                        prev_sib = m.prev()
-                        while prev_sib is not None:
-                            if prev_sib.kind() == "identifier" and prev_sib.text().strip() in (
-                                "private",
-                                "protected",
-                                "public",
-                            ):
-                                rb_vis = prev_sib.text().strip()
-                                break
-                            prev_sib = prev_sib.prev()
+                    rb_vis = _resolve_ruby_method_visibility(m, fk, fname, rb_explicit_vis)
                     if rb_vis in ("private", "protected") and not sig.startswith(f"{rb_vis} "):
                         sig = f"{rb_vis} {sig}"
                 elif lang in ("typescript", "tsx", "javascript", "jsx") and kind_label != "method":
@@ -656,8 +676,8 @@ class AstGrepIndexer(BaseAstIndexer):
         class_is_public: dict[str, bool],
     ) -> None:
         """Extract JS/TS module-level variable/arrow declarators, CommonJS exports, and Vue/Svelte SFC props."""
-        seen_fn_names = {s.name for s in symbols if s.kind == "function" and not s.parent_symbol}
-        seen_top_names = {s.name for s in symbols if not s.parent_symbol}
+        seen_fn_keys = {(s.parent_symbol or "", s.name) for s in symbols if s.kind == "function"}
+        seen_top_keys = {(s.parent_symbol or "", s.name) for s in symbols}
         callable_val_kinds = ("arrow_function", "function_expression", "function", "generator_function")
         fn_like_kinds = self._SG_ALL_FN_KINDS | set(callable_val_kinds)
         is_js_ts_module = sfc_lang is None
@@ -673,39 +693,55 @@ class AstGrepIndexer(BaseAstIndexer):
             nested_in_fn_or_cls = False
             stmt_node = vdecl
             is_exported_decl = False
+            crossed_ns = False
             while anc is not None:
                 akind = anc.kind()
                 if akind in fn_like_kinds or akind in ("class_declaration", "class_body"):
                     nested_in_fn_or_cls = True
                     break
-                if not is_callable and akind not in (
+                if akind == "statement_block":
+                    sb_parent = anc.parent()
+                    if sb_parent is not None and sb_parent.kind() == "internal_module":
+                        crossed_ns = True
+                        anc = sb_parent
+                        continue
+                    if not is_callable:
+                        nested_in_fn_or_cls = True
+                        break
+                elif akind == "internal_module":
+                    crossed_ns = True
+                elif not is_callable and akind not in (
                     "program",
                     "lexical_declaration",
                     "variable_declaration",
                     "export_statement",
                     "ambient_declaration",
+                    "expression_statement",
                 ):
                     nested_in_fn_or_cls = True
                     break
-                if akind in ("lexical_declaration", "variable_declaration"):
-                    stmt_node = anc
-                elif akind == "export_statement":
-                    stmt_node = anc
-                    is_exported_decl = True
+                if not crossed_ns:
+                    if akind in ("lexical_declaration", "variable_declaration"):
+                        stmt_node = anc
+                    elif akind == "export_statement":
+                        stmt_node = anc
+                        is_exported_decl = True
                 anc = anc.parent()
             if nested_in_fn_or_cls:
                 continue
+            ns_parent = _ts_enclosing_namespace_name(vdecl) if lang in ("typescript", "tsx") else None
             names = [self._node_name(vdecl, lang)] if is_callable else _ts_variable_binding_names(vdecl)
             for fname in names:
                 if not fname:
                     continue
-                if is_callable and fname in seen_fn_names:
+                sym_key = (ns_parent or "", fname)
+                if is_callable and sym_key in seen_fn_keys:
                     continue
-                if not is_callable and fname in seen_top_names:
+                if not is_callable and sym_key in seen_top_keys:
                     continue
                 if is_callable:
-                    seen_fn_names.add(fname)
-                seen_top_names.add(fname)
+                    seen_fn_keys.add(sym_key)
+                seen_top_keys.add(sym_key)
                 rng = stmt_node.range() if is_callable else vdecl.range()
                 if is_callable:
                     dp = vdecl.parent()
@@ -729,7 +765,7 @@ class AstGrepIndexer(BaseAstIndexer):
                     file_path=rel_path,
                     line_start=rng.start.line + 1 + line_offset,
                     line_end=rng.end.line + 1 + line_offset,
-                    parent_symbol=None,
+                    parent_symbol=ns_parent,
                     signature=sig,
                 )
                 sym.is_public = _evaluate_symbol_visibility(
@@ -743,95 +779,19 @@ class AstGrepIndexer(BaseAstIndexer):
                 symbols.append(sym)
 
         if is_js_ts_module:
-            for stmt in node.children():
-                if stmt.kind() != "expression_statement":
-                    continue
-                assign = next((c for c in stmt.children() if c.kind() == "assignment_expression"), None)
-                if assign is None:
-                    continue
-                left = assign.field("left")
-                right = assign.field("right")
-                if left is None or right is None or left.kind() != "member_expression":
-                    continue
-                left_text = left.text().strip()
-                cjs_entries: list[tuple[str, bool, Any, str]] = []
-                if left_text == "module.exports":
-                    rhs = _unwrap_js_parens(right)
-                    if rhs is not None and rhs.kind() == "object":
-                        for prop in rhs.children():
-                            if prop.kind() != "pair":
-                                continue
-                            key = prop.field("key")
-                            pval = _unwrap_js_parens(prop.field("value"))
-                            if key is not None and key.kind() in ("property_identifier", "identifier"):
-                                kname = key.text().strip()
-                                is_fn = pval is not None and (
-                                    pval.kind() in callable_val_kinds
-                                    or (pval.kind() == "identifier" and pval.text().strip() in seen_fn_names)
-                                )
-                                cjs_body = (
-                                    pval.field("body")
-                                    if (is_fn and pval is not None and pval.kind() in callable_val_kinds)
-                                    else None
-                                )
-                                psig = (
-                                    node_header_sig(prop, prop.range(), body_node_override=cjs_body)
-                                    if is_fn
-                                    else _compact_variable_signature(prop.text())
-                                )
-                                cjs_entries.append((kname, is_fn, prop, psig))
-                else:
-                    obj = left.field("object")
-                    prop_node = left.field("property")
-                    if (
-                        obj is not None
-                        and prop_node is not None
-                        and obj.text().strip() in ("exports", "module.exports")
-                        and prop_node.kind() == "property_identifier"
-                    ):
-                        ename = prop_node.text().strip()
-                        rhs = _unwrap_js_parens(right)
-                        is_fn = rhs is not None and (
-                            rhs.kind() in callable_val_kinds
-                            or (rhs.kind() == "identifier" and rhs.text().strip() in seen_fn_names)
-                        )
-                        cjs_body = (
-                            rhs.field("body")
-                            if (is_fn and rhs is not None and rhs.kind() in callable_val_kinds)
-                            else None
-                        )
-                        esig = (
-                            node_header_sig(stmt, stmt.range(), body_node_override=cjs_body)
-                            if is_fn
-                            else _compact_variable_signature(stmt.text())
-                        )
-                        cjs_entries.append((ename, is_fn, stmt, esig))
-
-                for ename, is_fn, target_node, esig in cjs_entries:
-                    if not ename or ename in seen_top_names:
-                        continue
-                    seen_top_names.add(ename)
-                    if is_fn:
-                        seen_fn_names.add(ename)
-                    erng = target_node.range()
-                    sym = CodeSymbol(
-                        name=ename,
-                        kind="function" if is_fn else "variable",
-                        file_path=rel_path,
-                        line_start=erng.start.line + 1 + line_offset,
-                        line_end=erng.end.line + 1 + line_offset,
-                        parent_symbol=None,
-                        signature=esig,
-                    )
-                    sym.is_public = _evaluate_symbol_visibility(
-                        sym,
-                        ast_node=target_node,
-                        py_dunder_all=py_dunder_all,
-                        ts_exports=ts_exports,
-                        class_is_public=class_is_public,
-                    )
-                    sym.is_boundary_export = _evaluate_boundary_export(sym, py_dunder_all=py_dunder_all)
-                    symbols.append(sym)
+            extract_js_ts_cjs_and_default_symbols(
+                node=node,
+                rel_path=rel_path,
+                lang=lang,
+                line_offset=line_offset,
+                symbols=symbols,
+                node_header_sig=node_header_sig,
+                py_dunder_all=py_dunder_all,
+                ts_exports=ts_exports,
+                class_is_public=class_is_public,
+                seen_fn_keys=seen_fn_keys,
+                seen_top_keys=seen_top_keys,
+            )
 
         if sfc_lang == "vue":
             for call in node.find_all(kind="call_expression"):
@@ -915,17 +875,22 @@ class AstGrepIndexer(BaseAstIndexer):
                 body_node_override=body_node_override,
             )
 
-        class_nodes, class_ranges, class_is_public, interface_or_trait_names, class_span_is_public = (
-            self._extract_sg_type_symbols(
-                node=node,
-                rel_path=rel_path,
-                lang=lang,
-                line_offset=line_offset,
-                symbols=symbols,
-                node_header_sig=_node_header_sig,
-                py_dunder_all=py_dunder_all,
-                ts_exports=ts_exports,
-            )
+        (
+            class_nodes,
+            class_ranges,
+            class_is_public,
+            interface_or_trait_names,
+            class_span_is_public,
+            namespace_spans,
+        ) = self._extract_sg_type_symbols(
+            node=node,
+            rel_path=rel_path,
+            lang=lang,
+            line_offset=line_offset,
+            symbols=symbols,
+            node_header_sig=_node_header_sig,
+            py_dunder_all=py_dunder_all,
+            ts_exports=ts_exports,
         )
         self._extract_sg_callable_symbols(
             node=node,
@@ -941,6 +906,7 @@ class AstGrepIndexer(BaseAstIndexer):
             class_is_public=class_is_public,
             interface_or_trait_names=interface_or_trait_names,
             class_span_is_public=class_span_is_public,
+            namespace_spans=namespace_spans,
         )
         if lang in ("typescript", "tsx", "javascript", "jsx"):
             self._extract_sg_js_ts_module_symbols(

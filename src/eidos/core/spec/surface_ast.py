@@ -8,7 +8,7 @@ import re
 from typing import Any
 
 from eidos.core.index.ast.preprocess import parse_sg_root
-from eidos.core.index.ast.visibility import _is_rust_test_or_private_mod_item
+from eidos.core.index.ast.visibility import _extract_ts_exported_names, _is_rust_test_or_private_mod_item
 
 _IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
@@ -21,6 +21,7 @@ _POLYGLOT_BASE_LANG_MAP: dict[str, str] = {
     ".jsx": "jsx",
     ".mjs": "javascript",
     ".cjs": "javascript",
+    ".go": "go",
     ".rs": "rust",
     ".java": "java",
     ".kt": "kotlin",
@@ -364,11 +365,69 @@ def _extract_decl_class_names(name_node: Any) -> list[str]:
     return names
 
 
+def _extract_go_embedded_leaf(node: Any) -> str | None:
+    """Extract the embedded type leaf identifier from a Go struct anonymous field or interface type_elem."""
+    if node is None or _is_comment_node(node):
+        return None
+    nk = node.kind()
+    if nk == "type_identifier":
+        txt = node.text().strip()
+        return txt if _IDENT_RE.fullmatch(txt) else None
+    if nk == "pointer_type":
+        kids = _non_comment_named_children(node)
+        return _extract_go_embedded_leaf(kids[0]) if kids else None
+    if nk == "qualified_type":
+        return _extract_go_embedded_leaf(node.field("name"))
+    if nk == "generic_type":
+        return _extract_go_embedded_leaf(node.field("type"))
+    if nk == "type_elem":
+        kids = _non_comment_named_children(node)
+        return _extract_go_embedded_leaf(kids[0]) if len(kids) == 1 else None
+    return None
+
+
 def extract_polyglot_base_classes(source: str, suffix: str) -> dict[str, set[str]]:
-    """Extract class/interface/trait/protocol/enum/object base type names via pure ``SgRoot`` AST traversal across 13 languages."""
+    """Extract class/interface/trait/protocol/enum/object/Go-embedded base type names via pure ``SgRoot`` AST traversal."""
     bases_by_class: dict[str, set[str]] = {}
     sg_lang = _POLYGLOT_BASE_LANG_MAP.get(suffix)
-    if not sg_lang or not any(tok in source for tok in (":", "extends", "implements", "<")):
+    if not sg_lang:
+        return bases_by_class
+    if sg_lang == "go":
+        if "type" not in source or ("struct" not in source and "interface" not in source):
+            return bases_by_class
+        with contextlib.suppress(RuntimeError, ValueError):
+            root = parse_sg_root(source, "go").root()
+            for tspec in root.find_all(kind="type_spec"):
+                name_node = tspec.field("name")
+                type_node = tspec.field("type")
+                if name_node is None or type_node is None:
+                    continue
+                cname = name_node.text().strip()
+                if not cname or not _IDENT_RE.fullmatch(cname):
+                    continue
+                tk = type_node.kind()
+                if tk == "struct_type":
+                    flist = next((c for c in type_node.children() if c.kind() == "field_declaration_list"), None)
+                    if flist is None:
+                        continue
+                    for fdecl in flist.children():
+                        if fdecl.kind() != "field_declaration":
+                            continue
+                        if any(c.kind() == "field_identifier" for c in fdecl.children()):
+                            continue
+                        for ch in _non_comment_named_children(fdecl):
+                            leaf = _extract_go_embedded_leaf(ch)
+                            if leaf:
+                                bases_by_class.setdefault(cname, set()).add(leaf)
+                                break
+                elif tk == "interface_type":
+                    for ch in _non_comment_named_children(type_node):
+                        if ch.kind() == "type_elem":
+                            leaf = _extract_go_embedded_leaf(ch)
+                            if leaf:
+                                bases_by_class.setdefault(cname, set()).add(leaf)
+        return bases_by_class
+    if not any(tok in source for tok in (":", "extends", "implements", "<")):
         return bases_by_class
 
     with contextlib.suppress(RuntimeError, ValueError):
@@ -769,3 +828,280 @@ def extract_polyglot_reexport_names(source: str, suffix: str) -> set[str]:
     """Extract container-public re-exported symbol names from TS/JS barrels and Rust ``pub use``."""
     pub_reexports, _cmp_reexports = extract_polyglot_reexport_names_by_scope(source, suffix)
     return pub_reexports
+
+
+def _node_is_inside_callable(node: Any, callable_kinds: frozenset[str]) -> bool:
+    anc = node.parent()
+    while anc is not None:
+        if anc.kind() in callable_kinds:
+            return True
+        anc = anc.parent()
+    return False
+
+
+def _extract_ts_member_ident(node: Any) -> str:
+    if node is None or _is_comment_node(node):
+        return ""
+    nk = node.kind()
+    if nk == "private_property_identifier":
+        return ""
+    if nk in ("property_identifier", "identifier", "type_identifier"):
+        txt = node.text().strip()
+        return txt if (_IDENT_RE.fullmatch(txt) and not txt.startswith("_")) else ""
+    if nk == "string":
+        raw = node.text().strip()
+        if len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in ('"', "'"):
+            raw = raw[1:-1].strip()
+        return raw if (_IDENT_RE.fullmatch(raw) and not raw.startswith("_")) else ""
+    return ""
+
+
+def _java_decl_modifiers(node: Any) -> set[str]:
+    mods: set[str] = set()
+    mod_node = next((c for c in node.children() if c.kind() == "modifiers"), None)
+    if mod_node is not None:
+        for ch in mod_node.children():
+            if not ch.is_named():
+                tok = ch.text().strip()
+                if tok:
+                    mods.add(tok)
+    return mods
+
+
+def _extract_polyglot_type_members_by_scope(
+    source: str,
+    suffix: str,
+) -> tuple[dict[str, set[str]], dict[str, set[str]]]:
+    """Extract ``(container_public, component_public)`` enum members and class/struct/interface fields for TS/JS, Java, and Go."""
+    pub_members: dict[str, set[str]] = {}
+    cmp_members: dict[str, set[str]] = {}
+
+    if suffix in (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"):
+        if not any(kw in source for kw in ("enum", "class", "interface")):
+            return pub_members, cmp_members
+        sg_lang = (
+            "tsx"
+            if suffix in (".tsx", ".jsx")
+            else ("typescript" if suffix in (".ts", ".mts", ".cts") else "javascript")
+        )
+        ts_fn_ancs = frozenset(
+            {
+                "function_declaration",
+                "function_expression",
+                "arrow_function",
+                "generator_function_declaration",
+                "generator_function",
+                "method_definition",
+            }
+        )
+        with contextlib.suppress(RuntimeError, ValueError):
+            root = parse_sg_root(source, sg_lang).root()
+            ts_exports = _extract_ts_exported_names(source, ts_root=root, lang=sg_lang, include_local_names=True)
+
+            def _ts_type_is_exported(tnode: Any, cname: str) -> bool:
+                anc = tnode.parent()
+                if anc is not None and anc.kind() == "ambient_declaration":
+                    anc = anc.parent()
+                return (anc is not None and anc.kind() == "export_statement") or cname in ts_exports
+
+            def _record_ts_member(cname: str, mname: str, is_pub: bool) -> None:
+                if not mname:
+                    return
+                cmp_members.setdefault(cname, set()).add(mname)
+                if is_pub:
+                    pub_members.setdefault(cname, set()).add(mname)
+
+            for enode in root.find_all(kind="enum_declaration"):
+                if _node_is_inside_callable(enode, ts_fn_ancs):
+                    continue
+                cname = _extract_type_leaf(enode.field("name"))
+                if not cname or cname.startswith(("_", "#")):
+                    continue
+                is_pub = _ts_type_is_exported(enode, cname)
+                body = enode.field("body") or next((c for c in enode.children() if c.kind() == "enum_body"), None)
+                if body is None:
+                    continue
+                for ch in _non_comment_named_children(body):
+                    ck = ch.kind()
+                    if ck == "enum_assignment":
+                        mnode = ch.field("name") or next(iter(_non_comment_named_children(ch)), None)
+                        _record_ts_member(cname, _extract_ts_member_ident(mnode), is_pub)
+                    else:
+                        _record_ts_member(cname, _extract_ts_member_ident(ch), is_pub)
+
+            for ckind in ("class_declaration", "abstract_class_declaration"):
+                for cnode in root.find_all(kind=ckind):
+                    if _node_is_inside_callable(cnode, ts_fn_ancs):
+                        continue
+                    cname = _extract_type_leaf(cnode.field("name"))
+                    if not cname or cname.startswith(("_", "#")):
+                        continue
+                    is_pub = _ts_type_is_exported(cnode, cname)
+                    body = cnode.field("body") or next((c for c in cnode.children() if c.kind() == "class_body"), None)
+                    if body is None:
+                        continue
+                    for ch in _non_comment_named_children(body):
+                        ck = ch.kind()
+                        if ck in ("public_field_definition", "field_definition", "abstract_field_definition"):
+                            acc = {c.text().strip() for c in ch.children() if c.kind() == "accessibility_modifier"}
+                            if acc & {"private", "protected"}:
+                                continue
+                            name_n = ch.field("name") or next(
+                                (
+                                    c
+                                    for c in ch.children()
+                                    if c.kind() in ("property_identifier", "private_property_identifier", "identifier")
+                                ),
+                                None,
+                            )
+                            _record_ts_member(cname, _extract_ts_member_ident(name_n), is_pub)
+                        elif ck == "method_definition":
+                            mname_n = ch.field("name")
+                            if mname_n is None or mname_n.text().strip() != "constructor":
+                                continue
+                            params = ch.field("parameters") or next(
+                                (c for c in ch.children() if c.kind() == "formal_parameters"), None
+                            )
+                            if params is None:
+                                continue
+                            for param in _non_comment_named_children(params):
+                                if param.kind() not in ("required_parameter", "optional_parameter"):
+                                    continue
+                                p_acc = {
+                                    c.text().strip() for c in param.children() if c.kind() == "accessibility_modifier"
+                                }
+                                has_ro = any(c.kind() == "readonly" for c in param.children())
+                                if (p_acc & {"private", "protected"}) or not ("public" in p_acc or has_ro):
+                                    continue
+                                pat_n = param.field("pattern") or next(
+                                    (c for c in param.children() if c.kind() == "identifier"), None
+                                )
+                                _record_ts_member(cname, _extract_ts_member_ident(pat_n), is_pub)
+
+            for inode in root.find_all(kind="interface_declaration"):
+                if _node_is_inside_callable(inode, ts_fn_ancs):
+                    continue
+                cname = _extract_type_leaf(inode.field("name"))
+                if not cname or cname.startswith(("_", "#")):
+                    continue
+                is_pub = _ts_type_is_exported(inode, cname)
+                body = inode.field("body") or next(
+                    (c for c in inode.children() if c.kind() in ("interface_body", "object_type")), None
+                )
+                if body is None:
+                    continue
+                for ch in _non_comment_named_children(body):
+                    if ch.kind() == "property_signature":
+                        _record_ts_member(cname, _extract_ts_member_ident(ch.field("name")), is_pub)
+        return pub_members, cmp_members
+
+    if suffix == ".java":
+        java_type_kinds = ("enum_declaration", "class_declaration", "interface_declaration", "record_declaration")
+        java_fn_ancs = frozenset({"method_declaration", "constructor_declaration", "block"})
+        with contextlib.suppress(RuntimeError, ValueError):
+            root = parse_sg_root(source, "java").root()
+
+            def _java_enclosing_is_private(tnode: Any) -> bool:
+                anc = tnode.parent()
+                while anc is not None:
+                    if anc.kind() in java_type_kinds and "private" in _java_decl_modifiers(anc):
+                        return True
+                    anc = anc.parent()
+                return False
+
+            def _record_java_fields(cname: str, container: Any) -> None:
+                for ch in _non_comment_named_children(container):
+                    if ch.kind() not in ("field_declaration", "constant_declaration"):
+                        continue
+                    if "private" in _java_decl_modifiers(ch):
+                        continue
+                    for vd in _non_comment_named_children(ch):
+                        if vd.kind() != "variable_declarator":
+                            continue
+                        fn = vd.field("name") or next((c for c in vd.children() if c.kind() == "identifier"), None)
+                        fname = fn.text().strip() if fn is not None else ""
+                        if fname and _IDENT_RE.fullmatch(fname) and not fname.startswith("_"):
+                            pub_members.setdefault(cname, set()).add(fname)
+                            cmp_members.setdefault(cname, set()).add(fname)
+
+            for tk in java_type_kinds:
+                for tnode in root.find_all(kind=tk):
+                    if _node_is_inside_callable(tnode, java_fn_ancs) or _java_enclosing_is_private(tnode):
+                        continue
+                    if "private" in _java_decl_modifiers(tnode):
+                        continue
+                    name_n = tnode.field("name")
+                    cname = name_n.text().strip() if name_n is not None else ""
+                    if not cname or not _IDENT_RE.fullmatch(cname) or cname.startswith("_"):
+                        continue
+                    body = tnode.field("body")
+                    if tk == "enum_declaration" and body is not None:
+                        for ch in _non_comment_named_children(body):
+                            if ch.kind() == "enum_constant":
+                                ec_n = ch.field("name") or next(
+                                    (c for c in ch.children() if c.kind() == "identifier"), None
+                                )
+                                ec_name = ec_n.text().strip() if ec_n is not None else ""
+                                if ec_name and _IDENT_RE.fullmatch(ec_name) and not ec_name.startswith("_"):
+                                    pub_members.setdefault(cname, set()).add(ec_name)
+                                    cmp_members.setdefault(cname, set()).add(ec_name)
+                            elif ch.kind() == "enum_body_declarations":
+                                _record_java_fields(cname, ch)
+                    elif body is not None:
+                        _record_java_fields(cname, body)
+                    if tk == "record_declaration":
+                        params = tnode.field("parameters") or next(
+                            (c for c in tnode.children() if c.kind() == "formal_parameters"), None
+                        )
+                        if params is not None:
+                            for param in _non_comment_named_children(params):
+                                if param.kind() != "formal_parameter":
+                                    continue
+                                pn = param.field("name") or next(
+                                    (c for c in reversed(list(param.children())) if c.kind() == "identifier"), None
+                                )
+                                pname = pn.text().strip() if pn is not None else ""
+                                if pname and _IDENT_RE.fullmatch(pname) and not pname.startswith("_"):
+                                    pub_members.setdefault(cname, set()).add(pname)
+                                    cmp_members.setdefault(cname, set()).add(pname)
+        return pub_members, cmp_members
+
+    if suffix == ".go":
+        if "struct" not in source:
+            return pub_members, cmp_members
+        with contextlib.suppress(RuntimeError, ValueError):
+            root = parse_sg_root(source, "go").root()
+            for tspec in root.find_all(kind="type_spec"):
+                name_n = tspec.field("name")
+                type_n = tspec.field("type")
+                if name_n is None or type_n is None or type_n.kind() != "struct_type":
+                    continue
+                sname = name_n.text().strip()
+                if not sname or not _IDENT_RE.fullmatch(sname) or sname.startswith("_"):
+                    continue
+                pub_struct = sname[0].isupper()
+                flist = next((c for c in type_n.children() if c.kind() == "field_declaration_list"), None)
+                if flist is None:
+                    continue
+                for fdecl in flist.children():
+                    if fdecl.kind() != "field_declaration":
+                        continue
+                    fids = [c for c in fdecl.children() if c.kind() == "field_identifier"]
+                    if fids:
+                        for fi in fids:
+                            fname = fi.text().strip()
+                            if fname and fname[0].isupper() and _IDENT_RE.fullmatch(fname):
+                                cmp_members.setdefault(sname, set()).add(fname)
+                                if pub_struct:
+                                    pub_members.setdefault(sname, set()).add(fname)
+                    else:
+                        for ch in _non_comment_named_children(fdecl):
+                            emb = _extract_go_embedded_leaf(ch)
+                            if emb and emb[0].isupper():
+                                cmp_members.setdefault(sname, set()).add(emb)
+                                if pub_struct:
+                                    pub_members.setdefault(sname, set()).add(emb)
+                                break
+        return pub_members, cmp_members
+
+    return pub_members, cmp_members

@@ -150,10 +150,65 @@ def _ts_object_pair_value(obj_node: Any, key_name: str) -> Any | None:
     return None
 
 
+def _ts_call_arg_nodes(args_node: Any) -> list[Any]:
+    return [
+        ch
+        for ch in args_node.children()
+        if ch.kind() not in ("comment", "line_comment", "block_comment") and ch.text() not in ("(", ")", ",")
+    ]
+
+
+def _has_node_test_skip_option(arg_nodes: list[Any]) -> bool:
+    """Return True if a ``node:test`` options object carries truthy ``skip`` or ``todo`` (``true`` or non-empty string)."""
+    for ch in arg_nodes[:2]:
+        if ch.kind() != "object":
+            continue
+        for key in ("skip", "todo"):
+            val = _ts_object_pair_value(ch, key)
+            if val is not None and (val.text().strip() == "true" or bool(_unquote_ts_literal_node(val))):
+                return True
+    return False
+
+
+def _is_deno_ignored(arg_children: list[Any]) -> bool:
+    return any(
+        ch.kind() == "object"
+        and (ign := _ts_object_pair_value(ch, "ignore")) is not None
+        and ign.text().strip() == "true"
+        for ch in arg_children
+    )
+
+
+def _extract_deno_test_title(
+    first_arg: Any, arg_children: list[Any], *, allow_regex_fallback: bool = False
+) -> str | None:
+    """Extract a ``Deno.test(...)`` title from its options object or named function argument."""
+    fn_kinds = ("function_expression", "function", "generator_function")
+    if first_arg.kind() == "object":
+        title = _unquote_ts_literal_node(_ts_object_pair_value(first_arg, "name"))
+        if title:
+            return title
+        if len(arg_children) >= 2 and arg_children[1].kind() in fn_kinds:
+            fn_name_node = arg_children[1].field("name")
+            if fn_name_node is not None and fn_name_node.text().strip():
+                return fn_name_node.text().strip()
+        return None
+    if first_arg.kind() in fn_kinds:
+        fn_name_node = first_arg.field("name")
+        if fn_name_node is not None and fn_name_node.text().strip():
+            return fn_name_node.text().strip()
+        return None
+    if allow_regex_fallback:
+        m_fn = re.match(r"^(?:async\s+)?function\s*\*?\s+([A-Za-z_$][A-Za-z0-9_$]*)", first_arg.text().strip())
+        if m_fn and m_fn.group(1):
+            return m_fn.group(1)
+    return None
+
+
 def extract_ts_test_call_title(c: Any) -> str | None:
     """Extract runnable test title from TS/JS it/test/fit/ftest (.each/.concurrent/.only) and Deno.test call_expression.
 
-    Disabled test modifiers (.skip, .todo, .fixme, xit, xtest) and suite-only describe(...) wrappers are excluded.
+    Disabled test modifiers (.skip, .todo, .fixme, xit, xtest, node:test { skip/todo }) and suite-only wrappers are excluded.
     """
     fn_ident = c.field("function")
     if fn_ident is None:
@@ -179,7 +234,7 @@ def extract_ts_test_call_title(c: Any) -> str | None:
     if not (is_direct_or_member or is_parameterized_each):
         return None
 
-    # Skip tests nested inside a skipped suite (describe.skip / test.describe.skip / xdescribe / context.skip / suite.skip)
+    # Skip tests nested inside a skipped suite (describe.skip / test.describe.skip / xdescribe / node:test { skip: true })
     anc = c.parent()
     while anc is not None:
         if anc.kind() == "call_expression":
@@ -197,62 +252,32 @@ def extract_ts_test_call_title(c: Any) -> str | None:
                     anc_fn_txt,
                 ):
                     return None
+                anc_args = anc.field("arguments")
+                if (
+                    anc_args is not None
+                    and (_TS_DESCRIBE_FN_RE.match(anc_fn_txt) or anc_fn_txt in ("test", "it", "fit", "ftest"))
+                    and _has_node_test_skip_option(_ts_call_arg_nodes(anc_args))
+                ):
+                    return None
         anc = anc.parent()
 
     args = c.field("arguments")
     if args is None:
         return None
-    arg_children = [
-        ch
-        for ch in args.children()
-        if ch.kind() not in ("comment", "line_comment", "block_comment") and ch.text() not in ("(", ")", ",")
-    ]
+    arg_children = _ts_call_arg_nodes(args)
     first_arg = arg_children[0] if arg_children else None
     if first_arg is None:
         return None
-    raw_arg = first_arg.text().strip()
     if is_deno:
-        for ch in arg_children:
-            if ch.kind() == "object":
-                ign_val = _ts_object_pair_value(ch, "ignore")
-                if ign_val is not None and ign_val.text().strip() == "true":
-                    return None
-    if (
-        first_arg.kind() in ("string", "template_string")
-        and len(raw_arg) >= 2
-        and raw_arg[0] in ("'", '"', "`")
-        and raw_arg[-1] == raw_arg[0]
-    ):
-        title = raw_arg[1:-1]
-        return title if title else None
+        if _is_deno_ignored(arg_children):
+            return None
+    elif _has_node_test_skip_option(arg_children):
+        return None
+    lit_title = _unquote_ts_literal_node(first_arg)
+    if lit_title is not None:
+        return lit_title if lit_title else None
     if is_deno:
-        if first_arg.kind() == "object":
-            name_val = _ts_object_pair_value(first_arg, "name")
-            if name_val is not None and name_val.kind() in ("string", "template_string"):
-                raw_name = name_val.text().strip()
-                if (
-                    len(raw_name) >= 2
-                    and raw_name[0] in ("'", '"', "`")
-                    and raw_name[-1] == raw_name[0]
-                    and raw_name[1:-1]
-                ):
-                    return raw_name[1:-1]
-            if len(arg_children) >= 2 and arg_children[1].kind() in (
-                "function_expression",
-                "function",
-                "generator_function",
-            ):
-                fn_name_node = arg_children[1].field("name")
-                if fn_name_node is not None and fn_name_node.text().strip():
-                    return fn_name_node.text().strip()
-        elif first_arg.kind() in ("function_expression", "function", "generator_function"):
-            fn_name_node = first_arg.field("name")
-            if fn_name_node is not None and fn_name_node.text().strip():
-                return fn_name_node.text().strip()
-        else:
-            m_fn = re.match(r"^(?:async\s+)?function\s*\*?\s+([A-Za-z_$][A-Za-z0-9_$]*)", raw_arg)
-            if m_fn and m_fn.group(1):
-                return m_fn.group(1)
+        return _extract_deno_test_title(first_arg, arg_children, allow_regex_fallback=True)
     return None
 
 
@@ -270,29 +295,12 @@ def _enclosing_ts_describe_names(call_node: Any) -> list[str]:
     while anc is not None:
         if anc.kind() == "call_expression":
             anc_fn = anc.field("function")
-            if anc_fn is not None:
-                anc_fn_txt = re.sub(r"\s+", " ", anc_fn.text().strip())
-                if _TS_DESCRIBE_FN_RE.match(anc_fn_txt):
-                    args = anc.field("arguments")
-                    if args is not None:
-                        first_arg = next(
-                            (
-                                ch
-                                for ch in args.children()
-                                if ch.kind() not in ("comment", "line_comment", "block_comment")
-                                and ch.text() not in ("(", ")", ",")
-                            ),
-                            None,
-                        )
-                        if first_arg is not None and first_arg.kind() in ("string", "template_string"):
-                            raw_arg = first_arg.text().strip()
-                            if (
-                                len(raw_arg) >= 2
-                                and raw_arg[0] in ("'", '"', "`")
-                                and raw_arg[-1] == raw_arg[0]
-                                and raw_arg[1:-1]
-                            ):
-                                suites.append(raw_arg[1:-1])
+            if anc_fn is not None and _TS_DESCRIBE_FN_RE.match(re.sub(r"\s+", " ", anc_fn.text().strip())):
+                args = anc.field("arguments")
+                arg_nodes = _ts_call_arg_nodes(args) if args is not None else []
+                title = _unquote_ts_literal_node(arg_nodes[0]) if arg_nodes else None
+                if title:
+                    suites.append(title)
         anc = anc.parent()
     suites.reverse()
     return suites
@@ -306,16 +314,8 @@ def extract_go_subtests(fn_node: Any, lines: list[str]) -> list[tuple[str, int, 
         if sub_fn is None or not re.match(r"^[A-Za-z_][A-Za-z0-9_]*\.Run$", sub_fn.text().strip()):
             continue
         args = sub_call.field("arguments")
-        if args is None:
-            continue
-        first_arg = next(
-            (
-                ch
-                for ch in args.children()
-                if ch.kind() not in ("comment", "line_comment", "block_comment") and ch.text() not in ("(", ")", ",")
-            ),
-            None,
-        )
+        arg_nodes = _ts_call_arg_nodes(args) if args is not None else []
+        first_arg = arg_nodes[0] if arg_nodes else None
         if first_arg is None:
             continue
         raw_arg = first_arg.text().strip()
@@ -480,9 +480,23 @@ def iter_test_function_spans(
                 )
                 for d in dec_list
             )
+            cls_name = enclosing_class_name(fn, sg_lang)
+            is_py_unittest_method = (
+                sg_lang == "python"
+                and cls_name is not None
+                and fname.startswith("test")
+                and (
+                    len(fname) == 4
+                    or fname[4:5].isupper()
+                    or fname[4:5].isdigit()
+                    or cls_name.startswith("Test")
+                    or cls_name.endswith(("Test", "Tests", "TestCase"))
+                )
+            )
             is_test = (
                 fname.startswith("test_")
                 or fname.endswith("_test")
+                or is_py_unittest_method
                 or (fname.startswith("Test") and sg_lang != "python")
                 or (fname.startswith("test") and sg_lang != "python")
                 or (sg_lang == "rust" and any(_RUST_TEST_ATTR_RE.search(d) for d in dec_list))
@@ -505,7 +519,6 @@ def iter_test_function_spans(
 
             eff_start = start_line + line_offset
             end_line = rng.end.line + 1 + line_offset
-            cls_name = enclosing_class_name(fn, sg_lang)
             if cls_name:
                 spans.append((f"{cls_name}::{fname}", eff_start, end_line, full_text))
             spans.append((fname, eff_start, end_line, full_text))
@@ -683,7 +696,7 @@ def _has_function_level_fixture(
 
 _TS_JS_TEST_EXTS = frozenset({".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts"})
 _TS_SCAN_HINT_RE = re.compile(
-    r"\b(?:describe|xdescribe|fdescribe|context|xcontext|suite|xit|xtest)\b|\.\s*(?:skip|todo|fixme)\b"
+    r"\b(?:describe|xdescribe|fdescribe|context|xcontext|suite|xit|xtest)\b|\.\s*(?:skip|todo|fixme)\b|\b(?:skip|todo)\s*:"
 )
 _TS_CALL_HEAD_NAMES = frozenset(
     {
@@ -786,11 +799,7 @@ def _classify_ts_call_node(call_node: Any) -> tuple[str, Any, Any | None, str | 
         return None
     rem = segs[1:]
 
-    arg_children = [
-        ch
-        for ch in args_node.children()
-        if ch.kind() not in ("comment", "line_comment", "block_comment") and ch.text() not in ("(", ")", ",")
-    ]
+    arg_children = _ts_call_arg_nodes(args_node)
     has_args = bool(arg_children)
     first_arg = arg_children[0] if has_args else None
 
@@ -798,14 +807,7 @@ def _classify_ts_call_node(call_node: Any) -> tuple[str, Any, Any | None, str | 
     if head == "Deno":
         if segs != ["Deno", "test"]:
             return None
-        is_ignored = False
-        for ch in arg_children:
-            if ch.kind() == "object":
-                ign_val = _ts_object_pair_value(ch, "ignore")
-                if ign_val is not None and ign_val.text().strip() == "true":
-                    is_ignored = True
-                    break
-        kind = "disabled" if is_ignored else "active"
+        kind = "disabled" if _is_deno_ignored(arg_children) else "active"
     elif head in ("xit", "xtest", "xdescribe", "xcontext"):
         kind = "disabled" if all(s in _TS_ALL_MODS for s in rem) else None
     elif head == "fdescribe":
@@ -832,28 +834,12 @@ def _classify_ts_call_node(call_node: Any) -> tuple[str, Any, Any | None, str | 
 
     if kind is None:
         return None
+    if kind in ("suite", "active") and head != "Deno" and _has_node_test_skip_option(arg_children):
+        kind = "disabled"
 
     title = _unquote_ts_literal_node(first_arg)
     if title is None and head == "Deno" and first_arg is not None:
-        if first_arg.kind() == "object":
-            title = _unquote_ts_literal_node(_ts_object_pair_value(first_arg, "name"))
-            if (
-                title is None
-                and len(arg_children) >= 2
-                and arg_children[1].kind()
-                in (
-                    "function_expression",
-                    "function",
-                    "generator_function",
-                )
-            ):
-                fn_name_node = arg_children[1].field("name")
-                if fn_name_node is not None and fn_name_node.text().strip():
-                    title = fn_name_node.text().strip()
-        elif first_arg.kind() in ("function_expression", "function", "generator_function"):
-            fn_name_node = first_arg.field("name")
-            if fn_name_node is not None and fn_name_node.text().strip():
-                title = fn_name_node.text().strip()
+        title = _extract_deno_test_title(first_arg, arg_children)
 
     return kind, args_node, first_arg, title, has_args
 

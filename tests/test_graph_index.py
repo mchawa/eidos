@@ -3209,8 +3209,8 @@ def test_dlt_2026_114_blast_radius_symbol_and_path_resolution() -> None:
     assert src_walk[0]["id"] == "CMP-DRIFT-DETECTOR" and src_walk[0]["depth"] == 0
     assert any(n["id"] == "CNT-EIDOS-VCS" and n["depth"] == 1 for n in src_walk)
 
-    # Shared contract specification_file source path (`src/eidos/cli/main.py`) seeds CMP-CLI-APP, not CTR-EIDOS-CLI
-    assert idx.resolve_blast_radius_targets("src/eidos/cli/main.py") == ["CMP-CLI-APP"]
+    # Shared contract specification_file source path (`src/eidos/cli/main.py`) seeds both CMP-CLI-APP and CTR-EIDOS-CLI
+    assert idx.resolve_blast_radius_targets("src/eidos/cli/main.py") == ["CMP-CLI-APP", "CTR-EIDOS-CLI"]
 
     # 3. Specification file path resolution (including exact vs suffix disambiguation on system.md)
     assert idx.resolve_blast_radius_targets("eidos/architecture/containers/vcs.md") == ["CNT-EIDOS-VCS"]

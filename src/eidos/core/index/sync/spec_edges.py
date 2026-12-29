@@ -1273,6 +1273,8 @@ def index_test_bindings(
             is_test=True,
             references=test_references,
         )
+    else:
+        store_code_symbols(conn, rel_test, [], [])
     _upsert_file_tokens_fts(conn, rel_test, "code/test", content)
     for test_name, fn_tokens in functions.items():
         identifier = f"{rel_test}::{test_name}"

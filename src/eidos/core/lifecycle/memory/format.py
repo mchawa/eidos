@@ -14,6 +14,7 @@ from eidos.core.spec.models import SpecDocument
 from eidos.core.spec.parser import (
     dump_spec_document,
     match_markdown_fence_open,
+    neutralize_inline_tilde_spans,
     scan_markdown_h2_sections,
     strip_markdown_comments,
     strip_markdown_fenced_blocks,
@@ -47,7 +48,10 @@ _ORDERED_LIST_RE = re.compile(r"^(\s*)\d{1,9}[.)]\s+(.+)$")
 _VALID_LANG_RE = re.compile(r"^[A-Za-z0-9_+-]+$")
 _HR_OR_SETEXT_RE = re.compile(r"^(?:={3,}|-{3,}|'{3,})$")
 _NON_COMMENT_HTML_RE = re.compile(
-    r"<(?!!--)(?!(?:https?|mailto):)([/?!][A-Za-z0-9_?!-]|[A-Za-z0-9][A-Za-z0-9_.:-]*\b[^>]*>)"
+    r"(\\*)"
+    r"<(?!!--)(?!(?:https?|mailto):)(?![A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+>)"
+    r"(?=[/?!][A-Za-z0-9_?!-]"
+    r"|[A-Za-z0-9][A-Za-z0-9_.:-]*(?:\b[^<>]*(?:>|(?=<))|(?=\s|$)))"
 )
 _INLINE_CODE_SPAN_RE = re.compile(r"(`+)(?:(?!\1).)*?\1")
 
@@ -197,17 +201,24 @@ def _escape_raw_html_outside_code(line: str) -> str:
     """Backslash-escape raw non-comment HTML-like tags outside inline backtick spans."""
     if "<" not in line:
         return line
+
+    def _sub_tag(match: re.Match[str]) -> str:
+        slashes = match.group(1)
+        if len(slashes) % 2 == 1:
+            return match.group(0)
+        return f"{slashes}\\<"
+
     parts: list[str] = []
     pos = 0
     for m in _INLINE_CODE_SPAN_RE.finditer(line):
         seg = line[pos : m.start()]
         if seg:
-            parts.append(_NON_COMMENT_HTML_RE.sub(r"\\<\1", seg))
+            parts.append(_NON_COMMENT_HTML_RE.sub(_sub_tag, seg))
         parts.append(m.group(0))
         pos = m.end()
     tail = line[pos:]
     if tail:
-        parts.append(_NON_COMMENT_HTML_RE.sub(r"\\<\1", tail))
+        parts.append(_NON_COMMENT_HTML_RE.sub(_sub_tag, tail))
     return "".join(parts)
 
 
@@ -299,7 +310,7 @@ def sanitize_memory_markdown_body(raw_text: str) -> str:
         out.append(_escape_raw_html_outside_code(clean_line))
         idx += 1
 
-    return "\n".join(out).strip()
+    return neutralize_inline_tilde_spans("\n".join(out).strip())
 
 
 def _truncate_word_boundary(text: str, max_len: int = _SUMMARY_MAX_LEN) -> str:
@@ -398,7 +409,7 @@ def _render_memory_body_from_sections(
     preamble: str = "",
     why_heading: str = "Why",
 ) -> str:
-    safe_title = " ".join((title or "").split()).strip()
+    safe_title = _escape_raw_html_outside_code(" ".join((title or "").split()).strip())
     parts = [f"# Memory: {safe_title}"]
     clean_preamble = (preamble or "").strip()
     clean_guidance = (guidance or "").strip()
@@ -408,10 +419,12 @@ def _render_memory_body_from_sections(
     if clean_guidance:
         parts.append(f"\n## Guidance\n\n{clean_guidance}")
     if clean_why:
-        parts.append(f"\n## {why_heading.strip() or 'Why'}\n\n{clean_why}")
+        safe_why_heading = _escape_raw_html_outside_code(why_heading.strip() or "Why")
+        parts.append(f"\n## {safe_why_heading}\n\n{clean_why}")
     for heading, content in extra_sections or ():
         if heading.strip() and content.strip():
-            parts.append(f"\n## {heading.strip()}\n\n{content.strip()}")
+            safe_heading = _escape_raw_html_outside_code(heading.strip())
+            parts.append(f"\n## {safe_heading}\n\n{content.strip()}")
     return "\n".join(parts).rstrip() + "\n"
 
 

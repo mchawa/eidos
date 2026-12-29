@@ -20,7 +20,13 @@ from eidos.core.index.graph.storage import (
     resolve_repo_root_from_conn,
 )
 from eidos.core.index.sync.polyglot_manifests import (
+    _discover_package_json_imports,
+    _is_external_pkg_import_for_file,
+    _lookup_pkg_imports_for_file,
+    _match_pkg_imports_entry,
     _normalize_rel_path,
+    _resolve_nearest_pkg_imports_lazy,
+    _resolves_pkg_import_on_disk,
     build_php_composer_context_from_db,
     discover_go_module_roots,
     discover_php_composer_context,
@@ -30,15 +36,18 @@ from eidos.core.index.sync.polyglot_manifests import (
     _resolve_local_php_rel as _resolve_local_php_rel,
 )
 from eidos.core.index.sync.ts_config import (
+    TsConfig,
     TsConfigContext,
-    _classify_unresolved_js_ts_import,
-    _collect_repo_top_level_dirs,
+    _is_abs_or_drive_path,
+    _is_dir_only_js_ts_spec,
+    _is_framework_virtual_relative_import,
     _is_js_ts_file,
     _iter_ts_root_dirs_candidates,
     _match_ts_paths_rule,
     _probe_js_ts_target,
     _resolve_nearest_ts_config_lazy,
     _resolves_js_ts_import_on_disk,
+    _strip_js_ts_spec_query_hash,
     discover_package_json_dependencies,
     discover_ts_config_context,
 )
@@ -46,6 +55,7 @@ from eidos.core.index.sync.ts_config import (
     UnresolvedJsTsImportsSummary as UnresolvedJsTsImportsSummary,
 )
 from eidos.core.workspace.project import (
+    STANDARD_EXCLUDED_DIRS,
     discover_nested_subproject_roots,
     expand_brace_globs,
     extract_entity_paths,
@@ -287,10 +297,19 @@ def _resolve_php_import_files(
     targets: set[str] = set()
     reference = imp.strip()
 
-    # 1. File include/require path (relative or __DIR__/__FILE__-evaluated local path)
-    if "/" in reference or reference.endswith(".php"):
+    # 1. File include/require path (relative, repo-contained absolute, or __DIR__/__FILE__-evaluated local path)
+    if "/" in reference or reference.lower().endswith(".php"):
+        ref_slash = reference.replace("\\", "/")
         src_base = (eff_root / Path(norm_src).parent) if eff_root is not None else Path(posixpath.dirname(norm_src))
-        rel_hit = _resolve_local_php_rel(reference, src_base, eff_root, allowed, nested_roots)
+        rel_hit = _resolve_local_php_rel(ref_slash, src_base, eff_root, allowed, nested_roots)
+        if (
+            rel_hit is None
+            and not _is_abs_or_drive_path(ref_slash)
+            and not ref_slash.startswith(("./", "../"))
+            and ref_slash not in (".", "..")
+        ):
+            root_base = eff_root if eff_root is not None else Path("")
+            rel_hit = _resolve_local_php_rel(ref_slash, root_base, eff_root, allowed, nested_roots)
         if rel_hit and rel_hit != norm_src:
             targets.add(rel_hit)
         return sorted(targets)
@@ -355,20 +374,21 @@ def _resolve_js_ts_import_file(
     repo_root: Path | None = None,
     ts_context: TsConfigContext | None = None,
 ) -> str | None:
-    """Resolve one JS/TS/SFC import specifier using relative paths, tsconfig/jsconfig ``paths``/``baseUrl``, and ESM remapping."""
-    spec = imp.strip()
+    """Resolve one JS/TS/SFC import specifier using relative paths, package.json ``imports``, tsconfig ``paths``/``baseUrl``, and ESM remapping."""
+    spec = _strip_js_ts_spec_query_hash(imp)
     if not spec:
         return None
+    dir_only = _is_dir_only_js_ts_spec(spec)
 
     # 1. Relative imports (./..., ../..., ., ..)
     if spec in (".", "..") or spec.startswith(("./", "../")):
         joined = posixpath.normpath(posixpath.join(posixpath.dirname(norm_src), spec))
         if joined != ".." and not joined.startswith("../"):
             cand = "" if joined == "." else _normalize_rel_path(joined)
-            hit = _probe_js_ts_target(cand, norm_known)
+            hit = _probe_js_ts_target(cand, norm_known, dir_only=dir_only)
             if hit is not None:
                 return hit
-            if cand:
+            if cand and not dir_only:
                 base_imp = cand[:-3] if cand.endswith(".js") else (cand[:-4] if cand.endswith(".jsx") else cand)
                 if (mod_hit := module_to_file.get(base_imp)) is not None:
                     return mod_hit
@@ -378,11 +398,32 @@ def _resolve_js_ts_import_file(
             else _resolve_nearest_ts_config_lazy(repo_root, norm_src)
         )
         for root_cand in _iter_ts_root_dirs_candidates(norm_src, spec, ts_cfg):
-            if (root_hit := _probe_js_ts_target(root_cand, norm_known)) is not None:
+            if (root_hit := _probe_js_ts_target(root_cand, norm_known, dir_only=dir_only)) is not None:
                 return root_hit
         return None
 
-    # 2. Nearest ancestor tsconfig.json / jsconfig.json paths & baseUrl resolution
+    # 2. Node.js package.json "imports" subpath mappings (#...)
+    if spec.startswith("#"):
+        eff_pkg_root = (
+            repo_root if repo_root is not None else (ts_context.repo_root if ts_context is not None else None)
+        )
+        pkg_entries = (
+            _lookup_pkg_imports_for_file(ts_context.package_imports_by_dir, norm_src)
+            if (ts_context is not None and ts_context.package_imports_by_dir is not None)
+            else _resolve_nearest_pkg_imports_lazy(eff_pkg_root, norm_src)
+        )
+        for pkg_entry in pkg_entries:
+            matched_pkg = _match_pkg_imports_entry(pkg_entry, spec)
+            if matched_pkg is None:
+                continue
+            pkg_targets, pkg_wildcard = matched_pkg
+            for target_tpl in pkg_targets:
+                raw_cand = target_tpl.replace("*", pkg_wildcard, 1) if "*" in target_tpl else target_tpl
+                hit = _probe_js_ts_target(raw_cand, norm_known, dir_only=dir_only)
+                if hit is not None:
+                    return hit
+
+    # 3. Nearest ancestor tsconfig.json / jsconfig.json paths & baseUrl resolution
     ts_cfg = (
         ts_context.for_file(norm_src)
         if ts_context is not None
@@ -394,17 +435,19 @@ def _resolve_js_ts_import_file(
             targets, wildcard_val = matched_rule
             for target_tpl in targets:
                 raw_cand = target_tpl.replace("*", wildcard_val, 1) if "*" in target_tpl else target_tpl
-                hit = _probe_js_ts_target(raw_cand, norm_known)
+                hit = _probe_js_ts_target(raw_cand, norm_known, dir_only=dir_only)
                 if hit is not None:
                     return hit
         if ts_cfg.base_url is not None and not spec.startswith("/"):
             base_cand = posixpath.join(ts_cfg.base_url, spec) if ts_cfg.base_url else spec
-            hit = _probe_js_ts_target(base_cand, norm_known)
+            hit = _probe_js_ts_target(base_cand, norm_known, dir_only=dir_only)
             if hit is not None:
                 return hit
 
-    # 3. Backwards-compatible generic repo-relative / module_to_file fallback
+    # 4. Backwards-compatible generic repo-relative / module_to_file fallback
     norm_imp = _normalize_rel_path(spec)
+    if dir_only:
+        return _probe_js_ts_target(norm_imp, norm_known, dir_only=True) if norm_imp else None
     if norm_imp in norm_known:
         return norm_imp
     hit = module_to_file.get(spec) or module_to_file.get(norm_imp)
@@ -684,11 +727,8 @@ def build_polyglot_import_context(
     if eff_root is not None and any(_is_js_ts_file(kf) for kf in norm_known):
         ws_exclude = repo_config.workspace.exclude if repo_config is not None else ()
         nested_roots = set(discover_nested_subproject_roots(eff_root, repo_config=repo_config))
-        ts_context = discover_ts_config_context(
-            eff_root,
-            norm_known,
-            nested_roots=nested_roots,
-            ws_exclude=ws_exclude,
+        ts_context = _discover_ts_and_pkg_imports_context(
+            eff_root, norm_known, nested_roots=nested_roots, ws_exclude=ws_exclude
         )
 
     ns_to_files: dict[str, set[str]] = {}
@@ -714,6 +754,26 @@ def build_polyglot_import_context(
         ns_to_files=ns_to_files,
         file_declared_ns=file_declared_ns,
         ts_context=ts_context,
+    )
+
+
+def _discover_ts_and_pkg_imports_context(
+    eff_root: Path,
+    known_files: Iterable[str],
+    *,
+    nested_roots: set[Path],
+    ws_exclude: tuple[str, ...],
+) -> TsConfigContext:
+    """Discover both ``tsconfig.json``/``jsconfig.json`` and ``package.json`` ``imports`` in one context."""
+    ts_ctx = discover_ts_config_context(eff_root, known_files, nested_roots=nested_roots, ws_exclude=ws_exclude)
+    pkg_imports = _discover_package_json_imports(
+        eff_root, known_files, nested_roots=nested_roots, ws_exclude=ws_exclude
+    )
+    return TsConfigContext(
+        repo_root=ts_ctx.repo_root,
+        configs_by_dir=ts_ctx.configs_by_dir,
+        all_config_files=ts_ctx.all_config_files,
+        package_imports_by_dir=pkg_imports,
     )
 
 
@@ -769,7 +829,7 @@ def build_reverse_test_import_map(
         if js_ts_test_files:
             ws_exclude = repo_config.workspace.exclude if repo_config is not None else ()
             nested_roots = set(discover_nested_subproject_roots(poly_ctx.repo_root, repo_config=repo_config))
-            eff_ts_context = discover_ts_config_context(
+            eff_ts_context = _discover_ts_and_pkg_imports_context(
                 poly_ctx.repo_root,
                 poly_ctx.known_files | js_ts_test_files,
                 nested_roots=nested_roots,
@@ -835,6 +895,108 @@ def build_reverse_test_import_map(
                     importers_by_target.setdefault(src_go, set()).update(tf for tf in dir_tests if tf != src_go)
 
     return importers_by_target
+
+
+_NODE_BUILTIN_MODULES: frozenset[str] = (
+    frozenset({"assert", "async_hooks", "buffer", "child_process", "cluster", "console", "constants", "crypto"})
+    | frozenset({"dgram", "diagnostics_channel", "dns", "domain", "events", "fs", "http", "http2", "https"})
+    | frozenset({"inspector", "module", "net", "os", "path", "perf_hooks", "process", "punycode", "querystring"})
+    | frozenset({"readline", "repl", "sqlite", "stream", "string_decoder", "sys", "test", "timers", "tls"})
+    | frozenset({"trace_events", "tty", "url", "util", "v8", "vm", "wasi", "worker_threads", "zlib"})
+)
+_STATIC_ASSET_EXTS: frozenset[str] = (
+    frozenset({".css", ".scss", ".sass", ".less", ".styl", ".pcss", ".svg", ".png", ".jpg", ".jpeg", ".gif"})
+    | frozenset({".webp", ".avif", ".ico", ".bmp", ".woff", ".woff2", ".ttf", ".eot", ".otf", ".mp4", ".webm"})
+    | frozenset({".mp3", ".wav", ".ogg", ".pdf", ".wasm", ".json", ".txt", ".md", ".mdx", ".yaml", ".yml"})
+    | frozenset({".toml", ".graphql", ".gql", ".sql", ".html"})
+)
+_EXTERNAL_PROTOCOL_PREFIXES: tuple[str, ...] = (
+    "node:",
+    "http://",
+    "https://",
+    "data:",
+    "file:",
+    "virtual:",
+    "astro:",
+    "cloudflare:",
+    "bun:",
+    "deno:",
+    "jsr:",
+    "npm:",
+    "webpack:",
+)
+_EXPLICIT_ALIAS_PREFIXES: tuple[str, ...] = ("@/", "~/", "@@/", "~~/", "#/", "$/", "!/")
+_CONVENTIONAL_LOCAL_ROOT_DIRS: frozenset[str] = frozenset({"src", "app", "lib", "components"})
+_SVELTEKIT_VIRTUAL_PREFIXES: tuple[str, ...] = ("$app/", "$env/", "$service-worker")
+_TOP_LEVEL_DIR_SKIP: frozenset[str] = frozenset(
+    STANDARD_EXCLUDED_DIRS | {"eidos", "docs", "tests", "test", "__tests__", "scripts"}
+)
+
+
+def _classify_unresolved_js_ts_import(
+    imp: str,
+    *,
+    declared_deps: frozenset[str],
+    top_level_dirs: frozenset[str],
+    ts_cfg: TsConfig | None,
+) -> str | None:
+    """Return an alias/local prefix if an unresolved JS/TS specifier looks local/aliased, else ``None``."""
+    spec = imp.strip()
+    if not spec or spec.lower().startswith(_EXTERNAL_PROTOCOL_PREFIXES):
+        return None
+    clean_spec = _strip_js_ts_spec_query_hash(spec)
+    if not clean_spec or posixpath.splitext(clean_spec)[1].lower() in _STATIC_ASSET_EXTS:
+        return None
+    root_seg = clean_spec.split("/", 1)[0]
+    if root_seg in _NODE_BUILTIN_MODULES:
+        return None
+    if clean_spec == "." or clean_spec.startswith("./"):
+        return None if _is_framework_virtual_relative_import(clean_spec) else "./"
+    if clean_spec == ".." or clean_spec.startswith("../"):
+        return None if _is_framework_virtual_relative_import(clean_spec) else "../"
+    if clean_spec.startswith("@"):
+        parts = clean_spec.split("/")
+        npm_pkg = f"{parts[0]}/{parts[1]}" if (len(parts) >= 2 and len(parts[0]) > 1) else ""
+    else:
+        npm_pkg = root_seg
+    if npm_pkg and npm_pkg in declared_deps:
+        return None
+    for pref in _EXPLICIT_ALIAS_PREFIXES:
+        if clean_spec.startswith(pref):
+            return pref
+    if clean_spec.startswith("#") and len(clean_spec) > 1:
+        return "#"
+    if clean_spec.startswith("$") and len(clean_spec) > 1:
+        if any(clean_spec == vp or clean_spec.startswith(vp) for vp in _SVELTEKIT_VIRTUAL_PREFIXES):
+            return None
+        return f"{root_seg}/" if "/" in clean_spec else "$"
+    if ts_cfg is not None and _match_ts_paths_rule(ts_cfg, clean_spec, allow_catch_all=False) is not None:
+        return f"{root_seg}/" if "/" in clean_spec else clean_spec
+    if (
+        "/" in clean_spec
+        and not clean_spec.startswith("@")
+        and (root_seg in _CONVENTIONAL_LOCAL_ROOT_DIRS or root_seg in top_level_dirs)
+    ):
+        return f"{root_seg}/"
+    return None
+
+
+def _collect_repo_top_level_dirs(eff_root: Path | None, norm_known: set[str]) -> frozenset[str]:
+    dirs: set[str] = set()
+    for kf in norm_known:
+        if "/" in kf:
+            top = kf.split("/", 1)[0]
+            if top and not top.startswith(".") and top not in _TOP_LEVEL_DIR_SKIP:
+                dirs.add(top)
+    if eff_root is not None and eff_root.is_dir():
+        with contextlib.suppress(OSError):
+            for entry in eff_root.iterdir():
+                if entry.name.startswith(".") or entry.name in _TOP_LEVEL_DIR_SKIP:
+                    continue
+                with contextlib.suppress(OSError):
+                    if entry.is_dir() and not entry.is_symlink():
+                        dirs.add(entry.name)
+    return frozenset(dirs)
 
 
 def collect_unresolved_js_ts_imports(
@@ -926,14 +1088,22 @@ def collect_unresolved_js_ts_imports(
 
     scan_files = norm_known | {src for src, _, _ in js_ts_imports}
     if ts_ctx is None and eff_root is not None:
-        ts_ctx = discover_ts_config_context(
-            eff_root,
-            scan_files,
-            nested_roots=nested_roots,
-            ws_exclude=ws_exclude,
+        ts_ctx = _discover_ts_and_pkg_imports_context(
+            eff_root, scan_files, nested_roots=nested_roots, ws_exclude=ws_exclude
+        )
+    elif ts_ctx is not None and ts_ctx.package_imports_by_dir is None and eff_root is not None:
+        pkg_imports = _discover_package_json_imports(
+            eff_root, scan_files, nested_roots=nested_roots, ws_exclude=ws_exclude
+        )
+        ts_ctx = TsConfigContext(
+            repo_root=ts_ctx.repo_root,
+            configs_by_dir=ts_ctx.configs_by_dir,
+            all_config_files=ts_ctx.all_config_files,
+            package_imports_by_dir=pkg_imports,
         )
     has_ts_config = bool(ts_ctx is not None and ts_ctx.all_config_files)
     ts_config_files = ts_ctx.all_config_files if ts_ctx is not None else ()
+    pkg_imports_map = ts_ctx.package_imports_by_dir if ts_ctx is not None else None
 
     declared_deps = discover_package_json_dependencies(
         eff_root,
@@ -971,6 +1141,10 @@ def collect_unresolved_js_ts_imports(
             ts_cfg=ts_cfg,
         )
         if prefix is None:
+            continue
+        if _is_external_pkg_import_for_file(src_file, imp, eff_root, pkg_imports_map):
+            continue
+        if _resolves_pkg_import_on_disk(src_file, imp, eff_root, pkg_imports_map):
             continue
         if _resolves_js_ts_import_on_disk(src_file, imp, eff_root, ts_cfg):
             continue

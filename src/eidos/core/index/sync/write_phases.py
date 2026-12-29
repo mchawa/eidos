@@ -319,9 +319,13 @@ def _upsert_spec_invariants(
     rel_p: str,
     fm: dict[str, Any],
     model: Any,
+    spec_status: str = "",
 ) -> None:
     """Index invariant entities, FTS rows, and test_binding mappings for one parsed specification."""
     conn = ctx.conn
+    inv_status = (
+        str(spec_status or getattr(model, "status", None) or fm.get("status") or "").strip().lower() or "active"
+    )
     invariants_to_index = []
     if (
         doc_type in ("product/capability", "product/domain", "product/policy", "tech/component", "tech/container")
@@ -335,8 +339,7 @@ def _upsert_spec_invariants(
         if not iid:
             continue
         inv_collision = conn.execute(
-            "SELECT file_path FROM entities WHERE id = ? AND file_path != ?;",
-            (iid, rel_p),
+            "SELECT file_path FROM entities WHERE id = ? AND file_path != ?;", (iid, rel_p)
         ).fetchone()
         if inv_collision is not None:
             inv_msg = (
@@ -366,8 +369,7 @@ def _upsert_spec_invariants(
             "has_test_coverage": False,
             "matching_tests": [],
         }
-        test_str = str(test or "")
-        rule_str = str(rule or "")
+        test_str, rule_str = str(test or ""), str(rule or "")
         test_func = test_str.split("::", 1)[1] if "::" in test_str else ""
         inv_synonyms = expand_architectural_synonyms(rule_str)
         from eidos.core.index.semantic.model import build_spec_embedding_doc_and_sha256
@@ -381,20 +383,13 @@ def _upsert_spec_invariants(
             body_text=str(title or ""),
         )
         conn.execute(
-            """
-            INSERT OR REPLACE INTO entities
-            (id, type, title, status, domain, file_path, data_json, embed_sha256)
-            VALUES (?, 'invariant', ?, 'active', ?, ?, ?, ?);
-            """,
-            (iid, rule, domain, rel_p, json_dumps(inv_data), inv_embed_sha),
+            "INSERT OR REPLACE INTO entities (id, type, title, status, domain, file_path, data_json, embed_sha256) "
+            "VALUES (?, 'invariant', ?, ?, ?, ?, ?, ?);",
+            (iid, rule, inv_status, domain, rel_p, json_dumps(inv_data), inv_embed_sha),
         )
-
         conn.execute("DELETE FROM specs_fts WHERE entity_id = ?", (iid,))
         conn.execute(
-            """
-            INSERT INTO specs_fts (entity_id, title, jtbd_or_rule, body_text, keywords, symbols)
-            VALUES (?, '', ?, ?, ?, ?);
-            """,
+            "INSERT INTO specs_fts (entity_id, title, jtbd_or_rule, body_text, keywords, symbols) VALUES (?, '', ?, ?, ?, ?);",
             (
                 iid,
                 rule_str,
@@ -403,7 +398,6 @@ def _upsert_spec_invariants(
                 " ".join(x for x in (test_str, compound_identifier_subtokens(f"{test_func} {rule_str}")) if x),
             ),
         )
-
         if parsed_tb is not None and test:
             tb_allowed, _, norm_tb_file = _is_allowed_test_binding_for_repo(
                 parsed_tb[0],
@@ -415,8 +409,7 @@ def _upsert_spec_invariants(
             )
             if tb_allowed and norm_tb_file:
                 conn.execute(
-                    "INSERT OR IGNORE INTO symbol_mappings VALUES (?, ?, 'test_binding');",
-                    (norm_tb_file, iid),
+                    "INSERT OR IGNORE INTO symbol_mappings VALUES (?, ?, 'test_binding');", (norm_tb_file, iid)
                 )
 
 
@@ -611,6 +604,7 @@ def _upsert_parsed_specs_and_invariants(ctx: _SyncWriteContext) -> None:
             rel_p=rel_p,
             fm=fm,
             model=model,
+            spec_status=status,
         )
 
         for pkg_entry in pkg_list:
@@ -658,18 +652,12 @@ def _upsert_parsed_specs_and_invariants(ctx: _SyncWriteContext) -> None:
         if is_fts_indexed:
             ctx.fresh_base_symbols[doc_id] = symbols
             conn.execute(
-                """
-                INSERT INTO specs_fts (entity_id, title, jtbd_or_rule, body_text, keywords, symbols)
-                VALUES (?, ?, ?, ?, ?, ?);
-                """,
+                "INSERT INTO specs_fts (entity_id, title, jtbd_or_rule, body_text, keywords, symbols) VALUES (?, ?, ?, ?, ?, ?);",
                 (doc_id, title, jtbd_or_rule, body_clean, keywords, symbols),
             )
 
         conn.execute(
-            """
-            INSERT OR REPLACE INTO indexed_files (rel_path, mtime, sha256, doc_id, doc_type)
-            VALUES (?, ?, ?, ?, ?);
-            """,
+            "INSERT OR REPLACE INTO indexed_files (rel_path, mtime, sha256, doc_id, doc_type) VALUES (?, ?, ?, ?, ?);",
             (rel_p, mtime, sha, doc_id, doc_type),
         )
         _upsert_file_tokens_fts(conn, rel_p, doc_type, spec_raw_text)
@@ -751,6 +739,8 @@ def _index_code_and_test_updates(ctx: _SyncWriteContext) -> None:
 
         if is_test:
             ctx.ownership_changed_ids.update(prev_code_owners)
+            if prev_code_owners or (existing and existing["doc_type"] != "code/test"):
+                store_code_symbols(conn, rel_p, [], [])
             conn.execute("DELETE FROM symbol_mappings WHERE symbol = ? AND kind = 'source_path';", (rel_p,))
             index_test_bindings(conn, ctx.ast_idx, p, rel_p, sha=sha, raw_bytes=raw_bytes, mtime_ns=st.st_mtime_ns)
             conn.execute(
@@ -1192,6 +1182,7 @@ def _finalize_sync_metadata_and_cochange(ctx: _SyncWriteContext) -> None:
             or ctx.code_deleted
             or ctx.config_changed
             or ctx.composer_changed
+            or ctx.manifests_changed
         ),
         git_repo_root=cc_git_root,
         head_ref=cc_head_ref,

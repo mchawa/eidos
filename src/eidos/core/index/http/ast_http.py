@@ -9,6 +9,7 @@ from typing import Any
 from eidos.core.index.ast.preprocess import (
     CodeSymbol,
     _extract_sfc_script_blocks,
+    _ts_variable_binding_names,
     is_comment_node,
     non_comment_named_children,
 )
@@ -18,9 +19,11 @@ from eidos.core.index.http.expr import (
 from eidos.core.index.http.expr import (
     _HTTP_METHODS,
     _NEXT_APP_ROUTE_RE,
+    _TS_NON_HANDLER_LAST_ARG_KINDS,
     HttpEndpointMeta,
     _collect_intra_file_url_env,
     _collect_spring_string_consts,
+    _collect_ts_declared_routers,
     _compose_router_prefixes,
     _enclosing_parent_at_line,
     _eval_spring_path_node_opt,
@@ -29,6 +32,7 @@ from eidos.core.index.http.expr import (
     _expand_template_text,
     _extract_js_object_prop_node,
     _extract_ts_http_method_from_node,
+    _is_ts_router_receiver_name,
     _join_http_paths,
     _parse_sg_root,
     _unquote_str_token,
@@ -590,6 +594,13 @@ def _emit_ts_js_http_endpoints(
                     parent_obj = re.sub(r"\s+", "", obj_node.text()) if obj_node is not None else ""
                     mount_edges.append((parent_obj, arg_nodes[1].text().strip(), edge_lit))
     router_mounts = _compose_router_prefixes(base_mounts, mount_edges)
+    known_routers = _collect_ts_declared_routers(sg_root) | set(router_mounts.keys())
+    for parent_r, child_r, _ in mount_edges:
+        if parent_r:
+            known_routers.add(parent_r)
+        if child_r:
+            known_routers.add(child_r)
+    inline_handler_kinds = ("arrow_function", "function_expression", "function", "generator_function")
 
     # Pass 2: emit HTTP route handler endpoints using the complete mount map.
     for call in all_calls:
@@ -624,7 +635,13 @@ def _emit_ts_js_http_endpoints(
         if len(arg_nodes) < 2:
             continue
         last_arg = _unwrap_ts_expr_node(arg_nodes[-1])
-        if last_arg is not None and last_arg.kind() == "object":
+        if last_arg is not None and last_arg.kind() in _TS_NON_HANDLER_LAST_ARG_KINDS:
+            continue
+        is_known_router = (
+            full_obj in known_routers or leaf_obj in known_routers or _is_ts_router_receiver_name(leaf_obj)
+        )
+        is_inline_handler = last_arg is not None and last_arg.kind() in inline_handler_kinds
+        if not is_known_router and not is_inline_handler:
             continue
         mount_pref = router_mounts.get(full_obj) or router_mounts.get(leaf_obj, "")
         raw_p = _eval_url_node(arg_nodes[0], consts, helpers, mount_pref)
@@ -864,9 +881,10 @@ def _extract_polyglot_http_endpoints(
 
     m_next = _NEXT_APP_ROUTE_RE.search(rel_posix)
     if m_next:
+        sub_path = m_next.group(1) or ""
         raw_segs = [
             seg
-            for seg in m_next.group(1).split("/")
+            for seg in sub_path.split("/")
             if seg and not (seg.startswith("(") and seg.endswith(")")) and not seg.startswith("@")
         ]
         next_path = normalize_http_route_path("/" + "/".join(raw_segs))
@@ -880,9 +898,23 @@ def _extract_polyglot_http_endpoints(
                         _emit_node(n_node.text().strip(), next_path, raw_sig, exp)
                 elif ck in ("lexical_declaration", "variable_declaration"):
                     for decl in child.find_all(kind="variable_declarator"):
-                        n_node = decl.field("name")
-                        if n_node is not None and n_node.text().strip() in _HTTP_METHODS:
-                            _emit_node(n_node.text().strip(), next_path, raw_sig, exp)
+                        for bname in _ts_variable_binding_names(decl):
+                            if bname in _HTTP_METHODS:
+                                _emit_node(bname, next_path, raw_sig, exp)
+                elif ck == "export_clause":
+                    for spec in child.find_all(kind="export_specifier"):
+                        alias_n, name_n = spec.field("alias"), spec.field("name")
+                        if name_n is None and alias_n is None:
+                            ids = [
+                                ch
+                                for ch in spec.children()
+                                if ch.kind() in ("identifier", "type_identifier", "property_identifier")
+                            ]
+                            name_n = ids[0] if ids else None
+                            alias_n = ids[-1] if len(ids) > 1 else None
+                        pub_n = alias_n if alias_n is not None else name_n
+                        if pub_n is not None and pub_n.text().strip() in _HTTP_METHODS:
+                            _emit_node(pub_n.text().strip(), next_path, raw_sig, exp)
         return results
 
     if suffix == ".py":
@@ -1081,6 +1113,29 @@ def _extract_polyglot_http_requests(
                 if norm_p:
                     _emit_req("GET", norm_p, arg_nodes[0].text(), new_expr)
 
+        def _emit_ts_cfg_req(
+            cfg_node: Any,
+            default_base: str,
+            call_node: Any,
+            _consts: dict[str, str] = consts,
+            _helpers: dict[str, tuple[str, str]] = helpers,
+            _emit: Any = _emit_req,
+        ) -> bool:
+            cfg_obj = _unwrap_ts_expr_node(cfg_node)
+            if cfg_obj is None or cfg_obj.kind() != "object":
+                return False
+            url_val = _extract_js_object_prop_node(cfg_obj, "url")
+            if url_val is None:
+                return False
+            meth_val = _extract_js_object_prop_node(cfg_obj, "method")
+            req_verb = (_extract_ts_http_method_from_node(meth_val) if meth_val is not None else "GET") or "GET"
+            base_val = _extract_js_object_prop_node(cfg_obj, "baseURL")
+            base_pref = _eval_url_node(base_val, _consts, _helpers, "") if base_val is not None else default_base
+            norm_p = _eval_url_node(url_val, _consts, _helpers, base_pref)
+            if norm_p:
+                _emit(req_verb, norm_p, url_val.text(), call_node)
+            return True
+
         for call in sg_root.find_all(kind="call_expression"):
             fn = call.field("function")
             args_n = call.field("arguments")
@@ -1109,19 +1164,8 @@ def _extract_polyglot_http_requests(
                     _emit_req(verb, norm_p, arg_nodes[0].text(), call)
                 continue
 
-            if fn_compact == "axios":
-                cfg_obj = _unwrap_ts_expr_node(arg_nodes[0])
-                if cfg_obj is not None and cfg_obj.kind() == "object":
-                    url_val = _extract_js_object_prop_node(cfg_obj, "url")
-                    if url_val is not None:
-                        meth_val = _extract_js_object_prop_node(cfg_obj, "method")
-                        verb = _extract_ts_http_method_from_node(meth_val) if meth_val is not None else "GET"
-                        verb = verb or "GET"
-                        base_val = _extract_js_object_prop_node(cfg_obj, "baseURL")
-                        base_pref = _eval_url_node(base_val, consts, helpers, "") if base_val is not None else ""
-                        norm_p = _eval_url_node(url_val, consts, helpers, base_pref)
-                        if norm_p:
-                            _emit_req(verb, norm_p, url_val.text(), call)
+            if fn_compact in ts_clients:
+                _emit_ts_cfg_req(arg_nodes[0], ts_clients[fn_compact], call)
                 continue
 
             if fn.kind() == "member_expression":
@@ -1130,10 +1174,18 @@ def _extract_polyglot_http_requests(
                 if obj_n is None or prop_n is None:
                     continue
                 verb = prop_n.text().strip()
-                if verb not in _TS_HTTP_VERBS_LOWER:
+                if verb not in _TS_HTTP_VERBS_LOWER and verb != "request":
                     continue
                 obj_compact = re.sub(r"\s+", "", obj_n.text())
                 if obj_compact not in ts_clients:
+                    continue
+                if verb == "request":
+                    if not _emit_ts_cfg_req(arg_nodes[0], ts_clients[obj_compact], call) and len(arg_nodes) >= 2:
+                        req_verb = _extract_ts_http_method_from_node(arg_nodes[0])
+                        if req_verb and (
+                            norm_p := _eval_url_node(arg_nodes[1], consts, helpers, ts_clients[obj_compact])
+                        ):
+                            _emit_req(req_verb, norm_p, arg_nodes[1].text(), call)
                     continue
                 norm_p = _eval_url_node(arg_nodes[0], consts, helpers, ts_clients[obj_compact])
                 if norm_p:

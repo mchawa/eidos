@@ -389,6 +389,9 @@ class _semantic_cli_progress:
             self._task_id = None
 
 
+_INACTIVE_STATUS_SQL = "('deprecated', 'retired', 'archived', 'superseded', 'rejected')"
+
+
 def query_semantic_embeddings(
     conn: sqlite3.Connection,
     query_embedding: bytes | Sequence[float],
@@ -397,8 +400,12 @@ def query_semantic_embeddings(
     exclude_types: Sequence[str] | set[str] = (),
     tau_min: float = HYBRID_RRF_TAU_MIN,
     model_id: str | None = HARRIER_MODEL_ID,
+    *,
+    active_only: bool = False,
 ) -> list[dict[str, Any]]:
     """Scan ``spec_embeddings`` in SQLite via NumPy BLAS (or stdlib fallback) and return top cosine matches."""
+    if limit <= 0:
+        return []
     q_blob = query_embedding if isinstance(query_embedding, (bytes, bytearray)) else pack_embedding_f32(query_embedding)
     if not q_blob or len(q_blob) % 4 != 0:
         return []
@@ -418,6 +425,14 @@ def query_semantic_embeddings(
     if exc:
         type_clauses.append(f"e.type NOT IN ({','.join('?' for _ in exc)})")
         type_params.extend(exc)
+    if active_only:
+        type_clauses.append(
+            f"LOWER(COALESCE(e.status, 'active')) NOT IN {_INACTIVE_STATUS_SQL} "
+            "AND (e.type != 'invariant' OR NOT EXISTS ("
+            "SELECT 1 FROM entities _p "
+            "WHERE _p.id = json_extract(e.data_json, '$.source_id') "
+            f"AND LOWER(COALESCE(_p.status, 'active')) IN {_INACTIVE_STATUS_SQL}))"
+        )
     where_sql = " AND ".join(type_clauses)
 
     try:
@@ -452,7 +467,18 @@ def query_semantic_embeddings(
         if q_norm > 1e-12:
             q_vec = q_vec / q_norm
         matrix = np.frombuffer(b"".join(bytes(r[6]) for r in valid_rows), dtype="<f4").reshape(len(valid_rows), dim)
-        scores = [float(x) for x in (matrix @ q_vec)]
+        row_norms_raw = np.linalg.norm(matrix, axis=1)
+        raw_dots = matrix @ q_vec
+        scores = []
+        for dot_val, norm_item in zip(raw_dots, row_norms_raw, strict=True):
+            norm_f = float(norm_item[0] if isinstance(norm_item, (list, tuple)) else norm_item)
+            dot_f = float(dot_val)
+            if norm_f > 1e-12 and math.isfinite(norm_f) and math.isfinite(dot_f):
+                scores.append(max(-1.0, min(1.0, dot_f / norm_f)))
+            elif math.isfinite(norm_f) and norm_f <= 1e-12:
+                scores.append(0.0)
+            else:
+                scores.append(-1.0)
     else:
         q_tuple = unpack_embedding_f32(bytes(q_blob))
         q_norm = math.sqrt(math.fsum(x * x for x in q_tuple))
@@ -461,7 +487,12 @@ def query_semantic_embeddings(
         scores = []
         for r in valid_rows:
             d_tuple = unpack_embedding_f32(bytes(r[6]))
-            scores.append(math.fsum(a * b for a, b in zip(q_tuple, d_tuple, strict=False)))
+            d_norm = math.sqrt(math.fsum(x * x for x in d_tuple))
+            if d_norm > 1e-12 and math.isfinite(d_norm):
+                cos_val = math.fsum(a * b for a, b in zip(q_tuple, d_tuple, strict=False)) / d_norm
+                scores.append(max(-1.0, min(1.0, cos_val)) if math.isfinite(cos_val) else -1.0)
+            else:
+                scores.append(0.0)
 
     scored_items: list[tuple[float, Any]] = [
         (score, row) for score, row in zip(scores, valid_rows, strict=True) if score >= tau_min
@@ -504,6 +535,8 @@ def fuse_hybrid_rrf(
     tau_min: float = HYBRID_RRF_TAU_MIN,
 ) -> list[dict[str, Any]]:
     """Fuse FTS5 BM25 lexical results and Harrier semantic results via gated Reciprocal Rank Fusion (RRF)."""
+    if limit <= 0:
+        return []
     if not sem_results:
         return lex_results[:limit]
 
@@ -515,19 +548,29 @@ def fuse_hybrid_rrf(
     sem_rank_map: dict[str, int] = {}
     sem_score_map: dict[str, float] = {}
 
-    for idx, item in enumerate(lex_results, start=1):
+    lex_rank = 0
+    for item in lex_results:
         eid = str(item["id"])
+        if eid in lex_rank_map:
+            continue
+        lex_rank += 1
         by_id[eid] = dict(item)
-        lex_rank_map[eid] = idx
+        lex_rank_map[eid] = lex_rank
 
-    for idx, item in enumerate(sem_results, start=1):
+    sem_rank = 0
+    for item in sem_results:
         cos_val = float(item.get("semantic_score", -float(item.get("rank", 0.0))))
         if cos_val < tau_min:
             continue
         eid = str(item["id"])
+        if eid in sem_rank_map:
+            if cos_val > sem_score_map[eid]:
+                sem_score_map[eid] = cos_val
+            continue
+        sem_rank += 1
         if eid not in by_id:
             by_id[eid] = dict(item)
-        sem_rank_map[eid] = idx
+        sem_rank_map[eid] = sem_rank
         sem_score_map[eid] = cos_val
 
     if not sem_rank_map:

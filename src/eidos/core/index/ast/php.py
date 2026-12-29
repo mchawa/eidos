@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import posixpath
 import re
 from pathlib import Path
 from typing import Any
@@ -609,29 +610,40 @@ def extract_php_imports(path: Path, content: str) -> list[str]:
         cat = "function" if parent is not None and parent.kind() == "function_call_expression" else "class"
         _add_ref(node.text(), node, cat)
 
-    def _eval_path_expr(expr: Any) -> str | None:
+    def _eval_path_expr(expr: Any) -> tuple[str | None, bool]:
         ekind = expr.kind()
         if ekind in {"string", "encapsed_string"}:
-            return _php_literal(expr)
-        if ekind == "name" and expr.text() in {"__DIR__", "__FILE__"}:
-            return (path.parent if expr.text() == "__DIR__" else path).as_posix()
+            return _php_literal(expr), False
+        if ekind == "name" and expr.text() == "__DIR__":
+            return ".", True
+        if ekind == "name" and expr.text() == "__FILE__":
+            fname = path.name
+            return (f"./{fname}" if fname else "."), True
         if ekind == "parenthesized_expression":
             inner = [c for c in expr.children() if c.kind() not in {"(", ")"}]
-            return _eval_path_expr(inner[0]) if len(inner) == 1 else None
+            return _eval_path_expr(inner[0]) if len(inner) == 1 else (None, False)
         if ekind == "binary_expression":
             children = expr.children()
             if len(children) == 3 and children[1].text() == ".":
-                left = _eval_path_expr(children[0])
-                right = _eval_path_expr(children[2])
-                return left + right if left is not None and right is not None else None
-        return None
+                left, l_magic = _eval_path_expr(children[0])
+                right, r_magic = _eval_path_expr(children[2])
+                if left is not None and right is not None:
+                    return left + right, (l_magic or r_magic)
+        return None, False
 
     for node in root.find_all(any=[{"kind": k} for k in _PHP_INCLUDE_KINDS]):
         children = node.children()
         if not children:
             continue
-        value = _eval_path_expr(children[-1])
-        if value:
+        value, used_magic = _eval_path_expr(children[-1])
+        if not value:
+            continue
+        if used_magic:
+            norm = posixpath.normpath(value.replace("\\", "/"))
+            if norm not in (".", "..") and not norm.startswith(("./", "../", "/")):
+                norm = f"./{norm}"
+            imports.add(norm)
+        else:
             imports.add(value)
 
     return sorted(imports)

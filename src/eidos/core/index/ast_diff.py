@@ -29,6 +29,8 @@ from eidos.core.index.ast.preprocess import (
     _extract_sfc_script_blocks,
     _extract_sg_node_name,
     _strip_leading_decorators_from_signature,
+    blank_comments_outside_strings,
+    non_comment_named_children,
     parse_sg_root,
 )
 from eidos.core.index.ast.visibility import (
@@ -37,6 +39,8 @@ from eidos.core.index.ast.visibility import (
     _is_public_symbol,
     _is_rust_plain_pub_visibility_node,
     _is_rust_test_or_private_mod_item,
+    _ts_enclosing_namespace_name,
+    classify_rust_visibility,
 )
 from eidos.core.index.ast.visibility import (
     _is_component_surface_symbol as _is_component_surface_symbol,
@@ -236,6 +240,284 @@ def _build_overload_safe_symbol_map(
     return out
 
 
+_PY_ENUM_BASE_NAMES = frozenset({"Enum", "IntEnum", "StrEnum", "Flag", "IntFlag", "ReprEnum"})
+_PY_FIELD_BASE_NAMES = frozenset({"TypedDict", "NamedTuple"})
+_PY_DATACLASS_DECO_RE = re.compile(r"@(?:[\w.]+\.)?dataclass\b")
+
+
+def _clean_member_text(raw: str, ext: str) -> str:
+    txt = raw or ""
+    if "//" in txt or "/*" in txt or (ext == ".py" and "#" in txt):
+        txt = blank_comments_outside_strings(txt, ext)
+    return re.sub(r"\s+", " ", txt).strip()
+
+
+def _parse_diff_root(content: str, lang: str) -> Any | None:
+    try:
+        return parse_sg_root(content, lang).root()
+    except (RuntimeError, ValueError):
+        return None
+
+
+def _extract_structural_member_summaries(content: str, suffix: str) -> dict[tuple[str, str, str], str]:
+    """Extract normalized public enum members and struct/dataclass/TypedDict/TS class fields for structural diffing (C17)."""
+    summaries: dict[tuple[str, str, str], str] = {}
+    if suffix in (".ts", ".tsx", ".mts", ".cts", ".vue", ".svelte"):
+        ts_lang = "tsx" if suffix in (".tsx", ".vue", ".svelte") else "typescript"
+        blocks = _extract_sfc_script_blocks(content) if suffix in (".vue", ".svelte") else [(content, 0)]
+        for blk, _ in blocks:
+            root = _parse_diff_root(blk, ts_lang)
+            if root is None:
+                continue
+            for edecl in root.find_all(kind="enum_declaration"):
+                ename = _extract_sg_node_name(edecl, ts_lang)
+                body = edecl.field("body") or next((c for c in edecl.children() if c.kind() == "enum_body"), None)
+                if not ename or body is None:
+                    continue
+                members = [
+                    cleaned
+                    for ch in non_comment_named_children(body)
+                    if ch.kind() in ("property_identifier", "enum_assignment", "string")
+                    and (cleaned := _clean_member_text(ch.text(), ".ts").rstrip(",").strip())
+                ]
+                if members:
+                    summaries[("enum", _ts_enclosing_namespace_name(edecl) or "", ename)] = "; ".join(members)
+            for ck in ("class_declaration", "abstract_class_declaration"):
+                for cdecl in root.find_all(kind=ck):
+                    cname = _extract_sg_node_name(cdecl, ts_lang)
+                    body = cdecl.field("body") or next((c for c in cdecl.children() if c.kind() == "class_body"), None)
+                    if not cname or body is None:
+                        continue
+                    fields: list[str] = []
+                    for ch in non_comment_named_children(body):
+                        if ch.kind() != "public_field_definition" or any(
+                            gc.kind() == "private_property_identifier"
+                            or (gc.kind() == "accessibility_modifier" and gc.text().strip() in ("private", "protected"))
+                            for gc in ch.children()
+                        ):
+                            continue
+                        fname_n = ch.field("name") or next(
+                            (
+                                gc
+                                for gc in ch.children()
+                                if gc.kind() in ("property_identifier", "string", "number", "computed_property_name")
+                            ),
+                            None,
+                        )
+                        if fname_n is None or fname_n.text().strip().startswith(("_", "#")):
+                            continue
+                        val_n = ch.field("value")
+                        raw_fld = (
+                            ch.text()[: max(0, val_n.range().start.index - ch.range().start.index)]
+                            .rstrip()
+                            .rstrip("=")
+                            .rstrip()
+                            if val_n is not None
+                            else ch.text().rstrip(";").strip()
+                        )
+                        if cleaned := _clean_member_text(raw_fld, ".ts").rstrip(";").strip():
+                            fields.append(cleaned)
+                    if fields:
+                        summaries[("class", _ts_enclosing_namespace_name(cdecl) or "", cname)] = "; ".join(fields)
+        return summaries
+
+    if suffix == ".py":
+        root = _parse_diff_root(content, "python")
+        if root is None:
+            return summaries
+        for cls in root.find_all(kind="class_definition"):
+            cur = cls.parent()
+            nested = False
+            while cur is not None:
+                if cur.kind() in ("function_definition", "class_definition"):
+                    nested = True
+                    break
+                cur = cur.parent()
+            cname = _extract_sg_node_name(cls, "python") if not nested else None
+            body = cls.field("body") if cname else None
+            if not cname or body is None:
+                continue
+            supers = cls.field("superclasses") or next((c for c in cls.children() if c.kind() == "argument_list"), None)
+            base_leaves = {
+                btxt.rsplit(".", 1)[-1].strip()
+                for b in (non_comment_named_children(supers) if supers is not None else ())
+                if b.kind() != "keyword_argument" and (btxt := b.text().split("[", 1)[0].strip())
+            }
+            is_enum = bool(base_leaves & _PY_ENUM_BASE_NAMES)
+            is_typed_fields = bool(base_leaves & _PY_FIELD_BASE_NAMES)
+            parent_n = cls.parent()
+            is_dataclass = bool(
+                parent_n is not None
+                and parent_n.kind() == "decorated_definition"
+                and any(
+                    ch.kind() == "decorator" and _PY_DATACLASS_DECO_RE.search(ch.text()) for ch in parent_n.children()
+                )
+            )
+            if not (is_enum or is_typed_fields or is_dataclass):
+                continue
+            members: list[str] = []
+            for stmt in non_comment_named_children(body):
+                assign = (
+                    next((c for c in stmt.children() if c.kind() == "assignment"), None)
+                    if stmt.kind() == "expression_statement"
+                    else None
+                )
+                left = assign.field("left") if assign is not None else None
+                if (
+                    assign is None
+                    or left is None
+                    or left.kind() != "identifier"
+                    or not (lname := left.text().strip())
+                    or lname.startswith("_")
+                    or (not is_enum and assign.field("type") is None)
+                ):
+                    continue
+                if cleaned := _clean_member_text(assign.text(), ".py"):
+                    members.append(cleaned)
+            if members:
+                summaries[("class", "", cname)] = "; ".join(members)
+        return summaries
+
+    if suffix == ".rs":
+        root = _parse_diff_root(content, "rust")
+        if root is None:
+            return summaries
+        for item in root.find_all(kind="enum_item"):
+            ename = _extract_sg_node_name(item, "rust")
+            vlist = item.field("body") or next((c for c in item.children() if c.kind() == "enum_variant_list"), None)
+            if not ename or vlist is None:
+                continue
+            variants = [
+                cleaned
+                for v in non_comment_named_children(vlist)
+                if v.kind() == "enum_variant" and (cleaned := _clean_member_text(v.text(), ".rs").rstrip(",").strip())
+            ]
+            if variants:
+                summaries[("enum", "", ename)] = "; ".join(variants)
+        for item in root.find_all(kind="struct_item"):
+            sname = _extract_sg_node_name(item, "rust")
+            body = item.field("body") or next(
+                (
+                    c
+                    for c in item.children()
+                    if c.kind() in ("field_declaration_list", "ordered_field_declaration_list")
+                ),
+                None,
+            )
+            if not sname or body is None:
+                continue
+            fields: list[str] = []
+            if body.kind() == "field_declaration_list":
+                for fld in non_comment_named_children(body):
+                    if fld.kind() != "field_declaration":
+                        continue
+                    vis = next((c for c in fld.children() if c.kind() == "visibility_modifier"), None)
+                    if classify_rust_visibility(vis) in ("pub", "restricted") and (
+                        cleaned := _clean_member_text(fld.text(), ".rs").rstrip(",").strip()
+                    ):
+                        fields.append(cleaned)
+            else:
+                cur_vis: str | None = None
+                f_idx = 0
+                for ch in body.children():
+                    ck = ch.kind()
+                    if ck == "visibility_modifier":
+                        cur_vis = classify_rust_visibility(ch)
+                    elif ck == ",":
+                        cur_vis = None
+                    elif ch.is_named() and "comment" not in ck and ck != "attribute_item":
+                        if cur_vis in ("pub", "restricted") and (cleaned := _clean_member_text(ch.text(), ".rs")):
+                            fields.append(f"{f_idx}: {cleaned}")
+                        f_idx += 1
+                        cur_vis = None
+            if fields:
+                summaries[("struct", "", sname)] = "; ".join(fields)
+        return summaries
+
+    if suffix == ".go":
+        root = _parse_diff_root(content, "go")
+        if root is None:
+            return summaries
+        for tspec in root.find_all(kind="type_spec"):
+            tname, tnode = _extract_sg_node_name(tspec, "go"), tspec.field("type")
+            flist = (
+                next((c for c in tnode.children() if c.kind() == "field_declaration_list"), None)
+                if tname and tnode is not None and tnode.kind() == "struct_type"
+                else None
+            )
+            if not tname or flist is None:
+                continue
+            fields: list[str] = []
+            for fld in non_comment_named_children(flist):
+                if fld.kind() != "field_declaration":
+                    continue
+                fnames = [c.text().strip() for c in fld.children() if c.kind() == "field_identifier"]
+                if fnames:
+                    exported = [n for n in fnames if n and n[0].isupper()]
+                    if exported:
+                        tail = " ".join(
+                            p
+                            for part in (fld.field("type"), fld.field("tag"))
+                            if part is not None and (p := _clean_member_text(part.text(), ".go"))
+                        )
+                        fields.extend(f"{n} {tail}".strip() for n in exported)
+                else:
+                    cleaned = _clean_member_text(fld.text(), ".go")
+                    base_tok = cleaned.split("`", 1)[0].strip().lstrip("*").split("[", 1)[0].rsplit(".", 1)[-1].strip()
+                    if base_tok and base_tok[0].isupper():
+                        fields.append(cleaned)
+            if fields:
+                summaries[("struct", "", tname)] = "; ".join(fields)
+        return summaries
+
+    if suffix == ".java":
+        root = _parse_diff_root(content, "java")
+        if root is None:
+            return summaries
+        for edecl in root.find_all(kind="enum_declaration"):
+            ename = _extract_sg_node_name(edecl, "java")
+            ebody = edecl.field("body") or next((c for c in edecl.children() if c.kind() == "enum_body"), None)
+            if not ename or ebody is None:
+                continue
+            consts: list[str] = []
+            for ec in non_comment_named_children(ebody):
+                if ec.kind() != "enum_constant":
+                    continue
+                cn = ec.field("name") or next((c for c in ec.children() if c.kind() == "identifier"), None)
+                if cn is None:
+                    continue
+                args_n = ec.field("arguments") or next((c for c in ec.children() if c.kind() == "argument_list"), None)
+                consts.append(
+                    f"{cn.text().strip()}{_clean_member_text(args_n.text(), '.java')}"
+                    if args_n is not None
+                    else cn.text().strip()
+                )
+            if consts:
+                summaries[("enum", "", ename)] = "; ".join(consts)
+        return summaries
+
+    if suffix in (".cs", ".csx"):
+        root = _parse_diff_root(content, "csharp")
+        if root is None:
+            return summaries
+        for edecl in root.find_all(kind="enum_declaration"):
+            ename = _extract_sg_node_name(edecl, "csharp")
+            ebody = edecl.field("body") or next(
+                (c for c in edecl.children() if c.kind() == "enum_member_declaration_list"), None
+            )
+            if not ename or ebody is None:
+                continue
+            members = [
+                cleaned
+                for em in non_comment_named_children(ebody)
+                if em.kind() == "enum_member_declaration"
+                and (cleaned := _clean_member_text(em.text(), ".cs").rstrip(",").strip())
+            ]
+            if members:
+                summaries[("enum", "", ename)] = "; ".join(members)
+    return summaries
+
+
 def public_symbol_map(
     content: str | None,
     file_path: Path | str,
@@ -256,10 +538,15 @@ def public_symbol_map(
     if suffix not in _AST_DIFF_EXTS:
         return {}
     syms = _symbols if _symbols is not None else get_ast_indexer().extract_symbols(p, content)
-    return _build_overload_safe_symbol_map(
+    out = _build_overload_safe_symbol_map(
         [s for s in syms if _is_public_symbol(s)],
         collapse_same_params=suffix in (".c", ".cpp", ".h", ".hpp"),
     )
+    if any(k[0] in ("enum", "struct", "class") for k in out):
+        for key, summary in _extract_structural_member_summaries(content, suffix).items():
+            if key in out and summary:
+                out[key] = f"{out[key]} {{ {summary} }}"
+    return out
 
 
 def boundary_symbol_map(
@@ -1349,10 +1636,12 @@ def classify_design_changes(
             return "token", [f"design token declarations changed: {', '.join(changed[:5])}"]
         return "body_only", []
 
-    # Token / theme modules in TS/JS (e.g. md3-tokens.ts, theme.ts): any substantive edit is a token change.
+    # Token / theme modules in TS/JS (e.g. md3-tokens.ts, theme.ts): any substantive (non-comment) edit is a token change.
     stem = p.stem.lower()
     if suffix in (".ts", ".js") and ("token" in stem or "theme" in stem):
-        if _normalize_ws(old_content) != _normalize_ws(new_content):
+        old_clean = _normalize_ws(_strip_html_and_script_comments(old_content, suffix))
+        new_clean = _normalize_ws(_strip_html_and_script_comments(new_content, suffix))
+        if old_clean != new_clean:
             return "token", [f"token/theme module '{p.name}' modified"]
         return "body_only", []
 

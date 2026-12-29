@@ -287,16 +287,29 @@ def resolve_blast_radius_targets(
                 str(m.get("symbol") or ""), clean_path, clean_alt, is_php=bool(m.get("_is_php"))
             )
         ]
-    has_component = any(m.get("type") == "tech/component" for m in matches)
-    if has_component:
-        matches = [m for m in matches if m.get("type") == "tech/component"]
+    comp_matches = [m for m in matches if m.get("type") == "tech/component"]
+    if comp_matches:
         has_exact_comp_path = any(
             m.get("kind") in ("source_path", "owned_path", "inferred_path")
             and str(m.get("symbol") or "").rstrip("/") == clean_path
-            for m in matches
+            for m in comp_matches
         )
         if has_exact_comp_path:
-            matches = [m for m in matches if str(m.get("symbol") or "").rstrip("/") == clean_path]
+            comp_matches = [m for m in comp_matches if str(m.get("symbol") or "").rstrip("/") == clean_path]
+        kept_comp_ids = {str(m["entity_id"]) for m in comp_matches if m.get("entity_id")}
+        cmp_to_cnt = load_component_to_container_map(conn)
+        suppressed_parent_cnts = {cmp_to_cnt[cid] for cid in kept_comp_ids if cmp_to_cnt.get(cid)}
+        non_comp_matches = [
+            m
+            for m in matches
+            if m.get("type") != "tech/component"
+            and not (m.get("type") == "tech/container" and str(m.get("entity_id") or "") in suppressed_parent_cnts)
+            and not (
+                m.get("kind") == "inferred_path"
+                and m.get("type") not in ("tech/container", "tech/contract", "invariant")
+            )
+        ]
+        matches = comp_matches + non_comp_matches
     return list(dict.fromkeys(str(m["entity_id"]) for m in matches if m.get("entity_id")))
 
 
@@ -918,13 +931,20 @@ def execute_incoming_references(
         (target_clean, target_clean, target_clean, target_clean, target_clean, target_clean, esc_target),
     ).fetchone()
     if row and row["doc_id"]:
-        target = row["doc_id"]
+        target = str(row["doc_id"])
+    else:
+        ent_row = conn.execute(
+            "SELECT id FROM entities WHERE UPPER(id) = UPPER(?) LIMIT 1;",
+            (target_clean,),
+        ).fetchone()
+        if ent_row and ent_row["id"]:
+            target = str(ent_row["id"])
     rows = conn.execute(
         """
         SELECT e.source_id, e.rel_type, e.provenance, e.evidence, ent.type, ent.title, ent.file_path
         FROM edges e
         JOIN entities ent ON ent.id = e.source_id
-        WHERE e.target_id = ?
+        WHERE UPPER(e.target_id) = UPPER(?)
           AND e.provenance != 'git_cochange'
           AND e.rel_type NOT IN ('contains_container', 'describes_system', 'anchors_entity', 'promoted_to')
           AND ent.type != 'agent/memory'

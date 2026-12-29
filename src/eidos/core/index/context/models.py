@@ -160,6 +160,10 @@ class ArchitecturalContextSlice:
         option = orjson.OPT_INDENT_2 if indent else 0
         return orjson.dumps(self.to_dict(), option=option).decode("utf-8")
 
+    def _project_query(self) -> dict[str, Any]:
+        """Return query metadata projected for Markdown/JSON rendering."""
+        return dict(self.query) if isinstance(self.query, dict) else {}
+
     def to_markdown(self) -> str:
         """Render a clean, token-efficient Markdown representation formatted for the requested tier."""
         compact_prose = bool(getattr(self, "_compact_prose", False))
@@ -173,13 +177,21 @@ class ArchitecturalContextSlice:
             "",
         ]
 
+        proj_query = self._project_query()
         query_parts = []
-        if self.query.get("files"):
-            query_parts.append(f"**Files:** `{', '.join(self.query['files'])}`")
-        if self.query.get("component"):
-            query_parts.append(f"**Component:** `{self.query['component']}`")
-        if self.query.get("task"):
-            query_parts.append(f'**Task:** *"{self.query["task"]}"*')
+        proj_files = proj_query.get("files")
+        if proj_files:
+            files_str = ", ".join(str(f) for f in proj_files)
+            files_trunc = int(proj_query.get("files_truncated") or 0)
+            if files_trunc > 0:
+                files_total = int(proj_query.get("files_total") or (len(proj_files) + files_trunc))
+                query_parts.append(f"**Files ({files_total}):** `{files_str}` (+{files_trunc} more)")
+            else:
+                query_parts.append(f"**Files:** `{files_str}`")
+        if proj_query.get("component"):
+            query_parts.append(f"**Component:** `{proj_query['component']}`")
+        if proj_query.get("task"):
+            query_parts.append(f'**Task:** *"{proj_query["task"]}"*')
         if query_parts:
             lines.append(" | ".join(query_parts))
             lines.append("")
@@ -472,6 +484,18 @@ COCHANGE_TIER_CAPS: dict[str, int] = {
     "deep": 5,
 }
 
+# Tier caps for echoed caller query metadata: (max_files, max_files_chars, max_task_chars, max_comp_chars)
+_QUERY_ECHO_LIMITS: dict[str, tuple[int, int, int, int]] = {
+    "anchor": (3, 180, 120, 80),
+    "guardrails": (5, 320, 200, 120),
+    "deep": (10, 640, 400, 160),
+}
+_QUERY_ECHO_COMPACT_LIMITS: dict[str, tuple[int, int, int, int]] = {
+    "anchor": (1, 60, 60, 48),
+    "guardrails": (2, 120, 100, 80),
+    "deep": (4, 240, 160, 120),
+}
+
 
 @dataclass
 class TieredContextSlice(ArchitecturalContextSlice):
@@ -483,6 +507,65 @@ class TieredContextSlice(ArchitecturalContextSlice):
     _compact_metadata: bool = False
     _drop_anchor_decisions: bool = False
     _compact_memories: bool = False
+    _compact_query: bool = False
+    _compact_reasons: bool = False
+
+    def _project_query(self) -> dict[str, Any]:
+        """Bound echoed query.files and query.task so caller inputs never overflow tier token budgets."""
+        if not isinstance(self.query, dict):
+            return {}
+        limits_map = _QUERY_ECHO_COMPACT_LIMITS if self._compact_query else _QUERY_ECHO_LIMITS
+        max_files, max_files_chars, max_task_chars, max_comp_chars = limits_map.get(
+            self.tier,
+            limits_map["guardrails"],
+        )
+        out: dict[str, Any] = {k: v for k, v in self.query.items() if k not in ("files", "component", "task")}
+
+        if "files" in self.query:
+            raw_files = self.query.get("files")
+            if isinstance(raw_files, list):
+                total_files = len(raw_files)
+                kept_files: list[str] = []
+                used_chars = 0
+                clipped_single = False
+                for raw_f in raw_files:
+                    f_str = str(raw_f)
+                    if len(kept_files) >= max_files:
+                        break
+                    if kept_files and used_chars + len(f_str) + 2 > max_files_chars:
+                        break
+                    if not kept_files and len(f_str) > max_files_chars:
+                        kept_files.append(_clip_text(f_str, max_files_chars))
+                        clipped_single = True
+                        break
+                    kept_files.append(f_str)
+                    used_chars += len(f_str) + (2 if len(kept_files) > 1 else 0)
+                out["files"] = kept_files
+                truncated_count = total_files - len(kept_files)
+                if truncated_count > 0:
+                    out["files_total"] = total_files
+                    out["files_truncated"] = truncated_count
+                elif clipped_single:
+                    out["files_total"] = total_files
+            else:
+                out["files"] = raw_files
+
+        if "component" in self.query:
+            raw_comp = self.query.get("component")
+            if isinstance(raw_comp, str) and len(raw_comp) > max_comp_chars:
+                out["component"] = _clip_text(" ".join(raw_comp.split()), max_comp_chars)
+            else:
+                out["component"] = raw_comp
+
+        if "task" in self.query:
+            raw_task = self.query.get("task")
+            if isinstance(raw_task, str) and len(raw_task) > max_task_chars:
+                out["task"] = _clip_text(" ".join(raw_task.split()), max_task_chars)
+                out["task_truncated"] = True
+            else:
+                out["task"] = raw_task
+
+        return out
 
     @staticmethod
     def _clip(text: str, limit: int) -> str:
@@ -872,7 +955,7 @@ class TieredContextSlice(ArchitecturalContextSlice):
     def to_dict(self) -> dict[str, Any]:
         """Project tier-scoped view of matched architectural entities rather than raw frontmatter (DLT-2026-047)."""
         payload: dict[str, Any] = {
-            "query": self.query,
+            "query": self._project_query(),
             "tier": self.tier,
             "components": [self._project_component(c, idx) for idx, c in enumerate(self.components)],
             "contracts": [self._project_contract(c) for c in self.contracts],
@@ -926,11 +1009,16 @@ class TieredContextSlice(ArchitecturalContextSlice):
             for e in group
             if e.get("id")
         }
-        max_r = 1 if (self.tier == "anchor" and self._compact_decisions) else None
+        max_r = 1 if (self._compact_reasons or (self.tier == "anchor" and self._compact_decisions)) else None
+        keep_expanded = not self._compact_reasons
         self.matched_reasons = {
-            k: (v[:max_r] if max_r is not None else v)
+            k: (
+                [self._clip(str(r), 100) for r in v[:max_r]]
+                if self._compact_reasons
+                else (v[:max_r] if max_r is not None else v)
+            )
             for k, v in self.matched_reasons.items()
-            if k in retained_ids or k.startswith(self._EXPANDED_REASON_PREFIXES)
+            if k in retained_ids or (keep_expanded and k.startswith(self._EXPANDED_REASON_PREFIXES))
         }
         self.provenance_tags = {k: v for k, v in self.provenance_tags.items() if k in retained_ids}
 
@@ -944,6 +1032,8 @@ class TieredContextSlice(ArchitecturalContextSlice):
             self._compact_metadata,
             self._drop_anchor_decisions,
             self._compact_memories,
+            self._compact_query,
+            self._compact_reasons,
             len(self.components),
             len(self.contracts),
             len(self.capabilities),
@@ -1218,6 +1308,27 @@ class TieredContextSlice(ArchitecturalContextSlice):
         budget = effective_budgets.get(self.tier, TIER_TOKEN_BUDGETS.get(self.tier, 1000))
         self._prune_matched_reasons()
         self._invalidate_budget_cache()
+
+        if self._exceeds_budget(budget) and not self._compact_query and isinstance(self.query, dict):
+            q_files = self.query.get("files")
+            q_task = self.query.get("task")
+            q_comp = self.query.get("component")
+            has_compactable_query = (
+                (isinstance(q_files, list) and (len(q_files) > 1 or (len(q_files) == 1 and len(str(q_files[0])) > 60)))
+                or (isinstance(q_task, str) and len(q_task) > 60)
+                or (isinstance(q_comp, str) and len(q_comp) > 48)
+            )
+            if has_compactable_query:
+                self._compact_query = True
+                self._invalidate_budget_cache()
+
+        if self._exceeds_budget(budget) and not self._compact_reasons and self.matched_reasons:
+            has_expanded_reasons = any(k.startswith(self._EXPANDED_REASON_PREFIXES) for k in self.matched_reasons)
+            reason_chars = sum(len(str(r)) for rs in self.matched_reasons.values() for r in rs)
+            if has_expanded_reasons or len(self.matched_reasons) > 4 or reason_chars > 250:
+                self._compact_reasons = True
+                self._prune_matched_reasons()
+                self._invalidate_budget_cache()
 
         original_memories = list(self.memories)
 

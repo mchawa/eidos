@@ -14,6 +14,8 @@ from eidos.core.index.ast.visibility import (
     _evaluate_boundary_export,
     _evaluate_symbol_visibility,
     _is_rust_test_or_private_mod_item,
+    _is_ts_node_in_namespace_or_module,
+    _unwrap_js_parens,
 )
 
 
@@ -23,6 +25,172 @@ def _compact_variable_signature(raw_text: str, *, max_len: int = 200) -> str:
     if len(compact) > max_len:
         return f"{compact[: max_len - 3].rstrip()}..."
     return compact
+
+
+def _unwrap_callable_body(val_node: Any) -> Any:
+    """Return the innermost body node of a JS/TS function_expression or (possibly curried) arrow_function."""
+    if val_node is None:
+        return None
+    body = val_node.field("body")
+    while body is not None and body.kind() == "arrow_function":
+        body = body.field("body")
+    return body
+
+
+def extract_js_ts_cjs_and_default_symbols(
+    *,
+    node: Any,
+    rel_path: str,
+    lang: str,
+    line_offset: int,
+    symbols: list[CodeSymbol],
+    node_header_sig: Any,
+    py_dunder_all: set[str] | None,
+    ts_exports: set[str] | None,
+    class_is_public: dict[str, bool],
+    seen_fn_keys: set[tuple[str, str]],
+    seen_top_keys: set[tuple[str, str]],
+) -> None:
+    """Extract anonymous ``export default`` callables and CommonJS ``module.exports`` / ``exports.*`` symbols (C14)."""
+    callable_val_kinds = ("arrow_function", "function_expression", "function", "generator_function")
+    local_sym_by_name: dict[str, CodeSymbol] = {}
+    local_methods_by_class: dict[str, list[CodeSymbol]] = {}
+    for s in symbols:
+        if not s.parent_symbol:
+            local_sym_by_name.setdefault(s.name, s)
+        elif s.kind == "method":
+            local_methods_by_class.setdefault(s.parent_symbol, []).append(s)
+
+    # 1. Anonymous `export default function(...) {}` and `export default (...) => ...`
+    for exp in node.find_all(kind="export_statement"):
+        if _is_ts_node_in_namespace_or_module(exp):
+            continue
+        if not any(c.kind() == "default" or c.text() == "default" for c in exp.children()):
+            continue
+        for ch in exp.children():
+            val = _unwrap_js_parens(ch)
+            if val is None or val.kind() not in callable_val_kinds:
+                continue
+            if val.kind() != "arrow_function" and val.field("name") is not None:
+                continue
+            if ("", "default") in seen_top_keys:
+                break
+            seen_top_keys.add(("", "default"))
+            seen_fn_keys.add(("", "default"))
+            erng = exp.range()
+            esig = node_header_sig(exp, erng, body_node_override=_unwrap_callable_body(val))
+            symbols.append(
+                CodeSymbol(
+                    name="default",
+                    kind="function",
+                    file_path=rel_path,
+                    line_start=erng.start.line + 1 + line_offset,
+                    line_end=erng.end.line + 1 + line_offset,
+                    parent_symbol=None,
+                    signature=esig,
+                    is_public=True,
+                    is_boundary_export=True,
+                )
+            )
+            break
+
+    def _build_cjs_entry(ename: str, val_node: Any, target_node: Any) -> tuple[str, str, Any, str, str | None]:
+        if val_node is not None and val_node.kind() in callable_val_kinds:
+            sig = node_header_sig(target_node, target_node.range(), body_node_override=_unwrap_callable_body(val_node))
+            return (ename, "function", target_node, sig, None)
+        if val_node is not None and val_node.kind() == "identifier":
+            ref_name = val_node.text().strip()
+            ref_sym = local_sym_by_name.get(ref_name)
+            if ref_sym is not None and ref_sym.kind == "function":
+                sig = f"{ename}: {ref_sym.signature}" if ref_sym.signature else target_node.text().strip()
+                return (ename, "function", target_node, sig, None)
+            if ref_sym is not None and ref_sym.kind == "class":
+                sig = f"{ename}: {ref_sym.signature}" if ref_sym.signature else target_node.text().strip()
+                return (ename, "class", target_node, sig, ref_name)
+        return (ename, "variable", target_node, _compact_variable_signature(target_node.text()), None)
+
+    # 2. CommonJS `module.exports = ...` and `exports.<name> = ...` / `module.exports.<name> = ...`
+    for stmt in node.children():
+        if stmt.kind() != "expression_statement":
+            continue
+        assign = next((c for c in stmt.children() if c.kind() == "assignment_expression"), None)
+        if assign is None:
+            continue
+        left = assign.field("left")
+        right = assign.field("right")
+        if left is None or right is None or left.kind() != "member_expression":
+            continue
+        left_text = left.text().strip()
+        # (export_name, kind_label, target_node, signature, aliased_local_class_name)
+        cjs_entries: list[tuple[str, str, Any, str, str | None]] = []
+        if left_text == "module.exports":
+            rhs = _unwrap_js_parens(right)
+            if rhs is not None and rhs.kind() == "object":
+                for prop in rhs.children():
+                    if prop.kind() != "pair":
+                        continue
+                    key = prop.field("key")
+                    pval = _unwrap_js_parens(prop.field("value"))
+                    if key is not None and key.kind() in ("property_identifier", "identifier"):
+                        cjs_entries.append(_build_cjs_entry(key.text().strip(), pval, prop))
+            elif rhs is not None and rhs.kind() in callable_val_kinds:
+                rname_n = None if rhs.kind() == "arrow_function" else rhs.field("name")
+                rname = (rname_n.text().strip() if rname_n is not None else "") or "default"
+                esig = node_header_sig(stmt, stmt.range(), body_node_override=_unwrap_callable_body(rhs))
+                cjs_entries.append((rname, "function", stmt, esig, None))
+        else:
+            obj = left.field("object")
+            prop_node = left.field("property")
+            if (
+                obj is not None
+                and prop_node is not None
+                and obj.text().strip() in ("exports", "module.exports")
+                and prop_node.kind() == "property_identifier"
+            ):
+                cjs_entries.append(_build_cjs_entry(prop_node.text().strip(), _unwrap_js_parens(right), stmt))
+
+        for ename, ekind, target_node, esig, aliased_cls in cjs_entries:
+            if not ename or ("", ename) in seen_top_keys:
+                continue
+            seen_top_keys.add(("", ename))
+            if ekind == "function":
+                seen_fn_keys.add(("", ename))
+            erng = target_node.range()
+            sym = CodeSymbol(
+                name=ename,
+                kind=ekind,
+                file_path=rel_path,
+                line_start=erng.start.line + 1 + line_offset,
+                line_end=erng.end.line + 1 + line_offset,
+                parent_symbol=None,
+                signature=esig,
+            )
+            sym.is_public = _evaluate_symbol_visibility(
+                sym,
+                ast_node=target_node,
+                py_dunder_all=py_dunder_all,
+                ts_exports=ts_exports,
+                class_is_public=class_is_public,
+            )
+            sym.is_boundary_export = _evaluate_boundary_export(sym, py_dunder_all=py_dunder_all)
+            symbols.append(sym)
+            if aliased_cls and sym.is_public:
+                for ms in local_methods_by_class.get(aliased_cls, ()):
+                    if ms.name.startswith(("_", "#")):
+                        continue
+                    symbols.append(
+                        CodeSymbol(
+                            name=ms.name,
+                            kind="method",
+                            file_path=rel_path,
+                            line_start=ms.line_start,
+                            line_end=ms.line_end,
+                            parent_symbol=ename,
+                            signature=ms.signature,
+                            is_public=True,
+                            is_boundary_export=True,
+                        )
+                    )
 
 
 def extract_polyglot_constants_and_types(

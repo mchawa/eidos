@@ -814,7 +814,7 @@ def test_m5_m6_m7_m8_m9_m10_m11_m12_m13_m14_l1_l2b_polyglot_ast_and_http(tmp_pat
     assert "App\\Helpers\\format_currency" in php_imps
     assert "App\\Config\\load_flags" in php_imps
     assert "App\\Config\\DEFAULT_LOCALE" in php_imps
-    assert any(imp.endswith("\\bootstrap.php") for imp in php_imps)
+    assert "./bootstrap.php" in php_imps
 
     from ast_grep_py import SgRoot
 

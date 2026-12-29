@@ -227,6 +227,38 @@ def _resolve_git_commit_sha(git_root: Path, head_ref: str) -> str | None:
     return sha.lower() if _is_hex_sha(sha) else None
 
 
+def _read_git_shallow_signature(repo_root: Path) -> str:
+    """Return a deterministic signature of ``.git/shallow`` (empty when not shallow)."""
+    import hashlib
+
+    git_root = find_git_root(repo_root)
+    dirs = resolve_git_dirs(git_root) if git_root is not None else None
+    if dirs is None:
+        return ""
+    git_dir, common_dir = dirs
+    candidates = [git_dir / "shallow"]
+    if common_dir != git_dir:
+        candidates.append(common_dir / "shallow")
+    parts: list[str] = []
+    for p in candidates:
+        try:
+            st = p.stat()
+        except OSError:
+            continue
+        if not p.is_file():
+            continue
+        digest = ""
+        if st.st_size <= 65536:
+            try:
+                digest = hashlib.sha256(p.read_bytes()).hexdigest()[:16]
+            except OSError:
+                digest = f"{st.st_mtime_ns}"
+        else:
+            digest = f"{st.st_mtime_ns}"
+        parts.append(f"{st.st_size}:{digest}")
+    return "|".join(parts)
+
+
 def is_cochange_dirty(
     conn: sqlite3.Connection,
     repo_root: Path,
@@ -238,7 +270,7 @@ def is_cochange_dirty(
     git_repo_root: Path | None = None,
     head_ref: str | None = None,
 ) -> bool:
-    """Return True when Git ``HEAD`` or effective co-change settings differ from persisted SQLite state."""
+    """Return True when Git ``HEAD``, shallow boundary state, or effective co-change settings differ from SQLite state."""
     state = _read_state_map(conn)
     expected_sig = _cochange_config_signature(
         enabled=enabled,
@@ -251,6 +283,7 @@ def is_cochange_dirty(
     if not enabled:
         return state.get("status") != "disabled"
     if git_repo_root is None and head_ref is None:
+        git_source_root = repo_root
         head_sha = read_git_head_sha(repo_root)
     else:
         git_source_root = Path(git_repo_root).resolve() if git_repo_root is not None else repo_root.resolve()
@@ -263,7 +296,10 @@ def is_cochange_dirty(
             head_sha = read_git_head_sha(git_source_root)
     if head_sha is None:
         return state.get("status") != "non_git"
-    return state.get("last_head_sha") != head_sha
+    if state.get("last_head_sha") != head_sha:
+        return True
+    current_shallow_sig = _read_git_shallow_signature(git_source_root)
+    return state.get("shallow_sig", "") != current_shallow_sig
 
 
 def _parse_git_log_name_only(stdout: str, *, subproject_prefix: str = "") -> list[tuple[str, int, list[str]]]:
@@ -445,6 +481,7 @@ def sync_git_cochange(
                 ("last_head_sha", ""),
                 ("status", "disabled"),
                 ("config_sig", config_sig),
+                ("shallow_sig", ""),
                 ("window_commits", str(window_commits)),
                 ("max_files_per_commit", str(max_files_per_commit)),
                 ("half_life_days", str(half_life_days)),
@@ -474,6 +511,7 @@ def sync_git_cochange(
                 ("last_head_sha", ""),
                 ("status", "non_git"),
                 ("config_sig", config_sig),
+                ("shallow_sig", ""),
                 ("window_commits", str(window_commits)),
                 ("max_files_per_commit", str(max_files_per_commit)),
                 ("half_life_days", str(half_life_days)),
@@ -487,7 +525,10 @@ def sync_git_cochange(
     state = _read_state_map(conn)
     last_head = state.get("last_head_sha", "")
     same_cfg = state.get("config_sig") == config_sig
-    if not force and same_cfg and last_head == head_sha:
+    current_shallow_sig = _read_git_shallow_signature(git_source_root)
+    same_shallow = state.get("shallow_sig", "") == current_shallow_sig
+    prev_status = state.get("status", "")
+    if not force and same_cfg and same_shallow and last_head == head_sha and prev_status != "git_error":
         projected = (
             project_component_cochange_edges(conn, repo_root=resolved_root, ws_exclude=ws_exclude)
             if reproject_edges
@@ -499,7 +540,7 @@ def sync_git_cochange(
     prev_anchor_ts = 0
     prev_total_w = 0.0
     prev_ingested = 0
-    if not force and same_cfg and last_head and state.get("status") == "ok":
+    if not force and same_cfg and same_shallow and last_head and prev_status == "ok":
         try:
             prev_anchor_ts = int(state.get("anchor_ts", "0"))
             prev_total_w = float(state.get("total_weighted_commits", "0.0"))
@@ -579,6 +620,7 @@ def sync_git_cochange(
                 ("last_head_sha", head_sha),
                 ("status", "git_error"),
                 ("config_sig", config_sig),
+                ("shallow_sig", current_shallow_sig),
                 ("window_commits", str(window_commits)),
                 ("max_files_per_commit", str(max_files_per_commit)),
                 ("half_life_days", str(half_life_days)),
@@ -591,7 +633,7 @@ def sync_git_cochange(
 
     commits = _parse_git_log_name_only(res.stdout, subproject_prefix=subproject_prefix)
     # When an incremental range already saturates window_commits, commits holds the full latest
-    # sliding window; switch to full rebuild so stale pre-window state and singletons are pruned.
+    # sliding window; switch to full rebuild so stale pre-window state is pruned.
     if incremental and len(commits) >= window_commits:
         incremental = False
         prev_anchor_ts = 0
@@ -610,6 +652,7 @@ def sync_git_cochange(
                 ("last_head_sha", head_sha),
                 ("status", "shallow_or_young"),
                 ("config_sig", config_sig),
+                ("shallow_sig", current_shallow_sig),
                 ("window_commits", str(window_commits)),
                 ("max_files_per_commit", str(max_files_per_commit)),
                 ("half_life_days", str(half_life_days)),
@@ -715,26 +758,20 @@ def sync_git_cochange(
         )
 
     if pair_count:
-        # Prune singletons on full rebuild to keep index.db compact while keeping incremental pairs so
-        # a pair seen once in commit N and once in commit N+1 accumulates cleanly.
-        min_store_count = 1 if incremental else 2
-        pair_rows = [
-            (a, b, cnt, pair_weight[(a, b)], pair_last_ts[(a, b)])
-            for (a, b), cnt in pair_count.items()
-            if cnt >= min_store_count
-        ]
-        if pair_rows:
-            conn.executemany(
-                """
-                INSERT INTO git_cochange_pairs (file_a, file_b, cochange_count, weighted_score, last_commit_ts)
-                VALUES (?, ?, ?, ?, ?)
-                ON CONFLICT(file_a, file_b) DO UPDATE SET
-                    cochange_count = git_cochange_pairs.cochange_count + excluded.cochange_count,
-                    weighted_score = git_cochange_pairs.weighted_score + excluded.weighted_score,
-                    last_commit_ts = MAX(git_cochange_pairs.last_commit_ts, excluded.last_commit_ts);
-                """,
-                pair_rows,
-            )
+        # Retain count-1 pairs on both full rebuilds and incremental updates so pairs first seen
+        # once before a sync still accumulate to min_support on subsequent commits without edge loss.
+        pair_rows = [(a, b, cnt, pair_weight[(a, b)], pair_last_ts[(a, b)]) for (a, b), cnt in pair_count.items()]
+        conn.executemany(
+            """
+            INSERT INTO git_cochange_pairs (file_a, file_b, cochange_count, weighted_score, last_commit_ts)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(file_a, file_b) DO UPDATE SET
+                cochange_count = git_cochange_pairs.cochange_count + excluded.cochange_count,
+                weighted_score = git_cochange_pairs.weighted_score + excluded.weighted_score,
+                last_commit_ts = MAX(git_cochange_pairs.last_commit_ts, excluded.last_commit_ts);
+            """,
+            pair_rows,
+        )
 
     conn.executemany(
         "INSERT OR REPLACE INTO git_cochange_state (key, value) VALUES (?, ?);",
@@ -742,6 +779,7 @@ def sync_git_cochange(
             ("last_head_sha", head_sha),
             ("status", "ok"),
             ("config_sig", config_sig),
+            ("shallow_sig", current_shallow_sig),
             ("window_commits", str(window_commits)),
             ("max_files_per_commit", str(max_files_per_commit)),
             ("half_life_days", str(half_life_days)),

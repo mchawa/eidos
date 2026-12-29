@@ -13,6 +13,7 @@ from __future__ import annotations
 import contextlib
 import errno
 import logging
+import math
 import os
 import sqlite3
 import time
@@ -41,10 +42,13 @@ from eidos.core.index.semantic.model import (
     HYBRID_RRF_W_SEM,
     SemanticEmbeddingEngine,
     _detect_installed_variant,
+    _is_tokenizer_ready,
     build_spec_embedding_doc_and_sha256,
     get_semantic_engine,
     is_semantic_runtime_available,
+    pack_embedding_f32,
     resolve_semantic_model_dir,
+    unpack_embedding_f32,
 )
 
 _logger = logging.getLogger(__name__)
@@ -54,6 +58,18 @@ _SEMANTIC_MAX_MISSING_GAP = 10
 _SEMANTIC_MIN_COMPLETE_RATIO = 0.85
 _WIN_SEMANTIC_LOCK_OFFSET = 4096
 _is_conn_read_only = is_conn_read_only
+
+
+def _normalize_embedding_blob(blob: bytes) -> bytes:
+    """L2-normalize a little-endian float32 embedding BLOB before persisting to ``spec_embeddings``."""
+    raw = bytes(blob)
+    if len(raw) < 4 or len(raw) % 4 != 0:
+        return raw
+    vals = unpack_embedding_f32(raw)
+    norm_sq = math.fsum(x * x for x in vals)
+    if not math.isfinite(norm_sq) or norm_sq <= 1e-24 or abs(norm_sq - 1.0) <= 1e-5:
+        return raw
+    return pack_embedding_f32(vals)
 
 
 def _resolve_semantic_config_settings(eidos_dir: Path) -> tuple[bool, str | None, int]:
@@ -216,7 +232,7 @@ def get_semantic_index_status(
 
     model_dir = (_resolve_model_dir_fn or resolve_semantic_model_dir)(resolved_eidos)
     active_variant = _detect_installed_variant(model_dir, preferred_variant=configured_variant)
-    tokenizer_ready = (model_dir / "tokenizer.json").is_file()
+    tokenizer_ready = _is_tokenizer_ready(model_dir, active_variant=active_variant)
     model_ready = bool(active_variant and tokenizer_ready)
 
     sync_in_progress = (_is_locked_fn or _is_semantic_sync_locked_by_other)(resolved_eidos)
@@ -573,7 +589,7 @@ def sync_spec_embeddings(
                         "batch_ids": [item["entity_id"] for item in batch],
                     }
                 )
-            blobs = encode_fn([item["doc_text"] for item in batch])
+            blobs = [_normalize_embedding_blob(b) for b in encode_fn([item["doc_text"] for item in batch])]
             with _advisory_db_lock(db_path), _immediate_write_transaction(conn):
                 conn.executemany(
                     """

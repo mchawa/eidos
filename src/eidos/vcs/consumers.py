@@ -21,6 +21,7 @@ from typing import Any
 from eidos.core.index.ast.indexer import AstGrepIndexer, get_ast_indexer
 from eidos.core.index.ast.preprocess import (
     _collect_ast_non_comment_idents_optional,
+    _extract_python_dunder_all_from_source,
     _extract_sfc_script_blocks,
     _parse_python_ast,
     parse_sg_root,
@@ -31,11 +32,18 @@ from eidos.core.index.ast.visibility import (
     _is_public_symbol,
     _unwrap_js_parens,
 )
-from eidos.core.index.ast_diff import AST_DIFF_EXTS
+from eidos.core.index.ast_diff import AST_DIFF_EXTS, boundary_symbol_map, public_symbol_map
 from eidos.core.index.graph.storage import iter_sqlite_chunks
 from eidos.core.index.sync.code_graph import (
+    _resolve_rust_import_file,
+    build_module_to_file_map,
     build_polyglot_import_context,
+    resolve_import_target_file,
     resolve_import_target_files,
+)
+from eidos.core.index.sync.ts_config import (
+    _match_ts_paths_rule,
+    _resolve_nearest_ts_config_lazy,
 )
 from eidos.core.workspace.config import load_repo_config_with_errors
 from eidos.core.workspace.project import is_generated_or_vendored, normalize_rel_path
@@ -43,7 +51,6 @@ from eidos.vcs.structural import (
     _boundary_removed_keys,
     _clean_symbol_name,
     _covered_by_reexports,
-    _expand_wildcard_reexports,
 )
 
 _MIN_SYMBOL_TOKEN_LEN = 3
@@ -87,6 +94,7 @@ _TS_DECL_KINDS = (
     "interface_declaration",
     "type_alias_declaration",
     "enum_declaration",
+    "internal_module",
 )
 
 
@@ -117,6 +125,7 @@ class _JsTsImportBinding:
 
     named: dict[str, set[str]] = field(default_factory=dict)
     reexported: dict[str, set[str]] = field(default_factory=dict)
+    namespace_exports: set[str] = field(default_factory=set)
     has_default: bool = False
     default_locals: set[str] = field(default_factory=set)
     default_props: set[str] = field(default_factory=set)
@@ -193,14 +202,17 @@ def _inspect_js_ts_default_and_aliases(
             has_source = exp.field("source") is not None or any(c.kind() == "from" for c in kids)
             if any(c.kind() == "default" for c in kids):
                 has_default = True
-                found_nm = next(
-                    (
-                        _extract_ts_decl_name(ch) if ch.kind() in _TS_DECL_KINDS else ch.text().strip()
-                        for ch in kids
-                        if ch.kind() in _TS_DECL_KINDS or ch.kind() in ("identifier", "type_identifier")
-                    ),
-                    None,
-                )
+                found_nm: str | None = None
+                for ch in kids:
+                    unwrapped = _unwrap_js_parens(ch) if ch.kind() == "parenthesized_expression" else ch
+                    if unwrapped is None:
+                        continue
+                    if unwrapped.kind() in _TS_DECL_KINDS:
+                        found_nm = _extract_ts_decl_name(unwrapped)
+                        break
+                    if unwrapped.kind() in ("identifier", "type_identifier"):
+                        found_nm = unwrapped.text().strip()
+                        break
                 default_name = found_nm or "default"
                 continue
             non_default_names.update(
@@ -261,6 +273,7 @@ def _parse_js_ts_file_imports(content: str, suffix: str) -> dict[str, _JsTsImpor
             continue
         parsed_any = True
         block_bindings: list[_JsTsImportBinding] = []
+        local_import_origin: dict[str, list[tuple[_JsTsImportBinding, str]]] = {}
         for stmt in ts_root.find_all(kind="import_statement"):
             req_clause = next((ch for ch in stmt.children() if ch.kind() == "import_require_clause"), None)
             if req_clause is not None:
@@ -287,8 +300,12 @@ def _parse_js_ts_file_imports(content: str, suffix: str) -> dict[str, _JsTsImpor
                     b.has_default = True
                     if local := ch.text().strip():
                         b.default_locals.add(local)
+                        local_import_origin.setdefault(local, []).append((b, "default"))
                 elif ck == "namespace_import":
                     b.has_namespace = True
+                    ns_id = next((c for c in ch.children() if c.kind() in ("identifier", "type_identifier")), None)
+                    if ns_id is not None and (ns_local := ns_id.text().strip()):
+                        local_import_origin.setdefault(ns_local, []).append((b, "*"))
                 elif ck == "named_imports":
                     for sp in ch.find_all(kind="import_specifier"):
                         imp_name, loc_name = _ts_specifier_names(sp)
@@ -298,35 +315,91 @@ def _parse_js_ts_file_imports(content: str, suffix: str) -> dict[str, _JsTsImpor
                             b.has_default = True
                             if loc_name:
                                 b.default_locals.add(loc_name)
-                            b.named.setdefault("default", set()).add(loc_name or "default")
+                            local_key = loc_name or "default"
+                            b.named.setdefault("default", set()).add(local_key)
+                            local_import_origin.setdefault(local_key, []).append((b, "default"))
                         else:
-                            b.named.setdefault(imp_name, set()).add(loc_name or imp_name)
+                            local_key = loc_name or imp_name
+                            b.named.setdefault(imp_name, set()).add(local_key)
+                            local_import_origin.setdefault(local_key, []).append((b, imp_name))
         for stmt in ts_root.find_all(kind="export_statement"):
             src = stmt.field("source")
-            if src is None or not (spec := _unquote_js_string(src.text())):
-                continue
-            b = by_spec.setdefault(spec, _JsTsImportBinding())
-            b.has_any_matched_stmt = True
-            for ch in stmt.children():
-                ck = ch.kind()
-                if ck in ("*", "namespace_export"):
-                    b.has_namespace = True
+            if src is not None and (spec := _unquote_js_string(src.text())):
+                b = by_spec.setdefault(spec, _JsTsImportBinding())
+                b.has_any_matched_stmt = True
+                for ch in stmt.children():
+                    ck = ch.kind()
                     if ck == "*":
+                        b.has_namespace = True
                         b.has_wildcard_reexport = True
-                elif ck == "export_clause":
+                    elif ck == "namespace_export":
+                        b.has_namespace = True
+                        for id_node in ch.children():
+                            if id_node.kind() in ("identifier", "type_identifier", "string"):
+                                ns_name = _unquote_js_string(id_node.text())
+                                if ns_name:
+                                    b.namespace_exports.add(ns_name)
+                    elif ck == "export_clause":
+                        for sp in ch.find_all(kind="export_specifier"):
+                            imp_name, alias_txt = _ts_specifier_names(sp)
+                            if not imp_name:
+                                continue
+                            if imp_name == "default":
+                                b.has_default = True
+                                pub = alias_txt or "default"
+                                b.named.setdefault("default", set()).add(pub)
+                                b.reexported.setdefault("default", set()).add(pub)
+                            else:
+                                pub = alias_txt or imp_name
+                                b.named.setdefault(imp_name, set()).add(pub)
+                                b.reexported.setdefault(imp_name, set()).add(pub)
+                continue
+            if not local_import_origin:
+                continue
+            stmt_kids = list(stmt.children())
+            if any(c.kind() == "default" for c in stmt_kids):
+                for ch in stmt_kids:
+                    unwrapped = _unwrap_js_parens(ch) if ch.kind() == "parenthesized_expression" else ch
+                    if unwrapped is not None and unwrapped.kind() in ("identifier", "type_identifier"):
+                        loc_txt = unwrapped.text().strip()
+                        for tb, orig_imp in local_import_origin.get(loc_txt, ()):
+                            if orig_imp == "*":
+                                tb.namespace_exports.add("default")
+                            else:
+                                tb.reexported.setdefault(orig_imp, set()).add("default")
+                        break
+                continue
+            for ch in stmt_kids:
+                ck = ch.kind()
+                if ck == "export_clause":
                     for sp in ch.find_all(kind="export_specifier"):
-                        imp_name, alias_txt = _ts_specifier_names(sp)
-                        if not imp_name:
+                        loc_txt, alias_txt = _ts_specifier_names(sp)
+                        pub = alias_txt or loc_txt
+                        if not loc_txt or not pub:
                             continue
-                        if imp_name == "default":
-                            b.has_default = True
-                            pub = alias_txt or "default"
-                            b.named.setdefault("default", set()).add(pub)
-                            b.reexported.setdefault("default", set()).add(pub)
-                        else:
-                            pub = alias_txt or imp_name
-                            b.named.setdefault(imp_name, set()).add(pub)
-                            b.reexported.setdefault(imp_name, set()).add(pub)
+                        for tb, orig_imp in local_import_origin.get(loc_txt, ()):
+                            if orig_imp == "*":
+                                tb.namespace_exports.add(pub)
+                            else:
+                                tb.reexported.setdefault(orig_imp, set()).add(pub)
+                elif ck in ("lexical_declaration", "variable_declaration"):
+                    for vd in ch.find_all(kind="variable_declarator"):
+                        lhs = vd.field("name")
+                        rhs = _unwrap_js_parens(vd.field("value"))
+                        if (
+                            lhs is not None
+                            and lhs.kind() == "identifier"
+                            and rhs is not None
+                            and rhs.kind() == "identifier"
+                        ):
+                            pub = lhs.text().strip()
+                            loc_txt = rhs.text().strip()
+                            if pub and loc_txt:
+                                for tb, orig_imp in local_import_origin.get(loc_txt, ()):
+                                    if orig_imp == "*":
+                                        tb.namespace_exports.add(pub)
+                                    else:
+                                        tb.reexported.setdefault(orig_imp, set()).add(pub)
         for call in ts_root.find_all(kind="call_expression"):
             fn = call.field("function")
             fn_txt = fn.text().strip() if fn is not None else ""
@@ -388,6 +461,7 @@ def _merge_js_ts_bindings(bindings: Iterable[_JsTsImportBinding]) -> _JsTsImport
         merged.has_dynamic_or_cjs |= b.has_dynamic_or_cjs
         merged.default_locals.update(b.default_locals)
         merged.default_props.update(b.default_props)
+        merged.namespace_exports.update(b.namespace_exports)
         for pname, lines in b.default_prop_lines.items():
             merged.default_prop_lines.setdefault(pname, []).extend(lines)
         for exp_name, locals_set in b.named.items():
@@ -455,12 +529,13 @@ def _changed_line_ranges(old_text: str, new_text: str) -> tuple[list[tuple[int, 
     return old_ranges, new_ranges
 
 
-def _innermost_overlapping_symbols(symbols: list[Any], start: int, end: int) -> list[Any]:
+def _innermost_overlapping_symbols(
+    symbols: list[Any], start: int, end: int, *, allow_namespace: bool = False
+) -> list[Any]:
     """Return overlapping non-import symbols, preferring innermost nested definitions over enclosing classes."""
+    excluded_kinds = ("import",) if allow_namespace else ("import", "namespace")
     hits = [
-        sym
-        for sym in symbols
-        if sym.kind not in ("import", "namespace") and sym.line_start <= end and sym.line_end >= start
+        sym for sym in symbols if sym.kind not in excluded_kinds and sym.line_start <= end and sym.line_end >= start
     ]
     if len(hits) <= 1:
         return hits
@@ -480,6 +555,10 @@ def _innermost_overlapping_symbols(symbols: list[Any], start: int, end: int) -> 
 
 def _is_python_dunder(name: str) -> bool:
     return name.startswith("__") and name.endswith("__") and len(name) >= 4
+
+
+def _is_wildcard_reexport_key(clean_key: str) -> bool:
+    return clean_key.startswith("*") or clean_key.endswith("::*")
 
 
 def _extract_python_top_level_assigns(source: str) -> list[tuple[str, int, int]] | None:
@@ -518,6 +597,350 @@ def _extract_top_level_identifiers(lines: list[str], start: int, end: int) -> li
             if ident.lower() not in _TOP_LEVEL_SKIP_NAMES and not _is_python_dunder(ident) and ident not in names:
                 names.append(ident)
     return names
+
+
+def _expand_polyglot_wildcard_reexports(
+    cf: str,
+    reexports: set[str],
+    smap: Any,
+    side: int,
+    *,
+    repo_root: Path | None = None,
+    known_files: set[str] | None = None,
+    by_key: dict[str, set[str]] | None = None,
+    _visited: set[str] | None = None,
+) -> set[str]:
+    """Expand JS/TS ``*:<spec>``, Python ``*:<mod>``, and Rust ``<mod>::*`` wildcard re-exports into target symbol names."""
+    wc_keys = [r for r in reexports if _is_wildcard_reexport_key(r)]
+    if not wc_keys or smap is None or not hasattr(smap, "get_boundary"):
+        return set(reexports)
+    norm_cf = _norm_path(cf)
+    visited = set(_visited or ())
+    if norm_cf in visited or len(visited) >= 6:
+        return set(reexports)
+    visited.add(norm_cf)
+
+    expanded = set(reexports)
+    suffix = Path(norm_cf).suffix.lower()
+    raw_versions: dict[str, Any] = getattr(smap, "_versions", {}) or {}
+    norm_versions = {_norm_path(k): k for k in raw_versions}
+    known = set(norm_versions) | {_norm_path(k) for k in (known_files or ())}
+    root_res = repo_root.resolve() if repo_root is not None else None
+
+    def _probe_rel_candidates(probes: Iterable[str]) -> str | None:
+        for raw_p in probes:
+            cand_rel = _norm_path(raw_p)
+            if not cand_rel or cand_rel == norm_cf or cand_rel.startswith(".."):
+                continue
+            if cand_rel in known:
+                return cand_rel
+            if repo_root is not None and root_res is not None:
+                cand_fs = repo_root / cand_rel
+                with contextlib.suppress(OSError, ValueError):
+                    if cand_fs.is_file() and cand_fs.resolve().is_relative_to(root_res):
+                        return cand_rel
+        return None
+
+    def _read_target_source(target_rel: str) -> str | None:
+        if target_rel in norm_versions:
+            return smap.versions_of(norm_versions[target_rel])[side]
+        if repo_root is not None and root_res is not None:
+            cand_fs = repo_root / target_rel
+            with contextlib.suppress(OSError, ValueError):
+                if cand_fs.is_file() and cand_fs.resolve().is_relative_to(root_res):
+                    return cand_fs.read_text(encoding="utf-8", errors="replace")
+        return None
+
+    def _js_ts_probes_for(base_rel: str) -> list[str]:
+        exts = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs")
+        probes = [base_rel] if Path(base_rel).suffix else []
+        stem = base_rel.rsplit(".", 1)[0] if base_rel.endswith((".js", ".jsx", ".mjs", ".cjs")) else base_rel
+        probes.extend(stem + ext for ext in exts)
+        probes.extend(f"{stem}/index{ext}" for ext in exts)
+        return probes
+
+    def _collect_bmap_names(
+        target_rel: str,
+        bmap: dict[tuple[Any, ...], str],
+        *,
+        skip_default: bool = False,
+        skip_private: bool = False,
+    ) -> set[str]:
+        direct: set[str] = set()
+        nested_wcs: set[str] = set()
+        for k in bmap:
+            if len(k) >= 3 and k[1]:
+                continue
+            c = _clean_symbol_name(None, k)
+            if not c or (skip_default and c == "default") or (skip_private and c.startswith("_")):
+                continue
+            if _is_wildcard_reexport_key(c):
+                nested_wcs.add(c)
+            else:
+                direct.add(c)
+        if nested_wcs:
+            nested_exp = _expand_polyglot_wildcard_reexports(
+                target_rel, nested_wcs, smap, side, repo_root=repo_root, known_files=known, _visited=visited
+            )
+            direct.update(
+                n
+                for n in nested_exp
+                if not _is_wildcard_reexport_key(n)
+                and not (skip_default and n == "default")
+                and not (skip_private and n.startswith("_"))
+            )
+        return direct
+
+    py_mod_map = build_module_to_file_map(known) if suffix == ".py" else {}
+    for wc_key in wc_keys:
+        target: str | None = None
+        if suffix in _JS_TS_EXTS and wc_key.startswith("*:"):
+            spec = wc_key[2:].strip()
+            if not spec:
+                continue
+            target = resolve_import_target_file(norm_cf, spec, known, {}, repo_root=repo_root)
+            if not target and repo_root is not None:
+                if spec.startswith("."):
+                    base = posixpath.normpath(posixpath.join(posixpath.dirname(norm_cf), spec))
+                    target = _probe_rel_candidates(_js_ts_probes_for(base))
+                else:
+                    ts_cfg = _resolve_nearest_ts_config_lazy(repo_root, norm_cf)
+                    if ts_cfg is not None:
+                        cand_bases: list[str] = []
+                        matched_rule = _match_ts_paths_rule(ts_cfg, spec)
+                        if matched_rule is not None:
+                            targets_tpl, wc_val = matched_rule
+                            cand_bases.extend(tpl.replace("*", wc_val, 1) if "*" in tpl else tpl for tpl in targets_tpl)
+                        if ts_cfg.base_url is not None and not spec.startswith("/"):
+                            cand_bases.append(posixpath.join(ts_cfg.base_url, spec) if ts_cfg.base_url else spec)
+                        for cb in cand_bases:
+                            target = _probe_rel_candidates(_js_ts_probes_for(cb))
+                            if target:
+                                break
+            if not target or target == norm_cf:
+                continue
+            t_bmap: dict[tuple[Any, ...], str] | None = (
+                smap.get_boundary(norm_versions[target], side)
+                if target in norm_versions
+                else (
+                    boundary_symbol_map(t_src, target) if (t_src := _read_target_source(target)) is not None else None
+                )
+            )
+            if t_bmap:
+                direct_names = _collect_bmap_names(target, t_bmap, skip_default=True)
+                expanded.update(direct_names)
+                if by_key is not None:
+                    by_key.setdefault(wc_key, set()).update(direct_names)
+
+        elif suffix == ".py" and wc_key.startswith("*:"):
+            spec = wc_key[2:].strip()
+            if not spec:
+                continue
+            target = resolve_import_target_file(norm_cf, spec, known, py_mod_map, repo_root=repo_root)
+            if not target and repo_root is not None:
+                probes: list[str] = []
+                if spec.startswith("."):
+                    level = len(spec) - len(spec.lstrip("."))
+                    rem = spec[level:].replace(".", "/")
+                    parts = [p for p in norm_cf.split("/")[:-1] if p]
+                    if level - 1 <= len(parts):
+                        base = "/".join(parts[: len(parts) - (level - 1)])
+                        cand = f"{base}/{rem}".strip("/") if rem else base
+                        probes = [f"{cand}.py", f"{cand}/__init__.py"] if cand else ["__init__.py"]
+                else:
+                    rem = spec.replace(".", "/")
+                    probes = [f"{rem}.py", f"{rem}/__init__.py", f"src/{rem}.py", f"src/{rem}/__init__.py"]
+                target = _probe_rel_candidates(probes)
+            if not target or target == norm_cf or (t_src := _read_target_source(target)) is None:
+                continue
+            py_all = _extract_python_dunder_all_from_source(t_src)
+            if py_all is not None:
+                direct_names = {n for n in py_all if n and not _is_python_dunder(n)}
+            else:
+                if target in norm_versions:
+                    raw_t = norm_versions[target]
+                    merged_bmap = {**smap.get(raw_t, side), **smap.get_boundary(raw_t, side)}
+                else:
+                    merged_bmap = {**public_symbol_map(t_src, target), **boundary_symbol_map(t_src, target)}
+                direct_names = _collect_bmap_names(target, merged_bmap, skip_private=True)
+                for aname, _, _ in _extract_python_top_level_assigns(t_src) or ():
+                    if not aname.startswith("_"):
+                        direct_names.add(aname)
+            expanded.update(direct_names)
+            if by_key is not None:
+                by_key.setdefault(wc_key, set()).update(direct_names)
+
+        elif suffix == ".rs" and wc_key.endswith("::*"):
+            raw_mod = wc_key[:-3].lstrip(":").strip()
+            if not raw_mod:
+                continue
+            rust_specs = (
+                [raw_mod]
+                if (raw_mod in ("crate", "self", "super") or raw_mod.startswith(("crate::", "self::", "super::")))
+                else [f"self::{raw_mod}", f"crate::{raw_mod}", raw_mod]
+            )
+            for rspec in rust_specs:
+                target = _resolve_rust_import_file(norm_cf, rspec, known)
+                if target:
+                    break
+            if not target and repo_root is not None:
+                segs = [s for s in raw_mod.split("::") if s]
+                base_name = posixpath.basename(norm_cf)
+                src_dir = posixpath.dirname(norm_cf)
+                is_mod_root = base_name in ("lib.rs", "main.rs", "mod.rs")
+                mod_dir = src_dir if is_mod_root else posixpath.splitext(norm_cf)[0]
+                crate_dir = src_dir
+                cur = src_dir
+                while cur:
+                    if (repo_root / cur / "lib.rs").is_file() or (repo_root / cur / "main.rs").is_file():
+                        crate_dir = cur
+                        break
+                    cur = posixpath.dirname(cur)
+                base_dirs: list[tuple[str, list[str]]] = []
+                if segs and segs[0] == "crate":
+                    base_dirs.append((crate_dir, segs[1:]))
+                elif segs and segs[0] == "self":
+                    base_dirs.append((mod_dir, segs[1:]))
+                elif segs and segs[0] == "super":
+                    n_super = 0
+                    while n_super < len(segs) and segs[n_super] == "super":
+                        n_super += 1
+                    ups = n_super if is_mod_root else (n_super - 1)
+                    parts = [p for p in src_dir.split("/") if p]
+                    if ups <= len(parts):
+                        base_dirs.append(("/".join(parts[: len(parts) - ups]), segs[n_super:]))
+                elif segs:
+                    base_dirs.append((mod_dir, segs))
+                    if crate_dir != mod_dir:
+                        base_dirs.append((crate_dir, segs))
+                rs_probes: list[str] = []
+                for bdir, rel_segs in base_dirs:
+                    if rel_segs:
+                        prefix = f"{bdir}/{'/'.join(rel_segs)}".strip("/") if bdir else "/".join(rel_segs)
+                        rs_probes.extend([f"{prefix}.rs", f"{prefix}/mod.rs"])
+                    else:
+                        rs_probes.extend(
+                            [f"{bdir}/mod.rs" if bdir else "mod.rs", f"{bdir}/lib.rs" if bdir else "lib.rs"]
+                        )
+                target = _probe_rel_candidates(rs_probes)
+            if not target or target == norm_cf:
+                continue
+            t_bmap = (
+                smap.get_boundary(norm_versions[target], side)
+                if target in norm_versions
+                else (
+                    boundary_symbol_map(t_src, target) if (t_src := _read_target_source(target)) is not None else None
+                )
+            )
+            if t_bmap:
+                direct_names = _collect_bmap_names(target, t_bmap)
+                expanded.update(direct_names)
+                if by_key is not None:
+                    by_key.setdefault(wc_key, set()).update(direct_names)
+
+    return expanded
+
+
+def _extract_py_rs_reexport_aliases(raw_text: str, suffix: str) -> tuple[dict[str, set[str]], set[str]]:
+    """Extract ``(orig -> {alias, ...}, unaliased_exports)`` for Python and Rust barrel/facade files."""
+    aliases: dict[str, set[str]] = {}
+    unaliased: set[str] = set()
+    if suffix == ".py":
+        tree = _parse_python_ast(raw_text)
+        if tree is None:
+            return aliases, unaliased
+        local_to_orig: dict[str, str] = {}
+
+        def _walk_py_stmts(stmts: list[ast.stmt]) -> None:
+            for stmt in stmts:
+                if isinstance(stmt, ast.ImportFrom):
+                    for al in stmt.names:
+                        if al.name == "*":
+                            continue
+                        if al.asname and al.asname != al.name:
+                            aliases.setdefault(al.name, set()).add(al.asname)
+                            local_to_orig[al.asname] = al.name
+                        else:
+                            unaliased.add(al.name)
+                            local_to_orig[al.name] = al.name
+                elif isinstance(stmt, ast.Import):
+                    for al in stmt.names:
+                        leaf = al.name.rsplit(".", 1)[-1]
+                        if al.asname and al.asname != leaf:
+                            aliases.setdefault(leaf, set()).add(al.asname)
+                            local_to_orig[al.asname] = leaf
+                elif isinstance(stmt, ast.Assign) and isinstance(stmt.value, ast.Name):
+                    if orig := local_to_orig.get(stmt.value.id):
+                        for tgt in stmt.targets:
+                            if isinstance(tgt, ast.Name) and tgt.id != orig and not tgt.id.startswith("_"):
+                                aliases.setdefault(orig, set()).add(tgt.id)
+                elif isinstance(stmt, (ast.If, ast.Try, ast.TryStar)):
+                    for sub in (
+                        stmt.body,
+                        stmt.orelse,
+                        *(h.body for h in getattr(stmt, "handlers", ())),
+                        getattr(stmt, "finalbody", ()),
+                    ):
+                        _walk_py_stmts(list(sub))
+
+        _walk_py_stmts(tree.body)
+        return aliases, unaliased
+
+    if suffix == ".rs" and "use" in raw_text:
+        with contextlib.suppress(RuntimeError, ValueError):
+            rs_root = parse_sg_root(raw_text, "rust").root()
+
+            def _walk_rs_use(node: Any, parent_leaf: str = "") -> None:
+                nk = node.kind()
+                if nk == "use_as_clause":
+                    p_node, a_node = node.field("path"), node.field("alias")
+                    alias_txt = a_node.text().strip() if a_node is not None else ""
+                    if p_node is None or not alias_txt or alias_txt == "_":
+                        return
+                    orig_txt = (
+                        (p_node.field("name").text().strip() if p_node.field("name") is not None else "")
+                        if p_node.kind() == "scoped_identifier"
+                        else p_node.text().strip()
+                    )
+                    orig_txt = parent_leaf if orig_txt == "self" else orig_txt
+                    if orig_txt:
+                        if alias_txt != orig_txt:
+                            aliases.setdefault(orig_txt, set()).add(alias_txt)
+                        else:
+                            unaliased.add(orig_txt)
+                elif nk in ("identifier", "scoped_identifier"):
+                    name_n = node.field("name") if nk == "scoped_identifier" else node
+                    rname = name_n.text().strip() if name_n is not None else ""
+                    if rname and rname not in ("self", "super", "crate", "_", "*"):
+                        unaliased.add(rname)
+                elif nk == "scoped_use_list":
+                    p_node, l_node = node.field("path"), node.field("list")
+                    next_leaf = ""
+                    if p_node is not None:
+                        pn = p_node.field("name") if p_node.kind() == "scoped_identifier" else p_node
+                        next_leaf = pn.text().strip() if pn is not None else ""
+                    if l_node is not None:
+                        _walk_rs_use(l_node, next_leaf)
+                elif nk == "use_list":
+                    for ch in node.children():
+                        if ch.kind() == "self" and parent_leaf not in ("", "self", "super", "crate"):
+                            unaliased.add(parent_leaf)
+                        elif ch.kind() in (
+                            "identifier",
+                            "scoped_identifier",
+                            "use_as_clause",
+                            "scoped_use_list",
+                            "use_list",
+                        ):
+                            _walk_rs_use(ch, parent_leaf)
+
+            for udecl in rs_root.find_all(kind="use_declaration"):
+                vis_node = next((c for c in udecl.children() if c.kind() == "visibility_modifier"), None)
+                if vis_node is None or re.sub(r"\s+", "", vis_node.text()) in ("pub(self)", "pub(inself)"):
+                    continue
+                if (arg := udecl.field("argument")) is not None:
+                    _walk_rs_use(arg)
+    return aliases, unaliased
 
 
 def _extract_file_change_summary(
@@ -567,7 +990,7 @@ def _extract_file_change_summary(
                         if len(key) >= 3
                         else _clean_symbol_name(None, key)
                     )
-                    if base.startswith("*"):
+                    if _is_wildcard_reexport_key(base):
                         continue
                     display, tok = _exact_token_for_symbol(parent, base)
                     if display not in summary.symbol_kinds:
@@ -581,6 +1004,7 @@ def _extract_file_change_summary(
     still_present_reexports: set[str] = set()
     old_boundary_names: set[str] = set()
     old_reexports: set[str] = set()
+    old_wc_by_key: dict[str, set[str]] = {}
     if smap is not None and hasattr(smap, "get_boundary") and smap.supports(cf):
         for bk in smap.get_boundary(cf, 1):
             clean_new = _clean_symbol_name(symbol_diff, bk)
@@ -592,8 +1016,12 @@ def _extract_file_change_summary(
             old_boundary_names.add(clean_old)
             if bk and bk[0] == "export":
                 old_reexports.add(clean_old)
-        still_present_reexports = _expand_wildcard_reexports(cf, still_present_reexports, smap, 1, repo_root=repo_root)
-        old_reexports = _expand_wildcard_reexports(cf, old_reexports, smap, 0, repo_root=repo_root)
+        still_present_reexports = _expand_polyglot_wildcard_reexports(
+            cf, still_present_reexports, smap, 1, repo_root=repo_root
+        )
+        old_reexports = _expand_polyglot_wildcard_reexports(
+            cf, old_reexports, smap, 0, repo_root=repo_root, by_key=old_wc_by_key
+        )
 
     old_local_aliases: dict[str, set[str]] = {}
     new_local_aliases: dict[str, set[str]] = {}
@@ -620,6 +1048,47 @@ def _extract_file_change_summary(
         elif old_has_def and new_has_def_reexp and old_def_name and old_def_name != "default" and not old_def_is_named:
             still_present_reexports.add(old_def_name)
 
+    new_defined_roots: set[str] = set()
+    old_defined_roots: set[str] = set()
+    if smap is not None and smap.supports(cf):
+        for k in smap.get(cf, 1):
+            if len(k) >= 3:
+                root_n = str(k[1]).split(".", 1)[0] if k[1] else _clean_symbol_name(symbol_diff, k)
+                if root_n:
+                    new_defined_roots.add(root_n)
+        for k in smap.get(cf, 0):
+            if len(k) >= 3:
+                root_n = str(k[1]).split(".", 1)[0] if k[1] else _clean_symbol_name(symbol_diff, k)
+                if root_n:
+                    old_defined_roots.add(root_n)
+
+    new_local_alias_pubs = {pub for pubs in new_local_aliases.values() for pub in pubs}
+    old_local_alias_pubs = {pub for pubs in old_local_aliases.values() for pub in pubs}
+
+    def _is_covered_for_removal(clean_name: str) -> bool:
+        if clean_name in still_present_reexports:
+            return True
+        if "." in clean_name:
+            root_part = clean_name.split(".", 1)[0]
+            return (
+                root_part in still_present_reexports
+                and root_part not in new_defined_roots
+                and root_part not in new_local_alias_pubs
+            )
+        return False
+
+    def _is_covered_for_addition(clean_name: str) -> bool:
+        if clean_name in old_reexports:
+            return True
+        if "." in clean_name:
+            root_part = clean_name.split(".", 1)[0]
+            return (
+                root_part in old_reexports
+                and root_part not in old_defined_roots
+                and root_part not in old_local_alias_pubs
+            )
+        return False
+
     def _add_with_aliases(
         parent: str,
         base_name: str,
@@ -634,10 +1103,21 @@ def _extract_file_change_summary(
                 (pub, pub)
                 for pub in sorted(aliases_map[base_name])
                 if not (
-                    kind_label == "symbol_removed"
-                    and (pub in still_present_boundary or _covered_by_reexports(pub, still_present_reexports))
+                    kind_label == "symbol_removed" and (pub in still_present_boundary or _is_covered_for_removal(pub))
                 )
-                and not (kind_label == "symbol_added" and _covered_by_reexports(pub, old_reexports))
+                and not (kind_label == "symbol_added" and _is_covered_for_addition(pub))
+            ]
+        elif is_js_ts and parent and parent in aliases_map:
+            targets = [
+                _exact_token_for_symbol(pub, base_name)
+                for pub in sorted(aliases_map[parent])
+                if not (
+                    kind_label == "symbol_removed"
+                    and (
+                        f"{pub}.{base_name}" in still_present_boundary or _is_covered_for_removal(f"{pub}.{base_name}")
+                    )
+                )
+                and not (kind_label == "symbol_added" and _is_covered_for_addition(f"{pub}.{base_name}"))
             ]
         else:
             targets = [_exact_token_for_symbol(parent, base_name)]
@@ -659,9 +1139,9 @@ def _extract_file_change_summary(
             aliases_for_attr = old_local_aliases if kind_label == "symbol_removed" else new_local_aliases
             for key in getattr(symbol_diff, attr, ()) or ():
                 clean_key = _clean_symbol_name(symbol_diff, key)
-                if kind_label == "symbol_removed" and _covered_by_reexports(clean_key, still_present_reexports):
+                if kind_label == "symbol_removed" and _is_covered_for_removal(clean_key):
                     continue
-                if kind_label == "symbol_added" and _covered_by_reexports(clean_key, old_reexports):
+                if kind_label == "symbol_added" and _is_covered_for_addition(clean_key):
                     continue
                 parent = str(key[1]) if len(key) >= 3 and key[1] else ""
                 base_clean = (
@@ -679,15 +1159,20 @@ def _extract_file_change_summary(
             aliases_for_bnd = old_local_aliases if kind_label == "symbol_removed" else new_local_aliases
             for key in keys:
                 clean_key = _clean_symbol_name(symbol_diff, key)
-                if clean_key.startswith("*"):
+                if _is_wildcard_reexport_key(clean_key):
+                    if kind_label == "symbol_removed":
+                        for w_sym in sorted(old_wc_by_key.get(clean_key, ())):
+                            if w_sym in still_present_boundary or _is_covered_for_removal(w_sym):
+                                continue
+                            _add_with_aliases("", w_sym, "symbol_removed", aliases_map={}, only_if_new=True)
                     continue
                 if kind_label == "symbol_removed" and (
-                    clean_key in still_present_boundary or _covered_by_reexports(clean_key, still_present_reexports)
+                    clean_key in still_present_boundary or _is_covered_for_removal(clean_key)
                 ):
                     continue
                 if kind_label == "symbol_added" and (
                     (key and key[0] == "export" and clean_key in old_boundary_names)
-                    or _covered_by_reexports(clean_key, old_reexports)
+                    or _is_covered_for_addition(clean_key)
                 ):
                     continue
                 parent = str(key[1]) if len(key) >= 3 and key[1] else ""
@@ -723,7 +1208,7 @@ def _extract_file_change_summary(
             continue
         if (s.parent_symbol or "", s.name) not in new_symbol_keys:
             display, _ = _exact_token_for_symbol(s.parent_symbol or "", s.name)
-            if _covered_by_reexports(display, still_present_reexports):
+            if _is_covered_for_removal(display):
                 continue
             _add_with_aliases(
                 s.parent_symbol or "",
@@ -769,7 +1254,7 @@ def _extract_file_change_summary(
 
     # Map changed line ranges in new_c to enclosing AST symbols (and regex fallback for non-Python constants).
     for r_start, r_end in new_ranges:
-        hits = _innermost_overlapping_symbols(new_symbols, r_start, r_end)
+        hits = _innermost_overlapping_symbols(new_symbols, r_start, r_end, allow_namespace=is_js_ts)
         if hits:
             for sym in hits:
                 if is_js_ts and not _is_public_symbol(sym):
@@ -796,7 +1281,7 @@ def _extract_file_change_summary(
         set(_extract_top_level_identifiers(new_lines, 1, len(new_lines))) if not py_assigns_ready else set()
     )
     for r_start, r_end in old_ranges:
-        old_hits = _innermost_overlapping_symbols(old_symbols, r_start, r_end)
+        old_hits = _innermost_overlapping_symbols(old_symbols, r_start, r_end, allow_namespace=is_js_ts)
         if old_hits:
             for sym in old_hits:
                 if is_js_ts and not _is_public_symbol(sym):
@@ -1035,6 +1520,61 @@ def find_untouched_consumers(
                 bucket[src_file] = (line_no, src_ent, is_ns)
             import_specs_by_edge.setdefault((src_file, dst), set()).add(imp)
 
+    norm_versions = {_norm_path(k): v for k, v in versions.items()}
+    _go_pkg_cache: dict[str, str | None] = {}
+
+    def _go_package_name(rel_file: str) -> str | None:
+        if rel_file in _go_pkg_cache:
+            return _go_pkg_cache[rel_file]
+        pkg_name: str | None = None
+        src_txt: str | None = None
+        if rel_file in norm_versions:
+            old_v, new_v = norm_versions[rel_file]
+            src_txt = new_v if new_v is not None else old_v
+        elif idx_root is not None:
+            with contextlib.suppress(OSError):
+                src_txt = (idx_root / rel_file).read_text(encoding="utf-8", errors="replace")
+        if src_txt:
+            m_pkg = re.search(r"^\s*package\s+([A-Za-z_][A-Za-z0-9_]*)\b", src_txt, re.MULTILINE)
+            if m_pkg:
+                pkg_name = m_pkg.group(1)
+        _go_pkg_cache[rel_file] = pkg_name
+        return pkg_name
+
+    # Same-package (Go) and same-namespace (Java/Kotlin/C#) sibling consumers (scoped by symbol token match).
+    same_pkg_edges: set[tuple[str, str]] = set()
+    ast_indexer = get_ast_indexer()
+    for target_file in summaries:
+        if target_file.endswith(".go") and not target_file.endswith("_test.go"):
+            target_pkg = _go_package_name(target_file)
+            for sib in go_files_by_dir.get(posixpath.dirname(target_file), ()):
+                if sib == target_file:
+                    continue
+                sib_pkg = _go_package_name(sib)
+                if target_pkg and sib_pkg and target_pkg != sib_pkg:
+                    continue
+                bucket = importers_by_target.setdefault(target_file, {})
+                if sib not in bucket:
+                    bucket[sib] = (1, file_owner.get(sib, ""), True)
+                    same_pkg_edges.add((sib, target_file))
+        elif target_file.endswith(_NAMESPACE_EXTS):
+            target_is_cs = target_file.endswith(".cs")
+            target_ns_set = set(file_declared_ns.get(target_file, ()))
+            if target_file in norm_versions:
+                old_v, _new_v = norm_versions[target_file]
+                if old_v:
+                    target_ns_set.update(ast_indexer.extract_declared_namespaces(target_file, old_v))
+            for ns_name in sorted(target_ns_set):
+                for sib in sorted(ns_to_files.get(ns_name, ())):
+                    if sib == target_file or not sib.endswith(_NAMESPACE_EXTS):
+                        continue
+                    if sib.endswith(".cs") != target_is_cs:
+                        continue
+                    bucket = importers_by_target.setdefault(target_file, {})
+                    if sib not in bucket:
+                        bucket[sib] = (1, file_owner.get(sib, ""), True)
+                        same_pkg_edges.add((sib, target_file))
+
     # Collect candidate files (1-hop direct importers + 2-hop barrel/facade importers) for one batched token query.
     candidate_token_files: set[str] = set()
     facade_candidates: dict[str, list[tuple[str, int, str]]] = {}
@@ -1045,6 +1585,7 @@ def find_untouched_consumers(
             candidate_token_files.add(src_file)
             if (
                 not summary.is_deleted
+                and (src_file, target_file) not in same_pkg_edges
                 and _is_facade_candidate(src_file, src_ent, target_file, target_owner)
                 and src_file in importers_by_target
             ):
@@ -1099,6 +1640,7 @@ def find_untouched_consumers(
 
     _ast_ident_cache: dict[str, tuple[set[str], set[str]] | None] = {}
     _js_ts_file_imports_cache: dict[str, dict[str, _JsTsImportBinding] | None] = {}
+    _py_rs_alias_cache: dict[str, tuple[dict[str, set[str]], set[str]]] = {}
 
     def _collect_ast_non_comment_idents(src_file: str) -> tuple[set[str], set[str]] | None:
         """Return ``(idents, idents_lower)`` outside comments/strings using Tree-sitter (None if unreadable/unsupported)."""
@@ -1145,6 +1687,23 @@ def find_untouched_consumers(
             return None
         matched = [spec_map[sp] for sp in matched_specs if sp in spec_map]
         return _merge_js_ts_bindings(matched) if matched else None
+
+    def _get_py_rs_reexport_aliases(mid_file: str) -> tuple[dict[str, set[str]], set[str]]:
+        if mid_file in _py_rs_alias_cache:
+            return _py_rs_alias_cache[mid_file]
+        mid_suffix = Path(mid_file).suffix.lower()
+        if mid_suffix not in (".py", ".rs") or idx_root is None:
+            res: tuple[dict[str, set[str]], set[str]] = ({}, set())
+            _py_rs_alias_cache[mid_file] = res
+            return res
+        try:
+            raw_text = (idx_root / mid_file).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            res = ({}, set())
+        else:
+            res = _extract_py_rs_reexport_aliases(raw_text, mid_suffix)
+        _py_rs_alias_cache[mid_file] = res
+        return res
 
     def _has_non_comment_ident(src_file: str, sym_name: str, sym_tok: str, sym_exact: str = "") -> bool:
         """Return True if ``sym_name`` leaf or resolved token appears as a real AST identifier outside comments/strings."""
@@ -1274,10 +1833,29 @@ def find_untouched_consumers(
             if summary.is_deleted:
                 if is_ns:
                     if summary.symbol_tokens:
-                        matched_del = [name for name, tok in summary.symbol_tokens.items() if tok in src_tokens]
+                        matched_del: list[str] = []
+                        matched_del_lines: list[int] = []
+                        for name, tok in summary.symbol_tokens.items():
+                            is_del_hit, del_lines = _match_symbol_in_file(
+                                src_file,
+                                name,
+                                tok,
+                                src_tokens,
+                                summary.symbol_exact_tokens.get(name, ""),
+                            )
+                            if is_del_hit:
+                                matched_del.append(name)
+                                matched_del_lines.extend(del_lines)
                         if matched_del:
                             _record_consumer(
-                                src_file, line_no, src_ent, target_file, matched_del, {"file_deleted"}, None
+                                src_file,
+                                line_no,
+                                src_ent,
+                                target_file,
+                                matched_del,
+                                {"file_deleted"},
+                                None,
+                                sorted(set(matched_del_lines)) if matched_del_lines else None,
                             )
                     else:
                         # Avoid blasting all package/namespace importers when a deleted doc-only Go/C# file has
@@ -1312,6 +1890,13 @@ def find_untouched_consumers(
                     binding,
                     default_symbols=summary.default_export_symbols,
                 )
+                if (
+                    not is_hit
+                    and binding is not None
+                    and binding.namespace_exports
+                    and (summary.symbol_kinds[sym_name] & {"symbol_removed", "signature_changed"})
+                ):
+                    is_hit = True
                 if is_hit:
                     matched_syms.append(sym_name)
                     matched_kinds.update(summary.symbol_kinds[sym_name])
@@ -1330,48 +1915,115 @@ def find_untouched_consumers(
                     sorted(set(matched_lines)) if matched_lines else None,
                 )
 
-        # Follow 1-hop re-export barrels / same-package facades (including wildcard barrels and aliased re-exports).
+        # Follow 1-hop re-export barrels / same-package facades (including wildcard barrels, namespace exports, and aliases).
         for mid_file, _mid_line, _mid_ent in facade_candidates.get(target_file, ()):
             mid_binding = _get_js_ts_import_binding(mid_file, target_file)
             # Propagated tuples: (orig_sym, exposed_sym, exposed_tok, exposed_exact, orig_kinds)
             propagated: list[tuple[str, str, str, str, set[str]]] = []
-            if mid_binding is not None and mid_binding.is_explicit_esm:
-                for sym_name, _sym_tok in summary.symbol_tokens.items():
-                    is_member = "." in sym_name or "::" in sym_name
-                    root_name = sym_name.split(".", 1)[0] if is_member else sym_name
-                    suffix_part = sym_name[len(root_name) :] if is_member else ""
-                    sym_exact = summary.symbol_exact_tokens.get(sym_name, "")
-                    exposed_roots: set[str] = set()
-                    if root_name in mid_binding.reexported:
-                        exposed_roots.update(mid_binding.reexported[root_name])
-                    elif root_name in mid_binding.named and not mid_binding.reexported:
-                        exposed_roots.add(root_name)
-                    if (
-                        root_name == "default" or root_name in summary.default_export_symbols
-                    ) and "default" in mid_binding.reexported:
-                        exposed_roots.update(mid_binding.reexported["default"])
-                    for exp_root in sorted(exposed_roots):
-                        exp_sym = f"{exp_root}{suffix_part}"
-                        exp_exact = exp_root if (not is_member or sym_exact == root_name) else sym_exact
-                        propagated.append(
-                            (sym_name, exp_sym, exp_exact.lower(), exp_exact, summary.symbol_kinds[sym_name])
-                        )
-                if summary.default_export_removed and "default" in mid_binding.reexported:
-                    def_orig = summary.default_export_symbol or "default"
-                    seen_pairs = {(o, e) for o, e, *_ in propagated}
-                    for exp_root in sorted(mid_binding.reexported["default"]):
-                        if (def_orig, exp_root) not in seen_pairs:
-                            propagated.append((def_orig, exp_root, exp_root.lower(), exp_root, {"symbol_removed"}))
-            elif (mid_binding is not None and mid_binding.has_wildcard_reexport) or _is_wildcard_barrel(idx, mid_file):
+            seen_prop: set[tuple[str, str]] = set()
+
+            def _add_prop(
+                orig_s: str,
+                exp_s: str,
+                exp_t: str,
+                exp_ex: str,
+                kinds: set[str],
+                _prop: list[tuple[str, str, str, str, set[str]]] = propagated,
+                _seen: set[tuple[str, str]] = seen_prop,
+            ) -> None:
+                pk = (orig_s, exp_s)
+                if pk not in _seen:
+                    _seen.add(pk)
+                    _prop.append((orig_s, exp_s, exp_t, exp_ex, kinds))
+
+            if mid_binding is not None and not mid_binding.has_dynamic_or_cjs:
+                if mid_binding.reexported or (mid_binding.is_explicit_esm and mid_binding.named):
+                    for sym_name, _sym_tok in summary.symbol_tokens.items():
+                        is_member = "." in sym_name or "::" in sym_name
+                        root_name = sym_name.split(".", 1)[0] if is_member else sym_name
+                        suffix_part = sym_name[len(root_name) :] if is_member else ""
+                        sym_exact = summary.symbol_exact_tokens.get(sym_name, "")
+                        exposed_roots: set[str] = set()
+                        if root_name in mid_binding.reexported:
+                            exposed_roots.update(mid_binding.reexported[root_name])
+                        elif (
+                            mid_binding.is_explicit_esm
+                            and root_name in mid_binding.named
+                            and not mid_binding.reexported
+                        ):
+                            exposed_roots.add(root_name)
+                        if (
+                            root_name == "default" or root_name in summary.default_export_symbols
+                        ) and "default" in mid_binding.reexported:
+                            exposed_roots.update(mid_binding.reexported["default"])
+                        for exp_root in sorted(exposed_roots):
+                            exp_sym = f"{exp_root}{suffix_part}"
+                            exp_exact = exp_root if (not is_member or sym_exact == root_name) else sym_exact
+                            _add_prop(sym_name, exp_sym, exp_exact.lower(), exp_exact, summary.symbol_kinds[sym_name])
+                    if summary.default_export_removed and "default" in mid_binding.reexported:
+                        def_orig = summary.default_export_symbol or "default"
+                        for exp_root in sorted(mid_binding.reexported["default"]):
+                            _add_prop(def_orig, exp_root, exp_root.lower(), exp_root, {"symbol_removed"})
+                if mid_binding.namespace_exports:
+                    for ns_name in sorted(mid_binding.namespace_exports):
+                        for sym_name, sym_tok in summary.symbol_tokens.items():
+                            if sym_name == "default":
+                                continue
+                            sym_exact = summary.symbol_exact_tokens.get(sym_name, "")
+                            _add_prop(
+                                sym_name, f"{ns_name}.{sym_name}", sym_tok, sym_exact, summary.symbol_kinds[sym_name]
+                            )
+                if mid_binding.has_wildcard_reexport:
+                    for sym_name, sym_tok in summary.symbol_tokens.items():
+                        if sym_name == "default":
+                            continue
+                        sym_exact = summary.symbol_exact_tokens.get(sym_name, "")
+                        _add_prop(sym_name, sym_name, sym_tok, sym_exact, summary.symbol_kinds[sym_name])
+                if (
+                    mid_binding.has_namespace
+                    and not mid_binding.has_wildcard_reexport
+                    and not mid_binding.namespace_exports
+                    and not mid_binding.reexported
+                ):
+                    mid_tokens = tokens_by_file.get(mid_file, set())
+                    for sym_name, sym_tok in summary.symbol_tokens.items():
+                        if any(tok in mid_tokens for tok in _barrel_reexport_tokens(sym_name, sym_tok)):
+                            sym_exact = summary.symbol_exact_tokens.get(sym_name, "")
+                            _add_prop(sym_name, sym_name, sym_tok, sym_exact, summary.symbol_kinds[sym_name])
+            elif _is_wildcard_barrel(idx, mid_file):
+                py_rs_aliases, _py_rs_unaliased = _get_py_rs_reexport_aliases(mid_file)
                 for sym_name, sym_tok in summary.symbol_tokens.items():
                     sym_exact = summary.symbol_exact_tokens.get(sym_name, "")
-                    propagated.append((sym_name, sym_name, sym_tok, sym_exact, summary.symbol_kinds[sym_name]))
+                    _add_prop(sym_name, sym_name, sym_tok, sym_exact, summary.symbol_kinds[sym_name])
+                    is_member = "." in sym_name or "::" in sym_name
+                    sep = "::" if "::" in sym_name and "." not in sym_name else "."
+                    root_name = sym_name.split(sep, 1)[0] if is_member else sym_name
+                    suffix_part = sym_name[len(root_name) :] if is_member else ""
+                    for alias in sorted(py_rs_aliases.get(root_name, ())):
+                        exp_sym = f"{alias}{suffix_part}"
+                        exp_exact = alias if (not is_member or sym_exact == root_name) else sym_exact
+                        _add_prop(sym_name, exp_sym, exp_exact.lower(), exp_exact, summary.symbol_kinds[sym_name])
             else:
                 mid_tokens = tokens_by_file.get(mid_file, set())
+                py_rs_aliases, py_rs_unaliased = _get_py_rs_reexport_aliases(mid_file)
                 for sym_name, sym_tok in summary.symbol_tokens.items():
-                    if any(tok in mid_tokens for tok in _barrel_reexport_tokens(sym_name, sym_tok)):
-                        sym_exact = summary.symbol_exact_tokens.get(sym_name, "")
-                        propagated.append((sym_name, sym_name, sym_tok, sym_exact, summary.symbol_kinds[sym_name]))
+                    if not any(tok in mid_tokens for tok in _barrel_reexport_tokens(sym_name, sym_tok)):
+                        continue
+                    sym_exact = summary.symbol_exact_tokens.get(sym_name, "")
+                    is_member = "." in sym_name or "::" in sym_name
+                    sep = "::" if "::" in sym_name and "." not in sym_name else "."
+                    root_name = sym_name.split(sep, 1)[0] if is_member else sym_name
+                    suffix_part = sym_name[len(root_name) :] if is_member else ""
+                    aliases_for_root = py_rs_aliases.get(root_name)
+                    if aliases_for_root:
+                        for alias in sorted(aliases_for_root):
+                            exp_sym = f"{alias}{suffix_part}"
+                            exp_exact = alias if (not is_member or sym_exact == root_name) else sym_exact
+                            _add_prop(sym_name, exp_sym, exp_exact.lower(), exp_exact, summary.symbol_kinds[sym_name])
+                        if root_name in py_rs_unaliased:
+                            _add_prop(sym_name, sym_name, sym_tok, sym_exact, summary.symbol_kinds[sym_name])
+                    else:
+                        _add_prop(sym_name, sym_name, sym_tok, sym_exact, summary.symbol_kinds[sym_name])
             if (
                 propagated
                 and mid_file in excluded_diff_files

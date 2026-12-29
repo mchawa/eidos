@@ -62,6 +62,21 @@ _TASK_PATH_TOKEN_RE = re.compile(
 )
 
 
+_INACTIVE_STATUS_SQL = "('deprecated', 'retired', 'archived', 'superseded', 'rejected')"
+_ACTIVE_ENTITY_SQL = f"LOWER(COALESCE(status, 'active')) NOT IN {_INACTIVE_STATUS_SQL}"
+_ACTIVE_E_SQL = f"LOWER(COALESCE(e.status, 'active')) NOT IN {_INACTIVE_STATUS_SQL}"
+_ACTIVE_INV_SQL = (
+    f"{_ACTIVE_ENTITY_SQL} AND NOT EXISTS ("
+    "SELECT 1 FROM entities _p WHERE _p.id = json_extract(data_json, '$.source_id') "
+    f"AND LOWER(COALESCE(_p.status, 'active')) IN {_INACTIVE_STATUS_SQL})"
+)
+_ACTIVE_E_INV_SQL = (
+    f"{_ACTIVE_E_SQL} AND (e.type != 'invariant' OR NOT EXISTS ("
+    "SELECT 1 FROM entities _p WHERE _p.id = json_extract(e.data_json, '$.source_id') "
+    f"AND LOWER(COALESCE(_p.status, 'active')) IN {_INACTIVE_STATUS_SQL}))"
+)
+
+
 def _matches_path_segment_boundary(fp_low: str, pt_low: str) -> bool:
     """Return True iff normalized ``pt_low`` matches ``fp_low`` on strict path-segment boundaries."""
     return (
@@ -127,18 +142,33 @@ def _resolve_task_symbol_path_and_ref_hits(
         sym_owners_exact: dict[str, set[str]] = defaultdict(set)
         sym_owners_ci: dict[str, set[str]] = defaultdict(set)
         ph_c = ",".join("?" for _ in compound_toks)
-        suffix_clauses = " OR ".join("substr(symbol, -(length(?) + 1)) = ? COLLATE NOCASE" for _ in compound_toks)
+        suffix_clauses = " OR ".join("substr(cs.symbol, -(length(?) + 1)) = ? COLLATE NOCASE" for _ in compound_toks)
         suffix_params = [val for tok in compound_toks for val in (tok, f"\\{tok}")]
         try:
             sym_rows = cursor.execute(
                 f"""
-                SELECT symbol, entity_id FROM code_symbols
-                WHERE is_test = 0 AND kind != 'import'
-                  AND (entity_id LIKE 'CMP-%' OR entity_id LIKE 'CNT-%')
-                  AND (symbol COLLATE NOCASE IN ({ph_c}) OR {suffix_clauses});
+                SELECT cs.symbol, cs.entity_id FROM code_symbols cs
+                LEFT JOIN entities e ON e.id = cs.entity_id
+                WHERE cs.is_test = 0 AND cs.kind != 'import'
+                  AND {_ACTIVE_E_SQL}
+                  AND (cs.entity_id LIKE 'CMP-%' OR cs.entity_id LIKE 'CNT-%')
+                  AND (cs.symbol COLLATE NOCASE IN ({ph_c}) OR {suffix_clauses});
                 """,
                 (*compound_toks, *suffix_params),
             ).fetchall()
+        except sqlite3.OperationalError:
+            try:
+                sym_rows = cursor.execute(
+                    f"""
+                    SELECT cs.symbol, cs.entity_id FROM code_symbols cs
+                    WHERE cs.is_test = 0 AND cs.kind != 'import'
+                      AND (cs.entity_id LIKE 'CMP-%' OR cs.entity_id LIKE 'CNT-%')
+                      AND (cs.symbol COLLATE NOCASE IN ({ph_c}) OR {suffix_clauses});
+                    """,
+                    (*compound_toks, *suffix_params),
+                ).fetchall()
+            except sqlite3.Error:
+                sym_rows = []
         except sqlite3.Error:
             sym_rows = []
         for sym, eid in sym_rows:
@@ -227,14 +257,16 @@ def _resolve_task_symbol_path_and_ref_hits(
                         best_meta[cid] = (2, "ast_reference", f"References symbol '{tok}' mentioned in task")
 
     if path_toks:
-        sm_clauses = " OR ".join("LOWER(symbol) LIKE ? ESCAPE '\\'" for _ in path_toks)
+        sm_clauses = " OR ".join("LOWER(sm.symbol) LIKE ? ESCAPE '\\'" for _ in path_toks)
         like_p_params = [f"%{escape_sql_like(pt)}%" for pt in path_toks]
         try:
             path_rows = cursor.execute(
                 f"""
-                SELECT DISTINCT symbol, entity_id FROM symbol_mappings
-                WHERE kind IN ('source_path', 'owned_path', 'inferred_path')
-                  AND (entity_id LIKE 'CMP-%' OR entity_id LIKE 'CNT-%')
+                SELECT DISTINCT sm.symbol, sm.entity_id FROM symbol_mappings sm
+                LEFT JOIN entities e ON e.id = sm.entity_id
+                WHERE sm.kind IN ('source_path', 'owned_path', 'inferred_path')
+                  AND {_ACTIVE_E_SQL}
+                  AND (sm.entity_id LIKE 'CMP-%' OR sm.entity_id LIKE 'CNT-%')
                   AND ({sm_clauses});
                 """,
                 tuple(like_p_params),
@@ -290,7 +322,7 @@ def _fetch_task_entity_hit(
 ) -> dict[str, Any] | None:
     """Fetch an entity row formatted as a task-match entry for ``build_tiered_context_slice``."""
     row = cursor.execute(
-        "SELECT id, type, title, file_path, data_json FROM entities WHERE id = ?;",
+        f"SELECT id, type, title, file_path, data_json FROM entities e WHERE e.id = ? AND {_ACTIVE_E_INV_SQL};",
         (eid,),
     ).fetchone()
     if not row:
@@ -383,6 +415,16 @@ class _SliceBuildState:
         src_str = str(source_fp or "").strip() or None
         return str(self.resolve_spec_ref(val, src_str) or "").strip()
 
+    def is_entity_active(self, eid: str) -> bool:
+        """Return True iff ``eid`` is an active entity (and if an invariant, its parent spec is also active)."""
+        return (
+            self.cursor.execute(
+                f"SELECT 1 FROM entities e WHERE e.id = ? AND {_ACTIVE_E_INV_SQL} LIMIT 1;",
+                (eid,),
+            ).fetchone()
+            is not None
+        )
+
     def expand_cap_to_components(
         self,
         cap_ids: list[str],
@@ -393,12 +435,12 @@ class _SliceBuildState:
             return
         cap_ids_json = orjson.dumps(cap_ids).decode("utf-8")
         cap_comp_rows = self.cursor.execute(
-            """
+            f"""
             SELECT DISTINCT e.id, e.title, e.type, e.file_path, e.data_json
             FROM edges ed
             JOIN entities e ON e.id = ed.target_id
             WHERE ed.source_id IN (SELECT value FROM json_each(?)) AND ed.rel_type = 'implements'
-              AND e.type IN ('tech/container', 'tech/component')
+              AND e.type IN ('tech/container', 'tech/component') AND {_ACTIVE_E_SQL}
             ORDER BY CASE WHEN e.type = 'tech/container' THEN 0 ELSE 1 END, e.id
             LIMIT 4;
             """,
@@ -454,31 +496,43 @@ class _SliceBuildState:
                 self.direct_inv_ids.append(eid)
             self.add_reason(eid, reason)
         elif etype in ("product/domain", "design/system"):
+            if etype == "product/domain":
+                self.domains.add(eid)
             member_reason = (
-                f"Member of FTS-matched domain {eid}"
+                f"Member of matched domain {eid}"
                 if etype == "product/domain"
-                else f"Styled by FTS-matched design system {eid}"
+                else f"Styled by matched design system {eid}"
             )
-            member_sql = (
-                """
-                SELECT e.id, e.title, e.type, e.file_path, e.data_json FROM edges ed
-                JOIN entities e ON e.id = ed.source_id
-                WHERE ed.target_id = ? AND ed.rel_type = 'realizes'
-                ORDER BY e.id;
-                """
-                if etype == "product/domain"
-                else """
-                SELECT e.id, e.title, e.type, e.file_path, e.data_json FROM edges ed
-                JOIN entities e ON e.id = ed.target_id
-                WHERE ed.source_id = ? AND ed.rel_type = 'styles_container'
-                ORDER BY e.id;
-                """
-            )
+            if etype == "product/domain":
+                member_raw = self.cursor.execute(
+                    f"""
+                    SELECT DISTINCT e.id, e.title, e.type, e.file_path, e.data_json
+                    FROM entities e
+                    WHERE {_ACTIVE_E_SQL}
+                      AND (
+                          e.id IN (SELECT source_id FROM edges WHERE target_id = ? AND rel_type = 'realizes')
+                          OR (e.domain = ? AND e.type IN ('tech/container', 'tech/component', 'product/capability'))
+                      )
+                    ORDER BY e.id;
+                    """,
+                    (eid, eid),
+                ).fetchall()
+            else:
+                member_raw = self.cursor.execute(
+                    f"""
+                    SELECT e.id, e.title, e.type, e.file_path, e.data_json FROM edges ed
+                    JOIN entities e ON e.id = ed.target_id
+                    WHERE ed.source_id = ? AND ed.rel_type = 'styles_container' AND {_ACTIVE_E_SQL}
+                    ORDER BY e.id;
+                    """,
+                    (eid,),
+                ).fetchall()
             member_rows = sorted(
-                self.cursor.execute(member_sql, (eid,)).fetchall(),
+                member_raw,
                 key=lambda r: (0 if r["id"] in ranks else 1, ranks.get(r["id"], 999), r["id"]),
             )
             member_ids: list[str] = []
+            dom_cap_ids: list[str] = []
             for row in member_rows:
                 m_data = orjson.loads(row["data_json"])
                 m_data["id"] = row["id"]
@@ -492,10 +546,13 @@ class _SliceBuildState:
                     self.matched_capabilities.setdefault(row["id"], m_data)
                     if row["id"] not in self.direct_cap_ids and row["id"] not in self.expanded_cap_ids:
                         self.expanded_cap_ids.append(row["id"])
+                    dom_cap_ids.append(row["id"])
                 else:
                     continue
                 member_ids.append(row["id"])
                 self.add_reason(row["id"], member_reason)
+            if etype == "product/domain" and dom_cap_ids:
+                self.expand_cap_to_components(dom_cap_ids, member_reason, member_ids)
             expanded = f"; expanded to {', '.join(member_ids)}" if member_ids else ""
             self.add_reason(eid, f"{reason}{expanded}")
         elif etype in SECONDARY_TASK_SLICE_ENTITY_TYPES:
@@ -506,10 +563,11 @@ class _SliceBuildState:
             )
             sec_rows = sorted(
                 self.cursor.execute(
-                    """
+                    f"""
                     SELECT DISTINCT e.id, e.title, e.type, e.file_path, e.data_json
                     FROM entities e
                     WHERE e.type IN ('product/capability', 'tech/container', 'tech/component', 'invariant')
+                      AND {_ACTIVE_E_INV_SQL}
                       AND (
                           e.id IN (
                               SELECT source_id FROM edges
@@ -587,46 +645,45 @@ def _resolve_component_seeds(state: _SliceBuildState, component: str | None) -> 
         return
     cursor = state.cursor
     escaped_c = escape_sql_like(c_clean)
+    ph_types = ",".join("?" for _ in TASK_SLICE_ENTITY_TYPES)
     comp_rows = cursor.execute(
-        """
+        f"""
         SELECT id, title, type, domain, file_path, data_json
         FROM entities
-        WHERE type IN ('tech/container', 'tech/component') AND UPPER(id) = ?
+        WHERE type IN ('tech/container', 'tech/component') AND {_ACTIVE_ENTITY_SQL} AND UPPER(id) = ?
         ORDER BY id ASC;
         """,
         (c_clean,),
     ).fetchall()
     if not comp_rows:
-        ph_types = ",".join("?" for _ in TASK_SLICE_ENTITY_TYPES)
         comp_rows = cursor.execute(
             f"""
             SELECT id, title, type, domain, file_path, data_json
-            FROM entities
-            WHERE type IN ({ph_types}) AND UPPER(id) = ?
-            ORDER BY id ASC;
+            FROM entities e
+            WHERE e.type IN ({ph_types}) AND {_ACTIVE_E_INV_SQL} AND UPPER(e.id) = ?
+            ORDER BY e.id ASC;
             """,
             (*TASK_SLICE_ENTITY_TYPES, c_clean),
         ).fetchall()
     if not comp_rows:
         comp_rows = cursor.execute(
-            """
+            f"""
             SELECT id, title, type, domain, file_path, data_json
             FROM entities
-            WHERE type IN ('tech/container', 'tech/component')
+            WHERE type IN ('tech/container', 'tech/component') AND {_ACTIVE_ENTITY_SQL}
               AND UPPER(id) LIKE '%' || ? || '%' ESCAPE '\\'
             ORDER BY length(id) ASC, id ASC;
             """,
             (escaped_c,),
         ).fetchall()
     if not comp_rows:
-        ph_types = ",".join("?" for _ in TASK_SLICE_ENTITY_TYPES)
         comp_rows = cursor.execute(
             f"""
             SELECT id, title, type, domain, file_path, data_json
-            FROM entities
-            WHERE type IN ({ph_types})
-              AND UPPER(id) LIKE '%' || ? || '%' ESCAPE '\\'
-            ORDER BY length(id) ASC, id ASC;
+            FROM entities e
+            WHERE e.type IN ({ph_types}) AND {_ACTIVE_E_INV_SQL}
+              AND UPPER(e.id) LIKE '%' || ? || '%' ESCAPE '\\'
+            ORDER BY length(e.id) ASC, e.id ASC;
             """,
             (*TASK_SLICE_ENTITY_TYPES, escaped_c),
         ).fetchall()
@@ -693,7 +750,10 @@ def _resolve_file_seeds(state: _SliceBuildState, files: list[str] | str | None) 
     for fpath in state.clean_files:
         matches = resolve_symbol_or_path_in_db(state.conn, fpath)
         primary_file_matches = [
-            m for m in matches if m["type"] in ("tech/container", "tech/component", "invariant", "tech/contract")
+            m
+            for m in matches
+            if m["type"] in ("tech/container", "tech/component", "invariant", "tech/contract")
+            and state.is_entity_active(str(m["entity_id"]))
         ]
         if primary_file_matches:
             for m in primary_file_matches:
@@ -723,7 +783,7 @@ def _resolve_file_seeds(state: _SliceBuildState, files: list[str] | str | None) 
         if not matches:
             spec_rows = list(
                 cursor.execute(
-                    "SELECT id, title, type, file_path, data_json FROM entities WHERE file_path = ? AND type != 'invariant';",
+                    f"SELECT id, title, type, file_path, data_json FROM entities WHERE file_path = ? AND type != 'invariant' AND {_ACTIVE_ENTITY_SQL};",
                     (fpath,),
                 ).fetchall()
             )
@@ -734,7 +794,7 @@ def _resolve_file_seeds(state: _SliceBuildState, files: list[str] | str | None) 
                 except ValueError:
                     eidos_rel_prefix = "eidos"
                 for ds_row in cursor.execute(
-                    "SELECT id, title, type, file_path, data_json FROM entities WHERE type = 'design/system';"
+                    f"SELECT id, title, type, file_path, data_json FROM entities WHERE type = 'design/system' AND {_ACTIVE_ENTITY_SQL};"
                 ).fetchall():
                     ds_data = orjson.loads(ds_row["data_json"])
                     tokens = ds_data.get("tokens") if isinstance(ds_data.get("tokens"), dict) else {}
@@ -821,6 +881,8 @@ def _resolve_file_seeds(state: _SliceBuildState, files: list[str] | str | None) 
             ]
         for m in matches:
             eid = m["entity_id"]
+            if not state.is_entity_active(str(eid)):
+                continue
             etype = m["type"]
             data = m["data"]
             data["id"] = eid
@@ -845,6 +907,7 @@ def _resolve_task_seeds(state: _SliceBuildState, component: str | None, task: st
         eidos_dir=fts_eidos_dir,
         query_embedding=state.query_embedding,
         allow_refresh=state.allow_cache_writes,
+        active_only=True,
     )
     raw_primary_hits = [m for m in raw_matches if m["type"] in PRIMARY_TASK_SLICE_ENTITY_TYPES][:8]
     if len(raw_primary_hits) < 8 and len(raw_matches) >= 12:
@@ -858,6 +921,7 @@ def _resolve_task_seeds(state: _SliceBuildState, component: str | None, task: st
             eidos_dir=fts_eidos_dir,
             query_embedding=state.query_embedding,
             allow_refresh=state.allow_cache_writes,
+            active_only=True,
         ):
             if m["id"] not in seen_primary:
                 raw_primary_hits.append(m)
@@ -970,7 +1034,7 @@ def _expand_direct_invariant_owners_and_parents(
         if parent_cap:
             if parent_cap not in state.matched_capabilities:
                 row = cursor.execute(
-                    "SELECT id, title, type, domain, file_path, data_json FROM entities WHERE id = ?;",
+                    f"SELECT id, title, type, domain, file_path, data_json FROM entities WHERE id = ? AND {_ACTIVE_ENTITY_SQL};",
                     (parent_cap,),
                 ).fetchone()
                 if row:
@@ -987,7 +1051,7 @@ def _expand_direct_invariant_owners_and_parents(
         parent_pol = inv_data.get("policy_id")
         if parent_pol and parent_pol not in state.matched_policies:
             row = cursor.execute(
-                "SELECT id, title, type, domain, file_path, data_json FROM entities WHERE id = ?;",
+                f"SELECT id, title, type, domain, file_path, data_json FROM entities WHERE id = ? AND {_ACTIVE_ENTITY_SQL};",
                 (parent_pol,),
             ).fetchone()
             if row:
@@ -1002,7 +1066,7 @@ def _expand_direct_invariant_owners_and_parents(
             parent_comp = state.resolve_entity_ref(inv_data.get(parent_comp_key), inv_fp)
             if parent_comp and parent_comp not in state.matched_components:
                 row = cursor.execute(
-                    "SELECT id, title, type, domain, file_path, data_json FROM entities WHERE id = ?;",
+                    f"SELECT id, title, type, domain, file_path, data_json FROM entities WHERE id = ? AND {_ACTIVE_ENTITY_SQL};",
                     (parent_comp,),
                 ).fetchone()
                 if row:
@@ -1019,7 +1083,7 @@ def _expand_direct_invariant_owners_and_parents(
         )
         if parent_uic:
             row = cursor.execute(
-                "SELECT id, title, type, domain, file_path, data_json FROM entities WHERE id = ?;",
+                f"SELECT id, title, type, domain, file_path, data_json FROM entities WHERE id = ? AND {_ACTIVE_ENTITY_SQL};",
                 (parent_uic,),
             ).fetchone()
             if row:
@@ -1053,7 +1117,7 @@ def _expand_direct_invariant_owners_and_parents(
 
     if not state.any_matched and not state.has_explicit_query:
         cursor.execute(
-            "SELECT id, title, type, domain, file_path, data_json FROM entities WHERE type IN ('tech/container', 'tech/component');"
+            f"SELECT id, title, type, domain, file_path, data_json FROM entities WHERE type IN ('tech/container', 'tech/component') AND {_ACTIVE_ENTITY_SQL};"
         )
         for row in cursor.fetchall():
             c_data = orjson.loads(row["data_json"])
@@ -1081,7 +1145,7 @@ def _expand_direct_invariant_owners_and_parents(
                 c_data["container"] = parent_cnt
             if parent_cnt not in state.matched_components:
                 row = cursor.execute(
-                    "SELECT id, title, type, domain, file_path, data_json FROM entities WHERE id = ?;",
+                    f"SELECT id, title, type, domain, file_path, data_json FROM entities WHERE id = ? AND {_ACTIVE_ENTITY_SQL};",
                     (parent_cnt,),
                 ).fetchone()
                 if row:
@@ -1112,7 +1176,7 @@ def _expand_direct_invariant_owners_and_parents(
                 c_data["container"] = parent_cnt
             if parent_cnt not in state.matched_components:
                 row = cursor.execute(
-                    "SELECT id, title, type, domain, file_path, data_json FROM entities WHERE id = ?;",
+                    f"SELECT id, title, type, domain, file_path, data_json FROM entities WHERE id = ? AND {_ACTIVE_ENTITY_SQL};",
                     (parent_cnt,),
                 ).fetchone()
                 if row:
