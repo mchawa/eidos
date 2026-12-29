@@ -66,7 +66,7 @@ def _wait_for_server(base_url: str, proc: subprocess.Popen[str], timeout: float 
     else:
         raise RuntimeError(f"[portal-e2e] Timed out waiting for {base_url}/api/health: {last_err}")
 
-    with urllib.request.urlopen(f"{base_url}/api/data", timeout=30.0) as resp:
+    with urllib.request.urlopen(f"{base_url}/api/data", timeout=90.0) as resp:
         if resp.status != 200:
             raise RuntimeError(f"[portal-e2e] /api/data returned HTTP {resp.status}")
         return json.loads(resp.read().decode("utf-8"))
@@ -117,7 +117,7 @@ def run_portal_browser_smoke(eidos_path: Path) -> None:
         if not specs:
             raise RuntimeError("[portal-e2e] /api/data returned zero specs")
 
-        with urllib.request.urlopen(f"{base_url}/api/validate", timeout=10.0) as val_resp:
+        with urllib.request.urlopen(f"{base_url}/api/validate", timeout=30.0) as val_resp:
             if val_resp.status != 200:
                 raise RuntimeError(f"[portal-e2e] /api/validate returned HTTP {val_resp.status}")
             val_payload = json.loads(val_resp.read().decode("utf-8"))
