@@ -19,10 +19,15 @@ from eidos.core.spec.contracts.schema_ref import (
     decode_xml_probe_without_comments,
     try_scan_js_regex_literal,
 )
+from eidos.core.spec.markdown_blocks import (
+    escape_pipes_outside_backticks,
+    iter_inline_code_spans,
+    normalize_commonmark_newlines,
+    parse_commonmark_tokens,
+)
 from eidos.core.spec.models import SpecDocument, ValidationReport
 from eidos.core.spec.parser import (
     YamlError,
-    parse_markdown_tokens,
     safe_load_yaml,
     scan_markdown_h2_sections,
     strip_markdown_fenced_blocks,
@@ -450,7 +455,7 @@ _MD_TABLE_SEP_RE = re.compile(r"^\s*\|?\s*:?-{1,}:?\s*(?:\|\s*:?-{1,}:?\s*)*\|?\
 
 
 def split_markdown_table_cells(stripped_line: str) -> list[str]:
-    """Split a Markdown pipe table row on unescaped ``|`` delimiters outside backtick code spans."""
+    """Split a Markdown pipe table row on unescaped ``|`` delimiters outside backtick code spans in O(N) time."""
     s = stripped_line.strip()
     if not s or "|" not in s:
         return []
@@ -467,34 +472,32 @@ def split_markdown_table_cells(stripped_line: str) -> list[str]:
 
     cells: list[str] = []
     buf: list[str] = []
-    i = 0
-    n = len(s)
-    while i < n:
-        ch = s[i]
-        if ch == "`":
-            j = i
-            while j < n and s[j] == "`":
-                j += 1
-            ticks = s[i:j]
-            close_bt = s.find(ticks, j)
-            if close_bt != -1:
-                buf.append(s[i : close_bt + len(ticks)])
-                i = close_bt + len(ticks)
-                continue
-            buf.append(ticks)
-            i = j
-            continue
-        if ch == "\\" and i + 1 < n and s[i + 1] == "|":
-            buf.append("|")
-            i += 2
-            continue
-        if ch == "|":
-            cells.append("".join(buf).strip())
-            buf = []
-            i += 1
-            continue
-        buf.append(ch)
-        i += 1
+
+    def _consume_plain(seg: str) -> None:
+        nonlocal buf
+        i = 0
+        n = len(seg)
+        while i < n:
+            ch = seg[i]
+            if ch == "\\" and i + 1 < n and seg[i + 1] == "|":
+                buf.append("|")
+                i += 2
+            elif ch == "|":
+                cells.append("".join(buf).strip())
+                buf = []
+                i += 1
+            else:
+                buf.append(ch)
+                i += 1
+
+    pos = 0
+    for span_start, span_end in iter_inline_code_spans(s):
+        if span_start > pos:
+            _consume_plain(s[pos:span_start])
+        buf.append(s[span_start:span_end])
+        pos = span_end
+    if pos < len(s):
+        _consume_plain(s[pos:])
     cells.append("".join(buf).strip())
     return cells
 
@@ -511,33 +514,7 @@ def _clean_markdown_table_cell(raw_cell: str) -> str:
     return cell
 
 
-def _escape_pipes_outside_backticks(cell: str) -> str:
-    """Escape literal ``|`` characters outside Markdown backtick code spans for lossless GFM row re-serialization."""
-    if "|" not in cell:
-        return cell
-    if "`" not in cell:
-        return cell.replace("|", r"\|")
-    out: list[str] = []
-    i = 0
-    n = len(cell)
-    while i < n:
-        ch = cell[i]
-        if ch == "`":
-            j = i
-            while j < n and cell[j] == "`":
-                j += 1
-            ticks = cell[i:j]
-            close_bt = cell.find(ticks, j)
-            if close_bt != -1:
-                out.append(cell[i : close_bt + len(ticks)])
-                i = close_bt + len(ticks)
-                continue
-            out.append(ticks)
-            i = j
-            continue
-        out.append(r"\|" if ch == "|" else ch)
-        i += 1
-    return "".join(out)
+_escape_pipes_outside_backticks = escape_pipes_outside_backticks
 
 
 def iter_markdown_section_rows(
@@ -546,9 +523,9 @@ def iter_markdown_section_rows(
     """Yield ``(raw_text, clean_cells_or_None, in_gfm_table, is_first_row_of_table)`` across a Markdown section."""
     if not sec_chunk:
         return
-    normalized = sec_chunk.replace("\r\n", "\n").replace("\r", "\n")
+    normalized = normalize_commonmark_newlines(sec_chunk)
     lines = normalized.split("\n")
-    tokens = parse_markdown_tokens(normalized)
+    tokens = parse_commonmark_tokens(normalized, allow_html=False, enable_gfm=True, parse_inline=False)
 
     table_blocks: list[tuple[int, int, list[list[str]]]] = []
     idx = 0

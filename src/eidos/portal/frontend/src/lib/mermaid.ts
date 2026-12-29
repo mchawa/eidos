@@ -408,7 +408,53 @@ const MERMAID_SVG_FORBIDDEN_TAGS = new Set<string>([
   "handler",
 ]);
 
-const FOREIGN_OBJECT_FORBIDDEN_TAGS = new Set<string>(["style", "svg", "math", "foreignobject"]);
+// Option A strict HTML allowlist inside Mermaid `<foreignObject>` label subtrees:
+// only benign phrasing/layout tags survive; active/media/form/embedded subtrees are removed,
+// and any other disallowed tag (such as `<a>`, `<details>`, `<table>`, custom elements) is unwrapped.
+const FOREIGN_OBJECT_ALLOWED_TAGS = new Set<string>([
+  "div",
+  "span",
+  "p",
+  "br",
+  "b",
+  "strong",
+  "i",
+  "em",
+  "code",
+  "small",
+  "sub",
+  "sup",
+  "ul",
+  "ol",
+  "li",
+]);
+
+const FOREIGN_OBJECT_DROP_SUBTREE_TAGS = new Set<string>([
+  "style",
+  "svg",
+  "math",
+  "foreignobject",
+  "canvas",
+  "marquee",
+  "portal",
+  "slot",
+  "title",
+  "head",
+  "html",
+  "body",
+]);
+
+// Only Mermaid 12.4.1's own label classes are allowed inside `<foreignObject>`, blocking
+// portal hook spoofing (`md-*`, `heading-anchor-link`) AND Tailwind utility-class overlays
+// (e.g. `class="fixed inset-0 z-50 w-screen h-screen"`).
+const FOREIGN_OBJECT_ALLOWED_CLASSES = new Set<string>([
+  "labelBkg",
+  "nodeLabel",
+  "edgeLabel",
+  "markdown-node-label",
+  "cluster-label",
+  "label",
+]);
 
 const ALWAYS_FORBIDDEN_ATTRS = new Set<string>([
   "popover",
@@ -454,20 +500,75 @@ const RESERVED_PORTAL_IDS = new Set<string>([
   "c4ActiveDiagram",
 ]);
 
-const FORBIDDEN_CSS_PROPS = new Set<string>([
-  "z-index",
-  "behavior",
-  "-moz-binding",
-  "inset",
-  "inset-block",
-  "inset-inline",
-  "inset-block-start",
-  "inset-block-end",
-  "inset-inline-start",
-  "inset-inline-end",
+// Strict allowlist of SVG stylesheet & SVG element inline CSS properties emitted by Mermaid 12.4.1.
+// Any unlisted property (`position`, `inset*`, `top`/`left`/`right`/`bottom`, `z-index`,
+// `background-image`, `border-image`, `content`, arbitrary `--*`, future CSS features) is blocked.
+const SVG_ALLOWED_CSS_PROPS = new Set<string>([
+  "--mermaid-font-family",
+  "fill",
+  "fill-opacity",
+  "fill-rule",
+  "stroke",
+  "stroke-width",
+  "stroke-dasharray",
+  "stroke-dashoffset",
+  "stroke-linecap",
+  "stroke-linejoin",
+  "stroke-miterlimit",
+  "stroke-opacity",
+  "opacity",
+  "rx",
+  "ry",
+  "shape-rendering",
+  "filter",
+  "clip-path",
+  "mask",
+  "marker-start",
+  "marker-mid",
+  "marker-end",
+  "dominant-baseline",
+  "alignment-baseline",
+  "text-anchor",
+  "dy",
+  "color",
+  "background",
+  "background-color",
+  "border",
+  "border-top",
+  "border-right",
+  "border-bottom",
+  "border-left",
+  "border-radius",
+  "box-shadow",
+  "font-family",
+  "font-size",
+  "font-style",
+  "font-weight",
+  "line-height",
+  "text-align",
+  "text-decoration",
+  "vertical-align",
+  "white-space",
+  "word-break",
+  "padding",
+  "margin",
+  "display",
+  "align-items",
+  "justify-content",
+  "max-width",
+  "min-width",
+  "width",
+  "height",
+  "overflow",
+  "cursor",
+  "pointer-events",
+  "animation",
+  "transition-duration",
+  "transform",
+  "scale",
 ]);
 
-const SVG_URL_PRESENTATION_ATTRS = new Set<string>([
+const SVG_LOCAL_URL_PROPS = new Set<string>([
   "fill",
   "stroke",
   "filter",
@@ -476,11 +577,23 @@ const SVG_URL_PRESENTATION_ATTRS = new Set<string>([
   "marker-start",
   "marker-mid",
   "marker-end",
+]);
+
+const SVG_URL_PRESENTATION_ATTRS = new Set<string>([
+  ...SVG_LOCAL_URL_PROPS,
   "cursor",
 ]);
 
 const LOCAL_FRAGMENT_REF_RE = /^#[A-Za-z0-9_.:-]+$/;
-const SAFE_CSS_PROP_RE = /^(?:--|-?[a-z])[a-z0-9-]*$/;
+const VIEWPORT_UNIT_RE = /\d(?:(?:d|s|l)?(?:vw|vh|vi|vb|vmin|vmax)|cq(?:w|h|i|b|min|max))\b/i;
+const SAFE_HEX_COLOR_RE = /^#(?:[0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
+const SAFE_NAMED_COLOR_RE = /^[a-z]{3,24}$/i;
+const SAFE_RGB_COLOR_RE =
+  /^rgba?\(\s*(\d+(?:\.\d+)?%?)(?:\s*,\s*|\s+)(\d+(?:\.\d+)?%?)(?:\s*,\s*|\s+)(\d+(?:\.\d+)?%?)(?:\s*[,/]\s*(\d+(?:\.\d+)?%?))?\s*\)$/i;
+const SAFE_HSL_COLOR_RE =
+  /^hsla?\(\s*(-?\d+(?:\.\d+)?(?:deg|rad|grad|turn)?)(?:\s*,\s*|\s+)(\d+(?:\.\d+)?%)(?:\s*,\s*|\s+)(\d+(?:\.\d+)?%)(?:\s*[,/]\s*(\d+(?:\.\d+)?%?))?\s*\)$/i;
+const BOUNDED_LENGTH_RE = /^(\d+(?:\.\d+)?)(px|em|rem|%)$/i;
+const UNITLESS_NUMBER_RE = /^\d+(?:\.\d+)?$/;
 
 function decodeCssEscapes(raw: string): string {
   return raw
@@ -567,7 +680,112 @@ function hasOnlySafeLocalUrlRefs(decodedVal: string): boolean {
   return true;
 }
 
-function sanitizeInlineCss(rawStyle: string, options: { allowLocalUrl: boolean }): string {
+function validateBoundedCssLength(
+  token: string,
+  limits: { minPx?: number; maxPx: number; minEm?: number; maxEm: number; minPct?: number; maxPct: number }
+): string | null {
+  const minPx = limits.minPx ?? 0;
+  if (token === "0") {
+    return minPx <= 0 ? "0" : null;
+  }
+  const match = BOUNDED_LENGTH_RE.exec(token);
+  if (!match) return null;
+  const num = Number.parseFloat(match[1]);
+  const unit = match[2].toLowerCase();
+  if (!Number.isFinite(num) || num < 0) return null;
+  if (unit === "px") {
+    return num >= minPx && num <= limits.maxPx ? `${match[1]}px` : null;
+  }
+  if (unit === "em" || unit === "rem") {
+    const minEm = limits.minEm ?? 0;
+    return num >= minEm && num <= limits.maxEm ? `${match[1]}${unit}` : null;
+  }
+  const minPct = limits.minPct ?? 0;
+  return num >= minPct && num <= limits.maxPct ? `${match[1]}%` : null;
+}
+
+function validateSafeCssColor(val: string): string | null {
+  if (SAFE_HEX_COLOR_RE.test(val) || SAFE_NAMED_COLOR_RE.test(val)) {
+    return val.toLowerCase();
+  }
+  if (SAFE_RGB_COLOR_RE.test(val) || SAFE_HSL_COLOR_RE.test(val)) {
+    return val.replace(/\s+/g, " ");
+  }
+  return null;
+}
+
+function validateSafeCssBorder(val: string): string | null {
+  const lower = val.toLowerCase();
+  if (lower === "none" || lower === "0") return lower;
+  const match = /^(\d+(?:\.\d+)?px|0)\s+(solid|dashed|dotted|double)\s+(.+)$/i.exec(val);
+  if (!match) return null;
+  const width = validateBoundedCssLength(match[1], { maxPx: 8, maxEm: 0, maxPct: 0 });
+  const color = validateSafeCssColor(match[3].trim());
+  if (!width || !color) return null;
+  return `${width} ${match[2].toLowerCase()} ${color}`;
+}
+
+function validateForeignObjectWidth(val: string, allowNone: boolean): string | null {
+  const lower = val.toLowerCase();
+  if (
+    lower === "auto" ||
+    lower === "fit-content" ||
+    lower === "max-content" ||
+    lower === "min-content" ||
+    (allowNone && lower === "none")
+  ) {
+    return lower;
+  }
+  return validateBoundedCssLength(val, { maxPx: 1200, maxEm: 80, maxPct: 100 });
+}
+
+// Strict Option A allowlist of benign Mermaid/C4 `<foreignObject>` layout & typography CSS
+// properties with bounded literal value validators. Unknown properties, positioning, stacking,
+// custom properties (`--*`), CSS functions (`var()`, `url()`, `image()`, `calc()`, `expression()`),
+// and viewport units (`vw`/`vh`) are rejected by default.
+const FOREIGN_OBJECT_CSS_VALIDATORS: Record<string, (val: string) => string | null> = {
+  display: (val) =>
+    /^(?:table|table-cell|block|inline|inline-block)$/i.test(val) ? val.toLowerCase() : null,
+  "white-space": (val) =>
+    /^(?:normal|nowrap|pre|pre-wrap|pre-line|break-spaces)$/i.test(val) ? val.toLowerCase() : null,
+  "word-break": (val) =>
+    /^(?:normal|break-word|break-all|keep-all)$/i.test(val) ? val.toLowerCase() : null,
+  "text-align": (val) =>
+    /^(?:left|right|center|start|end)$/i.test(val) ? val.toLowerCase() : null,
+  "line-height": (val) => {
+    if (val.toLowerCase() === "normal") return "normal";
+    if (UNITLESS_NUMBER_RE.test(val)) {
+      const n = Number.parseFloat(val);
+      return Number.isFinite(n) && n >= 0.5 && n <= 4 ? val : null;
+    }
+    return validateBoundedCssLength(val, { minPx: 8, maxPx: 64, minEm: 0.5, maxEm: 4, minPct: 50, maxPct: 400 });
+  },
+  width: (val) => validateForeignObjectWidth(val, false),
+  "min-width": (val) => validateForeignObjectWidth(val, false),
+  "max-width": (val) => validateForeignObjectWidth(val, true),
+  padding: (val) => {
+    const parts = val.split(/\s+/).filter(Boolean);
+    if (parts.length < 1 || parts.length > 4) return null;
+    const clean: string[] = [];
+    for (const part of parts) {
+      const ok = validateBoundedCssLength(part, { maxPx: 48, maxEm: 3, maxPct: 25 });
+      if (!ok) return null;
+      clean.push(ok);
+    }
+    return clean.join(" ");
+  },
+  "font-size": (val) =>
+    validateBoundedCssLength(val, { minPx: 6, maxPx: 48, minEm: 0.5, maxEm: 3, minPct: 50, maxPct: 300 }),
+  "font-weight": (val) =>
+    /^(?:normal|bold|bolder|lighter|[1-9]00)$/i.test(val) ? val.toLowerCase() : null,
+  "font-style": (val) =>
+    /^(?:normal|italic|oblique)$/i.test(val) ? val.toLowerCase() : null,
+  color: validateSafeCssColor,
+  "background-color": validateSafeCssColor,
+  border: validateSafeCssBorder,
+};
+
+function sanitizeForeignObjectCss(rawStyle: string): string {
   const withoutComments = rawStyle.replace(/\/\*[\s\S]*?(?:\*\/|$)/g, "");
   const kept: string[] = [];
   for (const decl of splitCssDeclarations(withoutComments)) {
@@ -578,51 +796,105 @@ function sanitizeInlineCss(rawStyle: string, options: { allowLocalUrl: boolean }
     if (!rawProp || !rawVal) continue;
 
     const prop = decodeCssEscapes(rawProp).replace(/[\u0000-\u001F\u007F]+/g, "").trim().toLowerCase();
-    if (!SAFE_CSS_PROP_RE.test(prop)) continue;
-    if (FORBIDDEN_CSS_PROPS.has(prop)) continue;
-    if (!options.allowLocalUrl && prop.startsWith("--")) continue;
+    const validator = Object.prototype.hasOwnProperty.call(FOREIGN_OBJECT_CSS_VALIDATORS, prop)
+      ? FOREIGN_OBJECT_CSS_VALIDATORS[prop]
+      : undefined;
+    if (!validator) continue;
 
-    const decodedVal = decodeCssEscapes(rawVal).replace(/[\u0000-\u001F\u007F]+/g, " ").trim();
-    const compactVal = decodedVal.replace(/\s+/g, "").toLowerCase();
-    if (
-      /@import\b/i.test(decodedVal) ||
-      /expression\s*\(/i.test(decodedVal) ||
-      compactVal.includes("expression(") ||
-      /(?:-webkit-)?image-set\s*\(/i.test(decodedVal) ||
-      compactVal.includes("image-set(") ||
-      /(?:^|[^a-z0-9_-])image\s*\(/i.test(decodedVal) ||
-      /(?:^|[^a-z0-9_-])image\(/.test(compactVal) ||
-      /\bsrc\s*\(/i.test(decodedVal) ||
-      /(?:^|[^a-z0-9_-])src\(/.test(compactVal) ||
-      /(?:javascript|vbscript|data)\s*:/i.test(decodedVal) ||
-      /(?:javascript|vbscript|data):/i.test(compactVal)
-    ) {
-      continue;
-    }
-    if (prop === "position") {
-      const normPos = decodedVal.replace(/!important/gi, "").trim().toLowerCase();
-      if (
-        /\b(?:fixed|sticky|absolute)\b/i.test(normPos) ||
-        /\bvar\s*\(/i.test(normPos) ||
-        compactVal.includes("var(")
-      ) {
-        continue;
-      }
-    }
-    if (/url\s*\(/i.test(decodedVal) || compactVal.includes("url(")) {
-      if (!options.allowLocalUrl || !hasOnlySafeLocalUrlRefs(decodedVal)) continue;
-    }
-    kept.push(`${prop}: ${rawVal}`);
+    const decodedVal = decodeCssEscapes(rawVal)
+      .replace(/[\u0000-\u001F\u007F]+/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    const importantMatch = /\s*!\s*important\s*$/i.exec(decodedVal);
+    const isImportant = Boolean(importantMatch);
+    const coreVal = (importantMatch ? decodedVal.slice(0, importantMatch.index) : decodedVal).trim();
+    if (!coreVal || coreVal.length > 128 || /[\\;{}@<>'"]/.test(coreVal)) continue;
+
+    const validated = validator(coreVal);
+    if (!validated) continue;
+    kept.push(`${prop}: ${validated}${isImportant ? " !important" : ""}`);
   }
   return kept.join("; ");
 }
 
-function stripCssImportAtRules(cssText: string): string {
+function hasUnsafeCssFunctionOrScheme(decodedVal: string): boolean {
+  const compactVal = decodedVal.replace(/\s+/g, "").toLowerCase();
+  return (
+    /@import\b/i.test(decodedVal) ||
+    /expression\s*\(/i.test(decodedVal) ||
+    compactVal.includes("expression(") ||
+    /(?:^|[^a-z0-9_-])var\s*\(/i.test(decodedVal) ||
+    /(?:^|[^a-z0-9_-])var\(/.test(compactVal) ||
+    /(?:^|[^a-z0-9_-])env\s*\(/i.test(decodedVal) ||
+    /(?:^|[^a-z0-9_-])env\(/.test(compactVal) ||
+    /(?:-webkit-)?image-set\s*\(/i.test(decodedVal) ||
+    compactVal.includes("image-set(") ||
+    /(?:^|[^a-z0-9_-])image\s*\(/i.test(decodedVal) ||
+    /(?:^|[^a-z0-9_-])image\(/.test(compactVal) ||
+    /(?:^|[^a-z0-9_-])cross-fade\s*\(/i.test(decodedVal) ||
+    compactVal.includes("cross-fade(") ||
+    /(?:^|[^a-z0-9_-])element\s*\(/i.test(decodedVal) ||
+    /(?:^|[^a-z0-9_-])element\(/.test(compactVal) ||
+    /\bsrc\s*\(/i.test(decodedVal) ||
+    /(?:^|[^a-z0-9_-])src\(/.test(compactVal) ||
+    /(?:javascript|vbscript|data)\s*:/i.test(decodedVal) ||
+    /(?:javascript|vbscript|data):/i.test(compactVal)
+  );
+}
+
+function sanitizeSvgCss(rawStyle: string): string {
+  const withoutComments = rawStyle.replace(/\/\*[\s\S]*?(?:\*\/|$)/g, "");
+  const kept: string[] = [];
+  for (const decl of splitCssDeclarations(withoutComments)) {
+    const colonIdx = decl.indexOf(":");
+    if (colonIdx <= 0) continue;
+    const rawProp = decl.slice(0, colonIdx).trim();
+    const rawVal = decl.slice(colonIdx + 1).trim();
+    if (!rawProp || !rawVal) continue;
+
+    const prop = decodeCssEscapes(rawProp).replace(/[\u0000-\u001F\u007F]+/g, "").trim().toLowerCase();
+    if (!SVG_ALLOWED_CSS_PROPS.has(prop)) continue;
+
+    const decodedVal = decodeCssEscapes(rawVal).replace(/[\u0000-\u001F\u007F]+/g, " ").trim();
+    if (!decodedVal) continue;
+    if (hasUnsafeCssFunctionOrScheme(decodedVal) || VIEWPORT_UNIT_RE.test(decodedVal)) {
+      continue;
+    }
+
+    const compactVal = decodedVal.replace(/\s+/g, "").toLowerCase();
+    if (/url\s*\(/i.test(decodedVal) || compactVal.includes("url(")) {
+      if (!SVG_LOCAL_URL_PROPS.has(prop) || !hasOnlySafeLocalUrlRefs(decodedVal)) continue;
+    }
+    kept.push(`${prop}: ${decodedVal}`);
+  }
+  return kept.join("; ");
+}
+
+function stripUnsafeCssAtRules(cssText: string): string {
   let out = "";
   let i = 0;
   const n = cssText.length;
+  let outerQuote = "";
   while (i < n) {
-    if (cssText[i] === "@") {
+    const curCh = cssText[i];
+    if (outerQuote) {
+      out += curCh;
+      if (curCh === "\\" && i + 1 < n) {
+        i += 1;
+        out += cssText[i];
+      } else if (curCh === outerQuote) {
+        outerQuote = "";
+      }
+      i += 1;
+      continue;
+    }
+    if (curCh === '"' || curCh === "'") {
+      outerQuote = curCh;
+      out += curCh;
+      i += 1;
+      continue;
+    }
+    if (curCh === "@") {
       let end = i + 1;
       let quote = "";
       while (end < n) {
@@ -641,59 +913,159 @@ function stripCssImportAtRules(cssText: string): string {
         end += 1;
       }
       const head = decodeCssEscapes(cssText.slice(i, end)).trimStart().toLowerCase();
-      if (head.startsWith("@import")) {
-        i = end < n && cssText[end] === ";" ? end + 1 : end;
+      if (/^@(?:-webkit-)?keyframes\b/.test(head)) {
+        out += curCh;
+        i += 1;
         continue;
       }
+      if (end < n && cssText[end] === "{") {
+        let depth = 1;
+        let k = end + 1;
+        let bQuote = "";
+        while (k < n && depth > 0) {
+          const ch = cssText[k];
+          if (bQuote) {
+            if (ch === "\\" && k + 1 < n) {
+              k += 2;
+              continue;
+            }
+            if (ch === bQuote) bQuote = "";
+          } else if (ch === '"' || ch === "'") {
+            bQuote = ch;
+          } else if (ch === "{") {
+            depth += 1;
+          } else if (ch === "}") {
+            depth -= 1;
+          }
+          k += 1;
+        }
+        i = k;
+        continue;
+      }
+      i = end < n && cssText[end] === ";" ? end + 1 : end;
+      continue;
     }
-    out += cssText[i];
+    out += curCh;
     i += 1;
   }
   return out;
 }
 
+function findMatchingCssBrace(cssText: string, openIdx: number): number {
+  let depth = 1;
+  let i = openIdx + 1;
+  let quote = "";
+  while (i < cssText.length && depth > 0) {
+    const ch = cssText[i];
+    if (quote) {
+      if (ch === "\\" && i + 1 < cssText.length) {
+        i += 2;
+        continue;
+      }
+      if (ch === quote) quote = "";
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === "{") {
+      depth += 1;
+    } else if (ch === "}") {
+      depth -= 1;
+      if (depth === 0) return i;
+    }
+    i += 1;
+  }
+  return cssText.length;
+}
+
+function findNextTopLevelCssChar(cssText: string, start: number, target: string): number {
+  let quote = "";
+  let parenDepth = 0;
+  for (let i = start; i < cssText.length; i += 1) {
+    const ch = cssText[i];
+    if (quote) {
+      if (ch === "\\" && i + 1 < cssText.length) {
+        i += 1;
+        continue;
+      }
+      if (ch === quote) quote = "";
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === "(") {
+      parenDepth += 1;
+    } else if (ch === ")") {
+      if (parenDepth > 0) parenDepth -= 1;
+    } else if (ch === target && parenDepth === 0) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+function sanitizeCssBlockBody(body: string, depth = 0): string {
+  if (depth > 8) return "";
+  const firstOpen = findNextTopLevelCssChar(body, 0, "{");
+  if (firstOpen < 0) {
+    return sanitizeSvgCss(body);
+  }
+
+  let out = "";
+  let pos = 0;
+  while (pos < body.length) {
+    const openIdx = findNextTopLevelCssChar(body, pos, "{");
+    if (openIdx < 0) {
+      const cleanTail = sanitizeSvgCss(body.slice(pos));
+      if (cleanTail) {
+        out += out ? ` ${cleanTail}` : cleanTail;
+      }
+      break;
+    }
+    const closeIdx = findMatchingCssBrace(body, openIdx);
+    const prelude = body.slice(pos, openIdx);
+
+    // Split prelude at the last top-level semicolon: anything before it is bare CSS Nesting
+    // declarations (sanitized via sanitizeSvgCss); only the remainder is the nested selector.
+    let lastSemi = -1;
+    let searchFrom = 0;
+    while (searchFrom < prelude.length) {
+      const semi = findNextTopLevelCssChar(prelude, searchFrom, ";");
+      if (semi < 0) break;
+      lastSemi = semi;
+      searchFrom = semi + 1;
+    }
+    if (lastSemi >= 0) {
+      const cleanDecls = sanitizeSvgCss(prelude.slice(0, lastSemi));
+      if (cleanDecls) {
+        out += `${cleanDecls}; `;
+      }
+    }
+    const selector = lastSemi >= 0 ? prelude.slice(lastSemi + 1) : prelude;
+    const inner = body.slice(openIdx + 1, closeIdx);
+    const cleanInner = sanitizeCssBlockBody(inner, depth + 1);
+    if (!hasUnsafeCssFunctionOrScheme(decodeCssEscapes(selector))) {
+      out += `${selector}{${cleanInner}}`;
+    }
+    pos = closeIdx < body.length ? closeIdx + 1 : body.length;
+  }
+  return out;
+}
+
 function sanitizeSvgStyleSheet(cssText: string): string {
-  const stripped = stripCssImportAtRules(cssText.replace(/\/\*[\s\S]*?(?:\*\/|$)/g, ""));
+  const stripped = stripUnsafeCssAtRules(cssText.replace(/\/\*[\s\S]*?(?:\*\/|$)/g, ""));
   let out = "";
   let i = 0;
   const n = stripped.length;
   while (i < n) {
-    const ch = stripped[i];
-    if (ch !== "{") {
-      out += ch;
-      i += 1;
-      continue;
+    const openIdx = findNextTopLevelCssChar(stripped, i, "{");
+    if (openIdx < 0) {
+      out += stripped.slice(i);
+      break;
     }
-    // Find matching closing brace; only sanitize leaf declaration blocks (no nested `{`).
-    let j = i + 1;
-    let quote = "";
-    let hasNestedOpen = false;
-    while (j < n) {
-      const c = stripped[j];
-      if (quote) {
-        if (c === "\\" && j + 1 < n) {
-          j += 2;
-          continue;
-        }
-        if (c === quote) quote = "";
-      } else if (c === '"' || c === "'") {
-        quote = c;
-      } else if (c === "{") {
-        hasNestedOpen = true;
-        break;
-      } else if (c === "}") {
-        break;
-      }
-      j += 1;
-    }
-    if (hasNestedOpen || j >= n) {
-      out += ch;
-      i += 1;
-      continue;
-    }
-    const cleanBody = sanitizeInlineCss(stripped.slice(i + 1, j), { allowLocalUrl: true });
-    out += `{${cleanBody}}`;
-    i = j + 1;
+    const closeIdx = findMatchingCssBrace(stripped, openIdx);
+    const selector = stripped.slice(i, openIdx);
+    const cleanBody = sanitizeCssBlockBody(stripped.slice(openIdx + 1, closeIdx), 0);
+    out += `${selector}{${cleanBody}}`;
+    i = closeIdx < n ? closeIdx + 1 : n;
   }
   return out;
 }
@@ -708,7 +1080,7 @@ function ensureDomPurifyStyleHook(): void {
     const isSvgNode =
       node.namespaceURI === "http://www.w3.org/2000/svg" &&
       node.localName.toLowerCase() !== "foreignobject";
-    const cleaned = sanitizeInlineCss(data.attrValue, { allowLocalUrl: isSvgNode });
+    const cleaned = isSvgNode ? sanitizeSvgCss(data.attrValue) : sanitizeForeignObjectCss(data.attrValue);
     if (cleaned) {
       data.attrValue = cleaned;
     } else {
@@ -717,23 +1089,73 @@ function ensureDomPurifyStyleHook(): void {
   });
 }
 
-function isInsideForeignObject(el: Element, svgRoot: Element): boolean {
-  let cur = el.parentElement;
-  while (cur && cur !== svgRoot) {
-    if (cur.localName.toLowerCase() === "foreignobject") {
-      return true;
-    }
-    cur = cur.parentElement;
-  }
-  return false;
-}
-
 function isExternalNavigationHref(rawHref: string): boolean {
   const trimmed = rawHref.replace(/[\u0000-\u001F\u007F]+/g, "").trim();
   return /^(?:https?:)?[\/\\]{2}/i.test(trimmed) || trimmed.startsWith("\\");
 }
 
-function sanitizeElementAttrs(el: Element, inForeignObject: boolean): void {
+function sanitizeForeignObjectElementAttrs(el: Element, isForeignObjectRoot: boolean): void {
+  for (const attr of Array.from(el.attributes)) {
+    const attrName = attr.name.toLowerCase();
+    const attrVal = attr.value;
+
+    if (attrName === "xmlns") {
+      if (!isForeignObjectRoot || attrVal.trim() !== "http://www.w3.org/1999/xhtml") {
+        el.removeAttribute(attr.name);
+      }
+      continue;
+    }
+
+    if (attrName === "class") {
+      const safeTokens = attrVal
+        .split(/\s+/)
+        .filter((cls) => Boolean(cls) && FOREIGN_OBJECT_ALLOWED_CLASSES.has(cls));
+      if (safeTokens.length > 0) {
+        el.setAttribute(attr.name, safeTokens.join(" "));
+      } else {
+        el.removeAttribute(attr.name);
+      }
+      continue;
+    }
+
+    if (attrName === "style") {
+      const cleanedCss = sanitizeForeignObjectCss(attrVal);
+      if (cleanedCss) {
+        el.setAttribute(attr.name, cleanedCss);
+      } else {
+        el.removeAttribute(attr.name);
+      }
+      continue;
+    }
+
+    // Strict allowlist: every other attribute (`id`, `name`, `href`, `src`, `popover`,
+    // `tabindex`, `data-*`, `on*`, `aria-*`, etc.) is dropped unconditionally.
+    el.removeAttribute(attr.name);
+  }
+}
+
+function sanitizeForeignObjectSubtree(parent: Element, isForeignObjectRoot: boolean): void {
+  for (const child of Array.from(parent.children)) {
+    const tag = child.localName.toLowerCase();
+    if (MERMAID_SVG_FORBIDDEN_TAGS.has(tag) || FOREIGN_OBJECT_DROP_SUBTREE_TAGS.has(tag)) {
+      child.remove();
+      continue;
+    }
+    if (!FOREIGN_OBJECT_ALLOWED_TAGS.has(tag)) {
+      sanitizeForeignObjectSubtree(child, false);
+      const frag = document.createDocumentFragment();
+      while (child.firstChild) {
+        frag.appendChild(child.firstChild);
+      }
+      child.replaceWith(frag);
+      continue;
+    }
+    sanitizeForeignObjectElementAttrs(child, isForeignObjectRoot);
+    sanitizeForeignObjectSubtree(child, false);
+  }
+}
+
+function sanitizeSvgElementAttrs(el: Element): void {
   const tag = el.localName.toLowerCase();
   for (const attr of Array.from(el.attributes)) {
     const attrName = attr.name.toLowerCase();
@@ -744,24 +1166,13 @@ function sanitizeElementAttrs(el: Element, inForeignObject: boolean): void {
       continue;
     }
 
-    if (inForeignObject) {
-      if (
-        attrName === "id" ||
-        attrName === "name" ||
-        attrName.startsWith("data-") ||
-        attrName === "xlink:href" ||
-        attrName.endsWith(":href")
-      ) {
-        el.removeAttribute(attr.name);
-        continue;
-      }
-    } else if (attrName === "id" && (RESERVED_PORTAL_IDS.has(attrVal) || /^spec-/i.test(attrVal))) {
+    if (attrName === "id" && (RESERVED_PORTAL_IDS.has(attrVal) || /^spec-/i.test(attrVal))) {
       el.removeAttribute(attr.name);
       continue;
     }
 
     if (attrName === "style") {
-      const cleanedCss = sanitizeInlineCss(attrVal, { allowLocalUrl: !inForeignObject });
+      const cleanedCss = sanitizeSvgCss(attrVal);
       if (cleanedCss) {
         el.setAttribute(attr.name, cleanedCss);
       } else {
@@ -804,19 +1215,47 @@ function sanitizeElementAttrs(el: Element, inForeignObject: boolean): void {
 
     if (SVG_URL_PRESENTATION_ATTRS.has(attrName)) {
       const decoded = decodeCssEscapes(attrVal);
-      if (/url\s*\(/i.test(decoded) && !hasOnlySafeLocalUrlRefs(decoded)) {
+      if (
+        hasUnsafeCssFunctionOrScheme(decoded) ||
+        (/url\s*\(/i.test(decoded) && !hasOnlySafeLocalUrlRefs(decoded))
+      ) {
         el.removeAttribute(attr.name);
       }
     }
   }
 }
 
+function sanitizeSvgSubtree(parent: Element): void {
+  for (const el of Array.from(parent.children)) {
+    const tag = el.localName.toLowerCase();
+    if (MERMAID_SVG_FORBIDDEN_TAGS.has(tag)) {
+      el.remove();
+      continue;
+    }
+    if (tag === "style") {
+      el.textContent = sanitizeSvgStyleSheet(el.textContent || "");
+      for (const attr of Array.from(el.attributes)) {
+        if (attr.name.toLowerCase() !== "type" || attr.value.trim().toLowerCase() !== "text/css") {
+          el.removeAttribute(attr.name);
+        }
+      }
+      continue;
+    }
+    sanitizeSvgElementAttrs(el);
+    if (tag === "foreignobject") {
+      sanitizeForeignObjectSubtree(el, true);
+      continue;
+    }
+    sanitizeSvgSubtree(el);
+  }
+}
+
 /**
  * Deterministic post-sanitizer for rendered Mermaid SVGs and `<foreignObject>` HTML subtrees.
- * Strips forbidden interactive/media/active elements, dangerous CSS declarations, external
- * subresource URLs, dangerous URI schemes, reserved portal hooks (`data-spec-ref`, `md-*`),
- * and clobbering `id`/`name` attributes inside `<foreignObject>` while preserving benign
- * Mermaid layout and C4 SVG metadata.
+ * Enforces Option A strict allowlists inside `<foreignObject>` (tiny phrasing/layout HTML tag
+ * allowlist, `{xmlns, class, style}` attribute allowlist, Mermaid-only label class allowlist,
+ * and bounded literal CSS property/value allowlist) plus strict allowlist-based SVG `<style>`
+ * sanitization while preserving benign Mermaid layout, `<br/>` breaks, and C4 SVG metadata.
  */
 function sanitizeMermaidSvg(rawSvg: string): string {
   if (!rawSvg || typeof document === "undefined") {
@@ -831,32 +1270,8 @@ function sanitizeMermaidSvg(rawSvg: string): string {
     return "";
   }
 
-  sanitizeElementAttrs(svgEl, false);
-
-  for (const el of Array.from(svgEl.querySelectorAll("*"))) {
-    if (!svgEl.contains(el)) continue;
-    const tag = el.localName.toLowerCase();
-    const inForeignObject = isInsideForeignObject(el, svgEl);
-
-    if (MERMAID_SVG_FORBIDDEN_TAGS.has(tag)) {
-      el.remove();
-      continue;
-    }
-    if (inForeignObject && FOREIGN_OBJECT_FORBIDDEN_TAGS.has(tag)) {
-      el.remove();
-      continue;
-    }
-    if (!inForeignObject && tag === "style") {
-      el.textContent = sanitizeSvgStyleSheet(el.textContent || "");
-      for (const attr of Array.from(el.attributes)) {
-        if (attr.name.toLowerCase() !== "type" || attr.value.trim().toLowerCase() !== "text/css") {
-          el.removeAttribute(attr.name);
-        }
-      }
-      continue;
-    }
-    sanitizeElementAttrs(el, inForeignObject);
-  }
+  sanitizeSvgElementAttrs(svgEl);
+  sanitizeSvgSubtree(svgEl);
 
   const wrap = document.createElement("div");
   wrap.appendChild(svgEl);
@@ -871,6 +1286,7 @@ export function buildMermaidConfig(dark: boolean): MermaidConfig {
     layout: "dagre",
     theme: dark ? "dark" : "default",
     securityLevel: "strict",
+    htmlLabels: true,
     dompurifyConfig: {
       FORBID_TAGS: [...MERMAID_FORBIDDEN_DOMPURIFY_TAGS],
       FORBID_ATTR: [...MERMAID_FORBIDDEN_LABEL_ATTRS],

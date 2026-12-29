@@ -393,3 +393,147 @@ describe("Wave A Portal Security — A11 (Mermaid 12.4.1 internal entity sentine
     expect(cleaned).not.toContain("alert(1)");
   });
 });
+
+describe("Phase 3.2 Portal Lockdown — Option A strict <foreignObject> & SVG CSS allowlist", () => {
+  test("buildMermaidConfig explicitly enables htmlLabels for clean <br/> line breaks", () => {
+    expect(buildMermaidConfig(false).htmlLabels).toBe(true);
+    expect(buildMermaidConfig(true).htmlLabels).toBe(true);
+  });
+
+  test("enforces tiny <foreignObject> tag allowlist: keeps benign phrasing tags, drops active subtrees, unwraps disallowed tags", async () => {
+    const svgWithMixedTags = [
+      '<svg viewBox="0 0 320 120">',
+      '  <foreignObject width="280" height="80">',
+      '    <div xmlns="http://www.w3.org/1999/xhtml" class="nodeLabel fixed inset-0 z-50 w-screen h-screen bg-red-600" tabindex="0" contenteditable="true" aria-label="spoof" style="display: table-cell; padding: 8px 12px; position: fixed; top: 0; left: 0; width: 100vw; padding-top: 99px; transform: scale(20); opacity: 0; future-overlay: always; --custom: 1; color: #cbd5e1">',
+      '      <p><b>Title</b><br/><em>Subtitle</em> <code>v1</code> <small>note</small> <sub>1</sub><sup>2</sup></p>',
+      '      <ul><li><strong>Item</strong> <i>A</i></li></ul>',
+      '      <ol><li>Item B</li></ol>',
+      '      <a href="https://attacker.example/phish" data-spec-ref="CNT-SPOOF">UnwrappedLinkText</a>',
+      '      <details open><summary>SummaryText</summary><custom-widget data-x="1">InnerText</custom-widget></details>',
+      '      <dialog open>DroppedDialog</dialog>',
+      '      <canvas width="100" height="100">DroppedCanvas</canvas>',
+      '      <marquee>DroppedMarquee</marquee>',
+      '      <math><mi>DroppedMath</mi></math>',
+      '      <foreignObject width="10" height="10"><div>DroppedNestedForeign</div></foreignObject>',
+      "    </div>",
+      "  </foreignObject>",
+      "</svg>",
+    ].join("");
+
+    const mermaid = await loadMermaid();
+    const renderSpy = vi.spyOn(mermaid, "render");
+    try {
+      renderSpy.mockResolvedValueOnce({ svg: svgWithMixedTags, diagramType: "flowchart" });
+      const { svg: cleaned } = await renderMermaidSvg("p3-allowlist-tags", "flowchart LR\n  A --> B", false);
+      const frag = parseRenderedSvg(cleaned);
+
+      // Allowed phrasing/layout tags preserved
+      for (const tag of ["div", "p", "b", "br", "em", "code", "small", "sub", "sup", "ul", "ol", "li", "strong", "i"]) {
+        expect(frag.querySelector(`foreignObject ${tag}`), `expected <${tag}> preserved`).not.toBeNull();
+      }
+
+      // Active/embedded/disallowed tags completely absent inside foreignObject
+      expect(
+        frag.querySelector("foreignObject a, foreignObject details, foreignObject summary, foreignObject custom-widget, foreignObject dialog, foreignObject canvas, foreignObject marquee, foreignObject math, foreignObject foreignObject")
+      ).toBeNull();
+
+      // Drop-subtree tags removed their text too; unwrapped tags preserved harmless text without attributes
+      expect(cleaned).not.toContain("DroppedDialog");
+      expect(cleaned).not.toContain("DroppedCanvas");
+      expect(cleaned).not.toContain("DroppedMarquee");
+      expect(cleaned).not.toContain("DroppedMath");
+      expect(cleaned).not.toContain("DroppedNestedForeign");
+      expect(cleaned).not.toContain("attacker.example");
+      expect(frag.textContent).toContain("UnwrappedLinkText");
+      expect(frag.textContent).toContain("SummaryText");
+      expect(frag.textContent).toContain("InnerText");
+
+      // Strict attribute & class allowlist stripped Tailwind overlay classes & non-allowlisted attrs
+      const rootDiv = frag.querySelector("foreignObject > div");
+      expect(rootDiv?.getAttribute("xmlns")).toBe("http://www.w3.org/1999/xhtml");
+      expect(rootDiv?.getAttribute("class")).toBe("nodeLabel");
+      expect(rootDiv?.getAttribute("tabindex")).toBeNull();
+      expect(rootDiv?.getAttribute("contenteditable")).toBeNull();
+      expect(rootDiv?.getAttribute("aria-label")).toBeNull();
+
+      // Strict CSS allowlist kept only safe bounded properties
+      const style = rootDiv?.getAttribute("style") || "";
+      expect(style).toContain("display: table-cell");
+      expect(style).toContain("padding: 8px 12px");
+      expect(style).toContain("color: #cbd5e1");
+      expect(style).not.toMatch(/position|top|left|100vw|padding-top|transform|opacity|future-overlay|--custom/i);
+    } finally {
+      renderSpy.mockRestore();
+    }
+  });
+
+  test("rejects oversized CSS lengths, viewport units, CSS vars/functions, CSS Nesting, @font-face, and unclosed EOF <style> blocks", async () => {
+    const hostileCssSvg = [
+      '<svg viewBox="0 0 200 100">',
+      '  <style>',
+      '    @font-face { font-family: evil; src: url("https://attacker.example/font.woff2"); }',
+      '    @media screen { .m { position: fixed; } }',
+      '    @keyframes dash { to { stroke-dashoffset: 0; position: fixed; } }',
+      '    #root { --mermaid-font-family: "Geist", sans-serif; --evil: fixed; fill: #0284c7; filter: url(#drop-shadow); }',
+      '    #nest { position: fixed; color: #fff; .inner { z-index: 9999; width: 100dvw; stroke: #333; } inset: 0; background: url(https://attacker.example/bg.png); }',
+      '    #unclosed { position: fixed; top: 0; height: 100vh; fill: #10b981',
+      '  </style>',
+      '  <foreignObject width="120" height="40">',
+      '    <div xmlns="http://www.w3.org/1999/xhtml" style="padding: 9999px; width: 5000px; max-width: 100dvw; font-size: 200px; color: var(--evil); background-color: image-set(url(https://attacker.example/x.png) 1x); border: 1px solid #334155; font-weight: bold !important">',
+      '      <span class="nodeLabel" xmlns="http://www.w3.org/1999/xhtml" style="color: rgb(255, 255, 255) !important; background-color: hsl(-120, 0%, 80%); border: 99px solid red">Safe<br/>Line 2</span>',
+      "    </div>",
+      "  </foreignObject>",
+      "</svg>",
+    ].join("\n");
+
+    const mermaid = await loadMermaid();
+    const renderSpy = vi.spyOn(mermaid, "render");
+    try {
+      renderSpy.mockResolvedValueOnce({ svg: hostileCssSvg, diagramType: "flowchart" });
+      const { svg: cleaned } = await renderMermaidSvg("p3-css-allowlist", "flowchart LR\n  A --> B", false);
+      const frag = parseRenderedSvg(cleaned);
+
+      const styleCss = frag.querySelector("style")?.textContent || "";
+      expect(styleCss).not.toMatch(/@font-face|@media|attacker\.example|--evil|position|z-index|inset|100dvw|100vh|\btop\s*:/i);
+      expect(styleCss).toContain("@keyframes dash");
+      expect(styleCss).toContain("stroke-dashoffset: 0");
+      expect(styleCss).toContain("filter: url(#drop-shadow)");
+      expect(styleCss).toContain("fill: #0284c7");
+      expect(styleCss).toContain("stroke: #333");
+      expect(styleCss).toContain("fill: #10b981");
+
+      const foreignRootDiv = frag.querySelector("foreignObject > div");
+      const divStyle = foreignRootDiv?.getAttribute("style") || "";
+      expect(divStyle).toContain("border: 1px solid #334155");
+      expect(divStyle).toContain("font-weight: bold !important");
+      expect(divStyle).not.toMatch(/9999px|5000px|100dvw|200px|var\(|image-set|attacker\.example/i);
+
+      const foreignLabelSpan = frag.querySelector("foreignObject span.nodeLabel");
+      // xmlns is allowed ONLY on the direct <foreignObject> root wrapper, stripped on inner descendants
+      expect(foreignLabelSpan?.getAttribute("xmlns")).toBeNull();
+      const spanStyle = foreignLabelSpan?.getAttribute("style") || "";
+      expect(spanStyle).toContain("color: rgb(255, 255, 255) !important");
+      expect(spanStyle).toContain("background-color: hsl(-120, 0%, 80%)");
+      expect(spanStyle).not.toContain("99px");
+      expect(foreignLabelSpan?.querySelector("br")).not.toBeNull();
+    } finally {
+      renderSpy.mockRestore();
+    }
+  });
+
+  test("real mermaid@12.4.1 strips Tailwind overlay classes and preserves <br/> line breaks in flowchart labels", async () => {
+    const diagram = [
+      "flowchart LR",
+      `  A["<div class='fixed inset-0 z-50 bg-red-600 w-screen h-screen'><a href='https://evil.example'>Line 1</a><br/>Line 2</div>"] --> B[Safe]`,
+    ].join("\n");
+    const { svg } = await renderMermaidSvg("p3-real-tailwind-br", diagram, false);
+    const frag = parseRenderedSvg(svg);
+
+    expect(frag.querySelector("foreignObject a")).toBeNull();
+    expect(svg).not.toContain("evil.example");
+    expect(svg).not.toMatch(/\b(?:fixed|inset-0|z-50|w-screen|h-screen|bg-red-600)\b/);
+    expect(frag.querySelector("foreignObject br")).not.toBeNull();
+    expect(frag.textContent).toContain("Line 1");
+    expect(frag.textContent).toContain("Line 2");
+  });
+});

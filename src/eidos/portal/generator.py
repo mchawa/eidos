@@ -130,6 +130,32 @@ def _coerce_decision_entries(raw_decs: Any) -> list[dict[str, Any]]:
     return [_coerce_decision_entry(x) for x in raw_decs if isinstance(x, dict)]
 
 
+def _coerce_optional_portal_str(value: Any) -> str | None:
+    """Coerce a non-None YAML scalar to a non-empty string, or return None for None/blank/containers."""
+    coerced = _coerce_portal_str(value)
+    return coerced if coerced else None
+
+
+def _coerce_mutation_entries(raw_muts: Any) -> list[dict[str, Any]]:
+    """Normalize a frontmatter mutations list so every SpecMutation scalar field is strictly a string."""
+    if not isinstance(raw_muts, list):
+        return []
+    from eidos.core.lifecycle.delta_engine import normalize_delta_mutation
+
+    out: list[dict[str, Any]] = []
+    for item in raw_muts:
+        if not isinstance(item, dict):
+            continue
+        nm = normalize_delta_mutation(item)
+        for m_field in ("operation", "target", "title", "details", "entity_type"):
+            if m_field in nm:
+                nm[m_field] = _coerce_portal_str(nm.get(m_field))
+        if "expect" in nm and not isinstance(nm["expect"], dict):
+            nm.pop("expect", None)
+        out.append(nm)
+    return out
+
+
 def build_validation_summary(report: ValidationReport, repo_root_resolved: Path) -> dict[str, Any]:
     """Serialize a ``ValidationReport`` into a repository-relative JSON validation summary."""
     normalized_schema_errors: dict[str, list[str]] = {}
@@ -402,6 +428,8 @@ def _build_portal_business_payload(
         p = dict(s["frontmatter"])
         p["id"] = _coerce_portal_str(p.get("id")) or _coerce_portal_str(s.get("id"))
         p["title"] = _coerce_portal_str(p.get("title")) or _coerce_portal_str(s.get("title")) or p["id"] or "Persona"
+        if "status" in p:
+            p["status"] = _coerce_portal_str(p.get("status"))
         p["body"] = s.get("body", "")
         p["path"] = s.get("path", "")
         raw_role = _coerce_portal_str(p.get("role_type")).strip()
@@ -537,8 +565,6 @@ def _build_portal_deltas_and_explorations(
     resolve_ref_id: Any,
 ) -> tuple[dict[str, list[dict[str, Any]]], list[dict[str, Any]], list[dict[str, Any]]]:
     """Assemble Kanban-grouped SpecDeltas with blast radius and product explorations."""
-    from eidos.core.lifecycle.delta_engine import normalize_delta_mutation
-
     deltas_by_status: dict[str, list[dict[str, Any]]] = {
         "proposed": [],
         "in_review": [],
@@ -550,19 +576,7 @@ def _build_portal_deltas_and_explorations(
     for d in raw_deltas:
         fm = d["frontmatter"]
         status = _coerce_portal_str(fm.get("status"), "proposed").strip().lower()
-        raw_muts = fm.get("mutations", [])
-        if not isinstance(raw_muts, list):
-            raw_muts = []
-        muts: list[Any] = []
-        for m in raw_muts:
-            if isinstance(m, dict):
-                nm = normalize_delta_mutation(m)
-                for m_field in ("operation", "target", "title", "details"):
-                    if m_field in nm:
-                        nm[m_field] = _coerce_portal_str(nm.get(m_field))
-                muts.append(nm)
-            else:
-                muts.append(m)
+        muts = _coerce_mutation_entries(fm.get("mutations"))
         d_path_norm = str(d.get("path", "")).replace("\\", "/")
         derived_affects, derived_blast_radius = arch_idx.compute_delta_impact(mutations=muts, sync=False)
         raw_d_intent = fm.get("intent")
@@ -571,8 +585,9 @@ def _build_portal_deltas_and_explorations(
         vcs_dict: dict[str, Any] | None = None
         if isinstance(raw_vcs, dict):
             vcs_dict = dict(raw_vcs)
-            if "branch" in vcs_dict:
-                vcs_dict["branch"] = _coerce_portal_str(vcs_dict.get("branch"))
+            for vcs_key in ("branch", "base_commit"):
+                if vcs_key in vcs_dict:
+                    vcs_dict[vcs_key] = _coerce_portal_str(vcs_dict.get(vcs_key))
         d_id = _coerce_portal_str(d.get("id"))
         delta_item = {
             "id": d_id,
@@ -702,7 +717,7 @@ def _build_portal_memory_payload(
         mem_body_by_id = {str(m.get("id") or ""): str(m.get("body") or "") for m in raw_memories if m.get("id")}
         listed_memories = list_memories(eidos_path, include_archived=True, include_freshness=True)
         for entry in listed_memories:
-            mid = str(entry.get("id") or "")
+            mid = _coerce_portal_str(entry.get("id"))
             rel_p = _to_repo_rel_posix(entry.get("relative_path") or entry.get("path") or "", repo_root_resolved)
             raw_targets = entry.get("targets")
             targets = raw_targets if isinstance(raw_targets, dict) else {}
@@ -711,22 +726,22 @@ def _build_portal_memory_payload(
             memories.append(
                 {
                     "id": mid,
-                    "title": str(entry.get("title") or mid),
-                    "category": str(entry.get("category") or "feedback"),
-                    "status": str(entry.get("status") or "active"),
-                    "summary": str(entry.get("summary") or ""),
+                    "title": _coerce_portal_str(entry.get("title"), mid),
+                    "category": _coerce_portal_str(entry.get("category"), "feedback"),
+                    "status": _coerce_portal_str(entry.get("status"), "active"),
+                    "summary": _coerce_portal_str(entry.get("summary")),
                     "targets": {
                         "entities": [str(e) for e in raw_ent if isinstance(e, str)]
                         if isinstance(raw_ent, list)
                         else [],
                         "paths": [str(p) for p in raw_pth if isinstance(p, str)] if isinstance(raw_pth, list) else [],
                     },
-                    "verified_at": str(entry.get("verified_at") or ""),
-                    "verified_commit": entry.get("verified_commit"),
-                    "expires_at": entry.get("expires_at"),
-                    "promoted_to": entry.get("promoted_to"),
-                    "freshness": str(entry.get("freshness") or "fresh"),
-                    "freshness_reason": str(entry.get("freshness_reason") or ""),
+                    "verified_at": _coerce_portal_str(entry.get("verified_at")),
+                    "verified_commit": _coerce_optional_portal_str(entry.get("verified_commit")),
+                    "expires_at": _coerce_optional_portal_str(entry.get("expires_at")),
+                    "promoted_to": _coerce_optional_portal_str(entry.get("promoted_to")),
+                    "freshness": _coerce_portal_str(entry.get("freshness"), "fresh"),
+                    "freshness_reason": _coerce_portal_str(entry.get("freshness_reason")),
                     "is_archived": bool(entry.get("is_archived")),
                     "path": rel_p,
                     "relative_path": rel_p,

@@ -24,8 +24,7 @@ from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from markdown_it import MarkdownIt
-
+from eidos.core.spec.markdown_blocks import mask_commonmark_code_blocks, split_commonmark_lines
 from eidos.core.workspace.project import atomic_write_bytes, check_not_symlink
 from eidos.core.workspace.safe_fs import safe_unlink
 
@@ -33,8 +32,6 @@ _UTF8_BOM = b"\xef\xbb\xbf"
 _NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 _TARGET_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 _SKILLS_DIR_RE = re.compile(r"^[^\s,:<>]+$")
-_CM_EOL_RE = re.compile(r"\r\n|\n|\r")
-_MD_BLOCK_MASK_PARSER = MarkdownIt("commonmark", {"html": True})
 _MARKER_NOTE = "· managed by `eidos init`; edits inside this block are overwritten"
 
 
@@ -117,42 +114,8 @@ def _opt_out_re(name: str) -> re.Pattern[str]:
     return re.compile(r"^ {0,3}<!--[ \t]*eidos:" + re.escape(name) + r"[ \t]+off[ \t]*-->[ \t]*(?=\r?$)", re.M)
 
 
-def _split_commonmark_lines(text: str) -> list[tuple[str, str]]:
-    """Split text strictly on CRLF/LF/CR boundaries, preserving exact line endings."""
-    lines: list[tuple[str, str]] = []
-    pos = 0
-    n = len(text)
-    while pos < n:
-        m = _CM_EOL_RE.search(text, pos)
-        if m is None:
-            lines.append((text[pos:], ""))
-            break
-        lines.append((text[pos : m.start()], m.group(0)))
-        pos = m.end()
-    return lines
-
-
-def _mask_fenced_code_blocks(text: str) -> str:
-    """Replace fenced and 4-space indented code blocks (including list-nested fences) with spaces, preserving offsets."""
-    if not text:
-        return ""
-    from eidos.core.spec.parser import neutralize_inline_tilde_spans
-
-    line_pairs = _split_commonmark_lines(text)
-    normalized = "\n".join(body for body, _ in line_pairs)
-    if line_pairs and line_pairs[-1][1]:
-        normalized += "\n"
-    tokens = _MD_BLOCK_MASK_PARSER.parse(neutralize_inline_tilde_spans(normalized))
-    masked_lines: set[int] = set()
-    for tok in tokens:
-        if tok.type in ("fence", "code_block") and tok.map is not None:
-            masked_lines.update(range(tok.map[0], min(tok.map[1], len(line_pairs))))
-    if not masked_lines:
-        return text
-    return "".join(
-        (" " * len(body) + ending) if idx in masked_lines else (body + ending)
-        for idx, (body, ending) in enumerate(line_pairs)
-    )
+_split_commonmark_lines = split_commonmark_lines
+_mask_fenced_code_blocks = mask_commonmark_code_blocks
 
 
 def _line_no(text: str, offset: int) -> int:
@@ -171,9 +134,8 @@ def _parse_targets(attrs: str) -> dict[str, str]:
     return targets
 
 
-def find_managed_block(text: str, name: str) -> ParsedBlock | None:
-    """Locate a well-formed block in file text (LF or CRLF), ignoring fenced code blocks; raise ValueError on malformed markers."""
-    searchable = _mask_fenced_code_blocks(text)
+def _find_managed_block_in_searchable(text: str, searchable: str, name: str) -> ParsedBlock | None:
+    """Locate a well-formed block using pre-masked ``searchable`` text; raise ValueError on malformed markers."""
     begins = list(_begin_re(name).finditer(searchable))
     ends = list(_end_re(name).finditer(searchable))
     if not begins and not ends:
@@ -204,6 +166,11 @@ def find_managed_block(text: str, name: str) -> ParsedBlock | None:
         sha=sha_m.group(1) if sha_m else None,
         targets=_parse_targets(attrs),
     )
+
+
+def find_managed_block(text: str, name: str) -> ParsedBlock | None:
+    """Locate a well-formed block in file text (LF or CRLF), ignoring fenced code blocks; raise ValueError on malformed markers."""
+    return _find_managed_block_in_searchable(text, _mask_fenced_code_blocks(text), name)
 
 
 def read_managed_block(path: Path, name: str) -> ParsedBlock | None:
@@ -290,12 +257,13 @@ def upsert_managed_block(
         raw = raw[len(_UTF8_BOM) :]
     text = raw.decode("utf-8")
     newline = "\r\n" if "\r\n" in text else "\n"
+    searchable = _mask_fenced_code_blocks(text)
 
-    if _opt_out_re(name).search(_mask_fenced_code_blocks(text)):
+    if _opt_out_re(name).search(searchable):
         return BlockResult(BlockStatus.OPTED_OUT, path, detail=f"opt-out marker <!-- eidos:{name} off --> present")
 
     try:
-        block = find_managed_block(text, name)
+        block = _find_managed_block_in_searchable(text, searchable, name)
     except ValueError as exc:
         return BlockResult(BlockStatus.MALFORMED, path, detail=str(exc))
 
@@ -360,12 +328,13 @@ def remove_managed_block(
         raw = raw[len(_UTF8_BOM) :]
     text = raw.decode("utf-8")
     newline = "\r\n" if "\r\n" in text else "\n"
+    searchable = _mask_fenced_code_blocks(text)
 
-    if _opt_out_re(name).search(_mask_fenced_code_blocks(text)):
+    if _opt_out_re(name).search(searchable):
         return BlockResult(BlockStatus.OPTED_OUT, path, detail=f"opt-out marker <!-- eidos:{name} off --> present")
 
     try:
-        block = find_managed_block(text, name)
+        block = _find_managed_block_in_searchable(text, searchable, name)
     except ValueError as exc:
         return BlockResult(BlockStatus.MALFORMED, path, detail=str(exc))
 

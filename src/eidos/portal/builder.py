@@ -17,7 +17,13 @@ from eidos.core.workspace.project import (
 )
 from eidos.core.workspace.safe_fs import safe_mkdir, safe_unlink, safe_write_bytes
 from eidos.portal.assets import get_portal_favicon_svg, get_portal_html_template
-from eidos.portal.generator import get_portal_data
+from eidos.portal.explorations import _coerce_portal_str
+from eidos.portal.generator import (
+    _coerce_decision_entries,
+    _coerce_invariant_entries,
+    _coerce_mutation_entries,
+    get_portal_data,
+)
 
 
 def _queue_or_write_portal_bytes(
@@ -209,6 +215,31 @@ def _extract_bundle_assets_to_local_files(
     return shell_html
 
 
+def _normalize_chunk_frontmatter(raw_fm: dict[str, Any]) -> dict[str, Any]:
+    """Coerce draft YAML scalars in chunk frontmatter before writing specs/<id>.json."""
+    fm = dict(raw_fm)
+    if "status" in fm:
+        fm["status"] = _coerce_portal_str(fm.get("status"))
+    if "mutations" in fm:
+        fm["mutations"] = _coerce_mutation_entries(fm.get("mutations"))
+    if "decisions" in fm:
+        fm["decisions"] = _coerce_decision_entries(fm.get("decisions"))
+    if "invariants" in fm:
+        fm["invariants"] = _coerce_invariant_entries(fm.get("invariants"))
+    if isinstance(fm.get("technical"), dict):
+        tech = dict(fm["technical"])
+        if "invariants" in tech:
+            tech["invariants"] = _coerce_invariant_entries(tech.get("invariants"))
+        fm["technical"] = tech
+    if isinstance(fm.get("vcs"), dict):
+        vcs = dict(fm["vcs"])
+        for vcs_key in ("branch", "base_commit"):
+            if vcs_key in vcs:
+                vcs[vcs_key] = _coerce_portal_str(vcs.get(vcs_key))
+        fm["vcs"] = vcs
+    return fm
+
+
 def _build_chunked_bootstrap_payload(
     data: dict[str, Any],
     specs_dir: Path,
@@ -231,7 +262,8 @@ def _build_chunked_bootstrap_payload(
         spec_id = str(raw_spec.get("id") or f"spec-{idx + 1}")
         chunk_name = _spec_chunk_filename(spec_id, used_names)
         chunk_rel = f"specs/{chunk_name}"
-        full_fm = raw_spec.get("frontmatter") if isinstance(raw_spec.get("frontmatter"), dict) else {}
+        raw_fm = raw_spec.get("frontmatter") if isinstance(raw_spec.get("frontmatter"), dict) else {}
+        full_fm = _normalize_chunk_frontmatter(raw_fm)
         raw_body = str(raw_spec.get("body") or "")
         slim_fm = {k: v for k, v in full_fm.items() if k not in _SLIM_FRONTMATTER_DROP_KEYS}
         if isinstance(slim_fm.get("steps"), list):
@@ -277,9 +309,9 @@ def _build_chunked_bootstrap_payload(
                 if is_historical and isinstance(d_copy.get("mutations"), list):
                     d_copy["mutations"] = [
                         {
-                            "operation": m.get("operation", "modify"),
-                            "target": m.get("target", ""),
-                            **({"title": m["title"]} if m.get("title") else {}),
+                            "operation": _coerce_portal_str(m.get("operation"), "modify"),
+                            "target": _coerce_portal_str(m.get("target")),
+                            **({"title": m_title} if (m_title := _coerce_portal_str(m.get("title"))) else {}),
                         }
                         for m in d_copy["mutations"]
                         if isinstance(m, dict)

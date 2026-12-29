@@ -24,8 +24,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from markdown_it import MarkdownIt
-
+from eidos.core.spec.markdown_blocks import (
+    iter_markdown_fence_blocks,
+    normalize_commonmark_newlines,
+)
 from eidos.core.spec.mermaid_syntax import (
     split_mermaid_statements,
     strip_mermaid_leading_bom_and_frontmatter,
@@ -44,8 +46,6 @@ _MERMAID_MEMORY_LIMIT_BYTES = 128 * 1024 * 1024
 _MERMAID_STACK_LIMIT_BYTES = 4 * 1024 * 1024
 _MERMAID_WORKER_STACK_BYTES = 8 * 1024 * 1024
 _MERMAID_TIME_LIMIT_SECONDS = 5
-
-_MD_MERMAID_PARSER = MarkdownIt("commonmark", {"html": True}).enable(["table", "strikethrough"])
 
 _RECOGNIZED_MERMAID_HEADERS: tuple[str, ...] = (
     "flowchart",
@@ -448,49 +448,23 @@ def extract_mermaid_blocks(body: str) -> list[MermaidBlock]:
     if not body or "mermaid" not in body.lower():
         return []
 
-    normalized = body.replace("\r\n", "\n").replace("\r", "\n")
-    lines = normalized.split("\n")
-    from eidos.core.spec.parser import neutralize_inline_tilde_spans
-
-    tokens = _MD_MERMAID_PARSER.parse(neutralize_inline_tilde_spans(normalized))
+    normalized = normalize_commonmark_newlines(body)
+    line_count = normalized.count("\n") + 1
     blocks: list[MermaidBlock] = []
-    blockquote_depth = 0
 
-    for tok in tokens:
-        if tok.type == "blockquote_open":
-            blockquote_depth += 1
+    for fence in iter_markdown_fence_blocks(normalized, neutralize_inline_tildes=True):
+        if fence.lang != "mermaid":
             continue
-        if tok.type == "blockquote_close":
-            blockquote_depth = max(0, blockquote_depth - 1)
-            continue
-        if tok.type != "fence" or tok.map is None:
-            continue
-        info = (tok.info or "").strip()
-        lang = info.split(None, 1)[0].lower() if info else ""
-        if lang != "mermaid":
-            continue
-        start_line, end_line = tok.map
-        fence_char = tok.markup[0] if tok.markup else "`"
-        fence_len = len(tok.markup) if tok.markup else 3
-        end_idx = end_line - 1
-        end_text = lines[end_idx].strip() if 0 <= end_idx < len(lines) else ""
-        # Strip leading blockquote markers only when the fence actually lives inside a blockquote
-        if blockquote_depth > 0:
-            end_text = re.sub(rf"^(?:>[ \t]*){{1,{blockquote_depth}}}", "", end_text).strip()
-        content_lines = tok.content.count("\n") + (1 if tok.content and not tok.content.endswith("\n") else 0)
-        closed = (
-            (end_line - start_line - content_lines >= 2)
-            and len(end_text) >= fence_len
-            and set(end_text) == {fence_char}
+        raw_code = fence.content[:-1] if fence.content.endswith("\n") else fence.content
+        body_line = (
+            fence.start_line + 2 if (fence.closed or fence.start_line + 1 < line_count) else fence.start_line + 1
         )
-        raw_code = tok.content[:-1] if tok.content.endswith("\n") else tok.content
-        body_line = start_line + 2 if (closed or start_line + 1 < len(lines)) else start_line + 1
         blocks.append(
             MermaidBlock(
                 code=raw_code,
                 body_line=body_line,
                 header_kind="mermaid",
-                unclosed=not closed,
+                unclosed=not fence.closed,
             )
         )
 

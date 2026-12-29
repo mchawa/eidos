@@ -30,22 +30,26 @@ import { EntityLabelProvider } from "@/lib/presentation";
 import { registerSpecChunks } from "@/lib/specChunks";
 import type { PortalData } from "@/types";
 
+import fs from "node:fs";
+import path from "node:path";
+
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-// Shared C4 node slug parity vectors mirrored verbatim from tests/test_phase2_portal_contract.py
-const C4_NODE_SLUG_PARITY_VECTORS: ReadonlyArray<readonly [string, string]> = [
-  ["CNT-100%", "CNT_100"],
-  ["123-API", "n_123_API"],
-  ["CNT-A--B", "CNT_A_B"],
-  ["end", "n_end"],
-  ["subgraph", "n_subgraph"],
-  ["style", "n_style"],
-  ["Subgraph", "n_Subgraph"],
-  ["callback", "n_callback"],
-  ["CMP-FOO", "CMP_FOO"],
-  ["---", "node"],
-  ["", "node"],
-];
+interface SharedSlugVector {
+  raw_id: string;
+  expected_slug: string;
+}
+
+const SLUG_VECTORS_PATH = path.resolve(
+  process.cwd(),
+  "../../../../tests/fixtures/mermaid_node_slug_vectors.json"
+);
+
+// Shared C4 node slug parity vectors loaded directly from tests/fixtures/mermaid_node_slug_vectors.json
+// (read identically by tests/test_phase2_portal_contract.py and tests/test_phase3_portal_lockdown.py).
+const C4_NODE_SLUG_PARITY_VECTORS: ReadonlyArray<readonly [string, string]> = (
+  JSON.parse(fs.readFileSync(SLUG_VECTORS_PATH, "utf-8")) as { vectors: SharedSlugVector[] }
+).vectors.map((entry) => [entry.raw_id, entry.expected_slug] as const);
 
 function makeSchemaConformingPortalData(overrides?: Partial<PortalData>): PortalData {
   return {

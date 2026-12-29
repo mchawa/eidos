@@ -15,12 +15,18 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from markdown_it import MarkdownIt
 from markdown_it.token import Token
 
-CANONICAL_ALERT_TYPES: frozenset[str] = frozenset({"NOTE", "TIP", "IMPORTANT", "WARNING", "CAUTION"})
+from eidos.core.spec.markdown_blocks import (
+    extract_code_block_line_ranges,
+    is_fence_token_closed,
+    iter_tokens_with_blockquote_depth,
+    iter_unmasked_lines,
+    normalize_commonmark_newlines,
+    parse_commonmark_tokens,
+)
 
-_MD_LINT_PARSER = MarkdownIt("commonmark", {"html": True}).enable(["table", "strikethrough"]).disable("text_join")
+CANONICAL_ALERT_TYPES: frozenset[str] = frozenset({"NOTE", "TIP", "IMPORTANT", "WARNING", "CAUTION"})
 
 _ALERT_MARKER_RE = re.compile(r"^\[!([A-Za-z0-9_-]+)\]([+-])?(.*)$")
 _WIKILINK_RE = re.compile(r"(?:!|(?<![A-Za-z0-9_)\]]))\[\[[^\[\]\r\n]+\]\]")
@@ -119,18 +125,11 @@ _FOOTNOTE_DEF_LINE_RE = re.compile(r"^[ \t]{0,3}\[\^[^\[\s\]]+\]:")
 
 def _find_footnote_def_lines(raw_lines: list[str], fenced_ranges: list[tuple[int, int]]) -> list[int]:
     """Return 1-based line numbers of non-fenced lines defining CommonMark footnote references (``[^id]:``)."""
-    lines_out: list[int] = []
-    sorted_ranges = sorted(fenced_ranges)
-    r_idx = 0
-    r_len = len(sorted_ranges)
-    for idx, raw_line in enumerate(raw_lines):
-        while r_idx < r_len and sorted_ranges[r_idx][1] <= idx:
-            r_idx += 1
-        if r_idx < r_len and sorted_ranges[r_idx][0] <= idx < sorted_ranges[r_idx][1]:
-            continue
-        if _FOOTNOTE_DEF_LINE_RE.match(raw_line):
-            lines_out.append(idx + 1)
-    return lines_out
+    return [
+        idx + 1
+        for idx, raw_line in iter_unmasked_lines(raw_lines, fenced_ranges)
+        if _FOOTNOTE_DEF_LINE_RE.match(raw_line)
+    ]
 
 
 def lint_markdown_dialect(body: str) -> list[DialectViolation]:
@@ -138,10 +137,17 @@ def lint_markdown_dialect(body: str) -> list[DialectViolation]:
     if not body or not body.strip():
         return []
 
-    normalized = body.replace("\r\n", "\n").replace("\r", "\n")
+    normalized = normalize_commonmark_newlines(body)
     raw_lines = normalized.split("\n")
     env: dict[str, object] = {}
-    tokens = _MD_LINT_PARSER.parse(normalized, env)
+    tokens = parse_commonmark_tokens(
+        normalized,
+        env=env,
+        allow_html=True,
+        enable_gfm=True,
+        parse_inline=True,
+        disable_text_join=True,
+    )
 
     violations: list[DialectViolation] = []
     seen_keys: set[tuple[str, int, str]] = set()
@@ -152,9 +158,7 @@ def lint_markdown_dialect(body: str) -> list[DialectViolation]:
             seen_keys.add(key)
             violations.append(DialectViolation(rule=rule, body_line=body_line, message=message))
 
-    fenced_ranges: list[tuple[int, int]] = [
-        (tok.map[0], tok.map[1]) for tok in tokens if tok.type == "fence" and tok.map is not None
-    ]
+    fenced_ranges = extract_code_block_line_ranges(tokens, include_indented=False)
     refs = env.get("references")
     if isinstance(refs, dict) and any(str(k).startswith("^") for k in refs):
         def_lines = _find_footnote_def_lines(raw_lines, fenced_ranges) or [1]
@@ -165,17 +169,15 @@ def lint_markdown_dialect(body: str) -> list[DialectViolation]:
                 "Markdown footnote syntax ('[^id]') is not portable across CommonMark viewers; inline the note or use a standard section.",
             )
 
-    blockquote_depth = 0
     in_heading = False
     in_paragraph = False
     first_block_in_blockquote: list[bool] = []
 
-    for idx, tok in enumerate(tokens):
+    for idx, tok, blockquote_depth in iter_tokens_with_blockquote_depth(tokens):
         ttype = tok.type
         line_1 = (tok.map[0] + 1) if tok.map else 1
 
         if ttype == "blockquote_open":
-            blockquote_depth += 1
             first_block_in_blockquote.append(True)
             if tok.map and tok.map[0] < len(raw_lines):
                 src_line = raw_lines[tok.map[0]].lstrip(" \t")
@@ -188,7 +190,6 @@ def lint_markdown_dialect(body: str) -> list[DialectViolation]:
             continue
 
         if ttype == "blockquote_close":
-            blockquote_depth = max(0, blockquote_depth - 1)
             if first_block_in_blockquote:
                 first_block_in_blockquote.pop()
             if first_block_in_blockquote:
@@ -229,26 +230,12 @@ def lint_markdown_dialect(body: str) -> list[DialectViolation]:
         if ttype == "fence":
             if first_block_in_blockquote:
                 first_block_in_blockquote[-1] = False
-            if tok.map is not None:
-                start_ln, end_ln = tok.map
-                fence_char = tok.markup[0] if tok.markup else "`"
-                fence_len = len(tok.markup) if tok.markup else 3
-                end_idx = end_ln - 1
-                end_text = raw_lines[end_idx].strip() if 0 <= end_idx < len(raw_lines) else ""
-                if blockquote_depth > 0:
-                    end_text = re.sub(rf"^(?:>[ \t]*){{1,{blockquote_depth}}}", "", end_text).strip()
-                content_lines = tok.content.count("\n") + (1 if tok.content and not tok.content.endswith("\n") else 0)
-                closed = (
-                    (end_ln - start_ln - content_lines >= 2)
-                    and len(end_text) >= fence_len
-                    and set(end_text) == {fence_char}
+            if tok.map is not None and not is_fence_token_closed(tok, raw_lines, blockquote_depth):
+                _add(
+                    "unclosed_fence",
+                    line_1,
+                    "Unclosed fenced code block is forbidden; close every '```' or '~~~' fence explicitly.",
                 )
-                if not closed:
-                    _add(
-                        "unclosed_fence",
-                        line_1,
-                        "Unclosed fenced code block is forbidden; close every '```' or '~~~' fence explicitly.",
-                    )
             continue
 
         if ttype == "code_block":

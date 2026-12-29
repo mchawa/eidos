@@ -10,11 +10,17 @@ from pathlib import Path
 from typing import Any
 
 from eidos.core.index.graph.graph_index import get_architectural_index
+from eidos.core.spec.markdown_blocks import (
+    escape_outside_inline_code,
+    is_matching_fence_close,
+    iter_inline_code_spans,
+    match_fence_open,
+    neutralize_inline_tilde_spans,
+    normalize_commonmark_newlines,
+)
 from eidos.core.spec.models import SpecDocument
 from eidos.core.spec.parser import (
     dump_spec_document,
-    match_markdown_fence_open,
-    neutralize_inline_tilde_spans,
     scan_markdown_h2_sections,
     strip_markdown_comments,
     strip_markdown_fenced_blocks,
@@ -172,7 +178,7 @@ def _normalize_code_lang(raw_lang: str) -> str:
 
 def _match_md_fence_open(stripped: str) -> tuple[str, int, str] | None:
     """Return ``(fence_char, fence_len, raw_lang)`` when ``stripped`` opens a CommonMark fenced code block."""
-    opened = match_markdown_fence_open(stripped)
+    opened = match_fence_open(stripped)
     if opened is None:
         return None
     fence_char, fence_len, info = opened
@@ -230,68 +236,19 @@ def _escape_html_segment(seg: str) -> str:
     return _NON_COMMENT_HTML_RE.sub(_sub_tag, seg)
 
 
-def _iter_inline_code_spans(line: str) -> list[tuple[int, int]]:
-    """Find CommonMark inline backtick code spans ``(start, end)`` in strictly O(N) time."""
-    if "`" not in line:
-        return []
-    n = len(line)
-    runs: list[tuple[int, int, int]] = []
-    runs_by_len: dict[int, list[tuple[int, int]]] = {}
-    i = 0
-    while i < n:
-        if line[i] == "`":
-            j = i + 1
-            while j < n and line[j] == "`":
-                j += 1
-            k = j - i
-            runs.append((i, j, k))
-            runs_by_len.setdefault(k, []).append((i, j))
-            i = j
-        else:
-            i += 1
-
-    spans: list[tuple[int, int]] = []
-    cursor_by_len: dict[int, int] = {}
-    pos = 0
-    for r_start, _r_end, k in runs:
-        if r_start < pos:
-            continue
-        bucket = runs_by_len[k]
-        c = cursor_by_len.get(k, 0)
-        b_len = len(bucket)
-        while c < b_len and bucket[c][0] <= r_start:
-            c += 1
-        cursor_by_len[k] = c
-        if c < b_len:
-            c_end = bucket[c][1]
-            spans.append((r_start, c_end))
-            cursor_by_len[k] = c + 1
-            pos = c_end
-    return spans
+_iter_inline_code_spans = iter_inline_code_spans
 
 
 def _escape_raw_html_outside_code(line: str) -> str:
     """Backslash-escape raw non-comment HTML-like tags outside inline backtick spans in strictly O(N) time."""
     if "<" not in line:
         return line
-    if "`" not in line:
-        return _escape_html_segment(line)
-
-    parts: list[str] = []
-    pos = 0
-    for span_start, span_end in _iter_inline_code_spans(line):
-        if span_start > pos:
-            parts.append(_escape_html_segment(line[pos:span_start]))
-        parts.append(line[span_start:span_end])
-        pos = span_end
-    if pos < len(line):
-        parts.append(_escape_html_segment(line[pos:]))
-    return "".join(parts)
+    return escape_outside_inline_code(line, _escape_html_segment)
 
 
 def sanitize_memory_markdown_body(raw_text: str) -> str:
     """Normalize agent-supplied prose into strict Eidos Markdown (INV-MARKDOWN-DIALECT-ENFORCEMENT)."""
-    lines = (raw_text or "").replace("\r\n", "\n").replace("\r", "\n").splitlines()
+    lines = normalize_commonmark_newlines(raw_text or "").splitlines()
     out: list[str] = []
     in_list = False
     idx = 0
@@ -307,12 +264,11 @@ def sanitize_memory_markdown_body(raw_text: str) -> str:
             in_list = False
             fence_char, fence_len, raw_lang = fence_open
             lang = _normalize_code_lang(raw_lang)
-            close_re = re.compile(rf"^{re.escape(fence_char)}{{{fence_len},}}\s*$")
             buf: list[str] = []
             idx += 1
             while idx < total:
                 inner = lines[idx]
-                if close_re.match(inner.strip()):
+                if is_matching_fence_close(inner, fence_char, fence_len):
                     idx += 1
                     break
                 buf.append(inner)
@@ -410,9 +366,7 @@ def _first_sentence(text: str) -> str:
 
 def _derive_memory_summary(title: str, guidance: str) -> str:
     """Deterministically derive a concise single-line summary (<= 220 chars) from guidance or title."""
-    cleaned = strip_markdown_fenced_blocks(
-        strip_markdown_comments((guidance or "").replace("\r\n", "\n").replace("\r", "\n"))
-    )
+    cleaned = strip_markdown_fenced_blocks(strip_markdown_comments(normalize_commonmark_newlines(guidance or "")))
     for raw_line in cleaned.splitlines():
         stripped = raw_line.strip()
         if _match_md_fence_open(stripped) is not None:

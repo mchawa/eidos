@@ -25,22 +25,18 @@ from eidos.portal.mermaid_sanitize import _sanitize_mermaid_node_id
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 PORTAL_SCHEMA_PATH = REPO_ROOT / "assets" / "schemas" / "portal" / "portal-data.v1.schema.yaml"
+SLUG_VECTORS_PATH = REPO_ROOT / "tests" / "fixtures" / "mermaid_node_slug_vectors.json"
 
-# Shared C4 node slug parity vectors mirrored verbatim in
-# src/eidos/portal/frontend/tests/phase2-portal-contract.test.ts
-C4_NODE_SLUG_PARITY_VECTORS: tuple[tuple[str, str], ...] = (
-    ("CNT-100%", "CNT_100"),
-    ("123-API", "n_123_API"),
-    ("CNT-A--B", "CNT_A_B"),
-    ("end", "n_end"),
-    ("subgraph", "n_subgraph"),
-    ("style", "n_style"),
-    ("Subgraph", "n_Subgraph"),
-    ("callback", "n_callback"),
-    ("CMP-FOO", "CMP_FOO"),
-    ("---", "node"),
-    ("", "node"),
-)
+
+def _load_shared_slug_vectors() -> tuple[tuple[str, str], ...]:
+    raw = json.loads(SLUG_VECTORS_PATH.read_text(encoding="utf-8"))
+    assert isinstance(raw, dict) and isinstance(raw.get("vectors"), list) and len(raw["vectors"]) >= 16
+    return tuple((str(entry["raw_id"]), str(entry["expected_slug"])) for entry in raw["vectors"])
+
+
+# Shared C4 node slug parity vectors loaded from tests/fixtures/mermaid_node_slug_vectors.json
+# (read identically by src/eidos/portal/frontend/tests/phase2-portal-contract.test.ts).
+C4_NODE_SLUG_PARITY_VECTORS: tuple[tuple[str, str], ...] = _load_shared_slug_vectors()
 
 _SCRIPT_DATA_RE = re.compile(r"<script>window\.__EIDOS_DATA__\s*=\s*(\{.*?\});</script>", re.DOTALL)
 
@@ -181,6 +177,20 @@ def test_inv_portal_schema_contract(tmp_path: Path) -> None:
         assert _sanitize_mermaid_node_id(raw_id) == expected_slug
 
 
+_COMMIT_SCALAR_ST = st.one_of(
+    st.integers(min_value=1000000, max_value=99999999),
+    st.booleans(),
+    st.sampled_from(["abcdef1", "1234567"]),
+)
+
+_OPTIONAL_MEMORY_SCALAR_ST = st.one_of(
+    st.none(),
+    st.integers(min_value=1000000, max_value=99999999),
+    st.booleans(),
+    st.sampled_from(["2027-12-31", "DEC-DEMO-001"]),
+)
+
+
 @settings(max_examples=12, deadline=None, derandomize=True)
 @given(
     sys_title=_ADVERSARIAL_SCALAR_ST,
@@ -190,6 +200,7 @@ def test_inv_portal_schema_contract(tmp_path: Path) -> None:
     dec_statement=_ADVERSARIAL_SCALAR_ST,
     dec_rationale=_ADVERSARIAL_SCALAR_ST,
     per_title=_ADVERSARIAL_SCALAR_ST,
+    per_status=_ADVERSARIAL_SCALAR_ST,
     per_goal_a=_ADVERSARIAL_SCALAR_ST,
     per_goal_b=_ADVERSARIAL_SCALAR_ST,
     exp_title=_ADVERSARIAL_SCALAR_ST,
@@ -198,6 +209,11 @@ def test_inv_portal_schema_contract(tmp_path: Path) -> None:
     archived_delta_status=_DELTA_STATUS_ST,
     delta_title=_ADVERSARIAL_SCALAR_ST,
     delta_motivation=_ADVERSARIAL_SCALAR_ST,
+    base_commit=_COMMIT_SCALAR_ST,
+    mut_scalar=_ADVERSARIAL_SCALAR_ST,
+    mem_commit=_OPTIONAL_MEMORY_SCALAR_ST,
+    mem_expires=_OPTIONAL_MEMORY_SCALAR_ST,
+    mem_promoted=_OPTIONAL_MEMORY_SCALAR_ST,
     single_file=st.booleans(),
 )
 def test_portal_schema_contract_hypothesis_adversarial_drafts(
@@ -208,6 +224,7 @@ def test_portal_schema_contract_hypothesis_adversarial_drafts(
     dec_statement: int | float | bool | str,
     dec_rationale: int | float | bool | str,
     per_title: int | float | bool | str,
+    per_status: int | float | bool | str,
     per_goal_a: int | float | bool | str,
     per_goal_b: int | float | bool | str,
     exp_title: int | float | bool | str,
@@ -216,6 +233,11 @@ def test_portal_schema_contract_hypothesis_adversarial_drafts(
     archived_delta_status: str,
     delta_title: int | float | bool | str,
     delta_motivation: int | float | bool | str,
+    base_commit: int | bool | str,
+    mut_scalar: int | float | bool | str,
+    mem_commit: int | bool | str | None,
+    mem_expires: int | bool | str | None,
+    mem_promoted: int | bool | str | None,
     single_file: bool,
 ) -> None:
     """Property test: adversarial unquoted YAML scalars, archived/active deltas, and chunked/single-file builds conform to portal-data.v1.schema.yaml."""
@@ -289,13 +311,13 @@ def test_portal_schema_contract_hypothesis_adversarial_drafts(
                 encoding="utf-8",
             )
 
-            # Persona with unquoted scalar title and goals
+            # Persona with unquoted scalar title, status (#148 gap 1), and goals
             (eidos_dir / "personas" / "operator.md").write_text(
                 "---\n"
                 "type: product/persona\n"
                 "id: PER-OPERATOR\n"
                 f"title: {_yaml_scalar_token(per_title)}\n"
-                "status: draft\n"
+                f"status: {_yaml_scalar_token(per_status)}\n"
                 "role_type: human_operator\n"
                 "goals:\n"
                 f"  - {_yaml_scalar_token(per_goal_a)}\n"
@@ -321,7 +343,31 @@ def test_portal_schema_contract_hypothesis_adversarial_drafts(
                 encoding="utf-8",
             )
 
-            # Active delta (under deltas/) with full mutation details
+            # Team memory with unquoted optional scalar fields (#148 gap 3)
+            (eidos_dir / "memory").mkdir(parents=True, exist_ok=True)
+            mem_commit_tok = "null" if mem_commit is None else _yaml_scalar_token(mem_commit)
+            mem_expires_tok = "null" if mem_expires is None else _yaml_scalar_token(mem_expires)
+            mem_promoted_tok = "null" if mem_promoted is None else _yaml_scalar_token(mem_promoted)
+            (eidos_dir / "memory" / "mem-draft-001.md").write_text(
+                "---\n"
+                "type: agent/memory\n"
+                "id: MEM-DEMO-DRAFT\n"
+                f"title: {_yaml_scalar_token(sys_title)}\n"
+                "category: project\n"
+                "status: active\n"
+                f"summary: {_yaml_scalar_token(dec_rationale)}\n"
+                "verified_at: 2026-01-15\n"
+                f"verified_commit: {mem_commit_tok}\n"
+                f"expires_at: {mem_expires_tok}\n"
+                f"promoted_to: {mem_promoted_tok}\n"
+                "targets:\n"
+                "  entities: [CNT-CORE]\n"
+                "---\n"
+                "# Memory: Draft Scalar Coercion\n",
+                encoding="utf-8",
+            )
+
+            # Active delta (under deltas/) with numeric vcs.base_commit (#148 gap 2) & unquoted mutation scalars (#148 gap 4)
             active_details = "Active mutation detail preserved end-to-end."
             (eidos_dir / "deltas" / "dlt-2026-001.md").write_text(
                 "---\n"
@@ -334,17 +380,22 @@ def test_portal_schema_contract_hypothesis_adversarial_drafts(
                 f"  motivation: {_yaml_scalar_token(delta_motivation)}\n"
                 "vcs:\n"
                 "  branch: 2026\n"
+                f"  base_commit: {_yaml_scalar_token(base_commit)}\n"
                 "mutations:\n"
                 "  - operation: modify\n"
                 "    target: CNT-CORE\n"
                 "    title: Core Update\n"
                 f"    details: {json.dumps(active_details)}\n"
+                "  - operation: modify\n"
+                f"    target: {_yaml_scalar_token(mut_scalar)}\n"
+                f"    title: {_yaml_scalar_token(mut_scalar)}\n"
+                f"    details: {_yaml_scalar_token(mut_scalar)}\n"
                 "---\n"
                 "# SpecDelta: Active Change\n\nActive delta body.\n",
                 encoding="utf-8",
             )
 
-            # Archived delta (under deltas/archive/) with full mutation details
+            # Archived delta (under deltas/archive/) with full mutation details & unquoted draft scalars
             archived_details = "Historical archived mutation detail retained in chunk."
             archive_dir = eidos_dir / "deltas" / "archive"
             archive_dir.mkdir(parents=True, exist_ok=True)
@@ -357,11 +408,17 @@ def test_portal_schema_contract_hypothesis_adversarial_drafts(
                 "intent:\n"
                 "  kind: enabler\n"
                 f"  motivation: {_yaml_scalar_token(delta_motivation)}\n"
+                "vcs:\n"
+                "  branch: archive/2026\n"
+                f"  base_commit: {_yaml_scalar_token(base_commit)}\n"
                 "mutations:\n"
                 "  - operation: modify\n"
                 "    target: CNT-CORE\n"
                 "    title: Archived Core Update\n"
                 f"    details: {json.dumps(archived_details)}\n"
+                "  - operation: modify\n"
+                f"    target: {_yaml_scalar_token(mut_scalar)}\n"
+                f"    details: {_yaml_scalar_token(mut_scalar)}\n"
                 "---\n"
                 "# SpecDelta: Archived Change\n\nArchived delta body.\n",
                 encoding="utf-8",
@@ -371,11 +428,17 @@ def test_portal_schema_contract_hypothesis_adversarial_drafts(
             raw_payload = get_portal_data(eidos_dir)
             _assert_schema_valid(root_validator, raw_payload, label="hypothesis get_portal_data()")
 
-            # Check archived vs active flag accuracy
+            # Check archived vs active flag accuracy and #148 coerced string types
             all_deltas = [d for bucket in raw_payload["deltas"].values() for d in bucket]
             by_delta_id = {d["id"]: d for d in all_deltas}
             assert by_delta_id["DLT-2026-001"]["is_archived"] is False
             assert by_delta_id["DLT-2026-002"]["is_archived"] is True
+            assert isinstance(by_delta_id["DLT-2026-001"]["vcs"]["base_commit"], str)
+            assert isinstance(raw_payload["personas"][0]["status"], str)
+            assert raw_payload["memories"]
+            mem0 = raw_payload["memories"][0]
+            for opt_field in ("verified_commit", "expires_at", "promoted_to"):
+                assert mem0[opt_field] is None or isinstance(mem0[opt_field], str)
 
             # 2. Build static portal (chunked or single-file) and validate every artifact
             site_dir = build_static_portal(eidos_dir, Path(td) / "site", single_file=single_file)
@@ -405,6 +468,8 @@ def test_portal_schema_contract_hypothesis_adversarial_drafts(
 
                 assert chunk_by_id["DLT-2026-002"]["frontmatter"]["mutations"][0]["details"] == archived_details
                 assert chunk_by_id["DLT-2026-001"]["frontmatter"]["mutations"][0]["details"] == active_details
+                assert isinstance(chunk_by_id["DLT-2026-001"]["frontmatter"]["mutations"][1]["details"], str)
+                assert isinstance(chunk_by_id["DLT-2026-002"]["frontmatter"]["mutations"][1]["details"], str)
                 if archived_delta_status in ("applied", "rejected"):
                     assert chunk_by_id["DLT-2026-002"]["body"].startswith("# SpecDelta:")
                 if active_delta_status in ("applied", "rejected"):
