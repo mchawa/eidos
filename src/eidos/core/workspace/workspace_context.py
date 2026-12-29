@@ -284,11 +284,11 @@ def resolve_contained_path(
         resolved_root = _safe_resolve_or_none(anchored_root) or Path(os.path.normpath(str(anchored_root)))
     if not allow_missing:
         try:
-            exists = resolved_path.exists()
+            os.stat(resolved_path)
+        except (FileNotFoundError, NotADirectoryError) as exc:
+            raise FileNotFoundError(f"Contained path does not exist: '{path}'") from exc
         except OSError as exc:
             raise error_cls(f"Path '{path}' could not be inspected safely: {exc}") from exc
-        if not exists:
-            raise FileNotFoundError(f"Contained path does not exist: '{path}'")
     return ContainedPath(raw=raw_path, resolved=resolved_path, root=resolved_root)
 
 

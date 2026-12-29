@@ -467,7 +467,8 @@ def test_a9_symlink_loop_glob_and_enametoolong_args(
     ):
         res = runner.invoke(app, json_args)
         assert res.exit_code == 1, f"Expected exit 1 for {json_args[:2]}, got {res.exit_code}: {res.output}"
-        assert "error" in _parse_json_stdout(res)
+        payload = _parse_json_stdout(res)
+        assert "error" in payload or (payload.get("status") == "ERROR" and payload.get("is_clean") is False)
 
     res_aff_long = runner.invoke(app, ["index", "affected-tests", "-f", f"{long_a}*", "--json"])
     assert res_aff_long.exit_code == 0, res_aff_long.output
