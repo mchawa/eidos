@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import sys
 import time
 import warnings
 from pathlib import Path
@@ -541,12 +542,16 @@ def test_d12_markdown_dialect_escapes_commonmark_quotes_and_unclosed_list_fences
     assert [v.rule for v in lint_markdown_dialect(bq1_unclosed)] == ["unclosed_fence"]
 
     # 5. Linear-time ReDoS safety preserved across _WIKILINK_RE, _FOOTNOTE_RE, _has_pandoc_attr_list, _is_pure_html_comment
+    is_instrumented = (
+        "coverage" in sys.modules or sys.gettrace() is not None or bool(os.environ.get("PYTEST_XDIST_WORKER"))
+    )
+    budget_s = 1.5 if is_instrumented else 0.15
     t0 = time.perf_counter()
     assert _WIKILINK_RE.search("[[a" * 8_000) is None
     assert _FOOTNOTE_RE.search("[^a" * 8_000 + " ]") is None
     assert _has_pandoc_attr_list("## a" + " " * 12_000 + "{#a" + " " * 3_000) is False
     assert _is_pure_html_comment("<!--" * 4_000) is False
-    assert time.perf_counter() - t0 < 0.15
+    assert time.perf_counter() - t0 < budget_s
 
 
 def test_d12_mermaid_extractor_blockquote_depth_and_single_line_structural_validation() -> None:

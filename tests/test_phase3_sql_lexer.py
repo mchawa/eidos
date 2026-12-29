@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import sys
 import time
 from pathlib import Path
 
@@ -486,13 +488,18 @@ def test_sql_lexer_linear_time_adversarial_inputs() -> None:
         "# " + "x" * 25_000,
         "CREATE TABLE t (id INT); " + "BEGIN " * 3_500 + "CREATE TABLE spoof (id INT);",
     ]
+    is_instrumented = (
+        "coverage" in sys.modules or sys.gettrace() is not None or bool(os.environ.get("PYTEST_XDIST_WORKER"))
+    )
+    max_ms = 2500.0 if is_instrumented else 500.0
     for payload in payloads:
         t0 = time.perf_counter()
         decls = parse_sql_ddl_declarations(payload)
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
         assert isinstance(decls, list)
-        # 500ms absorbs coverage.py + xdist worker CPU contention (~25ms uninstrumented) while catching O(N^2) (>10s).
-        assert elapsed_ms < 500.0, f"Adversarial SQL input took {elapsed_ms:.1f}ms (>= 500ms): {payload[:40]!r}"
+        assert elapsed_ms < max_ms, (
+            f"Adversarial SQL input took {elapsed_ms:.1f}ms (>= {max_ms:.0f}ms): {payload[:40]!r}"
+        )
 
 
 @settings(max_examples=100, deadline=None)

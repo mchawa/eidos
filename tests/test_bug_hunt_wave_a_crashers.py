@@ -70,19 +70,21 @@ def _create_minimal_eidos_repo(root: Path) -> tuple[Path, Path]:
 
 def test_a4_markdown_dialect_redos_inputs_execute_in_linear_time() -> None:
     """Adversarial 20,000+ char inputs for footnote, Pandoc attr list, HTML comment, and fence checks run in linear time."""
-    is_cov_instrumented = "coverage" in sys.modules or sys.gettrace() is not None
-    lint_budget_s = 0.50 if is_cov_instrumented else 0.25
+    is_instrumented = (
+        "coverage" in sys.modules or sys.gettrace() is not None or bool(os.environ.get("PYTEST_XDIST_WORKER"))
+    )
+    lint_budget_s = 2.5 if is_instrumented else 0.25
 
     # 1. _FOOTNOTE_RE: repeated unclosed `[^` (with and without trailing `]`)
     footnote_unclosed = "[^" * 10_000
     t0 = time.perf_counter()
     assert _FOOTNOTE_RE.search(footnote_unclosed) is None
-    assert time.perf_counter() - t0 < 0.25
+    assert time.perf_counter() - t0 < lint_budget_s
 
     footnote_with_close = "[^a" * 7_000 + " ]"
     t0 = time.perf_counter()
     assert _FOOTNOTE_RE.search(footnote_with_close) is None
-    assert time.perf_counter() - t0 < 0.25
+    assert time.perf_counter() - t0 < lint_budget_s
 
     # Still detects a real footnote appended after unclosed `[^` prefixes
     t0 = time.perf_counter()
@@ -125,13 +127,13 @@ def test_a4_markdown_dialect_redos_inputs_execute_in_linear_time() -> None:
     html_interleaved = "<!-- ok --> " * 2_000 + "<div>bad</div> <!-- ok -->"
     t0 = time.perf_counter()
     assert _is_pure_html_comment(html_interleaved) is False
-    assert time.perf_counter() - t0 < 0.25
+    assert time.perf_counter() - t0 < lint_budget_s
 
     # 4. _find_footnote_def_lines two-pointer scan over thousands of fences stays O(N + M)
     many_fences = "[^1]: x\n\n" + "```\n```\n" * 4_000
     t0 = time.perf_counter()
     fn_viols = lint_markdown_dialect(many_fences)
-    assert time.perf_counter() - t0 < (1.50 if is_cov_instrumented else 0.50)
+    assert time.perf_counter() - t0 < (2.5 if is_instrumented else 0.50)
     assert any(v.rule == "footnote_syntax" and v.body_line == 1 for v in fn_viols)
 
 

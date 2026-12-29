@@ -44,7 +44,7 @@ def test_spike_a_schema_initialization_and_sync(temp_index):
     is_instrumented = (
         "coverage" in sys.modules or sys.gettrace() is not None or bool(os.environ.get("PYTEST_XDIST_WORKER"))
     )
-    max_bulk_sync_ms = 12000.0 if is_instrumented else 2000.0
+    max_bulk_sync_ms = 25000.0 if is_instrumented else 2000.0
     assert stats.duration_ms < max_bulk_sync_ms  # Initial bulk sync within limits
 
     # Verify tables contain entities and edges

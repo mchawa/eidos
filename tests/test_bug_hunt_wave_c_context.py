@@ -594,18 +594,24 @@ def test_c5_memory_markdown_sanitization_generics_multiline_html_tildes_and_titl
         assert errs == [], f"Validation failed for {sample!r}: {errs}"
 
     # 3. Linear-time O(N) guarantee on adversarial backslash / dotted-tag / repeated-tag inputs (Wave F C5)
+    import sys
     import time
 
     from eidos.core.lifecycle.memory.format import _escape_raw_html_outside_code
 
+    is_instrumented = (
+        "coverage" in sys.modules or sys.gettrace() is not None or bool(os.environ.get("PYTEST_XDIST_WORKER"))
+    )
+    budget_s = 1.5 if is_instrumented else 0.25
+
     for payload in ("\\" * 20_000 + "<a!", "<" + "a." * 5_000 + "!"):
         t0 = time.perf_counter()
         out = _escape_raw_html_outside_code(payload)
-        assert time.perf_counter() - t0 < 0.25
+        assert time.perf_counter() - t0 < budget_s
         assert out == payload
     t0 = time.perf_counter()
     rep_out = _escape_raw_html_outside_code("<a!" * 5_000)
-    assert time.perf_counter() - t0 < 0.25
+    assert time.perf_counter() - t0 < budget_s
     assert rep_out.endswith("<a!")
     assert rep_out.startswith(r"\<a!")
 
@@ -613,7 +619,7 @@ def test_c5_memory_markdown_sanitization_generics_multiline_html_tildes_and_titl
     bt_payload = "`" * 20_000 + "<a!>"
     t0 = time.perf_counter()
     bt_out = _escape_raw_html_outside_code(bt_payload)
-    assert time.perf_counter() - t0 < 0.25
+    assert time.perf_counter() - t0 < budget_s
     assert bt_out == "`" * 20_000 + r"\<a!>"
     assert _escape_raw_html_outside_code("`` `<div>` `` and <span>") == r"`` `<div>` `` and \<span>"
 

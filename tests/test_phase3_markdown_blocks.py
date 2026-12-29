@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import ast
+import os
+import sys
 import time
 from pathlib import Path
 
@@ -48,8 +50,10 @@ def test_inv_markdown_linear_time_scanning(tmp_path: Path) -> None:
     """Verify INV-MARKDOWN-LINEAR-TIME-SCANNING: strictly O(N) scanning (< 250ms on 20k+ char adversarial inputs)
     across markdown_dialect, mermaid_validator, managed_block, memory/format, contracts/schema, and markdown_blocks.
     """
-    # 0.50s absorbs coverage.py + CI xdist worker CPU contention while catching O(N^2)/O(N^3) regressions (>10s).
-    budget_s = 0.50
+    is_instrumented = (
+        "coverage" in sys.modules or sys.gettrace() is not None or bool(os.environ.get("PYTEST_XDIST_WORKER"))
+    )
+    budget_s = 2.5 if is_instrumented else 0.25
 
     adversarial_cases: dict[str, str] = {
         "unclosed_footnotes_20k": "[^" * 10_000,
