@@ -28,7 +28,6 @@ from eidos.cli._shared import (
     workspace_path_option,
 )
 from eidos.cli._workspace import (
-    _is_repo_named_eidos,
     discover_workspace_eidos_dirs,
     format_rel_eidos_paths,
     has_eidos_markers,
@@ -150,6 +149,11 @@ def _fail_is_spec_delta(resolved_id: str) -> NoReturn:
         f"'{resolved_id}' is a SpecDelta (`delta/mutation`). "
         f"Use `eidos delta show {resolved_id}`, `eidos delta status {resolved_id}`, or `eidos delta verify {resolved_id}` instead."
     )
+
+
+def _fail_is_team_memory(resolved_id: str) -> NoReturn:
+    """Reject team memory documents in ``eidos spec show`` with actionable ``eidos memory`` subcommand hints."""
+    fail_cli(f"'{resolved_id}' is a team memory (`agent/memory`). Use `eidos memory show {resolved_id}` instead.")
 
 
 def _load_validate_repo_config_with_errors(target_dir: Path) -> tuple[Any, Path, list[str]]:
@@ -466,6 +470,8 @@ def spec_show_cmd(
         doc = parse_spec_file(file_path)
     if doc.doc_type == "delta/mutation":
         _fail_is_spec_delta(doc.doc_id or target_clean)
+    if doc.doc_type == "agent/memory":
+        _fail_is_team_memory(doc.doc_id or target_clean)
     if doc.doc_type == "unknown" and doc.errors:
         fail_cli(f"Failed to read or parse specification '{file_path}': {'; '.join(doc.errors)}")
 
@@ -584,7 +590,7 @@ def spec_schema_cmd(
         None,
         help=(
             "Specification type to inspect (e.g. capability, container, "
-            "component, contract, policy, exploration, delta). Omit to list all 16 schemas."
+            "component, contract, policy, exploration, delta). Omit to list all 17 schemas."
         ),
     ),
     json_output: bool = typer.Option(
@@ -721,7 +727,7 @@ def spec_discover_cmd(
             and _safe_exists(effective_path)
             and _safe_is_dir(effective_path)
             and not has_eidos_markers(effective_path)
-            and (effective_path.name not in ("eidos", ".spec", "specs") or _is_repo_named_eidos(effective_path))
+            and not _safe_is_file(effective_path / "eidos.yaml")
             and not _safe_exists(effective_path / "eidos")
             and not _safe_is_symlink(effective_path / "eidos")
             and not has_dot_spec

@@ -25,8 +25,6 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
-import orjson
-
 import eidos.core.index.semantic.model as _semantic_model
 import eidos.core.index.semantic.sync as _semantic_sync
 from eidos.core.index.semantic.model import (
@@ -389,9 +387,6 @@ class _semantic_cli_progress:
             self._task_id = None
 
 
-_INACTIVE_STATUS_SQL = "('deprecated', 'retired', 'archived', 'superseded', 'rejected')"
-
-
 def query_semantic_embeddings(
     conn: sqlite3.Connection,
     query_embedding: bytes | Sequence[float],
@@ -425,14 +420,12 @@ def query_semantic_embeddings(
     if exc:
         type_clauses.append(f"e.type NOT IN ({','.join('?' for _ in exc)})")
         type_params.extend(exc)
+    entity_table = "entities"
     if active_only:
-        type_clauses.append(
-            f"LOWER(COALESCE(e.status, 'active')) NOT IN {_INACTIVE_STATUS_SQL} "
-            "AND (e.type != 'invariant' OR NOT EXISTS ("
-            "SELECT 1 FROM entities _p "
-            "WHERE _p.id = json_extract(e.data_json, '$.source_id') "
-            f"AND LOWER(COALESCE(_p.status, 'active')) IN {_INACTIVE_STATUS_SQL}))"
-        )
+        from eidos.core.index.graph.fts_query import _active_entities_join_and_clause
+
+        entity_table, active_clause = _active_entities_join_and_clause(conn, alias="e")
+        type_clauses.append(active_clause)
     where_sql = " AND ".join(type_clauses)
 
     try:
@@ -440,7 +433,7 @@ def query_semantic_embeddings(
             f"""
             SELECT e.id, e.type, e.title, e.domain, e.file_path, e.data_json, s.embedding
             FROM spec_embeddings s
-            JOIN entities e ON e.id = s.entity_id
+            JOIN {entity_table} e ON e.id = s.entity_id
             WHERE {where_sql}
             ORDER BY e.id;
             """,
@@ -499,9 +492,11 @@ def query_semantic_embeddings(
     ]
     scored_items.sort(key=lambda item: (-item[0], str(item[1][0])))
 
+    from eidos.core.index.graph.storage import parse_json_dict
+
     results: list[dict[str, Any]] = []
     for sem_rank, (cos_score, row) in enumerate(scored_items[:limit], start=1):
-        data = orjson.loads(row[5])
+        data = parse_json_dict(row[5])
         raw_sp = data.get("source_path") or ""
         source_path = raw_sp[0] if isinstance(raw_sp, list) and raw_sp else (raw_sp if isinstance(raw_sp, str) else "")
         results.append(

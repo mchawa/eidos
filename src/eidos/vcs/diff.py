@@ -873,7 +873,6 @@ def classify_changed_files(
                 repo_config=cfg,
             )
         )
-        is_doc = sfx in {".md", ".rst"} or (bool(parts and parts[0] == "docs") and sfx in _DOCS_STATIC_EXTENSIONS)
         is_excluded_lockfile = f.name.lower() in _EXCLUDED_CONFIG_FILENAMES
         matches_structural_glob = bool(
             structural_globs
@@ -900,6 +899,10 @@ def classify_changed_files(
             sfx in YAML_CONFIG_EXTS and not is_excluded_lockfile and (matches_structural_glob or matches_owned_cfg)
         )
         is_governed_code = (sfx in code_extensions) or is_structural_iac or is_structural_yaml
+        is_explicit_governed_opt_in = is_governed_code and (matches_structural_glob or matches_owned_cfg)
+        is_doc = (
+            sfx in {".md", ".rst"} or (bool(parts and parts[0] == "docs") and sfx in _DOCS_STATIC_EXTENSIONS)
+        ) and not is_explicit_governed_opt_in
         parsed_files.append(
             (
                 f_str,

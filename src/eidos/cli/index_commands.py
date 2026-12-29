@@ -18,6 +18,8 @@ from eidos.cli._shared import (
     _safe_exists,
     _safe_is_file,
     _safe_resolve,
+    _validate_cli_env_config,
+    _validate_positive_cli_int,
     cli_error_boundary,
     console,
     echo_json,
@@ -480,7 +482,6 @@ def index_search_cmd(
         10,
         "--limit",
         "-l",
-        min=1,
         help="Maximum number of matches to display.",
     ),
     semantic: bool = typer.Option(
@@ -496,6 +497,7 @@ def index_search_cmd(
     ),
 ):
     """Execute BM25 ranked full-text search (FTS5) with optional Harrier Hybrid RRF across specifications, capabilities, and invariants."""
+    _validate_positive_cli_int(limit, "--limit", json_output=json_output)
     ws = _resolve_index_workspace(path, json_output=json_output)
     repo_cfg = ws.config
     eff_semantic = bool(resolve_param_from_config("semantic", semantic, repo_cfg.context.semantic.enabled))
@@ -702,7 +704,6 @@ def index_find_symbol_cmd(
         20,
         "--limit",
         "-l",
-        min=1,
         help="Maximum number of symbol results to return.",
     ),
     json_output: bool = typer.Option(
@@ -713,6 +714,7 @@ def index_find_symbol_cmd(
     path: Path | None = workspace_path_option("Path to eidos directory (defaults to ./eidos)."),
 ):
     """Locate symbol matches and their associated living component specifications."""
+    _validate_positive_cli_int(limit, "--limit", json_output=json_output)
     ws = _resolve_index_workspace(path, json_output=json_output)
     with cli_error_boundary(json_output=json_output):
         idx = _open_cli_index(ws)
@@ -766,7 +768,6 @@ def index_find_references_cmd(
         50,
         "--limit",
         "-l",
-        min=1,
         help="Maximum number of reference sites to return.",
     ),
     include_tests: bool = typer.Option(
@@ -782,6 +783,7 @@ def index_find_references_cmd(
     ),
 ):
     """Locate AST call, instantiation, and inheritance reference sites for a symbol across governed files."""
+    _validate_positive_cli_int(limit, "--limit", json_output=json_output)
     ws = _resolve_index_workspace(path, json_output=json_output)
     with cli_error_boundary(json_output=json_output):
         idx = _open_cli_index(ws)
@@ -852,7 +854,7 @@ def index_semantic_cmd(
     ),
 ):
     """Manage and inspect the optional Harrier-OSS-v1-0.6B ONNX semantic embedding index (status, setup, sync)."""
-    act = (action or "status").strip().lower()
+    act = ("status" if action is None else action).strip().lower()
     if act not in ("status", "setup", "sync"):
         fail_cli(f"Unknown semantic action '{action}'. Expected one of: status, setup, sync.", json_output=json_output)
     model_norm = model.strip().lower()
@@ -1090,19 +1092,16 @@ def index_eval_cmd(
     commits: int = typer.Option(
         100,
         "--commits",
-        min=1,
         help="Maximum number of recent non-merge Git commits to replay.",
     ),
     max_files: int = typer.Option(
         15,
         "--max-files",
-        min=1,
         help="Skip bulk commits touching more than this many files.",
     ),
     top_k: int = typer.Option(
         5,
         "--top-k",
-        min=1,
         help="Rank cutoff K for search Recall@K and MRR evaluation.",
     ),
     tier: str = typer.Option(
@@ -1128,6 +1127,9 @@ def index_eval_cmd(
     ),
 ):
     """Evaluate retrieval localization quality (Recall@K, MRR, Hit@Budget, blind spots) by replaying local Git commit history."""
+    _validate_positive_cli_int(commits, "--commits", json_output=json_output)
+    _validate_positive_cli_int(max_files, "--max-files", json_output=json_output)
+    _validate_positive_cli_int(top_k, "--top-k", json_output=json_output)
     tier_norm = tier.strip().lower()
     if tier_norm not in ("anchor", "guardrails", "deep"):
         fail_cli(
@@ -1285,8 +1287,13 @@ def index_affected_tests_cmd(
     )
 
     split_files = [part for raw_f in (files or ()) for part in split_brace_aware_csv(str(raw_f)) if part]
+    if files is not None and not split_files:
+        fail_cli(
+            "Invalid --file: expected at least one non-empty file path or glob pattern.",
+            json_output=is_json_mode,
+        )
 
-    use_uncommitted = uncommitted or (not split_files and base is None)
+    use_uncommitted = uncommitted or (files is None and base is None)
     effective_path = path
 
     if split_files and not is_explicit_cli_path(path):
@@ -1306,9 +1313,11 @@ def index_affected_tests_cmd(
         if routed_ws:
             effective_path = routed_ws[0].raw_eidos_dir
         elif ws_dirs and not has_eidos_markers(Path("eidos")):
+            env_cfg = _validate_cli_env_config(json_output=is_json_mode)
+            eff_cochange = bool(resolve_param_from_config("cochange", cochange, env_cfg.context.cochange.enabled))
             # No dirty files across any sub-project in a rootless monorepo -> clean empty result
             if eff_fmt is not None:
-                out_empty = format_affected_tests([], eff_fmt, changed_files=[], include_cochange=cochange)
+                out_empty = format_affected_tests([], eff_fmt, changed_files=[], include_cochange=eff_cochange)
                 if out_empty:
                     typer.echo(out_empty)
             else:

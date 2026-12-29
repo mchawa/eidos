@@ -4,6 +4,7 @@ import contextlib
 from pathlib import Path
 from typing import Any
 
+from eidos.core.index.graph.storage import is_active_entity_status
 from eidos.core.spec.models import SpecDocument, ValidationReport
 from eidos.core.workspace.project import _safe_resolve_or_none, normalize_rel_path, resolve_spec_and_repo_roots
 
@@ -56,11 +57,7 @@ def validate_import_boundary_declarations(
     resolved_doc_map = _build_resolved_doc_path_to_id_map(report.documents)
     valid_tiers: set[str] = {"presentation", "service", "core", "persistence", "extensibility"}
     for doc in report.documents:
-        if (
-            doc.doc_type == "tech/container"
-            and doc.model.tier
-            and (doc.model.status or "active").strip().lower() not in ("deprecated", "retired")
-        ):
+        if doc.doc_type == "tech/container" and doc.model.tier and is_active_entity_status(doc.model.status):
             valid_tiers.add(doc.model.tier.strip())
 
     declared_rule_tiers: set[str] = set()
@@ -105,7 +102,7 @@ def validate_import_boundary_declarations(
                 _record_decl_err(f"import_boundary has overlapping allow and deny targets: {', '.join(overlap)}")
         ibs = doc.model.import_boundaries
         if ibs is not None and doc.doc_type == "tech/architecture":
-            is_arch_active = (doc.model.status or "active").strip().lower() not in ("deprecated", "retired")
+            is_arch_active = is_active_entity_status(doc.model.status)
             for src_tier, rule in ibs.tier_rules.items():
                 if is_arch_active:
                     declared_rule_tiers.add(src_tier)
@@ -276,8 +273,7 @@ def evaluate_import_boundaries(
     cmp_to_cnt: dict[str, str] = {}
 
     for doc in documents:
-        status = (doc.model.status or "active").strip().lower()
-        if status in ("deprecated", "retired") or not doc.doc_id:
+        if not is_active_entity_status(doc.model.status) or not doc.doc_id:
             continue
         rel_p = _rel_doc_path(doc.file_path, eff_spec, eff_repo)
         if doc.doc_type == "tech/architecture" and doc.model.import_boundaries is not None:
@@ -331,9 +327,14 @@ def evaluate_import_boundaries(
                 COALESCE(p_src.target_id, c_edge.source_id) AS src_cnt,
                 COALESCE(p_prov.target_id, p_edge.source_id) AS dst_cnt
             FROM edges c_edge
+            JOIN active_entities ae_ctr ON ae_ctr.id = c_edge.target_id
+            JOIN active_entities ae_con ON ae_con.id = c_edge.source_id
             LEFT JOIN edges p_src ON p_src.source_id = c_edge.source_id AND p_src.rel_type = 'part_of'
+            JOIN active_entities ae_src_cnt ON ae_src_cnt.id = COALESCE(p_src.target_id, c_edge.source_id)
             JOIN edges p_edge ON p_edge.target_id = c_edge.target_id AND p_edge.rel_type = 'provides'
+            JOIN active_entities ae_prov ON ae_prov.id = p_edge.source_id
             LEFT JOIN edges p_prov ON p_prov.source_id = p_edge.source_id AND p_prov.rel_type = 'part_of'
+            JOIN active_entities ae_dst_cnt ON ae_dst_cnt.id = COALESCE(p_prov.target_id, p_edge.source_id)
             WHERE c_edge.rel_type = 'consumes'
               AND c_edge.provenance = 'declared_spec';
             """

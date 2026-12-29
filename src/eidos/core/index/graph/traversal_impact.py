@@ -8,6 +8,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
+from eidos.core.index.graph.fts_query import _active_entities_join_and_clause
 from eidos.core.index.graph.storage import (
     allowed_provenances_for_confidence,
     build_spec_path_resolver,
@@ -209,6 +210,8 @@ def _project_symbol_reference_callers(
     raw_queries: Sequence[str],
     seed_ids: Sequence[str],
     best_by_node: dict[str, dict[str, Any]],
+    *,
+    active_only: bool = True,
 ) -> None:
     """Merge direct non-test ``symbol_references`` callers as depth-1 ``ast_reference`` neighbors for symbol queries."""
     bare_symbols, qualified_specs = _extract_symbol_query_targets(conn, raw_queries)
@@ -352,7 +355,7 @@ def _project_symbol_reference_callers(
     matched_component_containers: set[str] = set()
     for row in ref_rows:
         eid = str(row["entity_id"] or "")
-        if not eid or eid in seed_set or not is_active_entity_status(row["status"]):
+        if not eid or eid in seed_set or (active_only and not is_active_entity_status(row["status"])):
             continue
         rsym = str(row["referenced_symbol"] or "")
         src_f = str(row["source_file"] or "")
@@ -431,6 +434,8 @@ def execute_k_hop_traversal(
     entity_id: str | Sequence[str],
     max_depth: int = 2,
     min_confidence: str = "inferred",
+    *,
+    active_only: bool = True,
 ) -> list[dict[str, Any]]:
     """Traverse graph up to k hops in both directions using bounded BFS while filtering edges below min_confidence."""
     allowed_provs = allowed_provenances_for_confidence(min_confidence)
@@ -483,6 +488,13 @@ def execute_k_hop_traversal(
         node_types[sid] = stype
         frontier[sid] = ("declared_spec", "")
 
+    if active_only:
+        next_ent_table, next_ent_clause = _active_entities_join_and_clause(conn, alias="next_ent")
+        active_hop_filter = f"\n          AND {next_ent_clause}"
+    else:
+        next_ent_table = "entities"
+        active_hop_filter = ""
+
     expanded_non_cochange: set[str] = set()
     hop_sql = f"""
         SELECT f.value AS cur_id,
@@ -493,10 +505,10 @@ def execute_k_hop_traversal(
                next_ent.type AS next_type
         FROM json_each(?) f
         JOIN edges e ON e.source_id = f.value
-        JOIN entities next_ent ON next_ent.id = e.target_id
+        JOIN {next_ent_table} next_ent ON next_ent.id = e.target_id
         WHERE e.provenance IN ({prov_ph})
           AND (e.provenance != 'git_cochange' OR ? = 1)
-          AND e.target_id NOT LIKE 'DLT-%'
+          AND e.target_id NOT LIKE 'DLT-%'{active_hop_filter}
           AND (
               next_ent.type != 'agent/memory'
               OR (
@@ -514,10 +526,10 @@ def execute_k_hop_traversal(
                next_ent.type AS next_type
         FROM json_each(?) f
         JOIN edges e ON e.target_id = f.value
-        JOIN entities next_ent ON next_ent.id = e.source_id
+        JOIN {next_ent_table} next_ent ON next_ent.id = e.source_id
         WHERE e.provenance IN ({prov_ph})
           AND (e.provenance != 'git_cochange' OR ? = 1)
-          AND e.source_id NOT LIKE 'DLT-%'
+          AND e.source_id NOT LIKE 'DLT-%'{active_hop_filter}
           AND (
               next_ent.type != 'agent/memory'
               OR (
@@ -596,7 +608,7 @@ def execute_k_hop_traversal(
             "data": data,
         }
     if max_depth >= 1 and "ast_reference" in allowed_provs:
-        _project_symbol_reference_callers(conn, raw_queries, seed_ids, best_by_node)
+        _project_symbol_reference_callers(conn, raw_queries, seed_ids, best_by_node, active_only=active_only)
     return sorted(best_by_node.values(), key=lambda item: (item["depth"], item["id"]))
 
 
@@ -665,7 +677,7 @@ def compute_delta_impact_in_db(
     conn: sqlite3.Connection,
     mutations: list[dict[str, Any]],
 ) -> tuple[dict[str, list[str]], dict[str, list[str]]]:
-    """Compute SpecDelta (affects, blast_radius) from persisted entities and edges in the knowledge graph."""
+    """Compute SpecDelta (affects, blast_radius) from persisted active entities and edges in the knowledge graph."""
     from eidos.core.lifecycle.delta_engine import normalize_delta_mutation
 
     def _add_unique(lst: list[str], item: str) -> None:
@@ -673,8 +685,26 @@ def compute_delta_impact_in_db(
             lst.append(item)
 
     _resolve_ref_id = build_spec_path_resolver(conn)
+    ent_table, active_clause = _active_entities_join_and_clause(conn, alias="e")
+    active_ids_sql = (
+        "SELECT id FROM active_entities WHERE type != 'invariant' UNION ALL SELECT id FROM active_invariants"
+        if ent_table == "active_entities"
+        else f"SELECT e.id FROM entities e WHERE {active_clause}"
+    )
+    inactive_entity_ids = {
+        str(r[0])
+        for r in conn.execute(f"SELECT id FROM entities WHERE id NOT IN ({active_ids_sql});").fetchall()
+        if r[0]
+    }
+    ent_src = (
+        "active_entities" if ent_table == "active_entities" else f"(SELECT * FROM entities e WHERE {active_clause})"
+    )
 
-    comp_to_container = load_component_to_container_map(conn)
+    comp_to_container = {
+        k: v
+        for k, v in load_component_to_container_map(conn).items()
+        if k not in inactive_entity_ids and v not in inactive_entity_ids
+    }
     contract_to_container: dict[str, str] = {}
     cnt_dependents: dict[str, list[str]] = {}
     comp_dependents: dict[str, list[str]] = {}
@@ -687,22 +717,24 @@ def compute_delta_impact_in_db(
     raw_asserts: dict[str, list[str]] = {}
 
     cap_ids = {
-        str(r[0]) for r in conn.execute("SELECT id FROM entities WHERE type = 'product/capability';").fetchall() if r[0]
+        str(r[0])
+        for r in conn.execute(f"SELECT id FROM {ent_src} WHERE type = 'product/capability';").fetchall()
+        if r[0]
     }
     pol_ids = [
         str(r[0])
-        for r in conn.execute("SELECT id FROM entities WHERE type = 'product/policy' ORDER BY id;").fetchall()
+        for r in conn.execute(f"SELECT id FROM {ent_src} WHERE type = 'product/policy' ORDER BY id;").fetchall()
         if r[0]
     ]
     ds_rows = [
         str(r[0])
-        for r in conn.execute("SELECT id FROM entities WHERE type = 'design/system' ORDER BY id;").fetchall()
+        for r in conn.execute(f"SELECT id FROM {ent_src} WHERE type = 'design/system' ORDER BY id;").fetchall()
         if r[0]
     ]
     default_ds_id = ds_rows[0] if ds_rows else "DS-001"
     clt_ids = [
         str(r[0])
-        for r in conn.execute("SELECT id FROM entities WHERE type = 'design/client' ORDER BY id;").fetchall()
+        for r in conn.execute(f"SELECT id FROM {ent_src} WHERE type = 'design/client' ORDER BY id;").fetchall()
         if r[0]
     ]
 
@@ -713,7 +745,7 @@ def compute_delta_impact_in_db(
     for src_id, dst_id, rel_type in conn.execute("SELECT source_id, target_id, rel_type FROM edges;").fetchall():
         src = str(src_id or "")
         dst = str(dst_id or "")
-        if not src or not dst:
+        if not src or not dst or src in inactive_entity_ids or dst in inactive_entity_ids:
             continue
         if rel_type == "part_of":
             comp_to_container[src] = dst

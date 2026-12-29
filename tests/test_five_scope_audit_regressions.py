@@ -968,14 +968,14 @@ def test_scope5_cli_robustness_limits_globs_and_markup_escaping(
     assert res_show.exit_code == 0, res_show.output
     assert orjson.loads(res_show.stdout)["mutations"] == []
 
-    # P2 #14: negative --limit rejected by Click/Typer (exit code 2)
+    # P2 #14 / CLI-7: negative --limit rejected fail-closed via fail_cli (exit code 1, uniform JSON error envelope)
     assert (
-        runner.invoke(app, ["index", "search", "portal", "--limit", "-5", "-p", str(doc_repo / "eidos")]).exit_code == 2
+        runner.invoke(app, ["index", "search", "portal", "--limit", "-5", "-p", str(doc_repo / "eidos")]).exit_code == 1
     )
     assert (
-        runner.invoke(app, ["index", "find-symbol", "x", "--limit", "-5", "-p", str(doc_repo / "eidos")]).exit_code == 2
+        runner.invoke(app, ["index", "find-symbol", "x", "--limit", "-5", "-p", str(doc_repo / "eidos")]).exit_code == 1
     )
-    assert runner.invoke(app, ["memory", "search", "x", "--limit", "-5", "-p", str(doc_repo / "eidos")]).exit_code == 2
+    assert runner.invoke(app, ["memory", "search", "x", "--limit", "-5", "-p", str(doc_repo / "eidos")]).exit_code == 1
 
     # P2 #15: memory write commands catch OSError and emit JSON error
     clean_repo = tmp_path / "mem_err_repo"

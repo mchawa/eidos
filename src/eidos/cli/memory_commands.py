@@ -12,10 +12,10 @@ from rich.panel import Panel
 from rich.table import Table
 
 from eidos.cli._shared import (
-    MAX_SAFE_CLI_INT,
     _looks_like_path_hint,
     _safe_exists,
     _safe_resolve,
+    _validate_positive_cli_int,
     cli_error_boundary,
     console,
     echo_json,
@@ -420,7 +420,7 @@ def memory_list_cmd(
 @memory_app.command("search")
 def memory_search_cmd(
     query: str = typer.Argument(..., help="Search keywords or phrase across active team memories."),
-    limit: int = typer.Option(10, "--limit", "-l", min=1, help="Maximum number of results to return."),
+    limit: int = typer.Option(10, "--limit", "-l", help="Maximum number of results to return."),
     semantic: bool = typer.Option(
         True,
         "--semantic/--no-semantic",
@@ -430,11 +430,7 @@ def memory_search_cmd(
     json_output: bool = typer.Option(False, "--json", help="Output search results as JSON."),
 ) -> None:
     """Search active team memories via BM25 and optional Harrier Hybrid RRF."""
-    if limit > MAX_SAFE_CLI_INT:
-        fail_cli(
-            f"Invalid --limit '{limit}'. Expected an integer between 1 and {MAX_SAFE_CLI_INT}.",
-            json_output=json_output,
-        )
+    _validate_positive_cli_int(limit, "--limit", json_output=json_output)
     ws = resolve_cli_workspace(path, strict_config=True, require_exists=True, json_output=json_output)
     eidos_dir = ws.eidos_dir
     repo_cfg = ws.config

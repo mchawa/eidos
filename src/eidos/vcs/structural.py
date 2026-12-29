@@ -23,7 +23,7 @@ from eidos.core.index.ast.iac import (
     STRUCTURAL_CONFIG_EXTS,
     extract_iac_config_symbols,
 )
-from eidos.core.index.graph.storage import json_dumps
+from eidos.core.index.graph.storage import is_active_entity_status, json_dumps
 from eidos.core.spec.parser import (
     YamlError,
     safe_load_yaml,
@@ -31,6 +31,24 @@ from eidos.core.spec.parser import (
     strip_markdown_comments,
 )
 from eidos.core.workspace.project import has_brace_glob, match_path_pattern, normalize_rel_path
+from eidos.vcs.consumers_barrels import (
+    _CPP_OPERATOR_RE as _CPP_OPERATOR_RE,
+)
+from eidos.vcs.consumers_barrels import (
+    _OVERLOAD_SUFFIX_RE as _OVERLOAD_SUFFIX_RE,
+)
+from eidos.vcs.consumers_barrels import (
+    _clean_symbol_name as _clean_symbol_name,
+)
+from eidos.vcs.consumers_barrels import (
+    _covered_by_reexports as _covered_by_reexports,
+)
+from eidos.vcs.consumers_barrels import (
+    _expand_polyglot_wildcard_reexports,
+)
+from eidos.vcs.consumers_barrels import (
+    _strip_overload_suffix as _strip_overload_suffix,
+)
 from eidos.vcs.diff import _get_file_versions
 
 _logger = logging.getLogger(__name__)
@@ -53,6 +71,12 @@ def _is_system_level_spec(spec_path: str, system_spec_paths: tuple[str, ...] = S
     )
 
 
+def _node_is_active(node: dict[str, Any]) -> bool:
+    """Return True when a graph node or resolved entity payload represents an active entity."""
+    raw_status = node.get("status") if "status" in node else (node.get("data") or {}).get("status")
+    return is_active_entity_status(raw_status)
+
+
 _FRONTMATTER_RE = re.compile(r"\A---[ \t]*\n(.*?)\n---[ \t]*(?:\n|\Z)", re.DOTALL)
 _OWNERSHIP_KEYS = ("source_path",)
 _MIN_ANCHOR_LEN = 3
@@ -68,62 +92,6 @@ class _StructuralAddition:
     is_new_file: bool
     boundary_symbol_names: list[str] | None = None
     removed_symbol_names: list[str] | None = None
-
-
-_OVERLOAD_SUFFIX_RE = re.compile(r"(?<=[A-Za-z0-9_$`])(?:[<#(\[]|:(?!:)).*$")
-_CPP_OPERATOR_RE = re.compile(
-    r"operator(?:\s*(?:<=>|<<=|>>=|->\*|==|!=|<=|>=|<<|>>|&&|\|\||\+\+|--|->"
-    r"|\+=|-=|\*=|/=|%=|\^=|&=|\|=|\(\)|\[\]|[+\-*/%^&|~!=<>,])"
-    r"|\s+(?:new\[\]|delete\[\]|new|delete|co_await)(?![A-Za-z0-9_])"
-    r'|\s*""\s*[A-Za-z_][A-Za-z0-9_]*)(?=\Z|\s*(?:[<#(\[]|:(?!:)))'
-)
-
-
-def _strip_overload_suffix(raw_name: str) -> str:
-    """Strip overload/generic suffixes from the leaf symbol while preserving qualifiers and C++ operator names."""
-    s = raw_name.strip()
-    n, leaf_start, angle, bracket, quoted, i = len(s), 0, 0, 0, False, 0
-    while i < n:
-        if i == leaf_start and not (angle or bracket or quoted) and (m := _CPP_OPERATOR_RE.match(s, i)):
-            return f"{s[:leaf_start]}{m.group(0)}".strip()
-        ch = s[i]
-        if ch == "`":
-            quoted = not quoted
-        elif not quoted:
-            if ch in "<>":
-                angle += 1 if ch == "<" else (-1 if angle > 0 and (i == 0 or s[i - 1] not in "=-") else 0)
-            elif ch in "[]":
-                bracket += 1 if ch == "[" else (-1 if bracket > 0 else 0)
-            elif not (angle or bracket):
-                if ch == ".":
-                    leaf_start = i + 1
-                elif s.startswith("::", i):
-                    leaf_start = i = i + 2
-                    continue
-                elif ch in "(#:":
-                    break
-        i += 1
-    prefix, leaf = s[:leaf_start], s[leaf_start:]
-    return f"{prefix}{_OVERLOAD_SUFFIX_RE.sub('', leaf).strip()}".strip() if leaf else prefix.strip()
-
-
-def _clean_symbol_name(diff: Any, key: tuple[Any, ...]) -> str:
-    """Resolve a qualified symbol name from a symbol-map key, stripping overload suffixes only from code leaf names."""
-    if len(key) >= 3:
-        kind = str(key[0]).strip() if key[0] else ""
-        parent = str(key[1]).strip() if key[1] else ""
-        raw_leaf = str(key[2]).strip()
-        clean_base = (
-            re.sub(r"#\d+$", "", raw_leaf) if kind in IAC_CONFIG_SYMBOL_KINDS else _strip_overload_suffix(raw_leaf)
-        )
-        try:
-            return str(diff.qualified_name((key[0], parent, clean_base, *key[3:]))).strip()
-        except (AttributeError, TypeError, ValueError, IndexError, KeyError):
-            return f"{parent}.{clean_base}" if parent and clean_base else (clean_base or parent)
-    try:
-        return _strip_overload_suffix(str(diff.qualified_name(key)))
-    except (AttributeError, TypeError, ValueError, IndexError, KeyError):
-        return _strip_overload_suffix(str(key[-1]) if key else "")
 
 
 def _boundary_removed_keys(
@@ -256,11 +224,6 @@ def _pair_moved_files(
     return pairs
 
 
-def _covered_by_reexports(clean_name: str, reexports: set[str]) -> bool:
-    """True when ``clean_name`` or its enclosing top-level symbol is present as a boundary re-export."""
-    return clean_name in reexports or ("." in clean_name and clean_name.split(".", 1)[0] in reexports)
-
-
 def _expand_wildcard_reexports(
     cf: str,
     reexports: set[str],
@@ -272,49 +235,17 @@ def _expand_wildcard_reexports(
     ts_context: Any = None,
     by_spec: dict[str, set[str]] | None = None,
 ) -> set[str]:
-    """Expand JS/TS ``*:<spec>`` wildcard re-exports into named symbols from target modules."""
-    specs = [r[2:] for r in reexports if r.startswith("*:")]
-    if not specs or smap is None or not hasattr(smap, "get_boundary"):
-        return reexports
-    from eidos.core.index.ast_diff import boundary_symbol_map
-    from eidos.core.index.sync.polyglot_imports import resolve_import_target_file
-
-    expanded = set(reexports)
-    smap_versions: dict[str, Any] = getattr(smap, "_versions", {}) or {}
-    known = set(smap_versions) | (known_files or set())
-    root_res = repo_root.resolve() if repo_root is not None else None
-    for spec in specs:
-        target = resolve_import_target_file(cf, spec, known, {}, repo_root=repo_root, ts_context=ts_context)
-        if not target and root_res is not None and repo_root is not None and spec.startswith("."):
-            base = posixpath.normpath(posixpath.join(posixpath.dirname(cf.replace("\\", "/")), spec))
-            probes = [base] if Path(base).suffix else []
-            stem = base.rsplit(".", 1)[0] if base.endswith((".js", ".jsx", ".mjs", ".cjs")) else base
-            exts = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs")
-            probes.extend(stem + s for s in (*exts, "/index.ts", "/index.tsx", "/index.js"))
-            target = next(
-                (p for p in probes if (repo_root / p).is_file() and (repo_root / p).resolve().is_relative_to(root_res)),
-                None,
-            )
-        if not target or target == cf:
-            continue
-        t_bmap: dict[tuple[Any, ...], str] | None = None
-        if target in smap_versions:
-            t_bmap = smap.get_boundary(target, side)
-        elif root_res is not None and repo_root is not None:
-            cand = repo_root / target
-            if cand.is_file() and cand.resolve().is_relative_to(root_res):
-                try:
-                    t_bmap = boundary_symbol_map(cand.read_text(encoding="utf-8", errors="replace"), target)
-                except OSError:
-                    t_bmap = None
-        if t_bmap:
-            t_names = {
-                c for k in t_bmap if (c := _clean_symbol_name(None, k)) and c != "default" and not c.startswith("*")
-            }
-            expanded.update(t_names)
-            if by_spec is not None:
-                by_spec[f"*:{spec}"] = t_names
-    return expanded
+    """Expand JS/TS ``*:<spec>``, Python ``*:<mod>``, and Rust ``<mod>::*`` wildcard re-exports via ``consumers_barrels``."""
+    return _expand_polyglot_wildcard_reexports(
+        cf,
+        reexports,
+        smap,
+        side,
+        repo_root=repo_root,
+        known_files=known_files,
+        ts_context=ts_context,
+        by_key=by_spec,
+    )
 
 
 def _boundary_and_reexports(
@@ -500,9 +431,10 @@ def _filter_sibling_relocated_symbols(
                     else _strip_overload_suffix(raw_name)
                 )
                 if base:
-                    present_in_siblings.add(base)
                     if parent:
                         present_in_siblings.add(f"{parent}.{base}")
+                    else:
+                        present_in_siblings.add(base)
         if import_only_removed and hasattr(smap, "versions_of") and (other_new := smap.versions_of(other_cf)[1]):
             from eidos.core.index.ast.indexer import get_ast_indexer
 
@@ -538,9 +470,10 @@ def _filter_sibling_relocated_symbols(
                 sym = raw_sym if str(r["kind"] or "") in IAC_CONFIG_SYMBOL_KINDS else _strip_overload_suffix(raw_sym)
                 parent = str(r["parent_symbol"] or "")
                 if sym:
-                    present_in_siblings.add(sym)
                     if parent:
                         present_in_siblings.add(f"{parent}.{sym}")
+                    else:
+                        present_in_siblings.add(sym)
         except (sqlite3.Error, OSError) as exc:
             _logger.debug("Skipping sibling symbol lookup due to SQLite error: %s", exc)
         remaining = _remaining_after_filter(remaining)
@@ -811,7 +744,7 @@ def _collect_1hop_spec_targets(
     seed_ids: set[str] = {cid}
     resolved_data_by_id: dict[str, dict[str, Any]] = {}
     for m in idx.resolve_symbol_or_path(cf):
-        if m.get("type") not in ("tech/container", "tech/component"):
+        if m.get("type") not in ("tech/container", "tech/component") or not _node_is_active(m):
             continue
         eid = m.get("entity_id")
         fp = m.get("file_path")
@@ -843,7 +776,7 @@ def _collect_1hop_spec_targets(
                 allowed_ids.add(parent_cnt.lower())
                 queue.append(parent_cnt)
             for nb in neighbors:
-                if nb.get("type") != "tech/container":
+                if nb.get("type") != "tech/container" or not _node_is_active(nb):
                     continue
                 nb_id = str(nb.get("id") or "").strip()
                 nb_fp = (
@@ -878,6 +811,8 @@ def _collect_1hop_spec_targets(
             if ntype not in ("tech/contract", "product/capability", "tech/container", "tech/component"):
                 continue
             if ntype in ("tech/container", "tech/component") and nid not in seed_ids:
+                continue
+            if nid not in seed_ids and not _node_is_active(n):
                 continue
             if nid.startswith("POL-") or nid.startswith("PER-"):
                 continue
@@ -997,16 +932,18 @@ def _spec_coverage_verdict(
 
 
 def _resolve_bound_design_ids(idx: Any, cf: str, owner_ids: set[str]) -> set[str]:
-    """Resolve the design clients (CLT-*) and design systems (DS-*) bound to a frontend file via the graph."""
+    """Resolve the active design clients (CLT-*) and design systems (DS-*) bound to a frontend file via the graph."""
     bound: set[str] = set()
     if idx is None:
         return bound
     for m in idx.resolve_symbol_or_path(cf):
-        if m.get("type") in ("design/client", "design/system") and m.get("entity_id"):
+        if m.get("type") in ("design/client", "design/system") and m.get("entity_id") and _node_is_active(m):
             bound.add(m["entity_id"])
     expanded_owners = set(owner_ids)
     for oid in list(owner_ids):
         for n in idx.get_k_hop_neighborhood(oid, max_depth=1, min_confidence="derived"):
+            if not _node_is_active(n):
+                continue
             ntype = n.get("type")
             nid = n.get("id")
             rel = n.get("via_rel_type") or n.get("relationship")
@@ -1020,7 +957,7 @@ def _resolve_bound_design_ids(idx: Any, cf: str, owner_ids: set[str]) -> set[str
                 expanded_owners.add(nid)
     for oid in expanded_owners - owner_ids:
         for n in idx.get_k_hop_neighborhood(oid, max_depth=1, min_confidence="derived"):
-            if n.get("type") in ("design/client", "design/system") and n.get("id"):
+            if n.get("type") in ("design/client", "design/system") and n.get("id") and _node_is_active(n):
                 bound.add(n["id"])
     return bound
 
@@ -1069,9 +1006,10 @@ def _collect_design_subgraph(
     *,
     repo_root: Path | None = None,
 ) -> tuple[set[str], set[str]]:
-    """Return (spec_paths, entity_ids) of the design subgraph owned by the bound CLT-*/DS-* entities."""
+    """Return (spec_paths, entity_ids) of the active design subgraph owned by the bound CLT-*/DS-* entities."""
+    active_design = [e for e in design_entities if is_active_entity_status(e.get("status"))]
     by_id: dict[str, dict[str, Any]] = {
-        str(eid): e for e in design_entities if isinstance((eid := e.get("id")), str) and eid
+        str(eid): e for e in active_design if isinstance((eid := e.get("id")), str) and eid
     }
 
     def _clean_rel_posix(raw: str) -> str:
@@ -1165,7 +1103,7 @@ def _collect_design_subgraph(
     changed = True
     while changed:
         changed = False
-        for e in design_entities:
+        for e in active_design:
             eid = e.get("id")
             if not eid or eid in sub_ids:
                 continue

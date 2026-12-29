@@ -7,6 +7,7 @@ import typer
 from eidos.cli._shared import (
     PANEL_KNOWLEDGE,
     _safe_resolve,
+    _validate_cli_env_config,
     cli_error_boundary,
     fail_cli,
     is_explicit_cli_path,
@@ -144,11 +145,13 @@ def context_cmd(
         if routed_ws:
             effective_path = routed_ws[0].raw_eidos_dir
         elif ws_dirs and not has_eidos_markers(Path("eidos")) and not component and not task:
+            env_cfg = _validate_cli_env_config(json_output=json_output)
+            eff_tier = str(resolve_param_from_config("tier", tier_norm, env_cfg.context.default_tier)).strip().lower()
             diff_label = "--uncommitted" if uncommitted else f"{base}...{head}"
             if json_output:
                 from eidos.core.index.context.models import TieredContextSlice
 
-                typer.echo(TieredContextSlice(tier=tier_norm, query={"diff": diff_label}).to_json())
+                typer.echo(TieredContextSlice(tier=eff_tier, query={"diff": diff_label}).to_json())
             else:
                 typer.echo(f"No changed files detected ({diff_label}).")
             return

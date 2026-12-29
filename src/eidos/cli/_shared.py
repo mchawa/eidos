@@ -121,6 +121,12 @@ _WORKSPACE_REEXPORTS: frozenset[str] = frozenset(
 
 
 MAX_SAFE_CLI_INT: int = 9007199254740991
+_SURROGATE_RE = re.compile(r"[\ud800-\udfff]")
+
+
+def _sanitize_utf8_text(text: str) -> str:
+    """Replace unencodable lone surrogate code points (e.g. from surrogateescape paths) with U+FFFD."""
+    return _SURROGATE_RE.sub("\ufffd", text) if _SURROGATE_RE.search(text) else text
 
 
 def echo_json(payload: Any) -> None:
@@ -132,7 +138,7 @@ def echo_json(payload: Any) -> None:
             default=str,
         ).decode("utf-8")
     except TypeError:
-        rendered = json.dumps(payload, indent=2, ensure_ascii=False, default=str)
+        rendered = _sanitize_utf8_text(json.dumps(payload, indent=2, ensure_ascii=False, default=str))
     typer.echo(rendered)
 
 
@@ -151,8 +157,36 @@ def fail_cli(
             payload.update(extra_json)
         echo_json(payload)
     else:
-        console.print(f"[bold red]{escape(label)}:[/bold red] {escape(message)}", soft_wrap=True)
+        console.print(
+            f"[bold red]{escape(_sanitize_utf8_text(label))}:[/bold red] {escape(_sanitize_utf8_text(message))}",
+            soft_wrap=True,
+        )
     raise typer.Exit(code=exit_code)
+
+
+def _validate_positive_cli_int(value: int, option_name: str, *, json_output: bool = False) -> None:
+    """Fail closed with exit code 1 when a bounded positive CLI integer falls outside ``1..MAX_SAFE_CLI_INT``."""
+    if value < 1 or value > MAX_SAFE_CLI_INT:
+        fail_cli(
+            f"Invalid {option_name} '{value}'. Expected an integer between 1 and {MAX_SAFE_CLI_INT}.",
+            json_output=json_output,
+        )
+
+
+def _validate_cli_env_config(*, json_output: bool = False) -> Any:
+    """Validate ambient ``EIDOS_*`` environment overrides fail-closed, returning the resolved default config."""
+    from eidos.core.workspace.config import ConfigValidationError, parse_config_yaml_text
+
+    cfg, errors, _sources = parse_config_yaml_text("")
+    if errors:
+        exc = ConfigValidationError(errors, config_path=None)
+        fail_cli(
+            str(exc),
+            json_output=json_output,
+            label="Configuration Error",
+            extra_json={"errors": list(exc.errors)},
+        )
+    return cfg
 
 
 def _get_current_cli_context() -> Any:

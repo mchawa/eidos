@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from eidos.core.index.ast_diff import DESIGN_EXTS, STYLE_EXTS, classify_design_changes, has_structural_changes
-from eidos.core.index.graph.storage import get_cached_spec_document
+from eidos.core.index.graph.storage import get_cached_spec_document, is_active_entity_status
 from eidos.core.lifecycle.delta_engine import is_delta_ready_to_apply, verify_delta_mutations
 from eidos.core.lifecycle.delta_verifier import _evaluate_declarative_postcondition
 from eidos.core.spec.boundary_validator import evaluate_import_boundaries, format_boundary_violation_message
@@ -379,9 +379,10 @@ def _evaluate_spec_code_coverage(
     uncovered_components: list[tuple[str, str, str]] = []
     uncovered_direct_components: list[tuple[str, str, str]] = []
 
-    design_entities: list[dict[str, Any]] = []
-    if ctx.idx is not None:
-        design_entities = [e for e in ctx.idx.get_entities() if str(e.get("type", "")).startswith("design/")]
+    raw_ents = ctx.idx.get_entities() if ctx.idx is not None else ()
+    design_entities = [
+        e for e in raw_ents if str(e.get("type", "")).startswith("design/") and is_active_entity_status(e.get("status"))
+    ]
     owners_by_file: dict[str, set[str]] = {}
     design_owner_mappings = list(code_stage.all_comp_mappings)
     mapped_design_files = {c for c, _, _ in design_owner_mappings}

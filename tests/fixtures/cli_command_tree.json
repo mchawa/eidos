@@ -1033,7 +1033,7 @@
         "kind": "TyperArgument",
         "required": false,
         "default": "None",
-        "help": "Specification type to inspect (e.g. capability, container, component, contract, policy, exploration, delta). Omit to list all 16 schemas.",
+        "help": "Specification type to inspect (e.g. capability, container, component, contract, policy, exploration, delta). Omit to list all 17 schemas.",
         "panel": null,
         "envvar": "None",
         "type": "STRING"
