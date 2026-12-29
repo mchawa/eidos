@@ -239,7 +239,9 @@ def test_real_git_diff_names_handles_renames_non_ascii_and_spaces(
     # -c core.quotepath=false -z ensures unquoted non-ASCII & spaced paths!
     assert "eidos/deltas/dlt-café.md" in changed
     assert "docs/my guide.md" in changed
-    assert mod.has_dedup_blocked_changes(["eidos/deltas/dlt-café.md"]) is True
+    assert mod.classify_history_only_changes(["eidos/deltas/dlt-café.md"]) == (True, False)
+    assert mod.has_dedup_blocked_changes(["eidos/deltas/dlt-café.md"]) is False
+    assert mod.has_dedup_blocked_changes([".github/workflows/ci.yml"]) is True
     flags = mod.classify_changed_files(["src/eidos/mod.py", ".vscode/mod.py"])
     assert flags["run_test"] is True
     assert flags["run_wheel_e2e"] is True
@@ -328,6 +330,97 @@ def test_push_to_main_deduplicates_matching_merged_pr(monkeypatch: pytest.Monkey
 
 
 @pytest.mark.parametrize(
+    ("changed_files", "expect_build_site", "expected_scope"),
+    [
+        (["eidos/deltas/dlt-2026-999-test.md"], True, "deltas"),
+        (["src/eidos/vcs/snapshot.py", "eidos/deltas/dlt-2026-999-test.md"], True, "deltas"),
+        (["eidos/memory/mem-test.md"], False, "memory"),
+        (
+            ["src/eidos/cli/main.py", "eidos/deltas/dlt-2026-999-test.md", "eidos/memory/mem-test.md"],
+            True,
+            "deltas+memory",
+        ),
+    ],
+)
+def test_push_to_main_partial_history_dedup_for_deltas_and_memory(
+    monkeypatch: pytest.MonkeyPatch,
+    changed_files: list[str],
+    expect_build_site: bool,
+    expected_scope: str,
+) -> None:
+    """When cryptographic PR tree-SHA receipt matches and deltas/memory changed, skip heavy tree-only jobs."""
+    mod = _load_ci_plan()
+    base_sha = "1" * 40
+    head_sha = "2" * 40
+    pr_head_sha = "3" * 40
+    tree_sha = "4" * 40
+
+    monkeypatch.setattr(mod, "git_rev_parse", lambda ref: head_sha if ref == "HEAD" else tree_sha)
+    monkeypatch.setattr(mod, "git_commit_exists", lambda ref: True)
+    monkeypatch.setattr(mod, "git_is_ancestor", lambda anc, desc="HEAD": anc == base_sha)
+    monkeypatch.setattr(mod, "git_diff_names", lambda base, head="HEAD": changed_files)
+
+    def fake_gh_json(endpoint: str) -> Any:
+        if "workflows/ci.yml/runs?branch=main" in endpoint:
+            return {"workflow_runs": [{"status": "completed", "conclusion": "success", "head_sha": base_sha}]}
+        if f"commits/{head_sha}/pulls" in endpoint:
+            return [
+                {
+                    "number": 62,
+                    "state": "closed",
+                    "merged_at": "2026-12-29T00:00:00Z",
+                    "merge_commit_sha": head_sha,
+                    "base": {"ref": "main"},
+                    "head": {"sha": pr_head_sha, "repo": {"full_name": "mchawa/eidos"}},
+                }
+            ]
+        if f"head_sha={pr_head_sha}" in endpoint:
+            return {
+                "workflow_runs": [{"id": 999, "event": "pull_request", "status": "completed", "conclusion": "success"}]
+            }
+        if "runs/999/artifacts" in endpoint:
+            return {"artifacts": [{"id": 777, "name": "ci-verified", "expired": False}]}
+        return None
+
+    receipt_zip = _make_receipt_zip(
+        {
+            "schema_version": 1,
+            "event": "pull_request",
+            "pr_number": 62,
+            "pr_head_sha": pr_head_sha,
+            "tested_base_sha": base_sha,
+            "tested_tree_sha": tree_sha,
+            "verified_all_required": True,
+        }
+    )
+    monkeypatch.setattr(mod, "gh_api_json", fake_gh_json)
+    monkeypatch.setattr(mod, "gh_api_bytes", lambda ep: receipt_zip if "777/zip" in ep else None)
+
+    plan = mod.compute_plan(
+        {
+            "EVENT_NAME": "push",
+            "REF_TYPE": "branch",
+            "REF_NAME": "main",
+            "GH_REPO": "mchawa/eidos",
+            "EVENT_BEFORE": base_sha,
+        }
+    )
+    assert plan.deduplicated is True
+    assert plan.run_prek is False
+    assert plan.run_validate is True
+    assert plan.run_validate_python is True
+    assert plan.run_frontend_tests is False
+    assert plan.run_frontend_build is False
+    assert plan.run_test is False
+    assert plan.run_wheel_e2e is False
+    assert plan.run_portal_e2e is False
+    assert plan.run_build_site is expect_build_site
+    assert plan.diff_base == base_sha
+    assert f"partial history-only dedup ({expected_scope})" in plan.reason
+    assert "PR #62" in plan.reason
+
+
+@pytest.mark.parametrize(
     "tamper_case",
     [
         "main_was_red",
@@ -341,8 +434,8 @@ def test_push_to_main_deduplicates_matching_merged_pr(monkeypatch: pytest.Monkey
         "event_mismatch",
         "blocked_ci_yml",
         "blocked_ci_plan",
-        "blocked_delta",
-        "blocked_memory",
+        "blocked_ci_yml_with_delta",
+        "delta_with_tree_mismatch",
         "expired_artifact",
         "corrupt_zip",
         "missing_json_entry",
@@ -365,10 +458,10 @@ def test_push_to_main_refuses_dedup_on_every_unsafe_condition(
         changed = [".github/workflows/ci.yml"]
     elif tamper_case == "blocked_ci_plan":
         changed = ["tests/ci_plan.py"]
-    elif tamper_case == "blocked_delta":
+    elif tamper_case == "blocked_ci_yml_with_delta":
+        changed = [".github/workflows/ci.yml", "eidos/deltas/dlt-2026-999-test.md"]
+    elif tamper_case == "delta_with_tree_mismatch":
         changed = ["eidos/deltas/dlt-2026-999-test.md"]
-    elif tamper_case == "blocked_memory":
-        changed = ["eidos/memory/mem-test.md"]
 
     last_green = older_green if tamper_case == "main_was_red" else base_sha
     head_repo = "attacker/eidos" if tamper_case == "fork_pr" else "mchawa/eidos"
@@ -407,7 +500,7 @@ def test_push_to_main_refuses_dedup_on_every_unsafe_condition(
         "pr_number": 999 if tamper_case == "pr_number_mismatch" else 42,
         "pr_head_sha": ("7" * 40) if tamper_case == "pr_head_sha_mismatch" else pr_head_sha,
         "tested_base_sha": ("8" * 40) if tamper_case == "base_mismatch" else base_sha,
-        "tested_tree_sha": ("9" * 40) if tamper_case == "tree_mismatch" else tree_sha,
+        "tested_tree_sha": ("9" * 40) if tamper_case in ("tree_mismatch", "delta_with_tree_mismatch") else tree_sha,
         "verified_all_required": tamper_case != "verified_false",
     }
     if tamper_case == "corrupt_zip":
@@ -876,9 +969,25 @@ def test_workflow_wiring_and_release_permissions_consistency() -> None:
         assert "needs.prek.result == 'skipped'" in cond
         assert "needs.validate.result == 'skipped'" in cond
 
+    # Canonical single-leg coverage (Python 3.14) must be in the matrix and wired to --cov + gates
+    test_job = ci_jobs["test"]
+    py_matrix = [str(v) for v in test_job["strategy"]["matrix"]["python-version"]]
+    assert "3.14" in py_matrix
+    assert "'3.14'" in str(test_job.get("env", {}).get("COLLECT_COVERAGE", ""))
+    run_suite_steps = [s for s in test_job["steps"] if "parallel test suite" in str(s.get("name", "")).lower()]
+    assert len(run_suite_steps) == 1
+    run_suite_cmd = str(run_suite_steps[0].get("run", ""))
+    assert "--cov=src/eidos" in run_suite_cmd
+    assert "--no-cov" in run_suite_cmd
+
+    per_file_cov_steps = [s for s in test_job["steps"] if "per-file >90%" in str(s.get("name", "")).lower()]
+    assert len(per_file_cov_steps) == 1
+    assert "matrix.python-version == '3.14'" in str(per_file_cov_steps[0].get("if", ""))
+
     # Diff-line coverage step must cover workflow_dispatch on non-main branches (matches receipt emission)
-    diff_cov_steps = [s for s in ci_jobs["test"]["steps"] if "diff-line" in str(s.get("name", "")).lower()]
+    diff_cov_steps = [s for s in test_job["steps"] if "diff-line" in str(s.get("name", "")).lower()]
     assert len(diff_cov_steps) == 1
+    assert "matrix.python-version == '3.14'" in str(diff_cov_steps[0].get("if", ""))
     assert "workflow_dispatch" in str(diff_cov_steps[0].get("if", ""))
 
     # ci-gate must run on !cancelled() and overwrite receipt artifact on re-runs

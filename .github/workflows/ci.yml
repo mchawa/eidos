@@ -199,6 +199,7 @@ jobs:
         python-version: ["3.11", "3.12", "3.13", "3.14", "3.15"]
     env:
       PYTHON_VERSION: ${{ matrix.python-version }}
+      COLLECT_COVERAGE: ${{ matrix.python-version == '3.14' && 'true' || 'false' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -219,14 +220,17 @@ jobs:
       - name: Install dependencies
         run: uv sync --frozen --python "$PYTHON_VERSION" --all-extras --dev
 
-      - name: Run parallel test suite with coverage
-        env:
-          COVERAGE_CORE: ${{ matrix.python-version != '3.11' && 'sysmon' || 'ctrace' }}
+      - name: Run parallel test suite
         run: |
           uv run --python "$PYTHON_VERSION" eidos index sync
-          uv run --python "$PYTHON_VERSION" pytest -v --cov=src/eidos --cov-report=term-missing --cov-report=markdown:coverage.md --cov-report=json:coverage.json --junitxml=junit.xml
+          if [ "$COLLECT_COVERAGE" = "true" ]; then
+            COVERAGE_CORE=sysmon uv run --python "$PYTHON_VERSION" pytest -v --cov=src/eidos --cov-report=term-missing --cov-report=markdown:coverage.md --cov-report=json:coverage.json --junitxml=junit.xml
+          else
+            uv run --python "$PYTHON_VERSION" pytest -v --no-cov --junitxml=junit.xml
+          fi
 
       - name: Verify per-file >90% statement coverage (POL-STATEMENT-TEST-COVERAGE)
+        if: ${{ matrix.python-version == '3.14' }}
         run: |
           python3 - << 'EOF'
           import json
@@ -292,7 +296,7 @@ jobs:
           EOF
 
       - name: Verify diff-line statement coverage (>=90%)
-        if: ${{ success() && (github.event_name == 'pull_request' || github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref_type != 'tag') || (github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && github.ref != 'refs/heads/main')) }}
+        if: ${{ success() && matrix.python-version == '3.14' && (github.event_name == 'pull_request' || github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref_type != 'tag') || (github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && github.ref != 'refs/heads/main')) }}
         env:
           DIFF_BASE: ${{ needs.plan.outputs.diff_base }}
         run: |
