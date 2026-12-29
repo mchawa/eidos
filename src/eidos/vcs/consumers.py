@@ -45,8 +45,9 @@ from eidos.core.index.sync.ts_config import (
     _match_ts_paths_rule,
     _resolve_nearest_ts_config_lazy,
 )
-from eidos.core.workspace.config import load_repo_config_with_errors
-from eidos.core.workspace.project import is_generated_or_vendored, normalize_rel_path
+from eidos.core.workspace.config import EidosConfig, load_repo_config_with_errors
+from eidos.core.workspace.project import normalize_rel_path
+from eidos.core.workspace.project_paths import RepoFileFilter
 from eidos.vcs.structural import (
     _boundary_removed_keys,
     _clean_symbol_name,
@@ -917,8 +918,8 @@ def _extract_py_rs_reexport_aliases(raw_text: str, suffix: str) -> tuple[dict[st
                     p_node, l_node = node.field("path"), node.field("list")
                     next_leaf = ""
                     if p_node is not None:
-                        pn = p_node.field("name") if p_node.kind() == "scoped_identifier" else p_node
-                        next_leaf = pn.text().strip() if pn is not None else ""
+                        path_node = p_node.field("name") if p_node.kind() == "scoped_identifier" else p_node
+                        next_leaf = path_node.text().strip() if path_node is not None else ""
                     if l_node is not None:
                         _walk_rs_use(l_node, next_leaf)
                 elif nk == "use_list":
@@ -936,7 +937,7 @@ def _extract_py_rs_reexport_aliases(raw_text: str, suffix: str) -> tuple[dict[st
 
             for udecl in rs_root.find_all(kind="use_declaration"):
                 vis_node = next((c for c in udecl.children() if c.kind() == "visibility_modifier"), None)
-                if vis_node is None or re.sub(r"\s+", "", vis_node.text()) in ("pub(self)", "pub(inself)"):
+                if vis_node is None or re.fullmatch(r"pub\s*\(\s*(?:in\s+)?self\s*\)", vis_node.text().strip()):
                     continue
                 if (arg := udecl.field("argument")) is not None:
                     _walk_rs_use(arg)
@@ -1604,15 +1605,14 @@ def find_untouched_consumers(
     if idx_root is not None:
         check_cands = sorted(f for f in candidate_token_files if f not in excluded_diff_files)
         if check_cands:
-            generated_consumers = {
-                _norm_path(p)
-                for p in is_generated_or_vendored(
-                    idx_root,
-                    check_cands,
-                    git_repo_root=git_repo_root,
-                    source_ref=source_ref,
-                )
-            }
+            file_filter = RepoFileFilter.for_repo(
+                idx_root,
+                eidos_dir=idx_eidos,
+                git_repo_root=git_repo_root,
+                source_ref=source_ref,
+                repo_config=eff_cfg if isinstance(eff_cfg, EidosConfig) else None,
+            )
+            generated_consumers = {_norm_path(p) for p in file_filter.excluded_paths(check_cands)}
     excluded_consumer_files = excluded_diff_files | generated_consumers
     if not (candidate_token_files - excluded_consumer_files):
         return []

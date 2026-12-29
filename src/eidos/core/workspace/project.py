@@ -195,6 +195,9 @@ from eidos.core.workspace.project_paths import (
     STANDARD_EXCLUDED_DIRS as STANDARD_EXCLUDED_DIRS,
 )
 from eidos.core.workspace.project_paths import (
+    RepoFileFilter as RepoFileFilter,
+)
+from eidos.core.workspace.project_paths import (
     _append_path_values as _append_path_values,
 )
 from eidos.core.workspace.project_paths import (
@@ -267,6 +270,9 @@ from eidos.core.workspace.safe_fs import (
     safe_write_text as safe_write_text,
 )
 from eidos.core.workspace.workspace_context import (
+    ContainedPath as ContainedPath,
+)
+from eidos.core.workspace.workspace_context import (
     WorkspaceContext as WorkspaceContext,
 )
 from eidos.core.workspace.workspace_context import (
@@ -283,6 +289,9 @@ from eidos.core.workspace.workspace_context import (
 )
 from eidos.core.workspace.workspace_context import (
     find_symlink_ancestor as find_symlink_ancestor,
+)
+from eidos.core.workspace.workspace_context import (
+    resolve_contained_path as resolve_contained_path,
 )
 from eidos.core.workspace.workspace_context import (
     resolve_spec_and_repo_roots as resolve_spec_and_repo_roots,

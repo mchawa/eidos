@@ -6,13 +6,16 @@ import typer
 from rich.markup import escape
 
 from eidos.cli._shared import (
+    _safe_is_symlink,
+    _safe_resolve,
+    _safe_resolve_or_none,
     cli_error_boundary,
     console,
     fail_cli,
     resolve_param_from_config,
+    workspace_path_option,
 )
 from eidos.cli._workspace import resolve_cli_workspace
-from eidos.core.workspace.project import _safe_resolve_or_none
 from eidos.portal.builder import build_static_portal
 from eidos.portal.server import run_portal_server
 
@@ -36,11 +39,8 @@ def _parse_out_dir(raw: str | Path) -> Path:
 
 @portal_app.command("serve")
 def serve_cmd(
-    target_path: Path | None = typer.Option(
-        None,
-        "--path",
-        "-p",
-        help="Path to directory containing .md specifications (defaults to ./eidos).",
+    target_path: Path | None = workspace_path_option(
+        "Path to directory containing .md specifications (defaults to ./eidos)."
     ),
     host: str = typer.Option(
         "127.0.0.1",
@@ -73,11 +73,8 @@ def serve_cmd(
 
 @portal_app.command("build")
 def build_site_cmd(
-    target_path: Path | None = typer.Option(
-        None,
-        "--path",
-        "-p",
-        help="Path to directory containing .md specifications (defaults to ./eidos).",
+    target_path: Path | None = workspace_path_option(
+        "Path to directory containing .md specifications (defaults to ./eidos)."
     ),
     out_dir: Path = typer.Option(
         Path("site"),
@@ -105,11 +102,7 @@ def build_site_cmd(
     eff_out_dir = Path(raw_eff_out)
     eff_single_file = bool(resolve_param_from_config("single_file", single_file, ws.config.portal.build.single_file))
 
-    try:
-        is_symlink_out = eff_out_dir.is_symlink()
-    except OSError:
-        is_symlink_out = False
-    if not is_symlink_out:
+    if not _safe_is_symlink(eff_out_dir):
         resolved_out = _safe_resolve_or_none(eff_out_dir)
         resolved_repo = _safe_resolve_or_none(ws.repo_root)
         if resolved_out is not None and resolved_repo is not None and resolved_out == resolved_repo:
@@ -125,7 +118,7 @@ def build_site_cmd(
             single_file=eff_single_file,
         )
     console.print(
-        f"[bold green]✓ Successfully generated static portal at:[/bold green] {escape(str(generated_dir.resolve()))}",
+        f"[bold green]✓ Successfully generated static portal at:[/bold green] {escape(str(_safe_resolve(generated_dir)))}",
         soft_wrap=True,
     )
     if eff_single_file:

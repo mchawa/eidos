@@ -10,7 +10,10 @@ from rich.table import Table
 from eidos.cli._shared import (
     PANEL_GOVERNANCE,
     _safe_exists,
+    _safe_is_dir,
     _safe_is_symlink,
+    _safe_resolve,
+    _safe_resolve_or_none,
     cli_error_boundary,
     console,
     echo_json,
@@ -20,6 +23,7 @@ from eidos.cli._shared import (
     prefix_project_item,
     prefix_project_path,
     resolve_param_from_config,
+    workspace_path_option,
 )
 from eidos.cli._workspace import (
     discover_workspace_eidos_dirs,
@@ -31,8 +35,6 @@ from eidos.cli._workspace import (
 from eidos.core.spec.boundary_validator import format_evidence_preview
 from eidos.core.workspace.project import (
     _has_symlink_loop,
-    _safe_is_dir,
-    _safe_resolve_or_none,
     find_git_root,
     is_safe_git_ref,
 )
@@ -189,7 +191,7 @@ def _evaluate_project_drift(
         eidos_rel_prefix = (
             resolve_eidos_rel_prefix(raw_eidos if has_eidos_symlink_issue else display_eidos, repo_root) or "eidos"
         )
-        eval_cfg = _load_head_commit_config(git_root, repo_root.resolve(), eidos_rel_prefix, head)
+        eval_cfg = _load_head_commit_config(git_root, _safe_resolve(repo_root), eidos_rel_prefix, head)
 
     cli_strict = resolve_param_from_config("strict", strict, None)
     cfg_warn_only = False if (eval_cfg_errors or has_eidos_symlink_issue) else eval_cfg.drift.warn_only
@@ -641,12 +643,7 @@ def drift_cmd(
         "-u",
         help="Analyze uncommitted working tree and staged changes instead of branch diff.",
     ),
-    path: Path | None = typer.Option(
-        None,
-        "--path",
-        "-p",
-        help="Path to eidos specifications directory (defaults to ./eidos).",
-    ),
+    path: Path | None = workspace_path_option("Path to eidos specifications directory (defaults to ./eidos)."),
     warn_only: bool = typer.Option(
         False,
         "--warn-only/--no-warn-only",
@@ -684,7 +681,7 @@ def drift_cmd(
         json_output=json_output,
         extra_json={"is_clean": False},
     )
-    cwd_res = _safe_resolve_or_none(Path.cwd()) or Path.cwd()
+    cwd_res = _safe_resolve(Path.cwd())
     explicit_path = is_explicit_cli_path(path)
     try:
         with cli_error_boundary(
@@ -781,10 +778,11 @@ def drift_cmd(
                     console.print(f"[bold red]Git Resolution Error:[/bold red] {escape(str(err))}", soft_wrap=True)
                 continue
 
+            proj_root_res = _safe_resolve(proj_root)
             try:
-                proj_rel = proj_root.resolve().relative_to(cwd_res).as_posix()
+                proj_rel = proj_root_res.relative_to(cwd_res).as_posix()
             except ValueError:
-                proj_rel = str(proj_root.resolve())
+                proj_rel = str(proj_root_res)
             payload = _build_drift_json_payload(res)
             payload["project_root"] = proj_rel
             payload["eidos_dir"] = format_rel_eidos_paths([resolved_ed], cwd_res)[0]
@@ -1059,10 +1057,11 @@ def drift_cmd(
     if json_output:
         data = _build_drift_json_payload(result)
         if routed_subproject:
+            repo_root_res = _safe_resolve(repo_root)
             try:
-                data["project_root"] = repo_root.resolve().relative_to(cwd_res).as_posix()
+                data["project_root"] = repo_root_res.relative_to(cwd_res).as_posix()
             except ValueError:
-                data["project_root"] = str(repo_root.resolve())
+                data["project_root"] = str(repo_root_res)
             data["eidos_dir"] = format_rel_eidos_paths([resolved_eidos], cwd_res)[0]
         echo_json(data)
     else:

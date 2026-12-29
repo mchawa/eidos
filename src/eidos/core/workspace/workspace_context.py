@@ -246,6 +246,52 @@ def validate_contained_path(
     return resolved_path if resolved_path is not None else norm_path
 
 
+@dataclass(frozen=True)
+class ContainedPath:
+    """Immutable capability token representing a symlink-validated, root-contained filesystem path."""
+
+    raw: Path
+    resolved: Path
+    root: Path | None = None
+
+
+def resolve_contained_path(
+    path: Path,
+    *,
+    root: Path | None = None,
+    stop_at: Path | None = None,
+    allow_missing: bool = False,
+    error_cls: type[Exception] = ValueError,
+) -> ContainedPath:
+    """Validate ``path`` against symlinks, loops, and containment, returning an immutable ``ContainedPath``.
+
+    Always validates symlink and containment invariants before checking existence so dangling symlinks and
+    containment escapes fail closed with ``error_cls``. When ``allow_missing=False`` (default), raises
+    ``FileNotFoundError`` if the validated target does not exist on disk.
+    """
+    raw_path = Path(path)
+    resolved_path = validate_contained_path(
+        raw_path,
+        root=root,
+        stop_at=stop_at,
+        require_contained=root is not None,
+        error_cls=error_cls,
+    )
+    resolved_root: Path | None = None
+    if root is not None:
+        raw_root = Path(root)
+        anchored_root = raw_root if raw_root.is_absolute() else (Path.cwd() / raw_root)
+        resolved_root = _safe_resolve_or_none(anchored_root) or Path(os.path.normpath(str(anchored_root)))
+    if not allow_missing:
+        try:
+            exists = resolved_path.exists()
+        except OSError as exc:
+            raise error_cls(f"Path '{path}' could not be inspected safely: {exc}") from exc
+        if not exists:
+            raise FileNotFoundError(f"Contained path does not exist: '{path}'")
+    return ContainedPath(raw=raw_path, resolved=resolved_path, root=resolved_root)
+
+
 def check_not_symlink(
     path: Path,
     *,
@@ -550,6 +596,21 @@ class WorkspaceContext:
             target,
             root=self.raw_repo_root,
             require_contained=require_contained,
+            error_cls=error_cls,
+        )
+
+    def resolve_contained_path(
+        self,
+        target: Path,
+        *,
+        allow_missing: bool = False,
+        error_cls: type[Exception] = ValueError,
+    ) -> ContainedPath:
+        """Validate ``target`` against ``raw_repo_root`` and return an immutable ``ContainedPath`` capability."""
+        return resolve_contained_path(
+            target,
+            root=self.raw_repo_root,
+            allow_missing=allow_missing,
             error_cls=error_cls,
         )
 

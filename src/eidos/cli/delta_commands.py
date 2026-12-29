@@ -11,12 +11,14 @@ from rich.table import Table
 from eidos.cli._shared import (
     MAX_SAFE_CLI_INT,
     _safe_exists,
+    _safe_resolve,
     cli_error_boundary,
     console,
     echo_json,
     fail_cli,
     is_cli_param_explicit,
     resolve_param_from_config,
+    workspace_path_option,
 )
 from eidos.cli._workspace import resolve_cli_workspace
 from eidos.core.lifecycle.audit import AuditEngine
@@ -59,7 +61,8 @@ def _resolve_delta_doc_or_fail(
     if not file_path or not _safe_exists(file_path):
         fail_cli(f"SpecDelta '{delta_id}' not found under '{eidos_dir}/deltas'.", json_output=json_output)
 
-    doc = parse_spec_file(file_path)
+    with cli_error_boundary(json_output=json_output):
+        doc = parse_spec_file(file_path)
     if doc.doc_type == "unknown":
         detail = "; ".join(doc.errors) if doc.errors else "missing or unrecognized specification type"
         fail_cli(
@@ -78,12 +81,7 @@ def _resolve_delta_doc_or_fail(
 
 @delta_app.command("list")
 def delta_list_cmd(
-    path: Path | None = typer.Option(
-        None,
-        "--path",
-        "-p",
-        help="Path to eidos directory.",
-    ),
+    path: Path | None = workspace_path_option("Path to eidos directory."),
     status_filter: str | None = typer.Option(
         None,
         "--status",
@@ -153,12 +151,7 @@ def delta_show_cmd(
         ...,
         help="SpecDelta ID (e.g. DLT-2026-001), unambiguous prefix, or path.",
     ),
-    path: Path | None = typer.Option(
-        None,
-        "--path",
-        "-p",
-        help="Path to eidos directory.",
-    ),
+    path: Path | None = workspace_path_option("Path to eidos directory."),
     json_output: bool = typer.Option(
         False,
         "--json",
@@ -177,13 +170,13 @@ def delta_show_cmd(
     delta_id = ws.normalized_target or delta_id
     file_path, doc = _resolve_delta_doc_or_fail(eidos_dir, delta_id, include_archived=True, json_output=json_output)
 
-    resolved_eidos = eidos_dir.resolve()
-    repo_root = ws.repo_root
-    resolved_fp = file_path.resolve()
+    resolved_eidos = _safe_resolve(eidos_dir)
+    resolved_root = _safe_resolve(ws.repo_root)
+    resolved_fp = _safe_resolve(file_path)
     rel_to_eidos = resolved_fp.relative_to(resolved_eidos) if resolved_fp.is_relative_to(resolved_eidos) else file_path
     rel_to_repo = (
-        resolved_fp.relative_to(repo_root.resolve()).as_posix()
-        if resolved_fp.is_relative_to(repo_root.resolve())
+        resolved_fp.relative_to(resolved_root).as_posix()
+        if resolved_fp.is_relative_to(resolved_root)
         else str(rel_to_eidos).replace("\\", "/")
     )
     is_archived = "archive" in rel_to_eidos.parts
@@ -278,12 +271,7 @@ def delta_create_cmd(
         "-s",
         help="Append a deterministic title-derived slug suffix to prevent branch collisions.",
     ),
-    path: Path | None = typer.Option(
-        None,
-        "--path",
-        "-p",
-        help="Path to eidos directory.",
-    ),
+    path: Path | None = workspace_path_option("Path to eidos directory."),
 ):
     """Create a new SpecDelta blueprint in flat storage (eidos/deltas/<id>.md)."""
     ws = resolve_cli_workspace(path, strict_config=False)
@@ -311,12 +299,7 @@ def delta_verify_cmd(
         ...,
         help="Delta ID, path, or filename of the SpecDelta to verify.",
     ),
-    path: Path | None = typer.Option(
-        None,
-        "--path",
-        "-p",
-        help="Path to eidos directory.",
-    ),
+    path: Path | None = workspace_path_option("Path to eidos directory."),
     json_output: bool = typer.Option(
         False,
         "--json",
@@ -393,12 +376,7 @@ def delta_audit_cmd(
         ...,
         help="Delta ID, path, or filename of the SpecDelta to audit.",
     ),
-    path: Path | None = typer.Option(
-        None,
-        "--path",
-        "-p",
-        help="Path to eidos directory.",
-    ),
+    path: Path | None = workspace_path_option("Path to eidos directory."),
     strict: bool = typer.Option(
         False,
         "--strict",
@@ -528,12 +506,7 @@ def delta_apply_cmd(
         ...,
         help="Delta ID, path, or filename of the SpecDelta to apply.",
     ),
-    path: Path | None = typer.Option(
-        None,
-        "--path",
-        "-p",
-        help="Path to eidos directory.",
-    ),
+    path: Path | None = workspace_path_option("Path to eidos directory."),
     verify: bool = typer.Option(
         True,
         "--verify/--no-verify",
@@ -590,12 +563,7 @@ def delta_status_cmd(
         None,
         help="Optional target lifecycle status when delta_id is given (proposed, in_review, approved, applied, rejected).",
     ),
-    path: Path | None = typer.Option(
-        None,
-        "--path",
-        "-p",
-        help="Path to eidos directory.",
-    ),
+    path: Path | None = workspace_path_option("Path to eidos directory."),
     json_output: bool = typer.Option(
         False,
         "--json",
@@ -740,12 +708,7 @@ def delta_status_cmd(
 
 @delta_app.command("conflicts")
 def delta_conflicts_cmd(
-    path: Path | None = typer.Option(
-        None,
-        "--path",
-        "-p",
-        help="Path to eidos directory.",
-    ),
+    path: Path | None = workspace_path_option("Path to eidos directory."),
     blast_radius: bool = typer.Option(
         True,
         "--blast-radius/--no-blast-radius",
@@ -825,12 +788,7 @@ def delta_delete_cmd(
         ...,
         help="Delta ID, path, or filename to delete.",
     ),
-    path: Path | None = typer.Option(
-        None,
-        "--path",
-        "-p",
-        help="Path to eidos directory.",
-    ),
+    path: Path | None = workspace_path_option("Path to eidos directory."),
     force: bool = typer.Option(
         False,
         "--force",
@@ -872,12 +830,7 @@ def delta_changelog_cmd(
         "--stdout",
         help="Print changelog directly to stdout instead of writing to disk.",
     ),
-    path: Path | None = typer.Option(
-        None,
-        "--path",
-        "-p",
-        help="Path to eidos directory (defaults to ./eidos).",
-    ),
+    path: Path | None = workspace_path_option("Path to eidos directory (defaults to ./eidos)."),
 ):
     """Generate an auditable, SpecDelta-backed changelog partitioned by Git release tags."""
     if stdout:
@@ -888,14 +841,15 @@ def delta_changelog_cmd(
     ws = resolve_cli_workspace(path, strict_config=False, require_exists=True)
     eidos_dir = ws.eidos_dir
     repo_root = ws.repo_root
-    gen = ChangelogGenerator(repo_root=repo_root, eidos_dir=eidos_dir)
 
     if stdout:
         with cli_error_boundary():
+            gen = ChangelogGenerator(repo_root=repo_root, eidos_dir=eidos_dir)
             typer.echo(gen.generate_changelog(include_unreleased=unreleased))
         return
 
     with cli_error_boundary():
+        gen = ChangelogGenerator(repo_root=repo_root, eidos_dir=eidos_dir)
         res = gen.update_changelog_files(
             output_file=output,
             update_docs=docs,
@@ -933,12 +887,7 @@ def delta_archive_cmd(
         "--json",
         help="Output machine-readable JSON archive summary.",
     ),
-    path: Path | None = typer.Option(
-        None,
-        "--path",
-        "-p",
-        help="Path to eidos directory.",
-    ),
+    path: Path | None = workspace_path_option("Path to eidos directory."),
 ):
     """Partition and slim older terminal SpecDeltas and Explorations into archive/ subdirectories."""
     if keep_recent < 0:

@@ -1057,10 +1057,10 @@ def _extract_polyglot_type_members_by_scope(
                             for param in _non_comment_named_children(params):
                                 if param.kind() != "formal_parameter":
                                     continue
-                                pn = param.field("name") or next(
+                                param_node = param.field("name") or next(
                                     (c for c in reversed(list(param.children())) if c.kind() == "identifier"), None
                                 )
-                                pname = pn.text().strip() if pn is not None else ""
+                                pname = param_node.text().strip() if param_node is not None else ""
                                 if pname and _IDENT_RE.fullmatch(pname) and not pname.startswith("_"):
                                     pub_members.setdefault(cname, set()).add(pname)
                                     cmp_members.setdefault(cname, set()).add(pname)

@@ -325,6 +325,7 @@ def main(
         "--path",
         "-p",
         help="Global path to target project or eidos specifications directory (overridden by subcommand --path).",
+        readable=False,
     ),
 ) -> None:
     """Eidos: Git-Native, Agent-Agnostic Development AI Ecosystem & Lifecycle Orchestrator."""

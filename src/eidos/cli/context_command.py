@@ -6,12 +6,14 @@ import typer
 
 from eidos.cli._shared import (
     PANEL_KNOWLEDGE,
+    _safe_resolve,
     cli_error_boundary,
     fail_cli,
     is_explicit_cli_path,
     normalize_cli_repo_paths,
     resolve_param_from_config,
     validate_git_diff_flags,
+    workspace_path_option,
 )
 from eidos.cli._workspace import (
     ensure_single_subproject_hints,
@@ -110,12 +112,7 @@ def context_cmd(
         "--json",
         help="Output context slice as machine-readable JSON instead of Markdown.",
     ),
-    path: Path | None = typer.Option(
-        None,
-        "--path",
-        "-p",
-        help="Path to eidos directory (defaults to ./eidos).",
-    ),
+    path: Path | None = workspace_path_option("Path to eidos directory (defaults to ./eidos)."),
 ):
     """Extract a compact architectural subgraph slice (C4 components, contracts, capabilities, invariants, policies)."""
     validate_git_diff_flags(
@@ -134,15 +131,16 @@ def context_cmd(
 
     effective_path = path
     if (uncommitted or base is not None) and not files and not is_explicit_cli_path(path):
-        routed_ws, ws_dirs = route_git_diff_workspaces(
-            path,
-            base_ref=base,
-            head_ref=head,
-            uncommitted=uncommitted,
-            json_output=json_output,
-            strict_config=False,
-            reject_symlinks=True,
-        )
+        with cli_error_boundary(json_output=json_output):
+            routed_ws, ws_dirs = route_git_diff_workspaces(
+                path,
+                base_ref=base,
+                head_ref=head,
+                uncommitted=uncommitted,
+                json_output=json_output,
+                strict_config=False,
+                reject_symlinks=True,
+            )
         if routed_ws:
             effective_path = routed_ws[0].raw_eidos_dir
         elif ws_dirs and not has_eidos_markers(Path("eidos")) and not component and not task:
@@ -171,23 +169,24 @@ def context_cmd(
     eff_semantic = bool(resolve_param_from_config("semantic", semantic, repo_cfg.context.semantic.enabled))
     eff_cochange = bool(resolve_param_from_config("cochange", cochange, repo_cfg.context.cochange.enabled))
 
-    resolved_eidos = eidos_dir.resolve()
+    resolved_eidos = _safe_resolve(eidos_dir)
     if uncommitted or base is not None:
         from eidos.core.index.context.models import TieredContextSlice
         from eidos.vcs.diff import GitResolutionError, get_git_diff_files
 
         diff_label = "--uncommitted" if uncommitted else f"{base}...{head}"
-        try:
-            diff_files = get_git_diff_files(
-                repo_root,
-                base_ref=base,
-                head_ref=head,
-                uncommitted=uncommitted,
-                repo_config=repo_cfg,
-                eidos_dir=resolved_eidos,
-            )
-        except GitResolutionError as exc:
-            fail_cli(str(exc), json_output=json_output)
+        with cli_error_boundary(json_output=json_output):
+            try:
+                diff_files = get_git_diff_files(
+                    repo_root,
+                    base_ref=base,
+                    head_ref=head,
+                    uncommitted=uncommitted,
+                    repo_config=repo_cfg,
+                    eidos_dir=resolved_eidos,
+                )
+            except GitResolutionError as exc:
+                fail_cli(str(exc), json_output=json_output)
 
         combined = list(dict.fromkeys([*(normalized_files or []), *diff_files]))
         if not combined and not component and not task:

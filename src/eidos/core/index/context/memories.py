@@ -25,7 +25,7 @@ from eidos.core.index.graph.storage import (
     save_memory_freshness_cache,
 )
 from eidos.core.spec.parser import scan_markdown_h2_sections
-from eidos.core.workspace.config import EidosConfig, load_repo_config_with_errors
+from eidos.core.workspace.config import DEFAULT_CONFIG, EidosConfig, load_repo_config_with_errors
 from eidos.core.workspace.project import (
     _safe_rel_parts,
     _safe_resolve_or_none,
@@ -49,6 +49,7 @@ from eidos.core.workspace.project_globs import (
 from eidos.core.workspace.project_globs import (
     is_char_class_bracket_segment as _is_char_class_bracket_segment,
 )
+from eidos.core.workspace.project_paths import RepoFileFilter
 
 DEFAULT_MEMORY_COMMIT_DRIFT_THRESHOLD = 20
 
@@ -316,48 +317,18 @@ def _resolve_git_context_and_prefix(
     git_repo_root: Path | None,
 ) -> tuple[Path, str, bool]:
     """Return ``(git_cwd, subproject_rel_prefix, is_external_snapshot)`` for Git freshness commands."""
-    raw_anchor = git_repo_root if git_repo_root is not None else repo_root
-    actual_git = find_git_root(raw_anchor)
-    git_cwd = actual_git if actual_git is not None else raw_anchor
-    git_res = _safe_resolve_or_none(git_cwd)
-    repo_res = _safe_resolve_or_none(repo_root)
-    if git_res is None:
-        return git_cwd, "", False
-
-    if repo_res is not None:
-        repo_parts = _safe_rel_parts(repo_res, git_res)
-        if repo_parts is not None:
-            return git_cwd, "/".join(repo_parts), False
-
-    if git_repo_root is not None:
-        gr_res = _safe_resolve_or_none(git_repo_root)
-        if gr_res is not None:
-            gr_parts = _safe_rel_parts(gr_res, git_res)
-            if gr_parts:
-                return git_cwd, "/".join(gr_parts), True
-
-    if eidos_dir is not None and eidos_dir.is_absolute():
-        ed_res = _safe_resolve_or_none(eidos_dir)
-        if ed_res is not None:
-            ed_parts = _safe_rel_parts(ed_res, git_res)
-            if ed_parts and len(ed_parts) >= 2:
-                return git_cwd, "/".join(ed_parts[:-1]), True
-
-    return git_cwd, "", True
+    flt = RepoFileFilter.for_repo(
+        repo_root,
+        eidos_dir=eidos_dir,
+        git_repo_root=git_repo_root,
+        repo_config=DEFAULT_CONFIG,
+    )
+    return flt.git_cwd or repo_root, flt.repo_rel_prefix, flt.is_external_snapshot
 
 
 def _prefix_git_pathspec(pathspec: str, sub_prefix: str) -> str:
     """Prefix a subproject-relative Git pathspec with ``sub_prefix`` relative to the enclosing Git root."""
-    clean_prefix = sub_prefix.strip("/")
-    if not clean_prefix:
-        return pathspec
-    if pathspec.startswith(":(literal)"):
-        return f":(literal){clean_prefix}/{pathspec[len(':(literal)') :]}"
-    if pathspec.startswith(":(glob)"):
-        esc_prefix = re.sub(r"([*?\[\]])", r"[\1]", clean_prefix)
-        return f":(glob){esc_prefix}/{pathspec[len(':(glob)') :]}"
-    joined = f"{clean_prefix}/{pathspec}"
-    return f":(literal){joined}" if (_has_glob_magic(joined) or joined.startswith(":")) else joined
+    return RepoFileFilter.prefix_pathspec(pathspec, sub_prefix)
 
 
 def _resolve_squash_merge_baseline_with_prefix(

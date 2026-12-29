@@ -116,10 +116,10 @@ describe("Wave A Portal Security — A3 (Mermaid SVG HTML/CSS/Media/DOM-clobberi
     expect(frag.querySelector("#c4DiagramContainer")).toBeNull();
     expect(frag.querySelector(".md-copy-btn")).toBeNull();
     expect(frag.querySelector("[data-spec-ref]")).toBeNull();
-    for (const fo of Array.from(frag.querySelectorAll("foreignObject"))) {
-      expect(fo.querySelector("[id]")).toBeNull();
-      expect(fo.querySelector("[name]")).toBeNull();
-      expect(fo.querySelector('[class*="md-"]')).toBeNull();
+    for (const foreignEl of Array.from(frag.querySelectorAll("foreignObject"))) {
+      expect(foreignEl.querySelector("[id]")).toBeNull();
+      expect(foreignEl.querySelector("[name]")).toBeNull();
+      expect(foreignEl.querySelector('[class*="md-"]')).toBeNull();
     }
   });
 
@@ -269,18 +269,18 @@ describe("Wave A Portal Security — A3 (Mermaid SVG HTML/CSS/Media/DOM-clobberi
       expect(styleCss).not.toMatch(/position\s*:\s*fixed|z-index|@import|attacker\.example/i);
 
       // ForeignObject HTML node preserves benign style & class while stripping clobbering hooks
-      const foDiv = frag.querySelector("foreignObject div");
-      expect(foDiv?.getAttribute("id")).toBeNull();
-      expect(foDiv?.getAttribute("name")).toBeNull();
-      expect(foDiv?.getAttribute("data-spec-ref")).toBeNull();
-      expect(foDiv?.classList.contains("nodeLabel")).toBe(true);
-      expect(foDiv?.classList.contains("md-copy-btn")).toBe(false);
-      expect(foDiv?.classList.contains("heading-anchor-link")).toBe(false);
-      const foStyle = foDiv?.getAttribute("style") || "";
-      expect(foStyle).toContain("display: table-cell");
-      expect(foStyle).toContain("text-align: center");
-      expect(foStyle).toContain("color: #fff");
-      expect(foStyle).not.toMatch(/fixed|sticky|z-index|inset|url\(|expression/i);
+      const foreignDiv = frag.querySelector("foreignObject div");
+      expect(foreignDiv?.getAttribute("id")).toBeNull();
+      expect(foreignDiv?.getAttribute("name")).toBeNull();
+      expect(foreignDiv?.getAttribute("data-spec-ref")).toBeNull();
+      expect(foreignDiv?.classList.contains("nodeLabel")).toBe(true);
+      expect(foreignDiv?.classList.contains("md-copy-btn")).toBe(false);
+      expect(foreignDiv?.classList.contains("heading-anchor-link")).toBe(false);
+      const foreignStyle = foreignDiv?.getAttribute("style") || "";
+      expect(foreignStyle).toContain("display: table-cell");
+      expect(foreignStyle).toContain("text-align: center");
+      expect(foreignStyle).toContain("color: #fff");
+      expect(foreignStyle).not.toMatch(/fixed|sticky|z-index|inset|url\(|expression/i);
 
       // Safe <a> preserved and hardened; unsafe <a> hrefs stripped
       const safeA = frag.querySelector('a[href="https://example.com/safe"]');

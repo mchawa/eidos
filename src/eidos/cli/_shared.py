@@ -282,10 +282,42 @@ def _lexical_abs_path(raw_path: Path, base_dir: Path) -> Path:
     return Path(os.path.normpath(str(combined)))
 
 
+DEFAULT_WORKSPACE_PATH_HELP: str = "Path to eidos specifications directory (defaults to ./eidos)."
+
+
+def workspace_path_option(help_text: str = DEFAULT_WORKSPACE_PATH_HELP) -> Any:
+    """Return a uniform Typer ``--path``/``-p`` option defaulting to ``None`` with ``readable=False``.
+
+    Disabling Click's eager readability check ensures unreadable ``eidos/`` directories (e.g. ``chmod 000``)
+    enter ``resolve_cli_workspace`` and ``cli_error_boundary`` instead of aborting with exit code 2 and empty stdout.
+    """
+    return typer.Option(
+        None,
+        "--path",
+        "-p",
+        help=help_text,
+        readable=False,
+    )
+
+
 def _safe_exists(path: Path) -> bool:
     """Return ``path.exists()`` while suppressing ``OSError`` and ``ValueError``."""
     with contextlib.suppress(OSError, ValueError):
         return path.exists()
+    return False
+
+
+def _safe_is_dir(path: Path) -> bool:
+    """Return ``path.is_dir()`` while suppressing ``OSError`` and ``ValueError``."""
+    with contextlib.suppress(OSError, ValueError):
+        return path.is_dir()
+    return False
+
+
+def _safe_is_file(path: Path) -> bool:
+    """Return ``path.is_file()`` while suppressing ``OSError`` and ``ValueError``."""
+    with contextlib.suppress(OSError, ValueError):
+        return path.is_file()
     return False
 
 
@@ -296,10 +328,24 @@ def _safe_is_symlink(path: Path) -> bool:
     return False
 
 
+def _safe_resolve_or_none(path: Path) -> Path | None:
+    """Resolve ``path`` safely, returning ``None`` on ``OSError``, ``RuntimeError``, ``ValueError``, or symlink loops."""
+    from eidos.core.workspace.project import _has_symlink_loop
+
+    with contextlib.suppress(OSError, RuntimeError, ValueError):
+        if not _has_symlink_loop(path):
+            return path.resolve()
+    return None
+
+
+def _safe_resolve(path: Path) -> Path:
+    """Resolve ``path`` safely, falling back to ``path`` without raising on ``OSError``, ``RuntimeError``, or symlink loops."""
+    resolved = _safe_resolve_or_none(path)
+    return resolved if resolved is not None else path
+
+
 def _nearest_existing_dir_depth(base_dir: Path, rel_parents: list[Path]) -> int:
     """Return the path-part depth of the deepest existing ancestor directory in ``rel_parents`` under ``base_dir``."""
-    from eidos.core.workspace.project import _safe_is_dir
-
     for parent in rel_parents:
         if _safe_is_dir(base_dir / parent):
             return len(parent.parts)
@@ -350,7 +396,7 @@ def _escape_glob_brackets(pattern: str) -> str:
 
 def _dir_matches_glob_variants(base_dir: Path, variants: list[str], *, want_files: bool) -> bool:
     """Return True if any brace-expanded ``variant`` matches an existing file or directory under ``base_dir``."""
-    from eidos.core.workspace.project import _glob_with_py312_recursive_star, _safe_is_dir, _safe_is_file
+    from eidos.core.workspace.project import _glob_with_py312_recursive_star
 
     pred = _safe_is_file if want_files else _safe_is_dir
     for variant in variants:
@@ -373,17 +419,12 @@ def normalize_cli_repo_paths(
     allow_cwd_glob_fallback: bool = False,
 ) -> list[str]:
     """Normalize CLI file paths and glob patterns relative to ``repo_root`` (POSIX style)."""
-    from eidos.core.workspace.project import (
-        _safe_is_dir,
-        _safe_resolve_or_none,
-        expand_brace_globs,
-        normalize_repo_rel_path,
-    )
+    from eidos.core.workspace.project import expand_brace_globs, normalize_repo_rel_path
 
     if not raw_paths:
         return []
     resolved_root = _safe_resolve_or_none(repo_root) or Path(os.path.normpath(str(repo_root)))
-    cwd_resolved = _safe_resolve_or_none(Path.cwd()) or Path.cwd()
+    cwd_resolved = _safe_resolve(Path.cwd())
     normalized: list[str] = []
     for raw_f in raw_paths:
         clean_raw = raw_f.strip()
@@ -623,10 +664,8 @@ def normalize_cli_spec_target(target: str, eidos_dir: Path) -> str:
     raw = target.strip()
     if not raw or not _looks_like_path_hint(raw):
         return target
-    from eidos.core.workspace.project import _safe_resolve_or_none
-
     resolved_eidos = _safe_resolve_or_none(eidos_dir) or Path(os.path.normpath(str(eidos_dir)))
-    cwd_res = _safe_resolve_or_none(Path.cwd()) or Path.cwd()
+    cwd_res = _safe_resolve(Path.cwd())
     cand = Path(raw)
     abs_cand = _lexical_abs_path(cand, cwd_res)
     if abs_cand.is_relative_to(resolved_eidos):

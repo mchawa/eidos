@@ -15,6 +15,7 @@ from eidos.cli._shared import (
     MAX_SAFE_CLI_INT,
     _looks_like_path_hint,
     _safe_exists,
+    _safe_resolve,
     cli_error_boundary,
     console,
     echo_json,
@@ -22,6 +23,7 @@ from eidos.cli._shared import (
     is_explicit_cli_path,
     normalize_cli_repo_paths,
     resolve_param_from_config,
+    workspace_path_option,
 )
 from eidos.cli._workspace import (
     ensure_single_subproject_hints,
@@ -138,7 +140,7 @@ def memory_add_cmd(
         "--semantic/--no-semantic",
         help="Use pre-computed Harrier embeddings for overlap detection when available.",
     ),
-    path: Path | None = typer.Option(None, "--path", "-p", help="Path to eidos specifications directory."),
+    path: Path | None = workspace_path_option("Path to eidos specifications directory."),
     json_output: bool = typer.Option(False, "--json", help="Output created memory metadata as JSON."),
 ) -> None:
     """Create a schema-validated team operational memory under eidos/memory/."""
@@ -149,14 +151,15 @@ def memory_add_cmd(
         ensure_single_subproject_hints(list(file), json_output=json_output, subject="--file paths")
         hint_files = list(file)
     elif not explicit_path and from_diff:
-        routed_ws, _ws_dirs = route_git_diff_workspaces(
-            path,
-            uncommitted=True,
-            json_output=json_output,
-            strict_config=False,
-            reject_symlinks=True,
-            exclude_memory=True,
-        )
+        with cli_error_boundary(json_output=json_output):
+            routed_ws, _ws_dirs = route_git_diff_workspaces(
+                path,
+                uncommitted=True,
+                json_output=json_output,
+                strict_config=False,
+                reject_symlinks=True,
+                exclude_memory=True,
+            )
         if routed_ws:
             effective_path = routed_ws[0].raw_eidos_dir
 
@@ -187,26 +190,27 @@ def memory_add_cmd(
     if from_diff:
         from eidos.vcs.diff import GitResolutionError, classify_changed_files, get_git_diff_files
 
-        resolved_eidos = eidos_dir.resolve()
+        resolved_eidos = _safe_resolve(eidos_dir)
         if find_git_root(repo_root) is None:
             fail_cli("Cannot use --from-diff outside a Git repository.", json_output=json_output)
 
-        try:
-            changed = get_git_diff_files(
-                repo_root,
-                uncommitted=True,
-                repo_config=repo_cfg,
-                eidos_dir=resolved_eidos,
-            )
-        except GitResolutionError as exc:
-            fail_cli(str(exc), json_output=json_output)
+        with cli_error_boundary(json_output=json_output):
+            try:
+                changed = get_git_diff_files(
+                    repo_root,
+                    uncommitted=True,
+                    repo_config=repo_cfg,
+                    eidos_dir=resolved_eidos,
+                )
+            except GitResolutionError as exc:
+                fail_cli(str(exc), json_output=json_output)
 
-        cls = classify_changed_files(
-            changed,
-            repo_root=repo_root,
-            eidos_dir=resolved_eidos,
-            repo_config=repo_cfg,
-        )
+            cls = classify_changed_files(
+                changed,
+                repo_root=repo_root,
+                eidos_dir=resolved_eidos,
+                repo_config=repo_cfg,
+            )
         eidos_rel_prefix = normalize_rel_path(resolve_eidos_rel_prefix(resolved_eidos, repo_root))
         mem_dir_prefix = f"{eidos_rel_prefix.lower()}/memory/" if eidos_rel_prefix else "memory/"
 
@@ -296,7 +300,7 @@ def memory_update_cmd(
         "--semantic/--no-semantic",
         help="Use pre-computed Harrier embeddings for overlap detection when available.",
     ),
-    path: Path | None = typer.Option(None, "--path", "-p", help="Path to eidos specifications directory."),
+    path: Path | None = workspace_path_option("Path to eidos specifications directory."),
     json_output: bool = typer.Option(False, "--json", help="Output updated memory metadata as JSON."),
 ) -> None:
     """Update an active or draft team operational memory in place and re-stamp verification."""
@@ -371,7 +375,7 @@ def memory_list_cmd(
         "--include-archived",
         help="Include archived and promoted memories under eidos/memory/archive/.",
     ),
-    path: Path | None = typer.Option(None, "--path", "-p", help="Path to eidos specifications directory."),
+    path: Path | None = workspace_path_option("Path to eidos specifications directory."),
     json_output: bool = typer.Option(False, "--json", help="Output memories as JSON."),
 ) -> None:
     """List team operational memories with computed freshness status."""
@@ -422,7 +426,7 @@ def memory_search_cmd(
         "--semantic/--no-semantic",
         help="Enable opt-in Harrier Hybrid RRF fusion when spec_embeddings are complete.",
     ),
-    path: Path | None = typer.Option(None, "--path", "-p", help="Path to eidos specifications directory."),
+    path: Path | None = workspace_path_option("Path to eidos specifications directory."),
     json_output: bool = typer.Option(False, "--json", help="Output search results as JSON."),
 ) -> None:
     """Search active team memories via BM25 and optional Harrier Hybrid RRF."""
@@ -465,7 +469,7 @@ def memory_search_cmd(
 @memory_app.command("show")
 def memory_show_cmd(
     id_or_path: str = typer.Argument(..., help="Memory ID (MEM-*), unambiguous prefix, or path."),
-    path: Path | None = typer.Option(None, "--path", "-p", help="Path to eidos specifications directory."),
+    path: Path | None = workspace_path_option("Path to eidos specifications directory."),
     json_output: bool = typer.Option(False, "--json", help="Output full memory details as JSON."),
 ) -> None:
     """Display frontmatter metadata, freshness diagnostics, and body of a team memory."""
@@ -504,7 +508,7 @@ def memory_verify_cmd(
     id_or_path: str = typer.Argument(..., help="Memory ID (MEM-*), unambiguous prefix, or path."),
     expires: str | None = typer.Option(None, "--expires", help="Update optional ISO expiration date YYYY-MM-DD."),
     clear_expires: bool = typer.Option(False, "--clear-expires", help="Remove existing expires_at TTL."),
-    path: Path | None = typer.Option(None, "--path", "-p", help="Path to eidos specifications directory."),
+    path: Path | None = workspace_path_option("Path to eidos specifications directory."),
     json_output: bool = typer.Option(False, "--json", help="Output updated verification result as JSON."),
 ) -> None:
     """Re-stamp verified_at and verified_commit on a memory after checking live code."""
@@ -530,7 +534,7 @@ def memory_verify_cmd(
 def memory_archive_cmd(
     id_or_path: str = typer.Argument(..., help="Memory ID (MEM-*), unambiguous prefix, or path."),
     reason: str | None = typer.Option(None, "--reason", "-r", help="Optional archival rationale appended to body."),
-    path: Path | None = typer.Option(None, "--path", "-p", help="Path to eidos specifications directory."),
+    path: Path | None = workspace_path_option("Path to eidos specifications directory."),
     json_output: bool = typer.Option(False, "--json", help="Output archive result as JSON."),
 ) -> None:
     """Retire a team memory (status: archived) and move it under eidos/memory/archive/."""
@@ -563,7 +567,7 @@ def memory_audit_cmd(
         "--semantic/--no-semantic",
         help="Use pre-computed Harrier embeddings for overlap analysis when available.",
     ),
-    path: Path | None = typer.Option(None, "--path", "-p", help="Path to eidos specifications directory."),
+    path: Path | None = workspace_path_option("Path to eidos specifications directory."),
     json_output: bool = typer.Option(False, "--json", help="Output non-blocking memory audit report as JSON."),
 ) -> None:
     """Audit team memories for staleness, expiry, duplicates, and spec overlap (strictly non-blocking, exit 0)."""
@@ -635,7 +639,7 @@ def memory_promote_cmd(
         "--archive/--no-archive",
         help="Move the promoted memory into eidos/memory/archive/ (default: --archive).",
     ),
-    path: Path | None = typer.Option(None, "--path", "-p", help="Path to eidos specifications directory."),
+    path: Path | None = workspace_path_option("Path to eidos specifications directory."),
     json_output: bool = typer.Option(False, "--json", help="Output promotion result as JSON."),
 ) -> None:
     """Graduate a team memory into a verified formal DEC-*, INV-*, or POL-* specification."""

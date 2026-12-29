@@ -350,25 +350,22 @@ def evaluate_import_boundaries(
     ).fetchall()
 
     if coupling_rows:
-        from eidos.core.workspace.project_git import is_generated_or_vendored
-        from eidos.core.workspace.project_globs import normalize_rel_path
+        from eidos.core.workspace.project_paths import RepoFileFilter
 
+        file_filter = RepoFileFilter.for_repo(
+            eff_repo,
+            eidos_dir=eff_spec,
+            git_repo_root=git_repo_root,
+            source_ref=source_ref,
+        )
         unique_src = sorted(
             {norm_sf for r in coupling_rows if (norm_sf := normalize_rel_path(str(r["src_file"] or "")))}
         )
         if unique_src:
-            gen_set = {
-                normalize_rel_path(p)
-                for p in is_generated_or_vendored(
-                    eff_repo,
-                    unique_src,
-                    git_repo_root=git_repo_root,
-                    source_ref=source_ref,
-                )
-            }
-            if gen_set:
+            excluded_src = file_filter.excluded_paths(unique_src)
+            if excluded_src:
                 coupling_rows = [
-                    r for r in coupling_rows if normalize_rel_path(str(r["src_file"] or "")) not in gen_set
+                    r for r in coupling_rows if normalize_rel_path(str(r["src_file"] or "")) not in excluded_src
                 ]
 
     ratchet_map: dict[tuple[str, str], tuple[int, str, str]] = {}

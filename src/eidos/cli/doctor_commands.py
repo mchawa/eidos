@@ -15,10 +15,16 @@ import eidos
 from eidos.cli._shared import (
     PANEL_SETUP,
     _safe_exists,
+    _safe_is_dir,
+    _safe_is_file,
+    _safe_is_symlink,
+    _safe_resolve,
+    cli_error_boundary,
     console,
     echo_json,
     fail_cli,
     get_global_cli_path,
+    workspace_path_option,
 )
 from eidos.cli._workspace import has_eidos_markers, resolve_cli_workspace
 from eidos.core.index.graph.graph_index import get_architectural_index
@@ -26,7 +32,7 @@ from eidos.core.lifecycle.delta_engine import is_delta_ready_to_apply, list_delt
 from eidos.core.lifecycle.memory import _has_memory_targets, list_memories
 from eidos.core.spec.validator import SpecValidator
 from eidos.core.workspace.config import CONFIG_FILENAME
-from eidos.core.workspace.project import _has_symlink_loop, _safe_is_dir, find_git_root
+from eidos.core.workspace.project import _has_symlink_loop, find_git_root
 from eidos.plugin.managed_block import is_managed_block_opted_out, read_managed_block
 from eidos.plugin.version import (
     check_cli_update_status,
@@ -45,7 +51,7 @@ def _check_onboarding_governance(plugin_root: Path) -> dict[str, Any]:
         agents_md_ok = True
         agents_md_status = "not_installed"
         detail = "No Agent Skills installed"
-    elif agents_path.is_symlink():
+    elif _safe_is_symlink(agents_path):
         agents_md_ok = False
         agents_md_status = "symlink"
         detail = (
@@ -56,7 +62,7 @@ def _check_onboarding_governance(plugin_root: Path) -> dict[str, Any]:
         agents_md_ok = True
         agents_md_status = "opted_out"
         detail = f"Opted out via <!-- eidos:agents-md off --> ({agents_path})"
-    elif not agents_path.is_file():
+    elif not _safe_is_file(agents_path):
         agents_md_ok = False
         agents_md_status = "missing_file"
         detail = f"Missing root AGENTS.md ({agents_path}); run 'eidos init --force' to restore"
@@ -96,7 +102,7 @@ def _check_open_deltas(
     schema_error_paths: list[str] | tuple[str, ...] | set[str] | None = None,
 ) -> dict[str, Any]:
     """Detect open SpecDeltas that satisfy all apply_delta preconditions on disk (advisory, non-blocking)."""
-    if not specs_exist or not (eidos_dir / "deltas").is_dir():
+    if not specs_exist or not _safe_is_dir(eidos_dir / "deltas"):
         return {
             "ok": True,
             "status": "clean",
@@ -153,7 +159,7 @@ def _check_open_deltas(
 def _check_team_memories(eidos_dir: Path, specs_exist: bool) -> dict[str, Any]:
     """Report non-blocking advisory health summary of active team operational memories under eidos/memory/."""
     mem_dir = eidos_dir / "memory"
-    if not specs_exist or not mem_dir.is_dir() or mem_dir.is_symlink():
+    if not specs_exist or not _safe_is_dir(mem_dir) or _safe_is_symlink(mem_dir):
         return {
             "ok": True,
             "status": "empty",
@@ -296,12 +302,7 @@ def _check_semantic_index(sem_info: dict[str, Any] | None, repo_root: Path) -> d
 
 
 def doctor_cmd(
-    path: Path | None = typer.Option(
-        None,
-        "--path",
-        "-p",
-        help="Path to project or eidos directory (defaults to current directory).",
-    ),
+    path: Path | None = workspace_path_option("Path to project or eidos directory (defaults to current directory)."),
     json_output: bool = typer.Option(
         False,
         "--json",
@@ -330,8 +331,8 @@ def doctor_cmd(
     has_eidos_symlink_issue = ws.symlink_error is not None
 
     path_bin = shutil.which("eidos")
-    venv_bin = Path(sys.executable).resolve().parent / ("eidos.exe" if sys.platform == "win32" else "eidos")
-    eidos_bin = path_bin or (str(venv_bin) if venv_bin.is_file() else sys.executable)
+    venv_bin = _safe_resolve(Path(sys.executable)).parent / ("eidos.exe" if sys.platform == "win32" else "eidos")
+    eidos_bin = path_bin or (str(venv_bin) if _safe_is_file(venv_bin) else sys.executable)
     cli_on_path = bool(path_bin)
     cli_ok = bool(eidos_bin)
 
@@ -374,83 +375,86 @@ def doctor_cmd(
         "detail": cfg_detail,
     }
 
-    specs_exist = (not has_eidos_symlink_issue) and (not _has_symlink_loop(raw_eidos)) and has_eidos_markers(eidos_dir)
-    safe_specs_exist = specs_exist
-    specs_valid = False
-    total_specs = 0
-    valid_specs = 0
-    invalid_specs = 0
-    schema_error_count = 0
-    broken_reference_count = 0
-    warning_count = 0
-    schema_error_paths: tuple[str, ...] | None = None
-    if safe_specs_exist:
-        from eidos.core.workspace.project import resolve_workspace_context
-
-        doc_ws = resolve_workspace_context(
-            eidos_dir=eidos_dir,
-            repo_root=config_repo_root,
-            repo_config=repo_cfg,
-            compute_nested_prefixes=False,
+    with cli_error_boundary(json_output=json_output):
+        specs_exist = (
+            (not has_eidos_symlink_issue) and (not _has_symlink_loop(raw_eidos)) and has_eidos_markers(eidos_dir)
         )
-        val_report = SpecValidator().validate_directory(eidos_dir, workspace=doc_ws)
-        specs_valid = val_report.is_clean
-        total_specs = val_report.total_docs
-        valid_specs = val_report.valid_docs
-        invalid_specs = val_report.invalid_docs
-        schema_error_count = sum(len(errs) for errs in val_report.schema_errors.values())
-        broken_reference_count = len(val_report.broken_references)
-        warning_count = len(val_report.warnings)
-        schema_error_paths = tuple(val_report.schema_errors.keys())
+        safe_specs_exist = specs_exist
+        specs_valid = False
+        total_specs = 0
+        valid_specs = 0
+        invalid_specs = 0
+        schema_error_count = 0
+        broken_reference_count = 0
+        warning_count = 0
+        schema_error_paths: tuple[str, ...] | None = None
+        if safe_specs_exist:
+            from eidos.core.workspace.project import resolve_workspace_context
 
-    if has_eidos_symlink_issue and ws.symlink_error is not None:
-        living_specs_detail = ws.symlink_error
-    elif not specs_exist:
-        living_specs_detail = "Run 'eidos init' to initialize"
-    elif specs_valid:
-        living_specs_detail = f"{valid_specs}/{total_specs} valid specs in {eidos_dir}"
-        if warning_count > 0:
-            living_specs_detail += f" ({warning_count} warning(s))"
-    else:
-        failure_parts: list[str] = []
-        if schema_error_count > 0:
-            failure_parts.append(f"{schema_error_count} schema error(s)")
-        if broken_reference_count > 0:
-            failure_parts.append(f"{broken_reference_count} broken reference(s)")
-        fallback = f"{invalid_specs} invalid spec(s)" if invalid_specs > 0 else "validation failed"
-        summary = ", ".join(failure_parts) or fallback
-        living_specs_detail = (
-            f"{valid_specs}/{total_specs} valid specs in {eidos_dir} — {summary}; run 'eidos validate'"
+            doc_ws = resolve_workspace_context(
+                eidos_dir=eidos_dir,
+                repo_root=config_repo_root,
+                repo_config=repo_cfg,
+                compute_nested_prefixes=False,
+            )
+            val_report = SpecValidator().validate_directory(eidos_dir, workspace=doc_ws)
+            specs_valid = val_report.is_clean
+            total_specs = val_report.total_docs
+            valid_specs = val_report.valid_docs
+            invalid_specs = val_report.invalid_docs
+            schema_error_count = sum(len(errs) for errs in val_report.schema_errors.values())
+            broken_reference_count = len(val_report.broken_references)
+            warning_count = len(val_report.warnings)
+            schema_error_paths = tuple(val_report.schema_errors.keys())
+
+        if has_eidos_symlink_issue and ws.symlink_error is not None:
+            living_specs_detail = ws.symlink_error
+        elif not specs_exist:
+            living_specs_detail = "Run 'eidos init' to initialize"
+        elif specs_valid:
+            living_specs_detail = f"{valid_specs}/{total_specs} valid specs in {eidos_dir}"
+            if warning_count > 0:
+                living_specs_detail += f" ({warning_count} warning(s))"
+        else:
+            failure_parts: list[str] = []
+            if schema_error_count > 0:
+                failure_parts.append(f"{schema_error_count} schema error(s)")
+            if broken_reference_count > 0:
+                failure_parts.append(f"{broken_reference_count} broken reference(s)")
+            fallback = f"{invalid_specs} invalid spec(s)" if invalid_specs > 0 else "validation failed"
+            summary = ", ".join(failure_parts) or fallback
+            living_specs_detail = (
+                f"{valid_specs}/{total_specs} valid specs in {eidos_dir} — {summary}; run 'eidos validate'"
+            )
+
+        db_path = eidos_dir / ".cache" / "index.db"
+        index_ok = False
+        index_entities = 0
+        semantic_info: dict[str, Any] | None = None
+        if safe_specs_exist:
+            try:
+                idx = get_architectural_index(repo_root=repo_root, eidos_dir=eidos_dir)
+                st = idx.get_index_status()
+                index_ok = True
+                index_entities = st.get("total_entities", 0)
+                sem_raw = st.get("semantic")
+                if isinstance(sem_raw, dict):
+                    semantic_info = sem_raw
+            except (OSError, RuntimeError, sqlite3.Error):
+                index_ok = False
+
+        plugin_root = find_git_root(repo_root) or repo_root
+        plugin_status = check_plugin_version_status(project_dir=plugin_root)
+        agent_plugin_status = str(plugin_status.get("status") or "not_installed")
+        plugin_installed = agent_plugin_status != "not_installed"
+        agent_plugin_ok = agent_plugin_status not in ("outdated", "cli_too_old", "invalid")
+        agents_md_check = _check_onboarding_governance(plugin_root)
+        open_deltas_check = _check_open_deltas(eidos_dir, safe_specs_exist, schema_error_paths=schema_error_paths)
+        team_memories_check = _check_team_memories(eidos_dir, safe_specs_exist)
+        semantic_index_check = _check_semantic_index(semantic_info, repo_root)
+        cli_update = (
+            check_cli_update_status() if repo_cfg.doctor.updates_check else check_cli_update_status(allow_network=False)
         )
-
-    db_path = eidos_dir / ".cache" / "index.db"
-    index_ok = False
-    index_entities = 0
-    semantic_info: dict[str, Any] | None = None
-    if safe_specs_exist:
-        try:
-            idx = get_architectural_index(repo_root=repo_root, eidos_dir=eidos_dir)
-            st = idx.get_index_status()
-            index_ok = True
-            index_entities = st.get("total_entities", 0)
-            sem_raw = st.get("semantic")
-            if isinstance(sem_raw, dict):
-                semantic_info = sem_raw
-        except (OSError, RuntimeError, sqlite3.Error):
-            index_ok = False
-
-    plugin_root = find_git_root(repo_root) or repo_root
-    plugin_status = check_plugin_version_status(project_dir=plugin_root)
-    agent_plugin_status = str(plugin_status.get("status") or "not_installed")
-    plugin_installed = agent_plugin_status != "not_installed"
-    agent_plugin_ok = agent_plugin_status not in ("outdated", "cli_too_old", "invalid")
-    agents_md_check = _check_onboarding_governance(plugin_root)
-    open_deltas_check = _check_open_deltas(eidos_dir, safe_specs_exist, schema_error_paths=schema_error_paths)
-    team_memories_check = _check_team_memories(eidos_dir, safe_specs_exist)
-    semantic_index_check = _check_semantic_index(semantic_info, repo_root)
-    cli_update = (
-        check_cli_update_status() if repo_cfg.doctor.updates_check else check_cli_update_status(allow_network=False)
-    )
 
     checks = {
         "cli_binary": {

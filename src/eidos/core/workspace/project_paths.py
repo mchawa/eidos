@@ -6,7 +6,10 @@ import contextlib
 import errno
 import os
 import re
+import subprocess
+import tempfile
 from collections.abc import Iterable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -14,175 +17,61 @@ from eidos.core.spec.parser import extract_frontmatter
 from eidos.core.workspace.config import (
     DEFAULT_CONFIG,
     EidosConfig,
+    _is_symlink_or_junction,
     expand_brace_globs,
     load_repo_config_with_errors,
 )
-from eidos.core.workspace.config import (
-    _is_junction_entry as _is_junction_entry,
-)
-from eidos.core.workspace.config import (
-    _is_junction_path as _is_junction_path,
-)
-from eidos.core.workspace.config import (
-    _is_symlink_or_junction as _is_symlink_or_junction,
-)
-from eidos.core.workspace.config import (
-    _is_symlink_or_junction_entry as _is_symlink_or_junction_entry,
-)
-from eidos.core.workspace.config import (
-    has_brace_glob as has_brace_glob,
-)
-from eidos.core.workspace.config import (
-    parse_first_brace_group as parse_first_brace_group,
-)
-from eidos.core.workspace.project_globs import (
-    _MATCH_BRACE_EXPANSION_LIMIT as _MATCH_BRACE_EXPANSION_LIMIT,
-)
-from eidos.core.workspace.project_globs import (
-    _escape_regex_char_class_body as _escape_regex_char_class_body,
-)
-from eidos.core.workspace.project_globs import (
-    _glob_fragment_to_regex as _glob_fragment_to_regex,
-)
-from eidos.core.workspace.project_globs import (
-    _glob_to_anchored_regex as _glob_to_anchored_regex,
-)
-from eidos.core.workspace.project_globs import (
-    _glob_with_py312_recursive_star as _glob_with_py312_recursive_star,
-)
-from eidos.core.workspace.project_globs import (
-    _is_glob_segment_or_pattern as _is_glob_segment_or_pattern,
-)
-from eidos.core.workspace.project_globs import (
-    _normalize_rel_path as _normalize_rel_path,
-)
-from eidos.core.workspace.project_globs import (
-    _parse_first_brace_group as _parse_first_brace_group,
-)
-from eidos.core.workspace.project_globs import (
-    is_char_class_bracket_segment,
-)
-from eidos.core.workspace.project_globs import (
-    match_path_pattern as match_path_pattern,
-)
-from eidos.core.workspace.project_globs import (
-    matches_owned_paths as matches_owned_paths,
-)
-from eidos.core.workspace.project_globs import (
-    normalize_rel_path as normalize_rel_path,
-)
+from eidos.core.workspace.config import _is_junction_entry as _is_junction_entry
+from eidos.core.workspace.config import _is_junction_path as _is_junction_path
+from eidos.core.workspace.config import _is_symlink_or_junction_entry as _is_symlink_or_junction_entry
+from eidos.core.workspace.config import has_brace_glob as has_brace_glob
+from eidos.core.workspace.config import parse_first_brace_group as parse_first_brace_group
+from eidos.core.workspace.project_globs import _MATCH_BRACE_EXPANSION_LIMIT as _MATCH_BRACE_EXPANSION_LIMIT
+from eidos.core.workspace.project_globs import _escape_regex_char_class_body as _escape_regex_char_class_body
+from eidos.core.workspace.project_globs import _glob_fragment_to_regex as _glob_fragment_to_regex
+from eidos.core.workspace.project_globs import _glob_to_anchored_regex as _glob_to_anchored_regex
+from eidos.core.workspace.project_globs import _glob_with_py312_recursive_star as _glob_with_py312_recursive_star
+from eidos.core.workspace.project_globs import _is_glob_segment_or_pattern as _is_glob_segment_or_pattern
+from eidos.core.workspace.project_globs import _normalize_rel_path as _normalize_rel_path
+from eidos.core.workspace.project_globs import _parse_first_brace_group as _parse_first_brace_group
+from eidos.core.workspace.project_globs import has_glob_magic as _has_glob_magic
+from eidos.core.workspace.project_globs import is_char_class_bracket_segment, match_path_pattern, normalize_rel_path
+from eidos.core.workspace.project_globs import matches_owned_paths as matches_owned_paths
 
-STANDARD_EXCLUDED_DIRS = {
-    ".git",
-    ".venv",
-    "venv",
-    "node_modules",
-    "vendor",
-    "third_party",
-    "dist",
-    "build",
-    "out",
-    "obj",
-    "target",
-    "coverage",
-    "htmlcov",
-    "__pycache__",
-    ".eidos",
-    ".cache",
-    ".spec",
-    "site",
-    ".gradle",
-    ".idea",
-    ".vscode",
-    ".vs",
-    ".ruff_cache",
-    ".pytest_cache",
-    ".mypy_cache",
-    ".tox",
-    ".nox",
-    ".eggs",
-    ".next",
-    ".nyc_output",
-    ".sass-cache",
-}
+STANDARD_EXCLUDED_DIRS = (
+    {".git", ".venv", "venv", "node_modules", "vendor", "third_party", "dist", "build", "out", "obj", "target"}
+    | {"coverage", "htmlcov", "__pycache__", ".eidos", ".cache", ".spec", "site", ".gradle", ".idea", ".vscode", ".vs"}
+    | {".ruff_cache", ".pytest_cache", ".mypy_cache", ".tox", ".nox", ".eggs", ".next", ".nyc_output", ".sass-cache"}
+)
 
 _SPEC_SUBDIRS = frozenset(
-    {
-        "architecture",
-        "domains",
-        "product",
-        "policies",
-        "personas",
-        "deltas",
-        "explorations",
-        "design",
-        "memory",
-    }
+    {"architecture", "domains", "product", "policies", "personas", "deltas", "explorations", "design", "memory"}
 )
 _REPO_MARKERS = (".git", "pyproject.toml", "package.json", "Cargo.toml", "go.mod")
 
 _NESTED_TEST_DIR_NAMES = {"test", "tests", "__tests__"}
 _ROOT_TEST_DIR_NAMES = {"test", "tests", "__tests__", "testing", "spec", "specs"}
 _TEST_DIR_EXACT_NAMES = frozenset(
-    {
-        "unittests",
-        "unittest",
-        "integrationtests",
-        "integrationtest",
-        "functionaltests",
-        "functionaltest",
-        "e2etests",
-        "testproject",
-        "testprojects",
-    }
+    {"unittests", "unittest", "integrationtests", "integrationtest", "functionaltests", "functionaltest"}
+    | {"e2etests", "testproject", "testprojects"}
 )
 _TEST_DIR_SUFFIXES = (
-    ".tests",
-    ".test",
-    ".unittests",
-    ".unittest",
-    ".integrationtests",
-    ".integrationtest",
-    ".functionaltests",
-    ".functionaltest",
+    *(f"{sep}{stem}" for stem in ("tests", "test") for sep in (".", "_", "-")),
+    *(f".{kind}{stem}" for kind in ("unit", "integration", "functional") for stem in ("tests", "test")),
     ".e2etests",
     ".specs",
     ".spec",
-    "_tests",
-    "_test",
-    "-tests",
-    "-test",
 )
-
 _POLYGLOT_TEST_CODE_EXTS = frozenset(
-    {
-        ".py",
-        ".ts",
-        ".mts",
-        ".cts",
-        ".js",
-        ".mjs",
-        ".cjs",
-        ".tsx",
-        ".jsx",
-        ".go",
-        ".rs",
-        ".java",
-        ".kt",
-        ".kts",
-        ".c",
-        ".cpp",
-        ".h",
-        ".hpp",
-        ".cs",
-        ".rb",
-        ".php",
-        ".swift",
-        ".vue",
-        ".svelte",
-    }
+    {".py", ".ts", ".mts", ".cts", ".js", ".mjs", ".cjs", ".tsx", ".jsx", ".go", ".rs", ".java", ".kt", ".kts"}
+    | {".c", ".cpp", ".h", ".hpp", ".cs", ".rb", ".php", ".swift", ".vue", ".svelte"}
 )
-
+_JS_TS_TEST_SUFFIXES = tuple(
+    f"{kind}{ext}"
+    for ext in (".ts", ".mts", ".cts", ".js", ".mjs", ".cjs", ".tsx", ".jsx")
+    for kind in (".test", ".spec")
+)
+_JVM_TEST_SUFFIXES = ("Test.java", "Tests.java", "Test.kt", "Tests.kt", "Spec.kt")
 _PLACEHOLDER_PATHS = frozenset({"N/A", "TBD", "NONE"})
 
 
@@ -626,26 +515,7 @@ def is_polyglot_test_file(
             )
         )
 
-    if name.endswith(
-        (
-            ".test.ts",
-            ".spec.ts",
-            ".test.mts",
-            ".spec.mts",
-            ".test.cts",
-            ".spec.cts",
-            ".test.js",
-            ".spec.js",
-            ".test.mjs",
-            ".spec.mjs",
-            ".test.cjs",
-            ".spec.cjs",
-            ".test.tsx",
-            ".spec.tsx",
-            ".test.jsx",
-            ".spec.jsx",
-        )
-    ):
+    if name.endswith(_JS_TS_TEST_SUFFIXES):
         return True
 
     if name.endswith("_test.go"):
@@ -654,16 +524,7 @@ def is_polyglot_test_file(
     if name.endswith("_test.rs") or (in_test_dir and p.suffix == ".rs"):
         return True
 
-    if any(
-        name.endswith(ext)
-        for ext in (
-            "Test.java",
-            "Tests.java",
-            "Test.kt",
-            "Tests.kt",
-            "Spec.kt",
-        )
-    ):
+    if name.endswith(_JVM_TEST_SUFFIXES):
         return True
 
     if p.suffix.lower() == ".cs" and (
@@ -907,35 +768,17 @@ def is_test_binding_path_allowed(
     norm_rel = abs_p.relative_to(root_res).as_posix()
     clean_input = "/".join(parts)
 
-    if repo_config is not None:
-        cfg = repo_config
-    elif eidos_dir is not None or (root_res / "eidos" / "eidos.yaml").exists():
-        cfg, _ = load_repo_config_with_errors(eidos_dir=eidos_dir, repo_root=root_res)
-    else:
-        cfg = DEFAULT_CONFIG
-
-    active_eidos_res: Path | None = None
-    if eidos_dir is not None:
-        ed_p = Path(eidos_dir)
-        active_eidos_res = _safe_resolve_or_none(ed_p if ed_p.is_absolute() else (root_res / ed_p))
-
+    flt = RepoFileFilter.for_repo(
+        root_res,
+        eidos_dir=eidos_dir,
+        repo_config=repo_config,
+        nested_prefixes=nested_prefixes,
+    )
     for check_rel in dict.fromkeys((clean_input, norm_rel)):
-        if cfg.workspace.exclude and is_excluded_by_config(check_rel, cfg.workspace.exclude):
+        if flt.is_excluded(check_rel) or flt.is_under_nested_subproject(check_rel):
             return False, None
-        if cfg.workspace.tests.exclude and is_excluded_by_config(check_rel, cfg.workspace.tests.exclude):
-            return False, None
-        if nested_prefixes is not None:
-            if nested_prefixes and any(
-                check_rel == (np := pref.rstrip("/")) or check_rel.startswith(f"{np}/")
-                for pref in nested_prefixes
-                if pref.rstrip("/")
-            ):
-                return False, None
-        elif _is_under_nested_subproject_on_disk(
-            check_rel,
-            root_res,
-            cfg.workspace.subprojects_exclude,
-            active_eidos_res=active_eidos_res,
+        if flt.repo_config.workspace.tests.exclude and is_excluded_by_config(
+            check_rel, flt.repo_config.workspace.tests.exclude
         ):
             return False, None
     return True, abs_p
@@ -1067,3 +910,259 @@ def _iter_root_glob_files(
                 continue
             found[rel_p] = p_file
     return sorted(found.items())
+
+
+def _find_git_root_local(start_dir: Path) -> Path | None:
+    """Return enclosing Git worktree root (``.git`` dir or file), or ``None``."""
+    base = _safe_resolve_or_none(start_dir) or _safe_resolve_or_none(start_dir.parent) or start_dir.parent
+    if _safe_is_file(base):
+        base = base.parent
+    for parent in (base, *base.parents):
+        if _safe_is_dir(parent / ".git") or _safe_is_file(parent / ".git"):
+            return parent
+    return None
+
+
+def _run_git_cmd(
+    args: list[str], cwd: Path, *, input_data: str | None = None, env: dict[str, str] | None = None
+) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        args,
+        cwd=cwd,
+        input=input_data,
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
+
+
+def _check_attr_from_tree_fallback(
+    run_cwd: Path, source_ref: str, base_tail: list[str], input_data: str
+) -> subprocess.CompletedProcess[str] | None:
+    """Evaluate ``.gitattributes`` from ``source_ref`` via a temp index (Git < 2.40 fallback)."""
+    tree_arg = source_ref if source_ref.endswith("^{tree}") else f"{source_ref}^{{tree}}"
+    rev = _run_git_cmd(["git", "rev-parse", "--verify", "--quiet", "--end-of-options", tree_arg], run_cwd)
+    if rev.returncode == 129:
+        rev = _run_git_cmd(["git", "rev-parse", "--verify", "--quiet", tree_arg], run_cwd)
+    tree_sha = rev.stdout.strip() if rev.returncode == 0 else ""
+    if len(tree_sha) not in (40, 64) or not all(c in "0123456789abcdefABCDEF" for c in tree_sha):
+        return None
+    with tempfile.TemporaryDirectory(prefix="eidos_gitattr_") as idx_tmp:
+        idx_env = {**os.environ, "GIT_INDEX_FILE": str(Path(idx_tmp) / "index")}
+        if (
+            _run_git_cmd(
+                ["git", "-c", "core.sparseCheckout=false", "read-tree", "--", tree_sha], run_cwd, env=idx_env
+            ).returncode
+            != 0
+        ):
+            return None
+        return _run_git_cmd(
+            ["git", "-c", "core.quotePath=false", "check-attr", "--cached", *base_tail],
+            run_cwd,
+            input_data=input_data,
+            env=idx_env,
+        )
+
+
+@dataclass(frozen=True)
+class RepoFileFilter:
+    """Unified workspace.exclude, .gitattributes generated/vendored, submodule, and monorepo prefix boundary."""
+
+    repo_root: Path
+    eidos_dir: Path | None = None
+    git_repo_root: Path | None = None
+    source_ref: str | None = None
+    repo_config: EidosConfig = DEFAULT_CONFIG
+    nested_prefixes: tuple[str, ...] | None = None
+    git_cwd: Path | None = None
+    repo_rel_prefix: str = ""
+    is_external_snapshot: bool = False
+    has_git_root: bool = False
+
+    @classmethod
+    def for_repo(
+        cls,
+        repo_root: Path,
+        *,
+        eidos_dir: Path | None = None,
+        git_repo_root: Path | None = None,
+        source_ref: str | None = None,
+        repo_config: EidosConfig | None = None,
+        nested_prefixes: tuple[str, ...] | None = None,
+    ) -> RepoFileFilter:
+        """Build a ``RepoFileFilter`` resolving config, enclosing Git root, and monorepo subproject prefix."""
+        eff_repo = _safe_resolve_or_none(repo_root) or repo_root
+        if repo_config is not None:
+            cfg = repo_config
+        elif eidos_dir is not None or _safe_is_file(eff_repo / "eidos" / "eidos.yaml"):
+            cfg, _ = load_repo_config_with_errors(eidos_dir=eidos_dir, repo_root=eff_repo)
+        else:
+            cfg = DEFAULT_CONFIG
+        raw_anchor = git_repo_root if git_repo_root is not None else repo_root
+        actual_git = _find_git_root_local(raw_anchor)
+        git_cwd = actual_git if actual_git is not None else raw_anchor
+        git_res, repo_res = _safe_resolve_or_none(git_cwd), _safe_resolve_or_none(repo_root)
+        prefix, is_ext = "", False
+        if git_res is not None:
+            repo_parts = _safe_rel_parts(repo_res, git_res) if repo_res is not None else None
+            if repo_parts is not None:
+                prefix = "/".join(repo_parts)
+            else:
+                is_ext = True
+                gr_res = _safe_resolve_or_none(git_repo_root) if git_repo_root is not None else None
+                gr_parts = _safe_rel_parts(gr_res, git_res) if gr_res is not None else None
+                if gr_parts:
+                    prefix = "/".join(gr_parts)
+                elif eidos_dir is not None and eidos_dir.is_absolute():
+                    ed_res = _safe_resolve_or_none(eidos_dir)
+                    ed_parts = _safe_rel_parts(ed_res, git_res) if ed_res is not None else None
+                    if ed_parts and len(ed_parts) >= 2:
+                        prefix = "/".join(ed_parts[:-1])
+        clean_nested = (
+            tuple(f"{p.strip('/')}/" for p in nested_prefixes if p.strip("/")) if nested_prefixes is not None else None
+        )
+        return cls(
+            repo_root=eff_repo,
+            eidos_dir=eidos_dir,
+            git_repo_root=git_repo_root,
+            source_ref=source_ref,
+            repo_config=cfg,
+            nested_prefixes=clean_nested,
+            git_cwd=git_cwd,
+            repo_rel_prefix=prefix,
+            is_external_snapshot=is_ext,
+            has_git_root=actual_git is not None,
+        )
+
+    @staticmethod
+    def prefix_pathspec(pathspec: str, sub_prefix: str) -> str:
+        """Prefix a subproject-relative Git pathspec with ``sub_prefix`` relative to the enclosing Git root."""
+        clean_prefix = sub_prefix.strip("/")
+        if not clean_prefix:
+            return pathspec
+        if pathspec.startswith(":(literal)"):
+            return f":(literal){clean_prefix}/{pathspec[len(':(literal)') :]}"
+        if pathspec.startswith(":(glob)"):
+            esc = re.sub(r"([*?\[\]])", r"[\1]", clean_prefix)
+            return f":(glob){esc}/{pathspec[len(':(glob)') :]}"
+        joined = f"{clean_prefix}/{pathspec}"
+        return f":(literal){joined}" if (_has_glob_magic(joined) or joined.startswith(":")) else joined
+
+    def prefix_git_pathspec(self, pathspec: str) -> str:
+        """Prefix ``pathspec`` with this filter's resolved ``repo_rel_prefix``."""
+        return self.prefix_pathspec(pathspec, self.repo_rel_prefix)
+
+    def is_excluded(self, rel_path: str | Path) -> bool:
+        """Return True if ``rel_path`` matches configured ``workspace.exclude`` patterns."""
+        ws_excl = self.repo_config.workspace.exclude
+        return bool(ws_excl) and is_excluded_by_config(rel_path, ws_excl, repo_root=self.repo_root)
+
+    def is_dir_excluded(self, rel_dir: str) -> bool:
+        """Return True if ``rel_dir`` and all descendants are excluded by ``workspace.exclude``."""
+        ws_excl = self.repo_config.workspace.exclude
+        return bool(ws_excl) and _is_dir_excluded_by_patterns(rel_dir, ws_excl)
+
+    def is_submodule_dir(self, dir_path: Path) -> bool:
+        """Return True if ``dir_path`` is a nested Git repository or submodule (``.git`` file or dir)."""
+        res_dir = _safe_resolve_or_none(dir_path) or dir_path
+        return res_dir != self.repo_root and (_safe_is_file(dir_path / ".git") or _safe_is_dir(dir_path / ".git"))
+
+    def is_under_submodule(self, rel_path: str | Path) -> bool:
+        """Return True if any proper ancestor directory of ``rel_path`` under ``repo_root`` is a Git submodule."""
+        parts = [seg for seg in normalize_rel_path(str(rel_path)).split("/") if seg and seg != "."]
+        cur = self.repo_root
+        for seg in parts[:-1]:
+            cur = cur / seg
+            if self.is_submodule_dir(cur):
+                return True
+        return False
+
+    def is_under_nested_subproject(self, rel_path: str | Path) -> bool:
+        """Return True if ``rel_path`` falls inside a nested Eidos subproject under ``repo_root``."""
+        norm = normalize_rel_path(str(rel_path))
+        if not norm:
+            return False
+        if self.nested_prefixes is not None:
+            return bool(self.nested_prefixes) and (
+                norm.startswith(self.nested_prefixes) or f"{norm}/".startswith(self.nested_prefixes)
+            )
+        ed_res: Path | None = None
+        if self.eidos_dir is not None:
+            ed_p = Path(self.eidos_dir)
+            ed_res = _safe_resolve_or_none(ed_p if ed_p.is_absolute() else (self.repo_root / ed_p))
+        return _is_under_nested_subproject_on_disk(
+            norm, self.repo_root, self.repo_config.workspace.subprojects_exclude, active_eidos_res=ed_res
+        )
+
+    def generated_or_vendored(self, rel_paths: Iterable[str] | str | Path) -> set[str]:
+        """Return normalized subset of ``rel_paths`` marked ``linguist-generated`` or ``linguist-vendored``."""
+        paths_list = [str(rel_paths)] if isinstance(rel_paths, (str, Path)) else [str(p) for p in rel_paths]
+        if not paths_list or not self.has_git_root or self.git_cwd is None:
+            return set()
+        if self.source_ref is not None and (
+            not self.source_ref
+            or self.source_ref.startswith("-")
+            or any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in self.source_ref)
+        ):
+            return set()
+        sub_prefix = self.repo_rel_prefix.strip("/")
+        git_to_caller: dict[str, list[str]] = {}
+        for raw_p in paths_list:
+            if "\x00" in raw_p or not (norm_p := normalize_rel_path(raw_p)):
+                continue
+            git_to_caller.setdefault(f"{sub_prefix}/{norm_p}" if sub_prefix else norm_p, []).append(norm_p)
+        if not git_to_caller:
+            return set()
+        input_data = "\0".join(git_to_caller)
+        base_tail = ["--stdin", "-z", "linguist-generated", "linguist-vendored"]
+        cmd = ["git", "-c", "core.quotePath=false", "check-attr"]
+        if self.source_ref is not None:
+            cmd.append(f"--source={self.source_ref}")
+        cmd.extend(base_tail)
+        skipped: set[str] = set()
+        with contextlib.suppress(OSError):
+            res = _run_git_cmd(cmd, self.git_cwd, input_data=input_data)
+            if self.source_ref is not None and res.returncode != 0:
+                err_low = (res.stderr or "").lower()
+                if res.returncode == 129 or "unknown option" in err_low or "usage:" in err_low:
+                    fb = _check_attr_from_tree_fallback(self.git_cwd, self.source_ref, base_tail, input_data)
+                    if fb is None:
+                        return skipped
+                    res = fb
+            if res.returncode == 0 and res.stdout:
+                tokens = res.stdout.split("\0")
+                for idx in range(0, len(tokens) - 2, 3):
+                    if tokens[idx + 2].lower() in ("true", "set"):
+                        skipped.update(git_to_caller.get(tokens[idx], ()))
+        return skipped
+
+    def excluded_paths(
+        self,
+        rel_paths: Iterable[str] | str | Path,
+        *,
+        include_generated: bool = True,
+        include_submodules: bool = False,
+        include_nested: bool = False,
+    ) -> set[str]:
+        """Return normalized paths excluded by config, nested/submodule checks, or ``.gitattributes``."""
+        raw_items = [str(rel_paths)] if isinstance(rel_paths, (str, Path)) else [str(p) for p in rel_paths]
+        norm_items = [n for p in raw_items if "\x00" not in p and (n := normalize_rel_path(p))]
+        if not norm_items:
+            return set()
+        excluded: set[str] = set()
+        remaining: list[str] = []
+        for p in dict.fromkeys(norm_items):
+            if (
+                self.is_excluded(p)
+                or (include_nested and self.is_under_nested_subproject(p))
+                or (include_submodules and self.is_under_submodule(p))
+            ):
+                excluded.add(p)
+            else:
+                remaining.append(p)
+        if include_generated and remaining:
+            excluded.update(self.generated_or_vendored(remaining))
+        return excluded

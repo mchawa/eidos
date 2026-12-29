@@ -38,24 +38,28 @@ from eidos.core.index.graph.fts_query import (
 )
 from eidos.core.index.graph.storage import (
     EDGE_PROVENANCE_PRECEDENCE,
+    INACTIVE_ENTITY_STATUSES,
     PROVENANCE_TO_CONFIDENCE,
     SCHEMA_VERSION,
     VALID_CONFIDENCE_LEVELS,
+    ValidatedCacheDb,
     _is_memory_db_path,
-    _validate_cache_db_path,
     allowed_provenances_for_confidence,
     clone_spec_document,
     ensure_cache_schema,
     get_cached_spec_document,
+    has_active_entity_views,
     load_spec_validation_cache,
     load_test_binding_cache,
     normalize_confidence_level,
     open_cache_connection,
+    open_validated_cache_connection,
     parse_json_dict,
     provenance_to_confidence,
     save_spec_validation_cache,
     save_test_binding_cache,
     upsert_edge,
+    validate_cache_db,
 )
 from eidos.core.index.graph.traversal import (
     compute_delta_impact_in_db,
@@ -77,6 +81,7 @@ from eidos.core.workspace.project import find_repo_root, resolve_spec_and_repo_r
 __all__ = [
     "EDGE_PROVENANCE_PRECEDENCE",
     "FTS_COLUMN_WEIGHTS",
+    "INACTIVE_ENTITY_STATUSES",
     "PROVENANCE_TO_CONFIDENCE",
     "SCHEMA_VERSION",
     "TASK_SLICE_ENTITY_TYPES",
@@ -85,6 +90,7 @@ __all__ = [
     "ArchitecturalIndex",
     "IndexSyncStats",
     "TieredContextSlice",
+    "ValidatedCacheDb",
     "allowed_provenances_for_confidence",
     "build_fts_match_query",
     "clone_spec_document",
@@ -92,24 +98,27 @@ __all__ = [
     "ensure_cache_schema",
     "get_architectural_index",
     "get_cached_spec_document",
+    "has_active_entity_views",
     "load_spec_validation_cache",
     "load_test_binding_cache",
     "normalize_confidence_level",
     "open_cache_connection",
+    "open_validated_cache_connection",
     "provenance_to_confidence",
     "save_spec_validation_cache",
     "save_test_binding_cache",
     "split_identifier",
     "upsert_edge",
+    "validate_cache_db",
 ]
 
 
-def _resolve_index_paths(
+def _resolve_validated_index_paths(
     repo_root: Path | None = None,
     eidos_dir: Path | None = None,
     db_path: Path | None = None,
-) -> tuple[Path, Path, Path]:
-    """Resolve canonical (repo_root, eidos_dir, db_path) triples uniformly, enforcing cache symlink containment."""
+) -> tuple[Path, Path, ValidatedCacheDb]:
+    """Resolve canonical (repo_root, eidos_dir, ValidatedCacheDb) triples enforcing cache symlink containment."""
     from eidos.core.workspace.project_paths import _is_symlink_or_junction, _safe_resolve_or_none
 
     if repo_root is not None:
@@ -125,7 +134,7 @@ def _resolve_index_paths(
             raw_eidos = anchored_root / "eidos"
             containment_root = anchored_root
         if db_path is None:
-            _validate_cache_db_path(raw_eidos / ".cache" / "index.db", containment_root=containment_root)
+            validate_cache_db(raw_eidos / ".cache" / "index.db", containment_root=containment_root)
         target_root = anchored_root.resolve()
         target_eidos = raw_eidos.resolve()
     elif eidos_dir is not None:
@@ -136,7 +145,7 @@ def _resolve_index_paths(
                 raise ValueError(
                     f"Specifications directory '{eidos_dir}' is a symbolic link; refusing to operate through symlink."
                 )
-            _validate_cache_db_path(anchored_eidos / ".cache" / "index.db", containment_root=None)
+            validate_cache_db(anchored_eidos / ".cache" / "index.db", containment_root=None)
         resolved_eidos_arg = anchored_eidos.resolve()
         spec_root, target_root = resolve_spec_and_repo_roots(resolved_eidos_arg)
         target_eidos = spec_root if spec_root.exists() else resolved_eidos_arg
@@ -146,7 +155,7 @@ def _resolve_index_paths(
                 if _safe_resolve_or_none(cand_child) == target_eidos or (
                     child_name == "eidos" and _is_symlink_or_junction(cand_child)
                 ):
-                    _validate_cache_db_path(cand_child / ".cache" / "index.db", containment_root=anchored_eidos)
+                    validate_cache_db(cand_child / ".cache" / "index.db", containment_root=anchored_eidos)
                     break
     else:
         from eidos.core.workspace.config_validation import _find_tainted_pwd_symlink_for_path
@@ -166,13 +175,27 @@ def _resolve_index_paths(
                 if _safe_resolve_or_none(raw_cwd) == _safe_resolve_or_none(target_root)
                 else target_root / "eidos"
             )
-            _validate_cache_db_path(raw_root_eidos / ".cache" / "index.db", containment_root=None)
+            validate_cache_db(raw_root_eidos / ".cache" / "index.db", containment_root=None)
         target_eidos = (target_root / "eidos").resolve()
     if db_path is not None:
-        target_db = Path(":memory:") if _is_memory_db_path(db_path) else _validate_cache_db_path(Path(db_path))
+        validated_db = validate_cache_db(Path(db_path))
     else:
-        target_db = _validate_cache_db_path(target_eidos / ".cache" / "index.db", containment_root=target_eidos)
-    return target_root, target_eidos, target_db
+        validated_db = validate_cache_db(target_eidos / ".cache" / "index.db", containment_root=target_eidos)
+    return target_root, target_eidos, validated_db
+
+
+def _resolve_index_paths(
+    repo_root: Path | None = None,
+    eidos_dir: Path | None = None,
+    db_path: Path | None = None,
+) -> tuple[Path, Path, Path]:
+    """Resolve canonical (repo_root, eidos_dir, db_path) triples uniformly, enforcing cache symlink containment."""
+    target_root, target_eidos, validated_db = _resolve_validated_index_paths(
+        repo_root=repo_root,
+        eidos_dir=eidos_dir,
+        db_path=db_path,
+    )
+    return target_root, target_eidos, validated_db.resolved_path
 
 
 def _hydrate_entity_rows(rows: Sequence[sqlite3.Row]) -> list[dict[str, Any]]:
@@ -201,11 +224,12 @@ class ArchitecturalIndex:
         repo_root: Path | None = None,
         eidos_dir: Path | None = None,
     ) -> None:
-        self.root, self.eidos_dir, self.db_path = _resolve_index_paths(
+        self.root, self.eidos_dir, self._validated_db = _resolve_validated_index_paths(
             repo_root=repo_root,
             eidos_dir=eidos_dir,
             db_path=db_path,
         )
+        self.db_path = self._validated_db.resolved_path
         if db_path is None and not self.db_path.parent.is_dir():
             self.db_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -273,7 +297,8 @@ class ArchitecturalIndex:
         if entry is not None:
             with contextlib.suppress(sqlite3.Error):
                 entry[1].close()
-        conn = open_cache_connection(self.db_path)
+        target_db = self._validated_db if self.db_path == self._validated_db.resolved_path else self.db_path
+        conn = open_validated_cache_connection(target_db)
         file_id = self._db_file_identity()
         cur_thread = threading.current_thread()
         cur_ref = weakref.ref(cur_thread)

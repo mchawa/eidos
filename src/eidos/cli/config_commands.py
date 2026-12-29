@@ -13,11 +13,16 @@ from rich.table import Table
 
 from eidos.cli._shared import (
     _safe_exists,
+    _safe_is_dir,
+    _safe_is_file,
     _safe_is_symlink,
+    _safe_resolve_or_none,
+    cli_error_boundary,
     console,
     echo_json,
     fail_cli,
     get_global_cli_path,
+    workspace_path_option,
 )
 from eidos.cli._workspace import (
     _is_repo_named_eidos,
@@ -30,12 +35,7 @@ from eidos.core.workspace.config import (
     get_config_schema_info,
     init_config_file,
 )
-from eidos.core.workspace.project import (
-    _has_symlink_loop,
-    _safe_is_dir,
-    _safe_is_file,
-    _safe_resolve_or_none,
-)
+from eidos.core.workspace.project import _has_symlink_loop
 
 config_app = typer.Typer(
     name="config",
@@ -77,12 +77,7 @@ def config_init_cmd(
         "-f",
         help="Overwrite an existing eidos/eidos.yaml file.",
     ),
-    path: Path | None = typer.Option(
-        None,
-        "--path",
-        "-p",
-        help="Path to eidos specifications directory (defaults to ./eidos).",
-    ),
+    path: Path | None = workspace_path_option("Path to eidos specifications directory (defaults to ./eidos)."),
     json_output: bool = typer.Option(
         False,
         "--json",
@@ -126,11 +121,11 @@ def config_init_cmd(
         strict_config=False,
         json_output=json_output,
     )
-    try:
-        cfg_path = init_config_file(ws.eidos_dir, force=force)
-    except (FileNotFoundError, FileExistsError, ConfigValidationError, OSError) as exc:
-        extra = {"errors": list(exc.errors)} if isinstance(exc, ConfigValidationError) else None
-        fail_cli(str(exc), json_output=json_output, extra_json=extra)
+    with cli_error_boundary(json_output=json_output):
+        try:
+            cfg_path = init_config_file(ws.eidos_dir, force=force)
+        except ConfigValidationError as exc:
+            fail_cli(str(exc), json_output=json_output, extra_json={"errors": list(exc.errors)})
 
     if json_output:
         echo_json({"path": str(cfg_path), "created": True, "forced": force})
@@ -148,12 +143,7 @@ def config_init_cmd(
 
 @config_app.command("show")
 def config_show_cmd(
-    path: Path | None = typer.Option(
-        None,
-        "--path",
-        "-p",
-        help="Path to eidos specifications directory (defaults to ./eidos).",
-    ),
+    path: Path | None = workspace_path_option("Path to eidos specifications directory (defaults to ./eidos)."),
     json_output: bool = typer.Option(
         False,
         "--json",
@@ -218,7 +208,8 @@ def config_schema_cmd(
     ),
 ) -> None:
     """Inspect the bundled eidos/eidos.yaml v1 schema, allowed keys, defaults, and EIDOS_* env vars offline."""
-    info = get_config_schema_info()
+    with cli_error_boundary(json_output=json_output):
+        info = get_config_schema_info()
     if json_output:
         echo_json(info)
         return
