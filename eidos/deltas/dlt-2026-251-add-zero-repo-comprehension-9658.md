@@ -1,11 +1,11 @@
 ---
 type: delta/mutation
-id: DLT-2026-247-ADD-ZERO-REPO-COMPREHENSION-9658
+id: DLT-2026-251-ADD-ZERO-REPO-COMPREHENSION-9658
 title: "Add Zero-Repo Comprehension and YAGNI Zoom-Out Lenses to SpecDelta Reviews"
 status: applied
 vcs:
   branch: feat/skill-review-lenses-and-behavioral-evals
-  base_commit: b455de4a86a665fe31a57d2330c9540a7a4978f7
+  base_commit: 2d69794a94a73b5937a2a8c758fb35c599d8b9a5
 intent:
   kind: feature
   motivation: "Close two blind spots in Eidos Planned Mode SpecDelta reviews—ambiguity hidden by codebase familiarity and over-engineering introduced during design or review revisions—by adding an opt-in Zero-Repo Comprehension Check and a pre-draft/post-revision YAGNI Zoom-Out Gate to skills/eidos-plan/SKILL.md and skills/eidos/SKILL.md within existing INV-PLUGIN-SKILL-SIZE-CEILING budgets."
@@ -84,7 +84,7 @@ Eidos's 5-Dimension Staff Systems Architect review in `skills/eidos-plan/SKILL.m
 
 ## Sequencing & Parallel Delta Coordination
 
-- Recommended to apply **before** `DLT-2026-248` (`CAP-AGENT-ADAPTER` `3.2.0 -> 3.3.0`, `assets/onboarding/VERSION` `6.0.1 -> 6.1.0`), as both deltas target `CNT-EIDOS-PLUGIN` and `CAP-AGENT-ADAPTER`.
+- Apply before any stacked skill-evaluation SpecDelta targeting `CNT-EIDOS-PLUGIN` and `CAP-AGENT-ADAPTER` so `CAP-AGENT-ADAPTER` (`3.2.0 -> 3.3.0`) and `assets/onboarding/VERSION` (`6.0.1 -> 6.1.0`) land cleanly first.
 
 ## Implementation Plan
 
@@ -104,4 +104,4 @@ Eidos's 5-Dimension Staff Systems Architect review in `skills/eidos-plan/SKILL.m
 4. **Add Invariant Test Binding and Verify Gates**:
    - Add `tests/test_plugin.py::test_eidos_plan_skill_comprehension_and_zoom_out_lenses` referencing `INV-PLUGIN-SKILL-COMPREHENSION-AND-ZOOM-OUT` and asserting both lenses, strict zero-repo isolation rules, self-read fallback, pre-draft/post-revision YAGNI pruning, existing `INV-PLUGIN-SKILL-DELTA-RECONCILIATION` continuity, and `INV-PLUGIN-SKILL-SIZE-CEILING` (`<= 1,650` / `<= 2,050`).
    - Update living specifications (`eidos/architecture/containers/plugin.md`, `eidos/domains/agent-intelligence/capabilities/agent-adapter.md`, `eidos/architecture/components/docs-core-concepts.md`).
-   - Run `uv run pytest --no-cov tests/test_plugin.py tests/test_docs_sync.py && uv run pytest --no-cov tests/test_scaffolder.py -k test_engine_genericity_zero_self_references && uv run pytest --no-cov tests/test_context.py -k test_inv_context_token_compression && uv run --group docs zensical build --strict`, `eidos delta verify DLT-2026-247 --json`, adversarial `git diff` review, `eidos delta apply DLT-2026-247`, and final `eidos drift --uncommitted --json`.
+   - Run `uv run pytest --no-cov tests/test_plugin.py tests/test_docs_sync.py && uv run pytest --no-cov tests/test_scaffolder.py -k test_engine_genericity_zero_self_references && uv run pytest --no-cov tests/test_context.py -k test_inv_context_token_compression && uv run --group docs zensical build --strict`, `eidos delta verify DLT-2026-251 --json`, adversarial `git diff` review, `eidos delta apply DLT-2026-251`, and final `eidos drift --uncommitted --json`.

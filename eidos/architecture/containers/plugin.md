@@ -204,7 +204,7 @@ decisions:
         reason_rejected: "Imposes excessive token and latency overhead on routine or low-ambiguity SpecDeltas when opt-in Zero-Repo Comprehension plus lightweight pre-draft/post-revision YAGNI pruning targets high-risk ambiguity directly."
       - option: "Move the new review lenses into a pull-based references/*.md file or raise the 1,650-word eidos-plan ceiling"
         reason_rejected: "Pull-based reference files are skipped in practice (DEC-PLUGIN-MULTI-SKILL-CATALOG), and tightening existing prose absorbs the lenses cleanly within the existing INV-PLUGIN-SKILL-SIZE-CEILING budget."
-    graduated_from: DLT-2026-247-ADD-ZERO-REPO-COMPREHENSION-9658
+    graduated_from: DLT-2026-251-ADD-ZERO-REPO-COMPREHENSION-9658
 
 contracts:
   provides: []
