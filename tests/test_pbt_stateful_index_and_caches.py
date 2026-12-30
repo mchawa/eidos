@@ -31,6 +31,7 @@ from hypothesis import settings
 from hypothesis import strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, invariant, precondition, rule, run_state_machine_as_test
 
+from eidos.core.index.graph import graph_index as _graph_index_mod
 from eidos.core.index.graph import storage as _storage_facade
 from eidos.core.index.graph.graph_index import ArchitecturalIndex
 from eidos.core.index.graph.storage_caches import (
@@ -853,6 +854,7 @@ def _enable_disposable_sqlite_nosync(monkeypatch: pytest.MonkeyPatch) -> None:
         return conn
 
     monkeypatch.setattr(_storage_facade, "open_validated_cache_connection", _fast_open_validated)
+    monkeypatch.setattr(_graph_index_mod, "open_validated_cache_connection", _fast_open_validated)
 
 
 def test_pbt_incremental_sync_state_machine(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -941,7 +943,6 @@ class StorageCachesStateMachine(RuleBasedStateMachine):
         self.spec_dir.mkdir(parents=True, exist_ok=True)
 
         # Initialize SQLite cache schema on disk and verify connection is cleanly closed
-        self._verify_conn: sqlite3.Connection | None = None
         init_conn = open_cache_connection(self.db_path)
         init_conn.execute("PRAGMA synchronous = OFF;")
         init_conn.close()
@@ -1082,10 +1083,8 @@ class StorageCachesStateMachine(RuleBasedStateMachine):
         )
         _CACHES_OBSERVED_SIGNALS.add("spec_write_nonempty")
 
-    @precondition(lambda self: any(not s.is_empty for s in self.disk_specs.values()))
-    @rule(idx=st.integers(min_value=0, max_value=2), pass_raw_bytes=st.booleans())
-    def spec_same_mtime_same_size_edit(self, idx: int, pass_raw_bytes: bool) -> None:
-        """Edit file content preserving exact ``mtime_ns`` and ``st_size``, checking fast-path vs SHA-256 invalidation."""
+    def _rewrite_same_mtime_same_size(self, idx: int) -> tuple[_DiskSpecRecord, int, int, bytes, str, str]:
+        """Rewrite a non-empty spec preserving exact ``mtime_ns`` and ``st_size``."""
         self._seq += 1
         non_empty_slots = sorted(s for s, rec in self.disk_specs.items() if not rec.is_empty)
         slot = non_empty_slots[idx % len(non_empty_slots)]
@@ -1105,7 +1104,7 @@ class StorageCachesStateMachine(RuleBasedStateMachine):
         assert st_after.st_mtime_ns == old_mtime_ns
         assert st_after.st_size == old_size
 
-        self.disk_specs[slot] = _DiskSpecRecord(
+        updated = _DiskSpecRecord(
             path=rec.path,
             res_path=rec.res_path,
             raw_bytes=new_raw,
@@ -1117,37 +1116,44 @@ class StorageCachesStateMachine(RuleBasedStateMachine):
             tags=list(new_tags),
             is_empty=False,
         )
+        self.disk_specs[slot] = updated
+        return updated, old_mtime_ns, old_size, new_raw, new_sha, new_title
 
-        if not pass_raw_bytes:
-            # Fast-path in get_cached_spec_document (raw_bytes is None and sha256 is None):
-            # matching (mtime_ns, st_size) hits _PARSED_SPEC_MEM_CACHE without re-reading disk.
-            expected = self.mem_model[rec.res_path]
-            doc, got_sha, got_mtime = get_cached_spec_document(rec.path)
-            assert doc is not None
-            assert got_sha == expected.sha256
-            assert got_mtime == old_mtime_ns
-            assert doc.title == expected.title
-            _CACHES_OBSERVED_SIGNALS.add("spec_same_mtime_fast_hit")
-        else:
-            # Supplying raw_bytes bypasses the (mtime_ns, st_size) fast-path and checks SHA-256,
-            # invalidating the stale entry and updating _PARSED_SPEC_MEM_CACHE to the new document.
-            doc, got_sha, got_mtime = get_cached_spec_document(rec.path, raw_bytes=new_raw)
-            assert doc is not None
-            assert got_sha == new_sha
-            assert got_mtime == old_mtime_ns
-            assert doc.title == new_title
-            self.mem_model[rec.res_path] = _MemCacheExpectation(
-                mtime_ns=old_mtime_ns,
-                st_size=old_size,
-                sha256=new_sha,
-                doc_id=doc.doc_id,
-                doc_type=doc.doc_type,
-                title=doc.title,
-                frontmatter=copy.deepcopy(doc.frontmatter),
-                body=doc.body,
-                errors=list(doc.errors),
-            )
-            _CACHES_OBSERVED_SIGNALS.add("spec_same_mtime_sha_invalidate")
+    @precondition(lambda self: any(not s.is_empty for s in self.disk_specs.values()))
+    @rule(idx=st.integers(min_value=0, max_value=2))
+    def spec_same_mtime_fast_hit(self, idx: int) -> None:
+        """Edit preserving ``(mtime_ns, st_size)`` hits ``_PARSED_SPEC_MEM_CACHE`` fast-path without ``raw_bytes``."""
+        rec, old_mtime_ns, _old_size, _new_raw, _new_sha, _new_title = self._rewrite_same_mtime_same_size(idx)
+        expected = self.mem_model[rec.res_path]
+        doc, got_sha, got_mtime = get_cached_spec_document(rec.path)
+        assert doc is not None
+        assert got_sha == expected.sha256
+        assert got_mtime == old_mtime_ns
+        assert doc.title == expected.title
+        _CACHES_OBSERVED_SIGNALS.add("spec_same_mtime_fast_hit")
+
+    @precondition(lambda self: any(not s.is_empty for s in self.disk_specs.values()))
+    @rule(idx=st.integers(min_value=0, max_value=2))
+    def spec_same_mtime_sha_invalidate(self, idx: int) -> None:
+        """Supplying ``raw_bytes`` bypasses ``(mtime_ns, st_size)`` fast-path and invalidates via SHA-256."""
+        rec, old_mtime_ns, old_size, new_raw, new_sha, new_title = self._rewrite_same_mtime_same_size(idx)
+        doc, got_sha, got_mtime = get_cached_spec_document(rec.path, raw_bytes=new_raw)
+        assert doc is not None
+        assert got_sha == new_sha
+        assert got_mtime == old_mtime_ns
+        assert doc.title == new_title
+        self.mem_model[rec.res_path] = _MemCacheExpectation(
+            mtime_ns=old_mtime_ns,
+            st_size=old_size,
+            sha256=new_sha,
+            doc_id=doc.doc_id,
+            doc_type=doc.doc_type,
+            title=doc.title,
+            frontmatter=copy.deepcopy(doc.frontmatter),
+            body=doc.body,
+            errors=list(doc.errors),
+        )
+        _CACHES_OBSERVED_SIGNALS.add("spec_same_mtime_sha_invalidate")
 
     @precondition(lambda self: bool(self.disk_specs))
     @rule(idx=st.integers(min_value=0, max_value=2))
@@ -1545,9 +1551,6 @@ class StorageCachesStateMachine(RuleBasedStateMachine):
             assert doc.errors == expected_mem.errors
 
     def teardown(self) -> None:
-        if self._verify_conn is not None:
-            self._verify_conn.close()
-            self._verify_conn = None
         _purge_spec_mem_cache_under(self.work_base)
         self._tmpdir.cleanup()
 
