@@ -236,16 +236,45 @@ def test_inv_cli_workspace_chokepoint_ast_guardrail() -> None:
     """INV-CLI-WORKSPACE-CHOKEPOINT-ENFORCEMENT: All CLI command modules route workspace/config resolution through _workspace.py."""
     cli_files = sorted(CLI_DIR.glob("*.py"))
     command_files = [p for p in cli_files if p.name not in ("__init__.py", "_shared.py", "_workspace.py", "main.py")]
-    assert len(command_files) == 10, f"Expected 10 CLI command modules, found {[p.name for p in command_files]}"
+    assert len(command_files) == 13, f"Expected 13 CLI command modules, found {[p.name for p in command_files]}"
+
+    index_delegating_modules = frozenset(
+        {
+            "index_commands.py",
+            "index_query_commands.py",
+            "index_analytics_commands.py",
+        }
+    )
 
     violations: list[str] = []
+    index_helper_delegates_to_chokepoint = False
     for mod_path in [*command_files, CLI_DIR / "main.py"]:
         source = mod_path.read_text(encoding="utf-8")
         tree = ast.parse(source, filename=str(mod_path))
         calls_chokepoint = False
+        imports_index_workspace_helper = False
+        calls_index_workspace_helper = False
+
+        if mod_path.name == "index_helpers.py":
+            for stmt in tree.body:
+                if isinstance(stmt, ast.FunctionDef) and stmt.name == "_resolve_index_workspace":
+                    for sub in ast.walk(stmt):
+                        if isinstance(sub, ast.Call):
+                            sub_fn = sub.func
+                            sub_name = (
+                                sub_fn.id
+                                if isinstance(sub_fn, ast.Name)
+                                else (sub_fn.attr if isinstance(sub_fn, ast.Attribute) else "")
+                            )
+                            if sub_name == "resolve_cli_workspace":
+                                index_helper_delegates_to_chokepoint = True
 
         for node in ast.walk(tree):
             if isinstance(node, ast.ImportFrom):
+                if node.module == "eidos.cli.index_helpers" and any(
+                    a.name == "_resolve_index_workspace" for a in node.names
+                ):
+                    imports_index_workspace_helper = True
                 for alias in node.names:
                     if alias.name == "*":
                         violations.append(f"{mod_path.name}:{node.lineno} uses wildcard import from {node.module}")
@@ -260,9 +289,30 @@ def test_inv_cli_workspace_chokepoint_ast_guardrail() -> None:
                     violations.append(f"{mod_path.name}:{node.lineno} calls forbidden helper '{name}()'")
                 if name in ("resolve_cli_workspace", "route_git_diff_workspaces"):
                     calls_chokepoint = True
+                if name == "_resolve_index_workspace" or (
+                    isinstance(func, ast.Call)
+                    and isinstance(func.func, ast.Name)
+                    and func.func.id == "_resolve_facade"
+                    and len(func.args) >= 2
+                    and isinstance(func.args[0], ast.Constant)
+                    and func.args[0].value == "_resolve_index_workspace"
+                    and isinstance(func.args[1], ast.Name)
+                    and func.args[1].id == "_resolve_index_workspace"
+                ):
+                    calls_index_workspace_helper = True
 
-        if mod_path.name != "main.py" and not calls_chokepoint:
-            violations.append(f"{mod_path.name} never calls resolve_cli_workspace() or route_git_diff_workspaces()")
+        if mod_path.name != "main.py":
+            if mod_path.name in index_delegating_modules:
+                if not (calls_chokepoint or (imports_index_workspace_helper and calls_index_workspace_helper)):
+                    violations.append(
+                        f"{mod_path.name} must route through index_helpers._resolve_index_workspace() "
+                        "or call resolve_cli_workspace()/route_git_diff_workspaces()"
+                    )
+            elif not calls_chokepoint:
+                violations.append(f"{mod_path.name} never calls resolve_cli_workspace() or route_git_diff_workspaces()")
+
+    if not index_helper_delegates_to_chokepoint:
+        violations.append("index_helpers.py::_resolve_index_workspace must call resolve_cli_workspace() directly")
 
     assert not violations, "CLI workspace chokepoint AST guardrail violations:\n" + "\n".join(violations)
 
