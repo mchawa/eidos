@@ -1,7 +1,6 @@
 """Regression tests for SpecDelta engine (A1-A4)."""
 
 import datetime
-import subprocess
 from pathlib import Path
 
 from eidos.core.lifecycle.delta_engine import (
@@ -13,12 +12,8 @@ from eidos.core.lifecycle.delta_engine import (
 )
 from eidos.core.lifecycle.initializer import init_repository
 from eidos.core.lifecycle.scaffolder import create_spec
-
-
-def _init_git_repo(repo: Path) -> None:
-    subprocess.run(["git", "init"], cwd=repo, check=True, capture_output=True)
-    subprocess.run(["git", "config", "user.email", "test@eidos.dev"], cwd=repo, check=True, capture_output=True)
-    subprocess.run(["git", "config", "user.name", "Eidos Test"], cwd=repo, check=True, capture_output=True)
+from tests._helpers import commit_all
+from tests._helpers import init_git_repo as _init_git_repo
 
 
 def test_a1_git_baseline_resolves_dedicated_component_without_cmp_prefix(tmp_path: Path) -> None:
@@ -37,8 +32,7 @@ def test_a1_git_baseline_resolves_dedicated_component_without_cmp_prefix(tmp_pat
     )
     assert cmp_path.name == "auth.md"
 
-    subprocess.run(["git", "add", "."], cwd=tmp_path, check=True, capture_output=True)
-    subprocess.run(["git", "commit", "-m", "chore: baseline"], cwd=tmp_path, check=True, capture_output=True)
+    commit_all(tmp_path, "chore: baseline")
 
     dlt_path = create_delta(
         eidos_dir,
@@ -123,8 +117,7 @@ def test_a3_git_baseline_memoizes_revisions_and_blobs(tmp_path: Path) -> None:
     cnt_path = create_spec(eidos_dir, "container", "CNT-API", "API Container")
     head_content = cnt_path.read_text(encoding="utf-8")
     head_sha = hashlib.sha256(cnt_path.read_bytes()).hexdigest()
-    subprocess.run(["git", "add", "."], cwd=tmp_path, check=True, capture_output=True)
-    subprocess.run(["git", "commit", "-m", "chore: initial container"], cwd=tmp_path, check=True, capture_output=True)
+    commit_all(tmp_path, "chore: initial container")
 
     dlt_path = create_delta(
         eidos_dir,

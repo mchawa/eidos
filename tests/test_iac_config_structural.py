@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import ast
 import sqlite3
-import subprocess
 from pathlib import Path
 
 from eidos.core.index.ast.iac import (
@@ -51,31 +50,12 @@ from eidos.vcs.structural import (
     _SpecDiffInspector,
     _SymbolMapCache,
 )
+from tests._helpers import commit_all
+from tests._helpers import git_stdout as _git
+from tests._helpers import init_git_repo as _init_git_repo
+from tests._helpers import write_text as _write
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-
-
-def _git(cwd: Path, *args: str) -> str:
-    proc = subprocess.run(
-        ["git", *args],
-        cwd=cwd,
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-    return proc.stdout.strip()
-
-
-def _init_git_repo(root: Path) -> None:
-    _git(root, "init", "-b", "main")
-    _git(root, "config", "user.email", "test@eidos.dev")
-    _git(root, "config", "user.name", "Eidos Test")
-
-
-def _write(path: Path, text: str) -> Path:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text, encoding="utf-8")
-    return path
 
 
 def _seed_minimal_eidos_project(root: Path) -> Path:
@@ -691,9 +671,7 @@ def test_inv_drift_iac_config_structural(tmp_path: Path) -> None:
     assert "charts/" not in discovered
 
     _init_git_repo(repo)
-    _git(repo, "add", ".")
-    _git(repo, "commit", "-m", "initial commit")
-    c1 = _git(repo, "rev-parse", "HEAD")
+    c1 = commit_all(repo, "initial commit")
 
     # 4a. Scalar/comment/script-only edits stay body-only -> is_clean=True
     _write(
@@ -778,9 +756,7 @@ def test_inv_drift_iac_config_structural(tmp_path: Path) -> None:
         repo / "charts" / "api" / "values.yaml",
         (repo / "charts" / "api" / "values.yaml").read_text(encoding="utf-8") + "ingress:\n  enabled: true\n",
     )
-    _git(repo, "add", ".")
-    _git(repo, "commit", "-m", "chart ingress key and unowned ops yaml")
-    c2 = _git(repo, "rev-parse", "HEAD")
+    c2 = commit_all(repo, "chart ingress key and unowned ops yaml")
 
     # Dirty working-tree eidos.yaml tries to widen structural_globs to ops/*.yaml AND remove charts/**/values.yaml
     _write(

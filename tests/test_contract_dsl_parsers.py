@@ -23,7 +23,9 @@ from eidos.core.spec.contracts.dsl_parsers import (
 )
 from eidos.core.spec.contracts.parity import ContractParityValidator
 from eidos.core.spec.contracts.schema import verify_avro_contract, verify_sql_ddl_contract
-from eidos.core.spec.models import SpecDocument, ValidationReport
+from eidos.core.spec.models import ValidationReport
+from tests._helpers import make_contract_doc as _make_contract_doc
+from tests._helpers import write_text as _write
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 _MAX_LOC = 1200
@@ -31,31 +33,6 @@ _MAX_LOC = 1200
 _IDENT_ST = st.from_regex(r"[A-Za-z][A-Za-z0-9_]{1,16}", fullmatch=True)
 _PASCAL_ST = st.from_regex(r"[A-Z][A-Za-z0-9]{2,14}", fullmatch=True)
 _LOWER_IDENT_ST = st.from_regex(r"[a-z][a-z0-9_]{2,14}", fullmatch=True)
-
-
-def _write(path: Path, content: str) -> Path:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(content, encoding="utf-8")
-    return path
-
-
-def _make_contract_doc(tmp_path: Path, doc_id: str, protocol: str, spec_rel: str, body: str) -> SpecDocument:
-    return SpecDocument(
-        file_path=tmp_path / f"{doc_id.lower()}.md",
-        doc_type="tech/contract",
-        doc_id=doc_id,
-        title=doc_id,
-        frontmatter={
-            "type": "tech/contract",
-            "id": doc_id,
-            "title": doc_id,
-            "status": "active",
-            "protocol": protocol,
-            "container": "CNT-TEST",
-            "specification_file": spec_rel,
-        },
-        body=body,
-    )
 
 
 def test_inv_contract_dsl_tokenizing_parsers(tmp_path: Path) -> None:

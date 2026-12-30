@@ -1,7 +1,5 @@
 // @vitest-environment jsdom
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 import * as React from "react";
-import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import {
   applyC4BlastRadiusEdges,
@@ -15,7 +13,7 @@ import {
 } from "@/lib/c4Highlight";
 import { ArchitectureView } from "@/components/views/ArchitectureView";
 import { EntityLabelProvider, buildEntityLabelIndex } from "@/lib/presentation";
-import type { PortalData } from "@/types";
+import { flushUi, makePortalData, mountElement, unmountAllMounted } from "./helpers";
 
 const SAMPLE_L2_MERMAID = `graph TD
   subgraph tier_presentation["Presentation Layer"]
@@ -63,12 +61,10 @@ const MOCK_SVG = `<svg viewBox="0 0 800 400">
   </g>
 </svg>`;
 
-vi.mock("@/lib/mermaid", () => ({
-  getConfiguredMermaid: async () => ({
-    render: async () => ({ svg: MOCK_SVG }),
-  }),
-  renderMermaidSvg: async () => ({ svg: MOCK_SVG }),
-}));
+vi.mock("@/lib/mermaid", async () => {
+  const { createMermaidMockModule } = await import("./helpers");
+  return createMermaidMockModule({ renderSvg: () => ({ svg: MOCK_SVG }) });
+});
 
 function createSvgElement(markup: string): SVGElement {
   const wrapper = document.createElement("div");
@@ -76,20 +72,8 @@ function createSvgElement(markup: string): SVGElement {
   return wrapper.querySelector("svg")!;
 }
 
-let mountedContainer: HTMLDivElement | null = null;
-let mountedRoot: ReturnType<typeof createRoot> | null = null;
-
 afterEach(async () => {
-  if (mountedRoot) {
-    await React.act(async () => {
-      mountedRoot!.unmount();
-    });
-    mountedRoot = null;
-  }
-  if (mountedContainer) {
-    mountedContainer.remove();
-    mountedContainer = null;
-  }
+  await unmountAllMounted();
   document.body.style.overflow = "";
 });
 
@@ -232,39 +216,29 @@ describe("INV-PORTAL-C4-FULLPAGE-AND-CONNECTION-HIGHLIGHT: pure SVG highlight en
   });
 
   test("ArchitectureView promotes #c4DiagramContainer in-place into z-[45] Full Page dialog and highlights connections", async () => {
-    const data: PortalData = {
+    const data = makePortalData({
       overview: {
         system_id: "SYS-ACME",
         system_title: "Acme Platform",
         total_specs: 3,
         valid_specs: 3,
-        is_clean: true,
         domains_count: 1,
         capabilities_count: 1,
-        policies_count: 0,
         personas_count: 1,
         components_count: 3,
-        contracts_count: 0,
-        deltas_count: 0,
-        invariants_count: 0,
-        decisions_count: 0,
       },
-      specs: [],
-      domains: [],
-      capabilities: [],
-      policies: [],
       personas: [
         {
           id: "PER-ARCHITECT",
           title: "Software Architect",
-          status: "active",
+          role: "Architect",
+          archetype: "human_architect",
         },
       ],
       components: [
         {
           id: "CNT-ACME-CLI",
           title: "Acme CLI",
-          status: "active",
           container_type: "cli_app",
           runtime: "Python",
           tier: "tier_presentation",
@@ -277,7 +251,6 @@ describe("INV-PORTAL-C4-FULLPAGE-AND-CONNECTION-HIGHLIGHT: pure SVG highlight en
         {
           id: "CNT-ACME-PORTAL",
           title: "Living Web Portal",
-          status: "active",
           container_type: "web_app",
           runtime: "React",
           tier: "tier_presentation",
@@ -290,7 +263,6 @@ describe("INV-PORTAL-C4-FULLPAGE-AND-CONNECTION-HIGHLIGHT: pure SVG highlight en
         {
           id: "CNT-ACME-CORE",
           title: "Acme Core Engine",
-          status: "active",
           container_type: "library",
           runtime: "Python",
           tier: "tier_core",
@@ -301,48 +273,33 @@ describe("INV-PORTAL-C4-FULLPAGE-AND-CONNECTION-HIGHLIGHT: pure SVG highlight en
           contracts: { provides: [], consumes: [] },
         },
       ],
-      contracts: [],
-      decisions: [],
-      deltas: [],
-      explorations: [],
-      design: { systems: [], clients: [], flows: [], ui_components: [], screens: [] },
       diagrams: {
         c4_context: SAMPLE_L2_MERMAID,
         c4_containers: SAMPLE_L2_MERMAID,
         c4_components: {},
       },
       edges: [
-        { source: "CNT-ACME-CLI", target: "CNT-ACME-CORE", rel_type: "depends_on" },
-        { source: "CNT-ACME-PORTAL", target: "CNT-ACME-CORE", rel_type: "depends_on" },
+        { source: "CNT-ACME-CLI", target: "CNT-ACME-CORE", type: "depends_on" },
+        { source: "CNT-ACME-PORTAL", target: "CNT-ACME-CORE", type: "depends_on" },
       ],
-    };
+    });
 
     const labelIndex = buildEntityLabelIndex(data);
-    mountedContainer = document.createElement("div");
-    document.body.appendChild(mountedContainer);
-    mountedRoot = createRoot(mountedContainer);
-
-    await React.act(async () => {
-      mountedRoot!.render(
-        React.createElement(
-          EntityLabelProvider,
-          { value: labelIndex },
-          React.createElement(ArchitectureView, { data })
-        )
-      );
-    });
-    await React.act(async () => {
-      await new Promise((r) => setTimeout(r, 30));
-    });
+    await mountElement(
+      React.createElement(
+        EntityLabelProvider,
+        { value: labelIndex },
+        React.createElement(ArchitectureView, { data })
+      )
+    );
+    await flushUi();
 
     // Switch to Level 2 Containers
     const btnL2 = document.getElementById("btnC4Level2")!;
     await React.act(async () => {
       btnL2.click();
     });
-    await React.act(async () => {
-      await new Promise((r) => setTimeout(r, 30));
-    });
+    await flushUi();
 
     // Enter Full Page mode
     const btnFullPage = document.getElementById("btnC4FullPage")!;

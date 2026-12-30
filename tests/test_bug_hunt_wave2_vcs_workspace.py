@@ -59,17 +59,7 @@ from eidos.vcs.snapshot import (
     _safe_extract_member,
 )
 from eidos.vcs.structural import _SpecDiffInspector, _SymbolMapCache
-
-
-def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
-    env = {
-        **os.environ,
-        "GIT_AUTHOR_NAME": "Wave2 Test",
-        "GIT_AUTHOR_EMAIL": "wave2@example.com",
-        "GIT_COMMITTER_NAME": "Wave2 Test",
-        "GIT_COMMITTER_EMAIL": "wave2@example.com",
-    }
-    return subprocess.run(["git", *args], cwd=cwd, env=env, check=True, capture_output=True, text=True)
+from tests._helpers import run_git as _git
 
 
 def _write_governed_billing_repo(repo: Path) -> Path:

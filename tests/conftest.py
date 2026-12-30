@@ -253,3 +253,53 @@ def live_portal_build_single(
 ) -> Path:
     """Build the standalone ``--single-file`` static portal for the live ``eidos/`` repo once per session."""
     return _build_shared_live_portal(tmp_path_factory, live_repo_root, live_portal_data, single_file=True)
+
+
+@pytest.fixture
+def cli_runner() -> Any:
+    """Return a fresh Typer ``CliRunner`` instance."""
+    from typer.testing import CliRunner
+
+    return CliRunner()
+
+
+@pytest.fixture
+def git_repo(tmp_path: Path) -> Path:
+    """Return a freshly initialized Git repository under ``tmp_path / 'repo'``."""
+    from tests._helpers import init_git_repo
+
+    return init_git_repo(tmp_path / "repo")
+
+
+@pytest.fixture(autouse=True)
+def _close_tmp_index_instances(request: pytest.FixtureRequest) -> Generator[None, None, None]:
+    """Close and evict any cached ``ArchitecturalIndex`` handles opened under a test's ``tmp_path``."""
+    yield
+    tmp_path = request.node.funcargs.get("tmp_path")
+    if not isinstance(tmp_path, Path):
+        return
+    try:
+        res_tmp = tmp_path.resolve()
+    except OSError:
+        return
+    import sys
+
+    graph_mod: Any = sys.modules.get("eidos.core.index.graph.graph_index")
+    if graph_mod is None:
+        return
+    to_close: list[Any] = []
+    with graph_mod._INDEX_LOCK:
+        for key in list(graph_mod._INDEX_INSTANCES):
+            inst = graph_mod._INDEX_INSTANCES.get(key)
+            if inst is None:
+                continue
+            inst_root = getattr(inst, "eidos_dir", None) or getattr(inst, "db_path", None)
+            with contextlib.suppress(OSError, ValueError):
+                if inst_root is not None and Path(inst_root).resolve().is_relative_to(res_tmp):
+                    graph_mod._INDEX_INSTANCES.pop(key, None)
+                    if graph_mod._INDEX_INSTANCE is inst:
+                        graph_mod._INDEX_INSTANCE = None
+                    to_close.append(inst)
+    for inst in to_close:
+        with contextlib.suppress(Exception):
+            inst.close()

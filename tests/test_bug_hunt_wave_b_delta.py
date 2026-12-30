@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import os
-import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -23,29 +21,10 @@ from eidos.core.lifecycle.delta_expectations import (
 from eidos.core.lifecycle.delta_verifier import detect_delta_conflicts, verify_delta_mutations
 from eidos.core.spec.parser import parse_spec_file
 from eidos.core.spec.validator import SpecValidator
+from tests._helpers import git_stdout as _git
+from tests._helpers import init_git_repo as _init_git_repo
 
 runner = CliRunner()
-
-
-def _git(repo: Path, *args: str, env: dict[str, str] | None = None) -> str:
-    run_env = os.environ.copy()
-    if env:
-        run_env.update(env)
-    proc = subprocess.run(
-        ["git", *args],
-        cwd=repo,
-        env=run_env,
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    return proc.stdout.strip()
-
-
-def _init_git_repo(repo: Path) -> None:
-    _git(repo, "init", "-b", "main")
-    _git(repo, "config", "user.email", "wave-b@example.com")
-    _git(repo, "config", "user.name", "Wave B Tester")
 
 
 def _close_index_instances() -> None:

@@ -31,35 +31,14 @@ from eidos.core.spec.contracts.source_rpc import (
     _extract_trpc_procedures_from_chunk,
     _sg_parse_rpc_root,
 )
-from eidos.core.spec.models import SpecDocument, ValidationReport
+from eidos.core.spec.models import ValidationReport
+from tests._helpers import make_contract_doc as _make_contract_doc
+from tests._helpers import write_text as _write
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 _IDENT_ST = st.from_regex(r"[a-z][a-z0-9]{1,8}", fullmatch=True)
 _FLAG_ST = st.from_regex(r"[a-z][a-z0-9-]{2,10}[a-z0-9]", fullmatch=True)
-
-
-def _write(path: Path, text: str) -> Path:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text, encoding="utf-8")
-    return path
-
-
-def _make_contract_doc(tmp_path: Path, doc_id: str, protocol: str, spec_file: str, body: str) -> SpecDocument:
-    return SpecDocument(
-        file_path=tmp_path / f"{doc_id.lower()}.md",
-        doc_id=doc_id,
-        doc_type="tech/contract",
-        frontmatter={
-            "type": "tech/contract",
-            "id": doc_id,
-            "title": doc_id,
-            "status": "active",
-            "protocol": protocol,
-            "specification_file": spec_file,
-        },
-        body=body,
-    )
 
 
 def test_inv_contract_parity_rpc_cli_ast_decomposition(tmp_path: Path) -> None:

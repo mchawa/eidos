@@ -1,8 +1,7 @@
 // @vitest-environment jsdom
 import * as React from "react";
 import { act } from "react";
-import { createRoot } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { App, isEntityInTabCollection, projectPortalData } from "../src/App";
 import { ArchitectureView } from "../src/components/views/ArchitectureView";
 import { HomeView } from "../src/components/views/HomeView";
@@ -10,27 +9,22 @@ import { EntityLabelProvider } from "../src/lib/presentation";
 import { hasSpecBodyOrChunk, loadSpecChunk, registerSpecChunks } from "../src/lib/specChunks";
 import { SPEC_NAV_EVENT } from "../src/lib/specNav";
 import type { PortalData } from "../src/types";
+import { makePortalData, makeSpecItem, mountElement, unmountAllMounted } from "./helpers";
 
 function makeMinimalPortalData(): PortalData {
-  return {
+  return makePortalData({
     overview: {
       total_specs: 4,
       valid_specs: 3,
       is_clean: false,
       components_count: 1,
-      deltas_count: 0,
-      design_systems_count: 0,
-      ui_components_count: 0,
-      screens_count: 0,
-      clients_count: 0,
-      flows_count: 0,
-      explorations_count: 0,
       system_id: "SYS-DEMO",
       system_title: "Demo System",
     },
     validation: {
       is_clean: false,
-      error_count: 1,
+      total_docs: 4,
+      valid_docs: 3,
       warning_count: 0,
       schema_errors: {
         "architecture/components/orphan-ledger.md": ["Missing required container"],
@@ -38,6 +32,8 @@ function makeMinimalPortalData(): PortalData {
       broken_references: [],
       warnings: [],
     },
+    governance_health: undefined,
+    memory_audit: undefined,
     components: [
       {
         id: "CNT-BILLING",
@@ -63,72 +59,48 @@ function makeMinimalPortalData(): PortalData {
         description: "# Contract: Ledger API\n",
       },
     ],
-    domains: [],
-    capabilities: [],
-    personas: [],
-    policies: [],
-    invariants: [],
-    decisions: [],
-    deltas: { proposed: [], in_review: [], approved: [], applied: [] },
-    design_systems: [],
-    ui_components: [],
-    clients: [],
-    flows: [],
-    screens: [],
-    explorations: [],
     diagrams: {
       c4_context: "graph TD\n  SYS[Demo]",
       c4_containers: "graph TD\n  CNT_BILLING[Billing]",
       c4_components: { "CNT-BILLING": "graph TD\n  CNT_BILLING[Billing]" },
     },
     specs: [
-      {
+      makeSpecItem({
         id: "CNT-BILLING",
         title: "Billing Service",
         type: "tech/container",
         path: "architecture/containers/billing.md",
         body: "",
         body_chunk: "specs/CNT-BILLING.json",
-        frontmatter: {},
-      },
-      {
+      }),
+      makeSpecItem({
         id: "CTR-LEDGER-API",
         title: "Ledger API",
         type: "tech/contract",
         path: "architecture/contracts/ledger-api.md",
         body: "",
         body_chunk: "specs/CTR-LEDGER-API.json",
-        frontmatter: {},
-      },
-      {
+      }),
+      makeSpecItem({
         id: "CMP-ORPHAN-LEDGER",
         title: "Orphan Ledger",
         type: "tech/component",
         path: "architecture/components/orphan-ledger.md",
         body: "# Component: Orphan Ledger\n",
-        frontmatter: {},
-      },
+      }),
     ],
-  };
+  });
 }
 
 describe("Track 3D portal handoff, pure chunk hydration, and validation routing", () => {
-  let container: HTMLDivElement;
-
-  beforeEach(() => {
-    (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
-    container = document.createElement("div");
-    document.body.appendChild(container);
-  });
-
-  afterEach(() => {
-    container.remove();
+  afterEach(async () => {
+    await unmountAllMounted();
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
   });
 
   it("P1: clicking a Contract pill inside a deep-linked Container Inspector keeps the Contract drawer open", async () => {
     const data = makeMinimalPortalData();
-    const root = createRoot(container);
 
     function Harness() {
       const [selectedId, setSelectedId] = React.useState<string | undefined>("CNT-BILLING");
@@ -144,9 +116,7 @@ describe("Track 3D portal handoff, pure chunk hydration, and validation routing"
       );
     }
 
-    await act(async () => {
-      root.render(React.createElement(Harness));
-    });
+    await mountElement(React.createElement(Harness));
 
     const contractBtn = Array.from(document.querySelectorAll("button")).find((b) =>
       b.textContent?.includes("Ledger API")
@@ -160,10 +130,6 @@ describe("Track 3D portal handoff, pure chunk hydration, and validation routing"
     // Contract Inspector Sheet must remain open and show Contract Specification
     expect(document.body.textContent).toContain("Contract Specification");
     expect(document.body.textContent).toContain("Provided by Billing Service");
-
-    await act(async () => {
-      root.unmount();
-    });
   });
 
   it("P3: projectPortalData does not bump registerGeneration or cancel concurrent in-flight loadSpecChunk fetches", async () => {
@@ -223,9 +189,8 @@ describe("Track 3D portal handoff, pure chunk hydration, and validation routing"
     };
     window.addEventListener(SPEC_NAV_EVENT, listener);
 
-    const root = createRoot(container);
-    await act(async () => {
-      root.render(
+    try {
+      const { container } = await mountElement(
         React.createElement(
           EntityLabelProvider,
           { data },
@@ -235,35 +200,32 @@ describe("Track 3D portal handoff, pure chunk hydration, and validation routing"
           })
         )
       );
-    });
 
-    // Open Validation Diagnostics drawer by clicking the validation card / button
-    const diagTrigger = Array.from(container.querySelectorAll("button")).find((b) =>
-      /validation|issue|error/i.test(b.textContent || "")
-    );
-    expect(diagTrigger).toBeTruthy();
-    await act(async () => {
-      diagTrigger!.click();
-    });
+      // Open Validation Diagnostics drawer by clicking the validation card / button
+      const diagTrigger = Array.from(container.querySelectorAll("button")).find((b) =>
+        /validation|issue|error/i.test(b.textContent || "")
+      );
+      expect(diagTrigger).toBeTruthy();
+      await act(async () => {
+        diagTrigger!.click();
+      });
 
-    const issueBtn = Array.from(document.querySelectorAll("button")).find((b) =>
-      b.textContent?.includes("Orphan Ledger")
-    );
-    expect(issueBtn).toBeTruthy();
-    await act(async () => {
-      issueBtn!.click();
-    });
+      const issueBtn = Array.from(document.querySelectorAll("button")).find((b) =>
+        b.textContent?.includes("Orphan Ledger")
+      );
+      expect(issueBtn).toBeTruthy();
+      await act(async () => {
+        issueBtn!.click();
+      });
 
-    expect(navEvents.length).toBeGreaterThan(0);
-    expect(navEvents[navEvents.length - 1]).toMatchObject({
-      target: "architecture/components/orphan-ledger.md",
-      mode: "reader",
-    });
-
-    window.removeEventListener(SPEC_NAV_EVENT, listener);
-    await act(async () => {
-      root.unmount();
-    });
+      expect(navEvents.length).toBeGreaterThan(0);
+      expect(navEvents[navEvents.length - 1]).toMatchObject({
+        target: "architecture/components/orphan-ledger.md",
+        mode: "reader",
+      });
+    } finally {
+      window.removeEventListener(SPEC_NAV_EVENT, listener);
+    }
   });
 
   it("P3+P4 mounted App: StrictMode static mount registers chunks synchronously (single fetch) and reconciles orphan deep-links to Catalog", async () => {
@@ -287,11 +249,10 @@ describe("Track 3D portal handoff, pure chunk hydration, and validation routing"
     (window as any).__EIDOS_DATA__ = staticData;
     window.history.replaceState(null, "", "#/catalog/CNT-BILLING");
 
-    const root = createRoot(container);
     try {
-      await act(async () => {
-        root.render(React.createElement(React.StrictMode, null, React.createElement(App)));
-      });
+      await mountElement(
+        React.createElement(React.StrictMode, null, React.createElement(App))
+      );
 
       // Chunks were registered synchronously on Render 1 (so DesignView / CatalogView see them immediately)
       expect(hasSpecBodyOrChunk("CNT-BILLING", "")).toBe(true);
@@ -308,9 +269,7 @@ describe("Track 3D portal handoff, pure chunk hydration, and validation routing"
       });
       expect(window.location.hash).toBe("#/catalog/CMP-ORPHAN-LEDGER");
     } finally {
-      await act(async () => {
-        root.unmount();
-      });
+      await unmountAllMounted();
       delete (window as any).__EIDOS_DATA__;
       window.history.replaceState(null, "", "#/");
     }

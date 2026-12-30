@@ -23,36 +23,13 @@ from eidos.core.spec.contracts.source_parity import (
     verify_trpc_contract,
     verify_websocket_contract,
 )
-from eidos.core.spec.models import SpecDocument, ValidationReport
+from eidos.core.spec.models import ValidationReport
+from tests._helpers import make_contract_doc as _make_contract_doc
+from tests._helpers import write_text
 
 
 def _write(path: Path, text: str) -> Path:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text.lstrip("\n"), encoding="utf-8")
-    return path
-
-
-def _make_contract_doc(
-    tmp_path: Path,
-    doc_id: str,
-    protocol: str,
-    spec_file: str,
-    body: str,
-) -> SpecDocument:
-    return SpecDocument(
-        file_path=tmp_path / f"{doc_id.lower()}.md",
-        doc_id=doc_id,
-        doc_type="tech/contract",
-        frontmatter={
-            "type": "tech/contract",
-            "id": doc_id,
-            "title": doc_id,
-            "status": "active",
-            "protocol": protocol,
-            "specification_file": spec_file,
-        },
-        body=body,
-    )
+    return write_text(path, text.lstrip("\n"))
 
 
 # ---------------------------------------------------------------------------

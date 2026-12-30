@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import subprocess
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -21,40 +20,17 @@ from eidos.core.spec.contracts.source_parity import (
     verify_websocket_contract,
 )
 from eidos.core.spec.contracts.source_rpc import verify_mcp_contract, verify_trpc_contract
-from eidos.core.spec.models import SpecDocument, ValidationReport
-
-
-def _write(path: Path, text: str) -> Path:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text, encoding="utf-8")
-    return path
+from eidos.core.spec.models import ValidationReport
+from tests._helpers import commit_all
+from tests._helpers import init_git_repo as _init_git_repo
+from tests._helpers import make_contract_doc as _make_contract_doc
+from tests._helpers import write_text as _write
 
 
 def _write_bytes(path: Path, payload: bytes) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(payload)
     return path
-
-
-def _make_contract_doc(
-    tmp_path: Path, doc_id: str, protocol: str, spec_rel: str, body: str = "# Contract\n"
-) -> SpecDocument:
-    return SpecDocument(
-        file_path=tmp_path / f"{doc_id.lower()}.md",
-        doc_type="tech/contract",
-        doc_id=doc_id,
-        title=doc_id,
-        frontmatter={
-            "type": "tech/contract",
-            "id": doc_id,
-            "title": doc_id,
-            "status": "active",
-            "protocol": protocol,
-            "container": "CNT-TEST",
-            "specification_file": spec_rel,
-        },
-        body=body,
-    )
 
 
 @contextmanager
@@ -65,24 +41,6 @@ def _unreadable_file(path: Path) -> Iterator[Path]:
         yield path
     finally:
         os.chmod(path, 0o644)
-
-
-def _git(repo: Path, *args: str) -> str:
-    proc = subprocess.run(
-        ["git", *args],
-        cwd=repo,
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    return proc.stdout.strip()
-
-
-def _init_git_repo(repo: Path) -> None:
-    repo.mkdir(parents=True, exist_ok=True)
-    _git(repo, "init", "-b", "main")
-    _git(repo, "config", "user.email", "phase5@example.com")
-    _git(repo, "config", "user.name", "Phase 5 Tester")
 
 
 def _assert_fails_closed(report: ValidationReport, *expected_substrings: str) -> None:
@@ -610,8 +568,7 @@ def test_inv_contracts_and_deltas_fail_closed(tmp_path: Path) -> None:
         eidos_dir / "domains" / "core" / "capabilities" / "old.md",
         "---\ntype: product/capability\nid: CAP-OLD\ntitle: Old\nstatus: active\n---\n# Old\n",
     )
-    _git(repo, "add", ".")
-    _git(repo, "commit", "-m", "chore: baseline")
+    commit_all(repo, "chore: baseline")
 
     # Modify CNT-CORE so digest differs from baseline
     cnt_core.write_text(cnt_core.read_text(encoding="utf-8") + "\nUpdated prose.\n", encoding="utf-8")
@@ -846,8 +803,7 @@ def test_is_delta_ready_to_apply_fails_closed_when_reparse_missing(
         eidos_dir / "architecture" / "containers" / "core.md",
         "---\ntype: tech/container\nid: CNT-CORE\ntitle: Core\nstatus: active\ncontainer_type: library\nruntime: Python\nsource_path: src\n---\n# Core\n",
     )
-    _git(repo, "add", ".")
-    _git(repo, "commit", "-m", "chore: baseline")
+    commit_all(repo, "chore: baseline")
     cnt_file.write_text(cnt_file.read_text(encoding="utf-8") + "\nChanged.\n", encoding="utf-8")
 
     dlt_file = _write(

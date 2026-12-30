@@ -1,7 +1,5 @@
 // @vitest-environment jsdom
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 import * as React from "react";
-import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { MarkdownRenderer } from "@/components/ui/MarkdownRenderer";
@@ -14,71 +12,61 @@ import {
 import { EntityLabelProvider, buildEntityLabelIndex } from "@/lib/presentation";
 import { SPEC_NAV_EVENT, requestSpecNavigation, type SpecNavDetail } from "@/lib/specNav";
 import type { PortalData } from "@/types";
+import {
+  RAW_ENTITY_ID_RE,
+  flushUi,
+  makePortalData,
+  makeSpecItem,
+  mountElement,
+  unmountAllMounted,
+} from "./helpers";
 
-vi.mock("@/lib/mermaid", () => ({
-  getConfiguredMermaid: async () => ({
-    render: async () => ({ svg: '<svg viewBox="0 0 200 100"><g class="node"></g></svg>' }),
-  }),
-  renderMermaidSvg: async (_id: string, rawCode: string) => {
-    if (rawCode.includes("INVALID_SYNTAX")) {
-      throw new Error("Syntax error in CMP-PAYMENT-ROUTER diagram");
-    }
-    return { svg: '<svg data-mock-mermaid="true" viewBox="0 0 200 100"><g class="node"></g></svg>' };
-  },
-}));
-
-const RAW_ENTITY_ID_RE =
-  /\b(?:SYS|DOM|CAP|POL|PER|INV|DEC|CNT|CMP|CTR|DS|CLT|SCR|UIC|FLOW|DLT|EXP)-[A-Z0-9_-]+\b/i;
+vi.mock("@/lib/mermaid", async () => {
+  const { createMermaidMockModule, DEFAULT_MOCK_MERMAID_SVG } = await import("./helpers");
+  return createMermaidMockModule({
+    configuredSvg: '<svg viewBox="0 0 200 100"><g class="node"></g></svg>',
+    renderSvg: (_id, rawCode) => {
+      if (rawCode.includes("INVALID_SYNTAX")) {
+        throw new Error("Syntax error in CMP-PAYMENT-ROUTER diagram");
+      }
+      return { svg: DEFAULT_MOCK_MERMAID_SVG };
+    },
+  });
+});
 
 function buildPortalFixture(): PortalData {
-  return {
+  return makePortalData({
     overview: {
       system_id: "SYS-ACME-001",
       system_title: "Acme Commerce Platform",
       total_specs: 4,
       valid_specs: 4,
-      is_clean: true,
       domains_count: 1,
       capabilities_count: 1,
-      policies_count: 0,
-      personas_count: 0,
       components_count: 1,
-      contracts_count: 1,
-      deltas_count: 0,
-      invariants_count: 0,
-      decisions_count: 0,
     },
     specs: [
-      {
+      makeSpecItem({
         id: "CNT-CHECKOUT-API",
         title: "Checkout Service",
         type: "tech/container",
         path: "eidos/architecture/containers/checkout.md",
-        status: "active",
-        is_valid: true,
-        frontmatter: { id: "CNT-CHECKOUT-API" },
+        frontmatter: { id: "CNT-CHECKOUT-API", status: "active" },
         body: "## Container Boundary\nHandles resilient checkout orchestration across regions.",
-      },
-      {
+      }),
+      makeSpecItem({
         id: "CMP-PAYMENT-ROUTER",
         title: "Payment Router",
         type: "tech/component",
         path: "eidos/architecture/components/payment-router.md",
-        status: "active",
-        is_valid: true,
-        frontmatter: { id: "CMP-PAYMENT-ROUTER", container: "CNT-CHECKOUT-API" },
+        frontmatter: { id: "CMP-PAYMENT-ROUTER", container: "CNT-CHECKOUT-API", status: "active" },
         body: "## Routing Rules\nRoutes payment intents to active acquiring gateways with failover.",
-      },
+      }),
     ],
-    domains: [],
-    capabilities: [],
-    policies: [],
-    personas: [],
     components: [
       {
         id: "CNT-CHECKOUT-API",
         title: "Checkout Service",
-        status: "active",
         container_type: "service",
         runtime: "Python 3.12",
         tier: "tier_service",
@@ -113,16 +101,12 @@ function buildPortalFixture(): PortalData {
       {
         id: "CTR-CHECKOUT-HTTP",
         title: "Checkout HTTP Interface",
-        status: "active",
         protocol: "rest_http",
         container: "CNT-CHECKOUT-API",
+        specification_file: "",
         description: "## Endpoint Contract\nPOST /v1/checkouts creates an idempotent session.",
       },
     ],
-    decisions: [],
-    deltas: [],
-    explorations: [],
-    design: { systems: [], clients: [], flows: [], ui_components: [], screens: [] },
     diagrams: {
       c4_context: "graph TD\nSYS[Acme Commerce Platform]",
       c4_containers: "graph TD\nCNT_CHECKOUT_API[Checkout Service]",
@@ -130,25 +114,10 @@ function buildPortalFixture(): PortalData {
         "CNT-CHECKOUT-API": "graph TD\nmod_CMP_PAYMENT_ROUTER[Payment Router]",
       },
     },
-    edges: [],
-  };
+  });
 }
 
-let mountedContainer: HTMLDivElement | null = null;
-let mountedRoot: ReturnType<typeof createRoot> | null = null;
-
-afterEach(async () => {
-  if (mountedRoot) {
-    await React.act(async () => {
-      mountedRoot!.unmount();
-    });
-    mountedRoot = null;
-  }
-  if (mountedContainer) {
-    mountedContainer.remove();
-    mountedContainer = null;
-  }
-});
+afterEach(unmountAllMounted);
 
 describe("INV-PORTAL-INSPECTOR-FULL-SPEC-READING: uncramped inspector prose & reader escalation", () => {
   test("MarkdownRenderer honors measure='prose' (default) vs measure='full'", () => {
@@ -187,31 +156,24 @@ describe("INV-PORTAL-INSPECTOR-FULL-SPEC-READING: uncramped inspector prose & re
   test("#c4InspectorDrawer renders uncramped container & focused component Full Specification and dispatches mode='reader'", async () => {
     const data = buildPortalFixture();
     const labelIndex = buildEntityLabelIndex(data);
-    mountedContainer = document.createElement("div");
-    document.body.appendChild(mountedContainer);
-    mountedRoot = createRoot(mountedContainer);
 
     const navEvents: SpecNavDetail[] = [];
     const onNav = (ev: Event) => navEvents.push((ev as CustomEvent<SpecNavDetail>).detail);
     window.addEventListener(SPEC_NAV_EVENT, onNav);
 
     try {
-      await React.act(async () => {
-        mountedRoot!.render(
-          React.createElement(
-            EntityLabelProvider,
-            { value: labelIndex },
-            React.createElement(ArchitectureView, {
-              data,
-              initialComponentId: "CMP-PAYMENT-ROUTER",
-              initialComponentNonce: 1,
-            })
-          )
-        );
-      });
-      await React.act(async () => {
-        await new Promise((resolve) => setTimeout(resolve, 40));
-      });
+      await mountElement(
+        React.createElement(
+          EntityLabelProvider,
+          { value: labelIndex },
+          React.createElement(ArchitectureView, {
+            data,
+            initialComponentId: "CMP-PAYMENT-ROUTER",
+            initialComponentNonce: 1,
+          })
+        )
+      );
+      await flushUi();
 
       const drawer = document.getElementById("c4InspectorDrawer");
       expect(drawer).not.toBeNull();
@@ -283,26 +245,19 @@ describe("INV-PORTAL-INSPECTOR-FULL-SPEC-READING: uncramped inspector prose & re
       "",
     ].join("\n");
     const labelIndex = buildEntityLabelIndex(data);
-    mountedContainer = document.createElement("div");
-    document.body.appendChild(mountedContainer);
-    mountedRoot = createRoot(mountedContainer);
 
-    await React.act(async () => {
-      mountedRoot!.render(
-        React.createElement(
-          EntityLabelProvider,
-          { value: labelIndex },
-          React.createElement(ArchitectureView, {
-            data,
-            initialComponentId: "CMP-PAYMENT-ROUTER",
-            initialComponentNonce: 2,
-          })
-        )
-      );
-    });
-    await React.act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 60));
-    });
+    await mountElement(
+      React.createElement(
+        EntityLabelProvider,
+        { value: labelIndex },
+        React.createElement(ArchitectureView, {
+          data,
+          initialComponentId: "CMP-PAYMENT-ROUTER",
+          initialComponentNonce: 2,
+        })
+      )
+    );
+    await flushUi();
 
     const drawer = document.getElementById("c4InspectorDrawer");
     expect(drawer).not.toBeNull();

@@ -1,6 +1,4 @@
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 import * as React from "react";
-import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { App, parseRouteHash } from "@/App";
 import { MarkdownRenderer } from "@/components/ui/MarkdownRenderer";
@@ -12,31 +10,16 @@ import { EntityLabelProvider } from "@/lib/presentation";
 import { registerSpecChunks } from "@/lib/specChunks";
 import { safeDecodeURIComponent } from "@/lib/utils";
 import type { PortalData } from "@/types";
-
-let mountedContainer: HTMLDivElement | null = null;
-let mountedRoot: Root | null = null;
-
-async function mountElement(node: React.ReactElement): Promise<HTMLDivElement> {
-  mountedContainer = document.createElement("div");
-  document.body.appendChild(mountedContainer);
-  mountedRoot = createRoot(mountedContainer);
-  await React.act(async () => {
-    mountedRoot!.render(node);
-  });
-  return mountedContainer;
-}
+import {
+  flushUi,
+  makePortalData,
+  makeSpecItem,
+  mountElement,
+  unmountAllMounted,
+} from "./helpers";
 
 afterEach(async () => {
-  if (mountedRoot) {
-    await React.act(async () => {
-      mountedRoot!.unmount();
-    });
-    mountedRoot = null;
-  }
-  if (mountedContainer) {
-    mountedContainer.remove();
-    mountedContainer = null;
-  }
+  await unmountAllMounted();
   delete (window as { __EIDOS_DATA__?: PortalData }).__EIDOS_DATA__;
   window.history.replaceState(null, "", "#/");
   vi.restoreAllMocks();
@@ -45,61 +28,53 @@ afterEach(async () => {
 function makePortalFixture(): PortalData {
   const invPfx = "INV";
   const sampleInvId = `${invPfx}-SAMPLE-RULE`;
-  return {
+  return makePortalData({
     overview: {
       system_id: "SYS-DEMO",
       system_title: "Demo Commerce Platform",
       total_specs: 4,
       valid_specs: 4,
-      is_clean: true,
       domains_count: 1,
       capabilities_count: 1,
       policies_count: 1,
-      personas_count: 0,
       components_count: 1,
-      contracts_count: 0,
       deltas_count: 1,
       invariants_count: 1,
-      decisions_count: 0,
     },
     specs: [
-      {
+      makeSpecItem({
         id: "CMP-BILLING",
         title: "Billing Engine",
         type: "tech/component",
         path: "specs/architecture/components/billing.md",
-        is_valid: true,
         frontmatter: { id: "CMP-BILLING", title: "Billing Engine", container: "CNT-API" },
         body: "# Billing Engine\n\nSee [DOM-BILLING](#DOM-BILLING) for domain context.\n",
-      },
-      {
+      }),
+      makeSpecItem({
         id: "DOM-BILLING",
         title: "Billing Domain",
         type: "product/domain",
         path: "specs/domains/billing/domain.md",
-        is_valid: true,
         frontmatter: { id: "DOM-BILLING", title: "Billing Domain" },
         body: "",
         body_chunk: "specs/DOM-BILLING.json",
-      },
-      {
+      }),
+      makeSpecItem({
         id: "DLT-2026-001",
         title: "Add Invoice Retry",
         type: "delta/mutation",
         path: "specs/deltas/dlt-2026-001.md",
-        is_valid: true,
         frontmatter: { id: "DLT-2026-001", status: "approved" },
         body: "# Add Invoice Retry\n\nRetry transient gateway failures.\n",
-      },
-      {
+      }),
+      makeSpecItem({
         id: "POL-SEC",
         title: "Security Baseline",
         type: "product/policy",
         path: "specs/policies/security.md",
-        is_valid: true,
         frontmatter: { id: "POL-SEC", title: "Security Baseline", category: "security" },
         body: "# Security Baseline\n\nEnforce TLS everywhere.\n",
-      },
+      }),
     ],
     components: [
       {
@@ -118,9 +93,10 @@ function makePortalFixture(): PortalData {
             source_path: "src/api/billing.py",
           },
         ],
+        dependencies: {},
+        contracts: {},
       },
     ],
-    contracts: [],
     domains: [
       {
         id: "DOM-BILLING",
@@ -140,12 +116,12 @@ function makePortalFixture(): PortalData {
         invariants: [],
       },
     ],
-    personas: [],
     policies: [
       {
         id: "POL-SEC",
         title: undefined as unknown as string,
         category: undefined as unknown as string,
+        severity: undefined as unknown as string,
         invariants: [
           {
             id: sampleInvId,
@@ -160,13 +136,11 @@ function makePortalFixture(): PortalData {
         title: "Sample Rule",
         rule: undefined as unknown as string,
         category: "security",
+        source_type: "policy",
         test_binding: "tests/test_sample.py::test_rule",
       },
     ],
-    decisions: [],
     deltas: {
-      proposed: [],
-      in_review: [],
       approved: [
         {
           id: "DLT-2026-001",
@@ -178,15 +152,13 @@ function makePortalFixture(): PortalData {
           body: "# Add Invoice Retry\n",
         },
       ],
-      applied: [],
     },
-    memories: [],
     diagrams: {
       c4_context: "graph TD\n  USER --> SYS",
       c4_containers: "graph TD\n  CNT_API[Commerce API]",
       c4_components: {},
     },
-  };
+  });
 }
 
 describe("Portal SPA URI decoding, CatalogView filtering, and chunk selection resilience", () => {
@@ -222,16 +194,14 @@ describe("Portal SPA URI decoding, CatalogView filtering, and chunk selection re
     const rendered = await renderMarkdown(doc);
     expect(rendered.html).toMatch(/href="#100%(?:25)?"/);
 
-    const container = await mountElement(
+    const { container } = await mountElement(
       React.createElement(
         EntityLabelProvider,
         { data: makePortalFixture() },
         React.createElement(MarkdownRenderer, { content: doc }),
       ),
     );
-    await React.act(async () => {
-      await new Promise((r) => setTimeout(r, 25));
-    });
+    await flushUi();
 
     const pctAnchor = container.querySelector<HTMLAnchorElement>('a[href^="#100%"]');
     expect(pctAnchor).not.toBeNull();
@@ -247,7 +217,7 @@ describe("Portal SPA URI decoding, CatalogView filtering, and chunk selection re
 
   test("CatalogView resets selectedType to lowercase 'all' on cross-type focus navigation without wiping specs", async () => {
     const fixture = makePortalFixture();
-    const container = await mountElement(
+    const { container, rerender } = await mountElement(
       React.createElement(
         EntityLabelProvider,
         { data: fixture },
@@ -273,19 +243,17 @@ describe("Portal SPA URI decoding, CatalogView filtering, and chunk selection re
     expect(container.querySelector("#catalogSearchMatchPill")?.textContent).toContain("1 document");
 
     // Cross-type focus onto DOM-BILLING (product/domain) must reset filter to lowercase "all" (4 documents, never 0!)
-    await React.act(async () => {
-      mountedRoot!.render(
-        React.createElement(
-          EntityLabelProvider,
-          { data: fixture },
-          React.createElement(CatalogView, {
-            data: fixture,
-            focusSpecId: "DOM-BILLING",
-            focusNonce: 1,
-          }),
-        ),
-      );
-    });
+    await rerender(
+      React.createElement(
+        EntityLabelProvider,
+        { data: fixture },
+        React.createElement(CatalogView, {
+          data: fixture,
+          focusSpecId: "DOM-BILLING",
+          focusNonce: 1,
+        }),
+      ),
+    );
     expect(selectEl.value).toBe("all");
     expect(container.querySelector("#catalogSearchMatchPill")?.textContent).toContain("4 documents");
   });
@@ -319,15 +287,15 @@ describe("Portal SPA URI decoding, CatalogView filtering, and chunk selection re
     await React.act(async () => {
       window.history.replaceState(null, "", "#/business/DOM-BILLING");
       window.dispatchEvent(new HashChangeEvent("hashchange"));
-      await new Promise((r) => setTimeout(r, 25));
     });
+    await flushUi();
 
     expect(fetchedUrls.some((u) => u.includes("specs/DOM-BILLING.json"))).toBe(true);
   });
 
   test("BusinessView search tolerates draft policies/invariants with undefined fields and MemoryView shows --title flag", async () => {
     const fixture = makePortalFixture();
-    const bizContainer = await mountElement(
+    const { container: bizContainer, rerender } = await mountElement(
       React.createElement(
         EntityLabelProvider,
         { data: fixture },
@@ -346,15 +314,13 @@ describe("Portal SPA URI decoding, CatalogView filtering, and chunk selection re
     expect(bizContainer.textContent).toContain("Sample Rule");
 
     // Unmount and verify MemoryView empty state quickstart command uses --title
-    await React.act(async () => {
-      mountedRoot!.render(
-        React.createElement(
-          EntityLabelProvider,
-          { data: fixture },
-          React.createElement(MemoryView, { data: fixture }),
-        ),
-      );
-    });
+    await rerender(
+      React.createElement(
+        EntityLabelProvider,
+        { data: fixture },
+        React.createElement(MemoryView, { data: fixture }),
+      ),
+    );
     const emptyState = bizContainer.querySelector("#memoryEmptyState");
     expect(emptyState).not.toBeNull();
     expect(emptyState?.textContent).toContain('eidos memory add --title "Use real temporary databases');

@@ -13,7 +13,6 @@ import os
 import re
 import shutil
 import sqlite3
-import subprocess
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -29,51 +28,12 @@ from eidos.core.spec.validator import SpecValidator
 from eidos.core.workspace.config import load_repo_config_with_errors, parse_config_yaml_text
 from eidos.core.workspace.config_validation import validate_config_data
 from eidos.vcs.drift import detect_drift
+from tests._helpers import commit_all as _commit_all
+from tests._helpers import init_git_repo as _init_git_repo
+from tests._helpers import run_git as _git
+from tests._helpers import write_text as _write
 
 _BOUNDARY_MSG_RE = re.compile(r"^Import boundary violation \[[^\]]+\]: ([A-Z0-9_-]+) -> ([A-Z0-9_-]+)\b")
-
-
-def _write(path: Path, text: str) -> Path:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text, encoding="utf-8")
-    return path
-
-
-def _git(cwd: Path, *args: str, ts: int | None = None) -> subprocess.CompletedProcess[str]:
-    env = {
-        **os.environ,
-        "GIT_AUTHOR_NAME": "Eidos Equivalence Test",
-        "GIT_AUTHOR_EMAIL": "equiv@eidos.dev",
-        "GIT_COMMITTER_NAME": "Eidos Equivalence Test",
-        "GIT_COMMITTER_EMAIL": "equiv@eidos.dev",
-    }
-    if ts is not None:
-        stamp = f"{ts} +0000"
-        env["GIT_AUTHOR_DATE"] = stamp
-        env["GIT_COMMITTER_DATE"] = stamp
-    return subprocess.run(
-        ["git", "-c", "commit.gpgsign=false", *args],
-        cwd=cwd,
-        env=env,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        check=True,
-    )
-
-
-def _init_git_repo(repo: Path) -> None:
-    repo.mkdir(parents=True, exist_ok=True)
-    _git(repo, "init", "-q", "-b", "main")
-    _git(repo, "config", "user.name", "Eidos Equivalence Test")
-    _git(repo, "config", "user.email", "equiv@eidos.dev")
-    _git(repo, "config", "commit.gpgsign", "false")
-
-
-def _commit_all(repo: Path, msg: str, *, ts: int) -> str:
-    _git(repo, "add", "-A")
-    _git(repo, "commit", "-q", "-m", msg, ts=ts)
-    return _git(repo, "rev-parse", "HEAD").stdout.strip()
 
 
 def _close_indexes_under(base_dir: Path) -> None:
@@ -450,11 +410,11 @@ def test_inv_index_incremental_force_equivalence() -> None:
             with tempfile.TemporaryDirectory() as work_td:
                 work_base = Path(work_td)
                 repo = work_base / "clone_repo"
-                clone_cmd = ["git", "clone", "--quiet"]
+                clone_args = ["clone", "--quiet"]
                 if start_shallow:
-                    clone_cmd.extend(["--depth", "2"])
-                clone_cmd.extend([origin_uri, str(repo)])
-                subprocess.run(clone_cmd, check=True, capture_output=True)
+                    clone_args.extend(["--depth", "2"])
+                clone_args.extend([origin_uri, str(repo)])
+                _git(work_base, *clone_args)
                 _git(repo, "config", "user.name", "Eidos Equivalence Test")
                 _git(repo, "config", "user.email", "equiv@eidos.dev")
                 _git(repo, "config", "commit.gpgsign", "false")

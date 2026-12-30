@@ -5,7 +5,6 @@ from __future__ import annotations
 import ast
 import os
 import sqlite3
-import subprocess
 from pathlib import Path
 
 import orjson
@@ -43,42 +42,17 @@ from eidos.core.index.http.ast_http import (
 )
 from eidos.core.index.semantic import pack_embedding_f32, query_semantic_embeddings
 from eidos.core.index.sync.code_graph import build_module_to_file_map, resolve_import_target_file
-
-
-def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
-    env = {
-        **os.environ,
-        "GIT_AUTHOR_NAME": "Wave3 Test",
-        "GIT_AUTHOR_EMAIL": "wave3@example.com",
-        "GIT_COMMITTER_NAME": "Wave3 Test",
-        "GIT_COMMITTER_EMAIL": "wave3@example.com",
-    }
-    return subprocess.run(["git", *args], cwd=cwd, env=env, check=True, capture_output=True, text=True)
+from tests._helpers import run_git as _git
+from tests._helpers import write_minimal_eidos, write_text
 
 
 def _init_minimal_repo(repo: Path) -> Path:
-    eidos_dir = repo / "eidos"
-    (eidos_dir / "architecture" / "containers").mkdir(parents=True, exist_ok=True)
-    (eidos_dir / "architecture" / "components").mkdir(parents=True, exist_ok=True)
-    (eidos_dir / "architecture" / "contracts").mkdir(parents=True, exist_ok=True)
-    (eidos_dir / "domains" / "commerce" / "capabilities").mkdir(parents=True, exist_ok=True)
-    (eidos_dir / "explorations").mkdir(parents=True, exist_ok=True)
-    (eidos_dir / "deltas" / "archive").mkdir(parents=True, exist_ok=True)
-    (eidos_dir / "system.md").write_text(
-        "---\n"
-        "type: product/system\n"
-        "id: SYS-ACME\n"
-        "title: Acme System\n"
-        "status: active\n"
-        "archetypes:\n"
-        "  - service\n"
-        "---\n"
-        "# System: Acme System\n",
-        encoding="utf-8",
-    )
-    (eidos_dir / "domains" / "commerce" / "domain.md").write_text(
+    eidos_dir = write_minimal_eidos(repo, system_id="SYS-ACME", title="Acme System", include_arch=False)
+    for sub in ("architecture/contracts", "domains/commerce/capabilities", "explorations", "deltas/archive"):
+        (eidos_dir / sub).mkdir(parents=True, exist_ok=True)
+    write_text(
+        eidos_dir / "domains" / "commerce" / "domain.md",
         "---\ntype: product/domain\nid: DOM-COMMERCE\ntitle: Commerce\nstatus: active\n---\n# Domain: Commerce\n",
-        encoding="utf-8",
     )
     return eidos_dir
 

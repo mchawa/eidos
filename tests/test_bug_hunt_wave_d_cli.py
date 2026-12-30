@@ -16,6 +16,9 @@ from eidos.cli.main import app
 from eidos.core.lifecycle.initializer import init_repository
 from eidos.core.workspace.config import CONFIG_FILENAME
 from eidos.vcs import GitResolutionError
+from tests._helpers import commit_all
+from tests._helpers import init_git_repo as _init_git_repo
+from tests._helpers import run_git as _git
 
 runner = CliRunner()
 
@@ -23,31 +26,6 @@ _SKIP_POSIX_CHMOD = pytest.mark.skipif(
     os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
     reason="POSIX non-root chmod permission enforcement required",
 )
-
-
-def _git(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
-    env = {
-        **os.environ,
-        "GIT_AUTHOR_NAME": "Eidos Test",
-        "GIT_AUTHOR_EMAIL": "test@example.com",
-        "GIT_COMMITTER_NAME": "Eidos Test",
-        "GIT_COMMITTER_EMAIL": "test@example.com",
-    }
-    return subprocess.run(
-        ["git", *args],
-        cwd=repo,
-        capture_output=True,
-        text=True,
-        check=True,
-        env=env,
-    )
-
-
-def _init_git_repo(repo: Path) -> None:
-    repo.mkdir(parents=True, exist_ok=True)
-    _git(repo, "init", "-b", "main")
-    _git(repo, "config", "user.email", "test@example.com")
-    _git(repo, "config", "user.name", "Eidos Test")
 
 
 def _scaffold_clean_project(
@@ -84,8 +62,7 @@ def _scaffold_clean_project(
         encoding="utf-8",
     )
     if with_git:
-        _git(repo, "add", ".")
-        _git(repo, "commit", "-m", "initial commit")
+        commit_all(repo, "initial commit")
     return eidos_dir
 
 

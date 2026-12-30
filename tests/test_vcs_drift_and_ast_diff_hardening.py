@@ -34,25 +34,8 @@ from eidos.vcs.snapshot import (
     _materialize_snapshot_symlink,
     _validate_onboarding_governance,
 )
-
-
-def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        ["git", *args],
-        cwd=cwd,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        check=True,
-    )
-
-
-def _init_git_repo(repo: Path) -> None:
-    repo.mkdir(parents=True, exist_ok=True)
-    _git(repo, "init", "-b", "main")
-    _git(repo, "config", "user.email", "ci@example.com")
-    _git(repo, "config", "user.name", "CI Bot")
+from tests._helpers import init_git_repo as _init_git_repo
+from tests._helpers import run_git as _git
 
 
 def _seed_minimal_eidos(repo: Path) -> Path:

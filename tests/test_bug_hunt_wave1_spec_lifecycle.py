@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import subprocess
 import time
 from datetime import date
 from pathlib import Path
@@ -62,7 +61,7 @@ from eidos.core.spec.mermaid_validator import (
     extract_mermaid_blocks,
     resolve_spec_line_offset,
 )
-from eidos.core.spec.models import SpecDocument, ValidationReport, infer_entity_type_from_path
+from eidos.core.spec.models import ValidationReport, infer_entity_type_from_path
 from eidos.core.spec.parser import dump_spec_document, parse_spec_file, safe_load_yaml
 from eidos.core.spec.surface_validator import (
     PUBLIC_SURFACE_EXTRACTOR_VERSION,
@@ -78,31 +77,13 @@ from eidos.plugin.version import (
     get_cli_release_semver,
     normalize_to_semver,
 )
-
-
-def _make_contract_doc(tmp_path: Path, doc_id: str, protocol: str, spec_file_rel: str, body: str) -> SpecDocument:
-    p = tmp_path / f"{doc_id.lower()}.md"
-    fm = {
-        "type": "tech/contract",
-        "id": doc_id,
-        "title": f"Contract {doc_id}",
-        "status": "active",
-        "protocol": protocol,
-        "container": "CNT-API",
-        "specification_file": spec_file_rel,
-    }
-    p.write_text(dump_spec_document(fm, body), encoding="utf-8")
-    return parse_spec_file(p)
+from tests._helpers import commit_all, init_git_repo
+from tests._helpers import make_contract_doc as _make_contract_doc
 
 
 def _git_init_and_commit(repo: Path, msg: str = "init") -> str:
-    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=repo, check=True)
-    subprocess.run(["git", "config", "user.email", "dev@example.com"], cwd=repo, check=True)
-    subprocess.run(["git", "config", "user.name", "Dev"], cwd=repo, check=True)
-    subprocess.run(["git", "add", "."], cwd=repo, check=True)
-    subprocess.run(["git", "commit", "-qm", msg], cwd=repo, check=True)
-    res = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, check=True, capture_output=True, text=True)
-    return res.stdout.strip()
+    init_git_repo(repo)
+    return commit_all(repo, msg)
 
 
 def test_inv_spec_validation_and_parity_hardening(tmp_path: Path) -> None:

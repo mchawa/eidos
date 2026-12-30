@@ -1,6 +1,4 @@
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 import * as React from "react";
-import { createRoot } from "react-dom/client";
 import { afterEach, beforeAll, describe, expect, test, vi } from "vitest";
 import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
@@ -15,6 +13,7 @@ import {
   renderMermaidSvg,
 } from "@/lib/mermaid";
 import { isSpecDocumentPath, looksLikeSpecId, resolveSpecTarget } from "@/lib/specNav";
+import { flushUi, mountElement, unmountAllMounted, waitUi } from "./helpers";
 
 // Build-time only (Vitest + jsdom). The shipped portal bundle needs no Node.js (INV-PORTAL-ZERO-NODE-DEP).
 
@@ -507,21 +506,9 @@ describe("Mermaid sources from generator.py parse with the bundled mermaid", () 
 });
 
 describe("INV-PORTAL-DOCUMENT-MERMAID-RENDERING: token Mermaid extraction, serialized queue & portal mounting", () => {
-  let mountedContainer: HTMLDivElement | null = null;
-  let mountedRoot: ReturnType<typeof createRoot> | null = null;
-
   afterEach(async () => {
     vi.restoreAllMocks();
-    if (mountedRoot) {
-      await React.act(async () => {
-        mountedRoot!.unmount();
-      });
-      mountedRoot = null;
-    }
-    if (mountedContainer) {
-      mountedContainer.remove();
-      mountedContainer = null;
-    }
+    await unmountAllMounted();
     document.documentElement.classList.remove("dark");
   });
 
@@ -735,9 +722,6 @@ describe("INV-PORTAL-DOCUMENT-MERMAID-RENDERING: token Mermaid extraction, seria
     });
 
     const onNavigateSpec = vi.fn();
-    mountedContainer = document.createElement("div");
-    document.body.appendChild(mountedContainer);
-    mountedRoot = createRoot(mountedContainer);
 
     const validDoc = [
       "# Spec One",
@@ -755,22 +739,14 @@ describe("INV-PORTAL-DOCUMENT-MERMAID-RENDERING: token Mermaid extraction, seria
       "",
     ].join("\n");
 
-    const flush = async (ms = 40) => {
-      await React.act(async () => {
-        await new Promise((r) => setTimeout(r, ms));
-      });
-    };
-
-    await React.act(async () => {
-      mountedRoot!.render(
-        React.createElement(MarkdownRenderer, {
-          content: validDoc,
-          specId: "SPEC-A",
-          onNavigateSpec,
-        }),
-      );
-    });
-    await flush();
+    const { container: mountedContainer, rerender } = await mountElement(
+      React.createElement(MarkdownRenderer, {
+        content: validDoc,
+        specId: "SPEC-A",
+        onNavigateSpec,
+      }),
+    );
+    await flushUi();
 
     const slot = mountedContainer.querySelector(".md-mermaid-slot[data-mermaid-index='0']");
     expect(slot).not.toBeNull();
@@ -871,7 +847,7 @@ describe("INV-PORTAL-DOCUMENT-MERMAID-RENDERING: token Mermaid extraction, seria
     await React.act(async () => {
       document.documentElement.classList.add("dark");
     });
-    await flush();
+    await flushUi();
     expect(renderedThemes.length).toBeGreaterThan(themesBefore);
     expect(renderedThemes[renderedThemes.length - 1]).toBe("dark");
 
@@ -879,43 +855,33 @@ describe("INV-PORTAL-DOCUMENT-MERMAID-RENDERING: token Mermaid extraction, seria
     const secondDoc = ["```mermaid", "flowchart LR", "  SecondSpec --> Done", "```", ""].join("\n");
     const firstSingleDoc = ["```mermaid", "flowchart LR", "  FirstSpec --> Done", "```", ""].join("\n");
 
-    await React.act(async () => {
-      mountedRoot!.render(React.createElement(MarkdownRenderer, { content: firstSingleDoc }));
-    });
-    await flush();
+    await rerender(React.createElement(MarkdownRenderer, { content: firstSingleDoc }));
+    await flushUi();
     expect(mountedContainer.querySelector(".md-mermaid-slot svg[id^='eidos-mermaid-']")?.textContent).toContain("FirstSpec");
 
-    await React.act(async () => {
-      mountedRoot!.render(React.createElement(MarkdownRenderer, { content: secondDoc }));
-    });
-    await flush();
+    await rerender(React.createElement(MarkdownRenderer, { content: secondDoc }));
+    await flushUi();
     expect(mountedContainer.querySelector(".md-mermaid-slot svg[id^='eidos-mermaid-']")?.textContent).toContain("SecondSpec");
 
     // Error-to-valid recovery
     const brokenDoc = ["```mermaid", "MALFORMED DIAGRAM", "```", ""].join("\n");
-    await React.act(async () => {
-      mountedRoot!.render(React.createElement(MarkdownRenderer, { content: brokenDoc }));
-    });
-    await flush();
+    await rerender(React.createElement(MarkdownRenderer, { content: brokenDoc }));
+    await flushUi();
     const alerts = mountedContainer.querySelectorAll('[role="alert"]');
     expect(alerts).toHaveLength(1);
     expect(alerts[0].textContent).toContain("Unable to render diagram.");
     expect(alerts[0].textContent).not.toContain("CMP-LEAK-999");
     expect(mountedContainer.querySelector(".md-mermaid-slot pre code")?.textContent).toContain("MALFORMED DIAGRAM");
 
-    await React.act(async () => {
-      mountedRoot!.render(React.createElement(MarkdownRenderer, { content: secondDoc }));
-    });
-    await flush();
+    await rerender(React.createElement(MarkdownRenderer, { content: secondDoc }));
+    await flushUi();
     expect(mountedContainer.querySelectorAll('[role="alert"]')).toHaveLength(0);
     expect(mountedContainer.querySelector(".md-mermaid-slot svg[id^='eidos-mermaid-']")?.textContent).toContain("SecondSpec");
 
     // Empty Mermaid block fallback
     const emptyMermaidDoc = ["```mermaid", "   ", "```", ""].join("\n");
-    await React.act(async () => {
-      mountedRoot!.render(React.createElement(MarkdownRenderer, { content: emptyMermaidDoc }));
-    });
-    await flush();
+    await rerender(React.createElement(MarkdownRenderer, { content: emptyMermaidDoc }));
+    await flushUi();
     expect(mountedContainer.querySelectorAll('[role="alert"]')).toHaveLength(1);
     const emptyToggleBtn = Array.from(mountedContainer.querySelectorAll("button")).find((b) =>
       b.textContent?.includes("View Source"),
@@ -926,15 +892,11 @@ describe("INV-PORTAL-DOCUMENT-MERMAID-RENDERING: token Mermaid extraction, seria
     expect(mountedContainer.textContent).toContain("No diagram source provided.");
 
     // Empty content -> valid content transition
-    await React.act(async () => {
-      mountedRoot!.render(React.createElement(MarkdownRenderer, { content: "" }));
-    });
-    await flush();
+    await rerender(React.createElement(MarkdownRenderer, { content: "" }));
+    await flushUi();
     expect(mountedContainer.querySelectorAll(".md-mermaid-slot")).toHaveLength(0);
-    await React.act(async () => {
-      mountedRoot!.render(React.createElement(MarkdownRenderer, { content: secondDoc }));
-    });
-    await flush();
+    await rerender(React.createElement(MarkdownRenderer, { content: secondDoc }));
+    await flushUi();
     expect(mountedContainer.querySelector(".md-mermaid-slot svg[id^='eidos-mermaid-']")?.textContent).toContain("SecondSpec");
   });
 
@@ -966,28 +928,16 @@ describe("INV-PORTAL-DOCUMENT-MERMAID-RENDERING: token Mermaid extraction, seria
     }
     globalThis.ResizeObserver = MockResizeObserver as unknown as typeof ResizeObserver;
 
-    const flush = async (ms = 40) => {
-      await React.act(async () => {
-        await new Promise((r) => setTimeout(r, ms));
-      });
-    };
-
     try {
-      mountedContainer = document.createElement("div");
-      document.body.appendChild(mountedContainer);
-      mountedRoot = createRoot(mountedContainer);
-
-      await React.act(async () => {
-        mountedRoot!.render(
-          React.createElement(MermaidDiagram, {
-            id: "tall-standalone",
-            code: "C4Context\n  System(a, 'A')",
-            minHeight: "320px",
-            expandedHeight: "560px",
-          }),
-        );
-      });
-      await flush();
+      const { container: mountedContainer, rerender } = await mountElement(
+        React.createElement(MermaidDiagram, {
+          id: "tall-standalone",
+          code: "C4Context\n  System(a, 'A')",
+          minHeight: "320px",
+          expandedHeight: "560px",
+        }),
+      );
+      await waitUi(40);
 
       const canvas = mountedContainer.firstElementChild as HTMLDivElement;
       expect(canvas.style.height).toBe("320px");
@@ -1001,7 +951,7 @@ describe("INV-PORTAL-DOCUMENT-MERMAID-RENDERING: token Mermaid extraction, seria
       await React.act(async () => {
         resizeCallbacks.forEach((cb) => cb());
       });
-      await flush();
+      await waitUi(40);
       expect(canvas.textContent).toContain("35%");
 
       mockHeight = 560;
@@ -1013,7 +963,7 @@ describe("INV-PORTAL-DOCUMENT-MERMAID-RENDERING: token Mermaid extraction, seria
       await React.act(async () => {
         resizeCallbacks.forEach((cb) => cb());
       });
-      await flush(250);
+      await waitUi(250);
       expect(canvas.style.height).toBe("560px");
       expect(canvas.textContent).toContain("59%");
 
@@ -1025,7 +975,7 @@ describe("INV-PORTAL-DOCUMENT-MERMAID-RENDERING: token Mermaid extraction, seria
       await React.act(async () => {
         resizeCallbacks.forEach((cb) => cb());
       });
-      await flush();
+      await waitUi(40);
       expect(canvas.textContent).toContain("100%");
 
       const fitBtn = canvas.querySelector<HTMLButtonElement>('button[aria-label="Fit entire diagram to screen"]')!;
@@ -1041,15 +991,13 @@ describe("INV-PORTAL-DOCUMENT-MERMAID-RENDERING: token Mermaid extraction, seria
       expect(plainWheel.defaultPrevented).toBe(true);
       expect(canvas.textContent).toContain("71%");
 
-      await React.act(async () => {
-        mountedRoot!.render(
-          React.createElement(MermaidDiagram, {
-            id: "tall-standalone",
-            code: "BROKEN_STANDALONE",
-          }),
-        );
-      });
-      await flush();
+      await rerender(
+        React.createElement(MermaidDiagram, {
+          id: "tall-standalone",
+          code: "BROKEN_STANDALONE",
+        }),
+      );
+      await flushUi();
       expect(canvas.querySelector('[role="alert"]')?.textContent).toContain("Unable to render diagram.");
       expect(canvas.querySelector('button[aria-label="Zoom in"]')).toBeNull();
       expect(canvas.textContent).not.toContain("Drag to pan");

@@ -37,6 +37,7 @@ import {
   resolveEntityTitle,
 } from "@/lib/presentation";
 import type { PortalData } from "@/types";
+import { RAW_ENTITY_ID_RE, makePortalData, makeSpecItem } from "./helpers";
 
 function extractVisibleText(html: string): string {
   return html
@@ -69,9 +70,6 @@ function extractUserFacingAttributes(html: string): string[] {
   return attrs;
 }
 
-const RAW_ENTITY_ID_RE =
-  /\b(?:SYS|ARCH|DOM|CAP|POL|PER|INV|DEC|CNT|CMP|CTR|DS|CLT|SCR|UIC|FLOW|DLT|EXP|MEM)-[A-Z0-9_-]+\b/i;
-
 const RAW_SCHEMA_TYPE_RE =
   /\b(?:product|tech|design|delta|agent)\/(?:system|domain|capability|policy|persona|exploration|architecture|container|component|contract|ui-component|client|screen|flow|mutation|memory)\b/i;
 
@@ -92,7 +90,7 @@ const BANNED_JARGON = [
 ];
 
 function buildFixture(): PortalData {
-  return {
+  return makePortalData({
     overview: {
       system_id: "SYS-ACME-001",
       system_title: "Acme Commerce Platform",
@@ -108,66 +106,65 @@ function buildFixture(): PortalData {
       policies_count: 1,
       personas_count: 1,
       components_count: 2,
-      contracts_count: 1,
       deltas_count: 1,
       invariants_count: 1,
       decisions_count: 1,
     },
+    validation: {
+      is_clean: false,
+      total_docs: 14,
+      valid_docs: 13,
+      schema_errors: {
+        "specs/architecture/containers/web.md": ["Missing summary section"],
+      },
+    },
     specs: [
-      {
+      makeSpecItem({
         id: "SYS-ACME-001",
         title: "Acme Commerce Platform",
         type: "product/system",
         path: "specs/system.md",
-        status: "active",
-        is_valid: true,
-        frontmatter: { id: "SYS-ACME-001", domain: "DOM-EXPERIENCE-WEB" },
+        frontmatter: { id: "SYS-ACME-001", domain: "DOM-EXPERIENCE-WEB", status: "active" },
         body: "System overview body.",
-      },
-      {
+      }),
+      makeSpecItem({
         id: "DOM-EXPERIENCE-WEB",
         title: "Experience & Storefront",
         type: "product/domain",
         path: "specs/domains/experience/domain.md",
-        status: "active",
-        is_valid: true,
-        frontmatter: { id: "DOM-EXPERIENCE-WEB" },
+        frontmatter: { id: "DOM-EXPERIENCE-WEB", status: "active" },
         body: "Domain body.",
-      },
-      {
+      }),
+      makeSpecItem({
         id: "CAP-WEB-STOREFRONT",
         title: "Interactive Web Storefront",
         type: "product/capability",
         path: "specs/domains/experience/capabilities/web-storefront.md",
-        status: "active",
-        is_valid: true,
         frontmatter: {
           id: "CAP-WEB-STOREFRONT",
           domain: "DOM-EXPERIENCE-WEB",
           container: "CNT-ACME-WEB",
+          status: "active",
         },
         body: "Capability body.",
-      },
-      {
+      }),
+      makeSpecItem({
         id: "CNT-ACME-WEB",
         title: "Acme Web Application",
         type: "tech/container",
         path: "specs/architecture/containers/web.md",
-        status: "active",
         is_valid: false,
-        frontmatter: { id: "CNT-ACME-WEB", domain: "DOM-EXPERIENCE-WEB" },
+        frontmatter: { id: "CNT-ACME-WEB", domain: "DOM-EXPERIENCE-WEB", status: "active" },
         body: "Container body.",
-      },
-      {
+      }),
+      makeSpecItem({
         id: "UIC-APP-SHELL",
         title: "Application Shell",
         type: "design/ui-component",
         path: "specs/design/systems/acme/components/app-shell.md",
-        status: "active",
-        is_valid: true,
-        frontmatter: { id: "UIC-APP-SHELL" },
+        frontmatter: { id: "UIC-APP-SHELL", status: "active" },
         body: "UI component body.",
-      },
+      }),
     ],
     components: [
       {
@@ -175,10 +172,10 @@ function buildFixture(): PortalData {
         title: "Acme Web Application",
         domain: "DOM-EXPERIENCE-WEB",
         container_type: "web_app",
-        status: "active",
-        tech_stack: ["React", "TypeScript"],
-        source_paths: ["src/acme/web/generator.py"],
-        dependencies: ["CNT-ACME-API"],
+        runtime: "React / TypeScript",
+        source_path: "src/acme/web/generator.py",
+        dependencies: { internal_containers: ["CNT-ACME-API"], external_services: [] },
+        contracts: { provides: ["CTR-ACME-HTTP"], consumes: [] },
         internal_components: [
           {
             id: "CMP-WEB-ASSETS",
@@ -186,12 +183,9 @@ function buildFixture(): PortalData {
             responsibility: "Renders interactive storefront screens.",
             file_path: "src/acme/web/frontend/src/App.tsx",
             spec_path: "specs/architecture/components/web-assets.md",
-            contracts_provided: ["CTR-ACME-HTTP"],
-            contracts_consumed: [],
             invariants: [
               {
                 id: "INV-WEB-HUMAN-READABLE-UI",
-                title: "Web Human Readable UI",
                 rule: "Always render human-readable titles and labels.",
                 test_binding: "tests/test_web.py::test_web_human_readable_ui",
               },
@@ -204,10 +198,10 @@ function buildFixture(): PortalData {
         title: "Core Commerce Engine",
         domain: "DOM-EXPERIENCE-WEB",
         container_type: "library",
-        status: "active",
-        tech_stack: ["Python"],
-        source_paths: ["src/acme/core.py"],
-        dependencies: [],
+        runtime: "Python",
+        source_path: "src/acme/core.py",
+        dependencies: { internal_containers: [], external_services: [] },
+        contracts: { provides: [], consumes: [] },
         internal_components: [],
       },
     ],
@@ -217,23 +211,18 @@ function buildFixture(): PortalData {
         title: "Storefront HTTP Interface",
         container: "CNT-ACME-WEB",
         protocol: "http_json",
-        status: "active",
-        version: "1.0.0",
-        summary: "Serves storefront payloads.",
-        consumers: ["CNT-ACME-API"],
-        body: "Contract documentation.",
+        specification_file: "",
+        description: "Contract documentation.",
       },
     ],
     domains: [
       {
         id: "DOM-EXPERIENCE-WEB",
         title: "Experience & Storefront",
+        mission: "Experience domain description.",
         classification: "core",
-        owner: "Platform Team",
         path: "specs/domains/experience/domain.md",
         capabilities: ["CAP-WEB-STOREFRONT"],
-        components: ["CNT-ACME-WEB"],
-        policies: ["POL-DEMO-GIT-SOURCE"],
         body: "Experience domain description.",
       },
     ],
@@ -242,17 +231,21 @@ function buildFixture(): PortalData {
         id: "CAP-WEB-STOREFRONT",
         title: "Interactive Web Storefront",
         domain: "DOM-EXPERIENCE-WEB",
+        summary: "Capability details.",
         status: "active",
         version: "1.3.0",
         path: "specs/domains/experience/capabilities/web-storefront.md",
-        personas: ["PER-SOFTWARE-ENGINEER"],
-        policies: ["POL-DEMO-GIT-SOURCE"],
-        components: ["CNT-ACME-WEB"],
-        contracts: ["CTR-ACME-HTTP"],
+        business: {
+          personas: ["PER-SOFTWARE-ENGINEER"],
+          policies: ["POL-DEMO-GIT-SOURCE"],
+        },
+        technical: {
+          containers: ["CNT-ACME-WEB"],
+          contracts: ["CTR-ACME-HTTP"],
+        },
         invariants: [
           {
             id: "INV-WEB-HUMAN-READABLE-UI",
-            title: "Web Human Readable UI",
             rule: "Always render human-readable titles and labels.",
             test_binding: "tests/test_web.py::test_web_human_readable_ui",
           },
@@ -264,10 +257,9 @@ function buildFixture(): PortalData {
       {
         id: "PER-SOFTWARE-ENGINEER",
         title: "Software Engineer",
+        role: "Human Architect",
         archetype: "human_architect",
-        status: "active",
         path: "specs/personas/software-engineer.md",
-        capabilities: ["CAP-WEB-STOREFRONT"],
         body: "Engineer persona details.",
       },
     ],
@@ -282,7 +274,6 @@ function buildFixture(): PortalData {
         invariants: [
           {
             id: "INV-GIT-SOURCE",
-            title: "Git Source",
             rule: "Specs live in Git.",
             test_binding: "tests/test_core.py::test_git_source",
           },
@@ -294,7 +285,6 @@ function buildFixture(): PortalData {
       {
         id: "INV-WEB-HUMAN-READABLE-UI",
         title: "Web Human Readable UI",
-        source_id: "CAP-WEB-STOREFRONT",
         source_title: "Interactive Web Storefront",
         source_type: "capability",
         category: "usability",
@@ -307,7 +297,6 @@ function buildFixture(): PortalData {
       {
         id: "DEC-WEB-HUMAN-FIRST-PRESENTATION",
         title: "Human-First Presentation Layer",
-        status: "accepted",
         source_id: "CNT-ACME-WEB",
         source_type: "container",
         decision: "Render human titles while keeping canonical IDs internal.",
@@ -322,7 +311,7 @@ function buildFixture(): PortalData {
           status: "in_review",
           kind: "enabler",
           motivation: "Keep every screen approachable.",
-          branch: "feat/clean-ui",
+          vcs: { branch: "feat/clean-ui" },
           path: "specs/deltas/dlt-2026-140-clean-ui.md",
           mutations: [
             {
@@ -332,23 +321,23 @@ function buildFixture(): PortalData {
               expect: { frontmatter: { status: "active" } },
             },
           ],
-          affected_specs: ["CNT-ACME-WEB", "CAP-WEB-STOREFRONT"],
+          affects: {
+            containers: ["CNT-ACME-WEB"],
+            capabilities: ["CAP-WEB-STOREFRONT"],
+          },
           body: "Change proposal body.",
         },
       ],
-      in_review: [],
-      approved: [],
-      applied: [],
     },
     explorations: [
       {
         id: "EXP-2026-006",
         title: "Readable Navigation Research",
         status: "in_progress",
-        outcome: "adopted",
-        question: "How can every view avoid raw identifiers?",
+        hypothesis: "How can every view avoid raw identifiers?",
         path: "specs/explorations/exp-2026-006.md",
         resulting_deltas: ["DLT-2026-140-CLEAN-UI"],
+        decision: { outcome: "adopted", resulting_deltas: ["DLT-2026-140-CLEAN-UI"] },
         body: "Exploration findings.",
       },
     ],
@@ -430,21 +419,7 @@ function buildFixture(): PortalData {
         mermaid: "sequenceDiagram\n  participant User",
       },
     ],
-    drift: {
-      is_clean: false,
-      changed_files: ["src/acme/web/frontend/src/App.tsx"],
-      impacted_components: ["CNT-ACME-WEB"],
-      impacted_invariants: ["INV-WEB-HUMAN-READABLE-UI"],
-    },
-    validation_errors: [
-      {
-        file: "specs/architecture/containers/web.md",
-        message: "Missing summary section",
-      },
-    ],
-    edges: [
-      { source: "CNT-ACME-WEB", target: "CNT-ACME-API", type: "depends_on" },
-    ],
+    edges: [{ source: "CNT-ACME-WEB", target: "CNT-ACME-API", type: "depends_on" }],
     memories: [
       {
         id: "MEM-REAL-DB-TESTS-A1B2",
@@ -511,13 +486,10 @@ function buildFixture(): PortalData {
     memory_audit: {
       total: 3,
       active: 2,
-      draft: 0,
       promoted: 1,
       archived: 1,
       fresh: 1,
       stale: 1,
-      expired: 0,
-      unverifiable: 0,
       stale_memories: [
         {
           id: "MEM-RELEASE-FREEZE-C3D4",
@@ -525,8 +497,6 @@ function buildFixture(): PortalData {
           reason: "missing target entity ID(s): CMP-REMOVED-MODULE",
         },
       ],
-      expired_memories: [],
-      unverifiable_memories: [],
       duplicate_pairs: [
         {
           memory_a: "MEM-REAL-DB-TESTS-A1B2",
@@ -553,7 +523,7 @@ function buildFixture(): PortalData {
         "CNT-ACME-WEB": 'graph TD\n  mod_CMP_WEB_ASSETS["<b>Web Frontend Assets</b>"]',
       },
     },
-  };
+  });
 }
 
 describe("INV-PORTAL-HUMAN-READABLE-UI: presentation formatters", () => {

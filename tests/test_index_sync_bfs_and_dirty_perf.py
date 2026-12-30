@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import subprocess
 from pathlib import Path
 
 import pytest
@@ -16,18 +15,7 @@ from eidos.core.index.sync.code_graph import resolve_import_target_file, resolve
 from eidos.core.lifecycle.initializer import init_repository
 from eidos.core.lifecycle.memory import add_memory
 from eidos.core.lifecycle.scaffolder import create_spec
-
-
-def _git(cwd: Path, *args: str) -> str:
-    env = {
-        **os.environ,
-        "GIT_AUTHOR_NAME": "Test",
-        "GIT_AUTHOR_EMAIL": "test@example.com",
-        "GIT_COMMITTER_NAME": "Test",
-        "GIT_COMMITTER_EMAIL": "test@example.com",
-    }
-    res = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, check=True, env=env)
-    return res.stdout.strip()
+from tests._helpers import git_stdout as _git
 
 
 def test_inv_index_sync_bfs_and_dirty_perf(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

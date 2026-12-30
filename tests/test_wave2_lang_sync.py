@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import subprocess
 from pathlib import Path
 
 import pytest
@@ -38,44 +37,14 @@ from eidos.core.index.sync.polyglot_imports import (
     collect_unresolved_js_ts_imports,
 )
 from eidos.core.lifecycle.initializer import init_repository
+from tests._helpers import init_git_repo
+from tests._helpers import run_git as _git
+from tests._helpers import write_text as _write
 from tests.test_phase2_equivalence_invariants import _snapshot_index_tables
 
 
-def _write(path: Path, text: str) -> Path:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text, encoding="utf-8")
-    return path
-
-
-def _git(repo: Path, *args: str, ts: int | None = None) -> subprocess.CompletedProcess[str]:
-    env = {
-        **os.environ,
-        "GIT_AUTHOR_NAME": "Wave2 Test",
-        "GIT_AUTHOR_EMAIL": "wave2@eidos.dev",
-        "GIT_COMMITTER_NAME": "Wave2 Test",
-        "GIT_COMMITTER_EMAIL": "wave2@eidos.dev",
-    }
-    if ts is not None:
-        stamp = f"{ts} +0000"
-        env["GIT_AUTHOR_DATE"] = stamp
-        env["GIT_COMMITTER_DATE"] = stamp
-    return subprocess.run(
-        ["git", "-c", "commit.gpgsign=false", *args],
-        cwd=repo,
-        env=env,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        check=True,
-    )
-
-
 def _init_git_eidos_repo(repo: Path, title: str = "Wave2 Repo") -> Path:
-    repo.mkdir(parents=True, exist_ok=True)
-    _git(repo, "init", "-q", "-b", "main")
-    _git(repo, "config", "user.name", "Wave2 Test")
-    _git(repo, "config", "user.email", "wave2@eidos.dev")
-    _git(repo, "config", "commit.gpgsign", "false")
+    init_git_repo(repo)
     init_repository(repo, title=title)
     ed = repo / "eidos"
     _write(

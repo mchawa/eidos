@@ -34,22 +34,13 @@ from eidos.core.lifecycle.delta_engine import create_delta, detect_delta_conflic
 from eidos.core.lifecycle.initializer import init_repository
 from eidos.core.spec.boundary_validator import evaluate_import_boundaries
 from eidos.portal.generator import get_portal_data
-
-
-def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        ["git", "-c", "user.name=Test", "-c", "user.email=test@eidos.dev", *args],
-        cwd=cwd,
-        capture_output=True,
-        text=True,
-        check=True,
-    )
+from tests._helpers import init_git_repo
+from tests._helpers import run_git as _git
 
 
 def _init_cochange_repo(root: Path) -> Path:
     """Create a realistic Git repo with 3 components (backend, frontend, docs) and co-edited history."""
-    root.mkdir(parents=True, exist_ok=True)
-    _git(root, "init", "-b", "main")
+    init_git_repo(root)
     init_repository(root, title="Cochange Test System")
     eidos_dir = root / "eidos"
 

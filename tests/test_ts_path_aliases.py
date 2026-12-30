@@ -26,12 +26,8 @@ from eidos.core.index.sync.code_graph import (
 )
 from eidos.core.lifecycle.initializer import init_repository
 from eidos.core.spec.boundary_validator import evaluate_import_boundaries
-
-
-def _write(path: Path, text: str) -> Path:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text, encoding="utf-8")
-    return path
+from tests._helpers import init_git_repo
+from tests._helpers import write_text as _write
 
 
 def _write_container_spec(
@@ -1417,8 +1413,6 @@ export const App = [db, prioDb, v2, dirV2];
 
 def test_root_dirs_and_framework_virtual_relative_types(tmp_path: Path) -> None:
     """React Router ./+types/*, SvelteKit ./$types, astro:*, and tsconfig compilerOptions.rootDirs resolve cleanly without false warnings."""
-    import subprocess
-
     from eidos.core.index.sync.ts_config import (
         _is_framework_virtual_relative_import,
         _iter_ts_root_dirs_candidates,
@@ -1519,16 +1513,7 @@ export const load: PageLoad = (_d: LayoutData) => ({ api: API_URL });
 """,
     )
 
-    git_env = {
-        **os.environ,
-        "GIT_AUTHOR_NAME": "Eidos Test",
-        "GIT_AUTHOR_EMAIL": "test@eidos.dev",
-        "GIT_COMMITTER_NAME": "Eidos Test",
-        "GIT_COMMITTER_EMAIL": "test@eidos.dev",
-    }
-    subprocess.run(["git", "init", "-b", "main"], cwd=rr_repo, check=True, env=git_env, capture_output=True)
-    subprocess.run(["git", "add", "."], cwd=rr_repo, check=True, env=git_env, capture_output=True)
-    subprocess.run(["git", "commit", "-m", "init"], cwd=rr_repo, check=True, env=git_env, capture_output=True)
+    init_git_repo(rr_repo, commit_msg="init")
 
     rr_cfg = load_repo_config(rr_eidos)
     rr_idx = ArchitecturalIndex(db_path=rr_eidos / ".cache" / "index.db", repo_root=rr_repo, eidos_dir=rr_eidos)

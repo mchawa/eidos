@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import ast
-import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -26,26 +25,9 @@ from eidos.cli._shared import (
 from eidos.cli.config_commands import _resolve_repo_root_for_eidos
 from eidos.cli.main import app
 from eidos.core.lifecycle.initializer import init_repository
+from tests._helpers import run_git as _git
 
 runner = CliRunner()
-
-
-def _git(cwd: Path, *args: str) -> None:
-    res = subprocess.run(
-        ["git", *args],
-        cwd=str(cwd),
-        capture_output=True,
-        text=True,
-        check=False,
-        env={
-            "PATH": "/usr/bin:/bin:/usr/local/bin",
-            "GIT_AUTHOR_NAME": "Acme Bot",
-            "GIT_AUTHOR_EMAIL": "bot@acme.example",
-            "GIT_COMMITTER_NAME": "Acme Bot",
-            "GIT_COMMITTER_EMAIL": "bot@acme.example",
-        },
-    )
-    assert res.returncode == 0, f"git {' '.join(args)} failed: {res.stderr}"
 
 
 def _scaffold_acme_project(project_dir: Path, *, sys_id: str = "SYS-ACME", cnt_id: str = "CNT-BILLING") -> Path:

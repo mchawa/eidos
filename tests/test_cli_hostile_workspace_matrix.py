@@ -5,7 +5,6 @@ from __future__ import annotations
 import ast
 import json
 import os
-import subprocess
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -17,6 +16,8 @@ from typer.testing import CliRunner
 import eidos.cli._shared as cli_shared
 import eidos.cli._workspace as cli_workspace
 from eidos.cli.main import app
+from tests._helpers import commit_all, run_git, write_text
+from tests._helpers import init_git_repo as _init_git_repo
 
 runner = CliRunner()
 
@@ -207,11 +208,10 @@ def _build_workspace_command_args(
 
 
 def _write_minimal_specs(eidos_dir: Path, *, system_id: str = "SYS-DEMO") -> None:
-    eidos_dir.mkdir(parents=True, exist_ok=True)
-    (eidos_dir / "system.md").write_text(
+    write_text(
+        eidos_dir / "system.md",
         f"---\ntype: product/system\nid: {system_id}\ntitle: Demo System\nstatus: active\n"
         "archetypes:\n  - library\n---\n# System: Demo\n\nBody.\n",
-        encoding="utf-8",
     )
 
 
@@ -223,13 +223,6 @@ def _snapshot_tree(root: Path) -> dict[str, bytes]:
             p = Path(dirpath) / fn
             snap[p.relative_to(root).as_posix()] = p.read_bytes()
     return snap
-
-
-def _init_git_repo(repo_root: Path) -> None:
-    repo_root.mkdir(parents=True, exist_ok=True)
-    subprocess.run(["git", "init", "-q"], cwd=str(repo_root), check=True)
-    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=str(repo_root), check=True)
-    subprocess.run(["git", "config", "user.name", "Test User"], cwd=str(repo_root), check=True)
 
 
 def test_inv_cli_workspace_chokepoint_ast_guardrail() -> None:
@@ -536,8 +529,7 @@ def test_inv_cli_hostile_workspace_matrix(tmp_path: Path, monkeypatch: pytest.Mo
         git_service = real_mount / "git_service"
         _init_git_repo(git_service)
         _write_minimal_specs(git_service / "eidos", system_id="SYS-MNTGIT")
-        subprocess.run(["git", "add", "."], cwd=str(git_service), check=True)
-        subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=str(git_service), check=True)
+        commit_all(git_service, "init")
         res_drift = runner.invoke(app, ["drift", "-p", str(mnt_link / "git_service" / "eidos"), "-u", "--json"])
         assert res_drift.exit_code == 0, f"Drift failed on benign mount git repo:\n{res_drift.output}"
         assert json.loads(res_drift.stdout)["is_clean"] is True
@@ -618,8 +610,7 @@ def test_workspace_chokepoint_modes_and_routing_edges(tmp_path: Path, monkeypatc
     _init_git_repo(mono)
     _write_minimal_specs(mono / "svc_a" / "eidos", system_id="SYS-SVCA")
     _write_minimal_specs(mono / "svc_b" / "eidos", system_id="SYS-SVCB")
-    subprocess.run(["git", "add", "."], cwd=str(mono), check=True)
-    subprocess.run(["git", "commit", "-q", "-m", "init mono"], cwd=str(mono), check=True)
+    commit_all(mono, "init mono")
     monkeypatch.chdir(mono)
     multi_ws, discovered_dirs = cli_workspace.route_git_diff_workspaces(
         None,
@@ -643,8 +634,7 @@ def test_workspace_chokepoint_modes_and_routing_edges(tmp_path: Path, monkeypatc
 
     # Monorepo with BOTH root eidos/ and nested svc_a/eidos: clean working tree defaults to root eidos/
     _write_minimal_specs(mono / "eidos", system_id="SYS-MONOROOT")
-    subprocess.run(["git", "add", "."], cwd=str(mono), check=True)
-    subprocess.run(["git", "commit", "-q", "-m", "add root eidos"], cwd=str(mono), check=True)
+    commit_all(mono, "add root eidos")
     clean_root_ws, _ = cli_workspace.route_git_diff_workspaces(
         None,
         uncommitted=True,
@@ -658,7 +648,7 @@ def test_workspace_chokepoint_modes_and_routing_edges(tmp_path: Path, monkeypatc
     (mono / "svc_b" / "eidos" / ".cache").mkdir(parents=True, exist_ok=True)
     (mono / "svc_b" / "eidos" / ".cache" / "ignored.tmp").write_text("x", encoding="utf-8")
     assert cli_workspace.resolve_uncommitted_workspace_eidos_dirs(mono) == []
-    subprocess.run(["git", "mv", "svc_a/README.md", "svc_a/README_MOVED.md"], cwd=str(mono), check=True)
+    run_git(mono, "mv", "svc_a/README.md", "svc_a/README_MOVED.md")
     renamed_dirs = cli_workspace.resolve_uncommitted_workspace_eidos_dirs(mono)
     assert [d.resolve() for d in renamed_dirs] == [(mono / "svc_a" / "eidos").resolve()]
 

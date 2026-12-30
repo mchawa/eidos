@@ -2,22 +2,12 @@
 
 from __future__ import annotations
 
-import subprocess
 from pathlib import Path
 
 from eidos.vcs import drift_stages, snapshot, structural
 from eidos.vcs.drift import detect_drift
 from eidos.vcs.structural import _collect_1hop_spec_targets, _collect_design_subgraph
-
-
-def _git(cwd: Path, *args: str) -> None:
-    subprocess.run(
-        ["git", *args],
-        cwd=cwd,
-        check=True,
-        capture_output=True,
-        text=True,
-    )
+from tests._helpers import commit_all, init_git_repo
 
 
 def test_inv_drift_fixed_point_and_delta_target_parity(tmp_path: Path) -> None:
@@ -121,11 +111,7 @@ def test_inv_drift_fixed_point_and_delta_target_parity(tmp_path: Path) -> None:
     )
     (repo / "src" / "worker.py").write_text("def ping() -> int:\n    return 1\n", encoding="utf-8")
 
-    _git(repo, "init")
-    _git(repo, "config", "user.email", "test@example.com")
-    _git(repo, "config", "user.name", "Test")
-    _git(repo, "add", "-A")
-    _git(repo, "commit", "-m", "initial")
+    init_git_repo(repo, commit_msg="initial")
 
     # Author an open SpecDelta using a delta-relative ../ target and satisfy it in the working tree
     (ed / "deltas" / "dlt-2026-001-rel-1234.md").write_text(
@@ -136,8 +122,7 @@ def test_inv_drift_fixed_point_and_delta_target_parity(tmp_path: Path) -> None:
         "---\n# Delta: Add pong\n",
         encoding="utf-8",
     )
-    _git(repo, "add", "-A")
-    _git(repo, "commit", "-m", "propose delta")
+    commit_all(repo, "propose delta")
 
     # Now modify code + worker.md (without touching the delta file itself)
     (repo / "src" / "worker.py").write_text(

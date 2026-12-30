@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import os
 import sqlite3
-import subprocess
 from pathlib import Path
 
 import orjson
@@ -34,6 +33,9 @@ from eidos.core.index.sync.polyglot_imports import (
 from eidos.core.lifecycle.initializer import init_repository
 from eidos.core.workspace.config import CONFIG_ENV_VARS, CONFIG_FILENAME
 from eidos.vcs.drift import detect_drift
+from tests._helpers import commit_all, init_git_repo
+from tests._helpers import run_git as _git
+from tests._helpers import write_text as _write
 
 runner = CliRunner()
 
@@ -51,22 +53,6 @@ def _close_indexes_under(root: Path) -> None:
 def _clear_config_env(monkeypatch: pytest.MonkeyPatch) -> None:
     for item in CONFIG_ENV_VARS:
         monkeypatch.delenv(item["env_var"], raising=False)
-
-
-def _git(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
-    env = {
-        **os.environ,
-        "GIT_AUTHOR_NAME": "Eidos Test",
-        "GIT_AUTHOR_EMAIL": "test@example.com",
-        "GIT_COMMITTER_NAME": "Eidos Test",
-        "GIT_COMMITTER_EMAIL": "test@example.com",
-    }
-    return subprocess.run(["git", *args], cwd=repo, capture_output=True, text=True, check=True, env=env)
-
-
-def _write(path: Path, text: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text, encoding="utf-8")
 
 
 def _container_md(cid: str, title: str, source_paths: list[str], *, status: str = "active", tier: str = "core") -> str:
@@ -90,10 +76,7 @@ def _container_md(cid: str, title: str, source_paths: list[str], *, status: str 
 
 def _seed_polyglot_repo(repo: Path) -> Path:
     """Create a committed polyglot Git repo spanning JS/TS, Python, Go, Rust, PHP, C#, Java, Ruby, and non-AST files."""
-    repo.mkdir(parents=True, exist_ok=True)
-    _git(repo, "init", "-b", "main")
-    _git(repo, "config", "user.email", "test@example.com")
-    _git(repo, "config", "user.name", "Eidos Test")
+    init_git_repo(repo)
     init_repository(repo, title="Polyglot Coverage Repo")
     ed = repo / "eidos"
 
@@ -245,8 +228,7 @@ def _seed_polyglot_repo(repo: Path) -> Path:
         _container_md("CNT-LEGACY", "Legacy SQL", ["legacy"], status="deprecated", tier="persistence"),
     )
 
-    _git(repo, "add", ".")
-    _git(repo, "commit", "-q", "-m", "initial polyglot baseline")
+    commit_all(repo, "initial polyglot baseline")
     return ed
 
 

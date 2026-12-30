@@ -2,25 +2,18 @@
 
 from __future__ import annotations
 
-import subprocess
 from pathlib import Path
 
 from eidos.core.index.ast_diff import boundary_symbol_map
 from eidos.vcs.consumers import _extract_file_change_summary
 from eidos.vcs.drift import detect_drift
 from eidos.vcs.structural import _has_effective_structural_diff, _structural_addition_for, _SymbolMapCache
-
-
-def _git(cwd: Path, *args: str) -> None:
-    subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True)
+from tests._helpers import commit_all, init_git_repo
 
 
 def _init_ts_repo(tmp_path: Path, name: str = "ts_repo") -> tuple[Path, Path]:
     repo = tmp_path / name
-    repo.mkdir()
-    _git(repo, "init", "-b", "main")
-    _git(repo, "config", "user.email", "test@example.com")
-    _git(repo, "config", "user.name", "Test")
+    init_git_repo(repo)
     eidos_dir = repo / "eidos"
     for sub in ("architecture/containers", "architecture/components"):
         (eidos_dir / sub).mkdir(parents=True, exist_ok=True)
@@ -116,8 +109,7 @@ def test_moving_types_to_reexports_in_non_index_ts_emits_zero_symbol_removed(tmp
         "}\n",
         encoding="utf-8",
     )
-    _git(repo, "add", "-A")
-    _git(repo, "commit", "-qm", "baseline")
+    commit_all(repo, "baseline")
 
     (repo / "src" / "lib" / "queries" / "types.ts").write_text(
         "export interface StoryCard {\n  id: string;\n  title: string;\n}\nexport type Author = { name: string };\n",
@@ -192,8 +184,7 @@ def test_removing_unexported_ts_helpers_emits_zero_symbol_removed(tmp_path: Path
         "}\n",
         encoding="utf-8",
     )
-    _git(repo, "add", "-A")
-    _git(repo, "commit", "-qm", "baseline")
+    commit_all(repo, "baseline")
 
     # Delete every single private/unexported declaration and private class method while leaving public API intact
     (repo / "src" / "lib" / "story.tsx").write_text(
@@ -299,8 +290,7 @@ def test_named_import_precision_alias_namespace_and_case_sensitivity(tmp_path: P
         "export function runSideEffect() { return fetchStory(); }\n",
         encoding="utf-8",
     )
-    _git(repo, "add", "-A")
-    _git(repo, "commit", "-qm", "baseline")
+    commit_all(repo, "baseline")
 
     # Remove exported fetchStory and StoryClient.loadItem
     (repo / "src" / "lib" / "story.ts").write_text(
@@ -388,8 +378,7 @@ def test_default_export_removal_and_reexport_preservation(tmp_path: Path) -> Non
         "}\n",
         encoding="utf-8",
     )
-    _git(repo, "add", "-A")
-    _git(repo, "commit", "-qm", "baseline")
+    commit_all(repo, "baseline")
 
     # Remove default export from page.tsx and anon.ts; refactor moved.tsx default into re-export
     (repo / "src" / "lib" / "page.tsx").write_text(
@@ -469,8 +458,7 @@ def test_commonjs_private_helpers_and_reexport_alias_removal(tmp_path: Path) -> 
         "module.exports = () => util.publicCjs() + privateCjsHelper();\n",
         encoding="utf-8",
     )
-    _git(repo, "add", "-A")
-    _git(repo, "commit", "-qm", "baseline")
+    commit_all(repo, "baseline")
 
     # Remove aliased re-export `InternalFoo as PublicFoo` from facade.ts and delete private helpers in util.cjs
     (repo / "src" / "lib" / "facade.ts").write_text(
@@ -524,8 +512,7 @@ def test_two_hop_export_type_removal_and_tsconfig_alias_precision(tmp_path: Path
         "export function AuthorView(a: Author, _s: StoryCard) { return a.name; }\n",
         encoding="utf-8",
     )
-    _git(repo, "add", "-A")
-    _git(repo, "commit", "-qm", "baseline")
+    commit_all(repo, "baseline")
 
     # Remove StoryCard from types.ts -> story.ts (1-hop) and card_view.tsx (2-hop) flagged; author_view.tsx NOT flagged
     (repo / "src" / "lib" / "queries" / "types.ts").write_text(
@@ -666,8 +653,7 @@ def test_local_aliases_constructors_two_hop_default_and_sfc_helpers(tmp_path: Pa
         'import CustomPage from "../lib/page_barrel";\nexport function renderHop2() {\n  return CustomPage();\n}\n',
         encoding="utf-8",
     )
-    _git(repo, "add", "-A")
-    _git(repo, "commit", "-qm", "baseline")
+    commit_all(repo, "baseline")
 
     # Change StoryClient.constructor signature, edit alphaApi + betaApi, remove StoryPage default export
     (repo / "src" / "lib" / "client.ts").write_text(
@@ -740,8 +726,7 @@ def test_default_class_method_removal_and_mixed_default_named_imports(tmp_path: 
         "}\n",
         encoding="utf-8",
     )
-    _git(repo, "add", "-A")
-    _git(repo, "commit", "-qm", "baseline")
+    commit_all(repo, "baseline")
 
     # Remove `bar()` from local `export default class Foo`, and remove `otherFn` & `propFn` from `mixed.ts`
     (repo / "src" / "lib" / "cls.ts").write_text(
@@ -855,8 +840,7 @@ def test_two_hop_aliased_reexports_and_wildcard_extraction(tmp_path: Path) -> No
         "export function WildView(c: WildCard, e: ExistingCard) { return fetchWild().id + c.id + e.id; }\n",
         encoding="utf-8",
     )
-    _git(repo, "add", "-A")
-    _git(repo, "commit", "-qm", "baseline")
+    commit_all(repo, "baseline")
 
     # Apply #2 removals
     (repo / "src" / "lib" / "types.ts").write_text("export interface KeepType { ok: boolean; }\n", encoding="utf-8")

@@ -27,61 +27,19 @@ from eidos.vcs.structural import (
     _structural_addition_for,
     _SymbolMapCache,
 )
-
-
-def _inv(suffix: str) -> str:
-    """Build synthetic invariant IDs without triggering orphan invariant scans."""
-    return f"{'INV'}-{suffix}"
-
-
-def _git(cwd: Path, *args: str) -> str:
-    res = subprocess.run(
-        ["git", *args],
-        cwd=cwd,
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-    return res.stdout.strip()
-
-
-def _init_git_repo(root: Path) -> None:
-    _git(root, "init", "-q", "-b", "main")
-    _git(root, "config", "user.email", "test@example.com")
-    _git(root, "config", "user.name", "Test User")
+from tests._helpers import git_stdout as _git
+from tests._helpers import init_git_repo as _init_git_repo
+from tests._helpers import inv_id as _inv
+from tests._helpers import (
+    write_minimal_eidos,
+    write_text,
+)
 
 
 def _write_minimal_eidos(root: Path) -> Path:
-    eidos_dir = root / "eidos"
-    (eidos_dir / "architecture" / "containers").mkdir(parents=True, exist_ok=True)
-    (eidos_dir / "architecture" / "components").mkdir(parents=True, exist_ok=True)
-    (eidos_dir / "domains" / "core" / "capabilities").mkdir(parents=True, exist_ok=True)
-    (eidos_dir / "system.md").write_text(
-        "---\n"
-        "type: product/system\n"
-        "id: SYS-APP\n"
-        "title: Sample App\n"
-        "status: active\n"
-        "version: 1.0.0\n"
-        "archetypes: [service]\n"
-        "---\n"
-        "# Sample App\n",
-        encoding="utf-8",
-    )
-    (eidos_dir / "architecture" / "system-architecture.md").write_text(
-        "---\n"
-        "type: tech/architecture\n"
-        "id: ARCH-APP\n"
-        "title: Sample Architecture\n"
-        "status: active\n"
-        "c4_context:\n"
-        "  actors: []\n"
-        "  external_systems: []\n"
-        "---\n"
-        "# Architecture\n",
-        encoding="utf-8",
-    )
-    (eidos_dir / "domains" / "core" / "domain.md").write_text(
+    eidos_dir = write_minimal_eidos(root)
+    write_text(
+        eidos_dir / "domains" / "core" / "domain.md",
         "---\n"
         "type: product/domain\n"
         "id: DOM-CORE\n"
@@ -90,7 +48,6 @@ def _write_minimal_eidos(root: Path) -> Path:
         "classification: core\n"
         "---\n"
         "# Core Domain\n",
-        encoding="utf-8",
     )
     return eidos_dir
 

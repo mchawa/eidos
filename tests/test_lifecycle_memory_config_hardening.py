@@ -17,8 +17,6 @@ Covers:
 
 from __future__ import annotations
 
-import os
-import subprocess
 from pathlib import Path
 
 import pytest
@@ -45,34 +43,14 @@ from eidos.plugin.version import (
     find_installed_eidos_skill,
     get_bundled_plugin_version,
 )
+from tests._helpers import git_stdout as _git
+from tests._helpers import init_git_repo
 
 runner = CliRunner()
 
 
-def _git(repo: Path, *args: str, env: dict[str, str] | None = None) -> str:
-    merged_env = dict(os.environ)
-    merged_env.setdefault("GIT_AUTHOR_NAME", "Eidos Test")
-    merged_env.setdefault("GIT_AUTHOR_EMAIL", "test@example.com")
-    merged_env.setdefault("GIT_COMMITTER_NAME", "Eidos Test")
-    merged_env.setdefault("GIT_COMMITTER_EMAIL", "test@example.com")
-    if env:
-        merged_env.update(env)
-    proc = subprocess.run(
-        ["git", *args],
-        cwd=repo,
-        env=merged_env,
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    return proc.stdout.strip()
-
-
 def _init_git_repo(repo: Path) -> None:
-    _git(repo, "init", "-b", "main")
-    _git(repo, "config", "user.name", "Eidos Test")
-    _git(repo, "config", "user.email", "test@example.com")
-    _git(repo, "config", "commit.gpgsign", "false")
+    init_git_repo(repo)
     _git(repo, "config", "tag.gpgSign", "false")
 
 

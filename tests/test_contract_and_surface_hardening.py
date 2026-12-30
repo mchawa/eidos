@@ -38,6 +38,7 @@ from eidos.core.spec.models import SpecDocument, ValidationReport
 from eidos.core.spec.surface_ast import extract_polyglot_reexport_names_by_scope
 from eidos.core.spec.surface_validator import PUBLIC_SURFACE_EXTRACTOR_VERSION
 from eidos.core.spec.validator import SpecValidator
+from tests._helpers import make_contract_doc, write_text
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 CONTRACTS_DIR = REPO_ROOT / "src" / "eidos" / "core" / "spec" / "contracts"
@@ -52,22 +53,7 @@ def _make_contract_doc(
     filename: str = "contract.md",
     spec_file: str = "spec.yaml",
 ) -> SpecDocument:
-    p = tmp_path / filename
-    return SpecDocument(
-        file_path=p,
-        doc_type="tech/contract",
-        doc_id=doc_id,
-        frontmatter={
-            "type": "tech/contract",
-            "id": doc_id,
-            "title": doc_id,
-            "status": "active",
-            "protocol": protocol,
-            "container": "CNT-API",
-            "specification_file": spec_file,
-        },
-        body=body,
-    )
+    return make_contract_doc(tmp_path, doc_id, protocol, spec_file, body, filename=filename, container="CNT-API")
 
 
 def _init_minimal_spec_repo(ws: Path) -> tuple[Path, Path, Path, Path]:
@@ -77,9 +63,9 @@ def _init_minimal_spec_repo(ws: Path) -> tuple[Path, Path, Path, Path]:
     ctrs = eidos_dir / "architecture" / "contracts"
     for d in (cnts, cmps, ctrs):
         d.mkdir(parents=True, exist_ok=True)
-    (eidos_dir / "system.md").write_text(
+    write_text(
+        eidos_dir / "system.md",
         "---\ntype: product/system\nid: SYS-TEST\ntitle: Test\nstatus: active\narchetypes:\n  - api\n---\n# Test\n",
-        encoding="utf-8",
     )
     return eidos_dir, cnts, cmps, ctrs
 

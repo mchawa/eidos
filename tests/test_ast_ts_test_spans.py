@@ -15,13 +15,14 @@ from eidos.core.index.ast.test_spans import (
     _unquote_ts_literal_node,
     scan_and_strip_ts_calls,
 )
+from tests._helpers import inv_id
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
 def _inv(suffix: str) -> str:
     """Build synthetic invariant IDs without triggering orphan invariant scans."""
-    return "INV" + f"-TS-SPAN-{suffix}"
+    return inv_id(f"TS-SPAN-{suffix}")
 
 
 def test_inv_ast_ts_test_spans_sgroot() -> None:

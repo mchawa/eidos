@@ -46,22 +46,8 @@ from eidos.core.index.sync.ts_config import (
     discover_ts_config_context,
 )
 from eidos.core.lifecycle.initializer import init_repository
-
-
-def _write(path: Path, text: str) -> Path:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text, encoding="utf-8")
-    return path
-
-
-def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        ["git", "-c", "user.name=Test", "-c", "user.email=test@eidos.dev", *args],
-        cwd=cwd,
-        capture_output=True,
-        text=True,
-        check=True,
-    )
+from tests._helpers import run_git as _git
+from tests._helpers import write_text as _write
 
 
 def _write_container(eidos_dir: Path, filename: str, cnt_id: str, title: str, source_path: str | list[str]) -> Path:
