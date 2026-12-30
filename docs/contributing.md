@@ -35,10 +35,27 @@ uv run eidos validate eidos
 uv run eidos drift --uncommitted
 ```
 
-### 2. Validate Agent Skill Conformance & Parity
+### 2. Validate Agent Skill Conformance, Parity & Behavioral Evals
+
+Run the fast offline conformance, parity, and behavioral eval contract checks (executed automatically in PR CI with zero LLM calls):
 
 ```bash
 uv run pytest --no-cov tests/test_plugin.py -k "test_bundled_plugin_package_is_valid or test_bundled_skill_size_ceilings or test_bundled_skill_cli_parity or test_skills_and_installed_plugin_parity"
+uv run pytest --no-cov tests/test_behavioral_evals.py
+```
+
+When editing `skills/*/SKILL.md`, run live Antigravity (`agy`) behavioral evals on demand across fast single-turn decision scenarios (`decision`), full isolated-sandbox coding tasks (`e2e`), or A/B regressions against `main`:
+
+```bash
+# List scenarios across all 5 skills
+uv run python -m tests.skill_evals list
+
+# Run Tier 1 fast decision evals or full dual-tier evals via agy headless mode
+uv run python -m tests.skill_evals run --tier decision --agent agy
+uv run python -m tests.skill_evals run --tier all --agent agy --compare-ref main --trials 3 --out .cache/skill_evals/report.json
+
+# Re-grade a saved agy stream-json or plain-text transcript offline
+uv run python -m tests.skill_evals grade --scenario e2e-plan-specdelta-lifecycle path/to/transcript.jsonl
 ```
 
 ### 3. Run the Test Suite

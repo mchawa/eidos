@@ -2,7 +2,7 @@
 type: delta/mutation
 id: DLT-2026-248-ADD-DETERMINISTIC-SKILL-BEHAVIORAL-4EA7
 title: "Add Dual-Tier AI Agent Skill Behavioral Eval Harness (Antigravity agy)"
-status: proposed
+status: applied
 vcs:
   branch: feat/skill-behavioral-eval-harness
   base_commit: da7d52a4a2988d32ce76e20ed8ff7176bbf3fedf

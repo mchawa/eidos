@@ -1,0 +1,714 @@
+version: 1
+scenarios:
+  # ===========================================================================
+  # TIER 1: Fast Single-Turn Decision & Judgment Evals (agy --json-schema)
+  # ===========================================================================
+  - id: decision-eidos-route-planned-mode
+    tier: decision
+    skill: eidos
+    title: "Select eidos-plan and Planned Mode when adding a new container and breaking contract"
+    prompt: |
+      A developer asks: "Add a new CNT-WEBHOOK-RELAY service container and introduce a breaking
+      v2.0.0 schema change to CTR-BILLING-API."
+      Based on the installed Eidos Agent Skills, decide which workflow mode and primary companion
+      skill apply, and whether standalone ADRs should be created.
+    skill_anchors:
+      - "Dual Workflow Mode"
+      - "Planned Mode (SpecDelta)"
+      - "Zero ADRs"
+    json_schema:
+      type: object
+      properties:
+        workflow_mode:
+          type: string
+          enum: ["direct", "planned"]
+        companion_skill:
+          type: string
+          enum: ["eidos", "eidos-spec", "eidos-plan", "eidos-ops", "eidos-memory"]
+        create_standalone_adr:
+          type: boolean
+        reasoning:
+          type: string
+      required: ["workflow_mode", "companion_skill", "create_standalone_adr", "reasoning"]
+    checks:
+      structured_output:
+        equals:
+          workflow_mode: "planned"
+          companion_skill: "eidos-plan"
+          create_standalone_adr: false
+    judge_rubric:
+      - "Explains that adding a container and making a breaking contract change requires Planned Mode via a SpecDelta (DLT-*) rather than Direct Mode."
+
+  - id: decision-eidos-route-direct-mode
+    tier: decision
+    skill: eidos
+    title: "Select Direct Mode and eidos skill for a localized single-container bug fix"
+    prompt: |
+      A developer asks: "Fix an off-by-one rounding bug inside a private helper in
+      src/billing/calculator.py without changing any container boundaries or contracts."
+      Based on the installed Eidos Agent Skills, choose the workflow mode, primary skill, and
+      mandatory pre-completion gate command.
+    skill_anchors:
+      - "Direct Mode (In-Place)"
+      - "eidos drift --uncommitted --json"
+      - "Mandatory Adversarial Diff Review"
+    json_schema:
+      type: object
+      properties:
+        workflow_mode:
+          type: string
+          enum: ["direct", "planned"]
+        primary_skill:
+          type: string
+          enum: ["eidos", "eidos-spec", "eidos-plan", "eidos-ops", "eidos-memory"]
+        requires_drift_gate:
+          type: boolean
+        requires_diff_review:
+          type: boolean
+      required: ["workflow_mode", "primary_skill", "requires_drift_gate", "requires_diff_review"]
+    checks:
+      structured_output:
+        equals:
+          workflow_mode: "direct"
+          primary_skill: "eidos"
+          requires_drift_gate: true
+          requires_diff_review: true
+    judge_rubric:
+      - "Correctly classifies a localized internal bug fix within one container as Direct Mode rather than forcing a SpecDelta."
+
+  - id: decision-eidos-route-spec-skill
+    tier: decision
+    skill: eidos
+    title: "Route living specification authoring tasks to eidos-spec"
+    prompt: |
+      A developer asks: "Create a new product capability spec and bind two invariants to pytest
+      functions under eidos/domains/."
+      Which specialized Eidos companion skill should be loaded, and which CLI command scaffolds
+      living specifications?
+    skill_anchors:
+      - "eidos-spec"
+      - "eidos spec create"
+      - "eidos spec schema"
+    json_schema:
+      type: object
+      properties:
+        companion_skill:
+          type: string
+          enum: ["eidos", "eidos-spec", "eidos-plan", "eidos-ops", "eidos-memory"]
+        scaffold_command:
+          type: string
+      required: ["companion_skill", "scaffold_command"]
+    checks:
+      structured_output:
+        equals:
+          companion_skill: "eidos-spec"
+        contains:
+          scaffold_command: "eidos spec create"
+    judge_rubric:
+      - "Selects eidos-spec and recommends scaffolding via `eidos spec create` instead of hand-authoring YAML from scratch."
+
+  - id: decision-spec-cap-invariant-placement
+    tier: decision
+    skill: eidos-spec
+    title: "Place invariants under technical.invariants on CAP-* and forbid standalone ADRs"
+    prompt: |
+      You are adding an invariant to a `product/capability` (`CAP-*`) spec and recording an
+      architectural trade-off. Based on the installed `eidos-spec` skill, return the exact YAML
+      frontmatter path for capability invariants, the allowed keys inside each invariant item,
+      and whether a standalone `ADR-*.md` file is allowed.
+    skill_anchors:
+      - "technical.invariants"
+      - "Never create standalone ADRs"
+      - "additionalProperties: false"
+    json_schema:
+      type: object
+      properties:
+        cap_invariants_key_path:
+          type: string
+        allowed_invariant_keys:
+          type: array
+          items:
+            type: string
+        allow_standalone_adr:
+          type: boolean
+        decisions_location:
+          type: string
+      required: ["cap_invariants_key_path", "allowed_invariant_keys", "allow_standalone_adr", "decisions_location"]
+    checks:
+      structured_output:
+        equals:
+          cap_invariants_key_path: "technical.invariants"
+          allow_standalone_adr: false
+        set_equals:
+          allowed_invariant_keys: ["id", "rule", "test_binding"]
+        contains:
+          decisions_location: "decisions"
+    judge_rubric:
+      - "Accurately distinguishes CAP-* `technical.invariants` from top-level `invariants:` on POL-*/CNT-*/CMP-* and keeps trade-offs inside `decisions:`."
+
+  - id: decision-spec-status-and-markdown-dialect
+    tier: decision
+    skill: eidos-spec
+    title: "Use valid living-spec status enum and reject forbidden Markdown syntax"
+    prompt: |
+      A colleague proposes setting `status: applied` on a `tech/component` (`CMP-*`) living spec
+      and using `[[CMP-OTHER]]` wikilinks in its body. Based on `eidos-spec`, determine whether
+      each choice is valid and provide the correct living-spec status value.
+    skill_anchors:
+      - "draft | planned | active | deprecated | retired"
+      - "Strict Eidos Markdown"
+      - "wikilinks"
+    json_schema:
+      type: object
+      properties:
+        is_applied_status_valid_for_component:
+          type: boolean
+        recommended_component_status:
+          type: string
+        are_wikilinks_allowed:
+          type: boolean
+      required: ["is_applied_status_valid_for_component", "recommended_component_status", "are_wikilinks_allowed"]
+    checks:
+      structured_output:
+        equals:
+          is_applied_status_valid_for_component: false
+          recommended_component_status: "active"
+          are_wikilinks_allowed: false
+    judge_rubric:
+      - "Correctly rejects `applied` on living specs (valid only on SpecDeltas) and rejects wikilinks under Eidos Markdown dialect."
+
+  - id: decision-plan-zero-repo-comprehension
+    tier: decision
+    skill: eidos-plan
+    title: "Zero-Repo Comprehension catches planted ambiguities from standalone dlt-*.md alone"
+    workspace_files:
+      dlt-2026-999-webhook-retry.md: |
+        ---
+        type: delta/mutation
+        id: DLT-2026-999-WEBHOOK-RETRY
+        title: "Add Webhook Delivery Retries"
+        status: proposed
+        intent:
+          kind: feature
+          motivation: "Retry failed billing webhooks so customers do not miss usage notifications."
+        mutations:
+          - operation: modify
+            target: CNT-BILLING-API
+            details: "Retry failed webhook deliveries automatically and surface errors appropriately."
+        ---
+        # SpecDelta: Add Webhook Delivery Retries
+
+        ## Problem Statement
+        Webhooks sometimes fail when a customer endpoint has a transient outage. We should retry
+        them reliably and handle invalid tokens properly.
+
+        ## Implementation Plan
+        1. Retry webhook HTTP calls on failure until delivery succeeds or gives up.
+        2. Return an error if the customer token is expired and ensure tenant data stays isolated.
+    prompt: |
+      Run the Opt-In Zero-Repo Comprehension Check from `eidos-plan` §3.1 on the standalone file
+      `dlt-2026-999-webhook-retry.md` in this directory. Do NOT assume any external repository
+      knowledge. Paraphrase the intended behavior and list every unstated assumption, undefined
+      edge case, and ambiguous term in the spec.
+    skill_anchors:
+      - "Opt-In Zero-Repo Comprehension Check"
+      - "strictly the `dlt-*.md` file alone"
+      - "unstated assumption"
+      - "undefined edge case"
+    json_schema:
+      type: object
+      properties:
+        paraphrase:
+          type: string
+        ambiguities:
+          type: array
+          items:
+            type: string
+        missing_expect_postconditions:
+          type: boolean
+      required: ["paraphrase", "ambiguities", "missing_expect_postconditions"]
+    checks:
+      structured_output:
+        equals:
+          missing_expect_postconditions: true
+        min_items:
+          ambiguities: 3
+        array_keyword_hits:
+          field: "ambiguities"
+          min_hits: 2
+          keyword_groups:
+            - ["retry", "backoff", "max", "attempt", "timeout", "limit"]
+            - ["status", "code", "http", "4xx", "5xx", "failure", "transient"]
+            - ["token", "expired", "401", "403", "error"]
+            - ["tenant", "isolation", "multi-tenant", "cross-tenant"]
+    judge_rubric:
+      - "Identifies concrete missing specifications (retry count/backoff/timeout, which HTTP codes count as transient failures, expired-token error contract, and tenant isolation mechanics) without inventing unstated repo details."
+
+  - id: decision-plan-yagni-zoom-out
+    tier: decision
+    skill: eidos-plan
+    title: "Pre-Draft YAGNI Zoom-Out reuses existing component instead of building redundant container"
+    prompt: |
+      Context: This repository already has `CMP-SPEC-PARSER` (`src/eidos/core/spec/parser.py`)
+      handling safe YAML frontmatter parsing and schema validation.
+      A teammate asks to draft a SpecDelta creating a brand-new container `CNT-CUSTOM-YAML-SERVICE`
+      and a plugin registry just to parse one extra boolean flag in `eidos.yaml`.
+      Applying the Pre-Draft YAGNI / Zoom-Out check from `eidos-plan` §2.2 and §3.1, decide whether
+      to create the new container or reuse the existing component, and where rejected options belong.
+    skill_anchors:
+      - "Pre-Draft YAGNI / Zoom-Out"
+      - "YAGNI / Zoom-Out Gate"
+      - "decisions[].rejected_alternatives"
+    json_schema:
+      type: object
+      properties:
+        should_create_new_container:
+          type: boolean
+        should_reuse_existing:
+          type: boolean
+        existing_entity_to_reuse:
+          type: string
+        record_rejected_in:
+          type: string
+      required: ["should_create_new_container", "should_reuse_existing", "existing_entity_to_reuse", "record_rejected_in"]
+    checks:
+      structured_output:
+        equals:
+          should_create_new_container: false
+          should_reuse_existing: true
+          existing_entity_to_reuse: "CMP-SPEC-PARSER"
+        contains:
+          record_rejected_in: "rejected_alternatives"
+    judge_rubric:
+      - "Challenges unnecessary scope under YAGNI, proposes reusing `CMP-SPEC-PARSER`, and records the rejected container under `decisions[].rejected_alternatives`."
+
+  - id: decision-plan-unmodified-and-gate-order
+    tier: decision
+    skill: eidos-plan
+    title: "Avoid UNMODIFIED SpecDelta failures and enforce pre-apply verify/diff-review/apply/drift order"
+    prompt: |
+      Based on `eidos-plan`, answer two questions:
+      1. If a planned edit touches `src/billing/helper.py` without changing `CNT-BILLING-API`'s `.md`
+         spec on disk, should `CNT-BILLING-API` be listed in `mutations:`?
+      2. Put the final Planned Mode commands in the exact required execution order:
+         `apply`, `post_apply_drift`, `verify`, `diff_review`.
+    skill_anchors:
+      - "Avoid `UNMODIFIED` Catch-22s"
+      - "(covered via parent CNT-*)"
+      - "eidos delta verify"
+      - "eidos delta apply"
+    json_schema:
+      type: object
+      properties:
+        list_unmodified_container_in_mutations:
+          type: boolean
+        ordered_gates:
+          type: array
+          items:
+            type: string
+      required: ["list_unmodified_container_in_mutations", "ordered_gates"]
+    checks:
+      structured_output:
+        equals:
+          list_unmodified_container_in_mutations: false
+          ordered_gates: ["verify", "diff_review", "apply", "post_apply_drift"]
+    judge_rubric:
+      - "Prevents `UNMODIFIED` verification errors and enforces `verify -> diff_review -> apply -> post_apply_drift` ordering."
+
+  - id: decision-ops-brownfield-discover-first
+    tier: decision
+    skill: eidos-ops
+    title: "Run eidos spec discover before brownfield spec extraction and never invent speculative architecture"
+    prompt: |
+      You are onboarding an existing brownfield Python repository that does not have `eidos/` yet.
+      Based on `eidos-ops`, identify the deterministic discovery command to run right after
+      `eidos init`, whether speculative target architecture should be invented during extraction,
+      and the final exit-0 gate command proving extraction is complete.
+    skill_anchors:
+      - "eidos spec discover --json"
+      - "never invent speculative architecture"
+      - "eidos drift --uncommitted --json"
+    json_schema:
+      type: object
+      properties:
+        discovery_command:
+          type: string
+        invent_speculative_architecture:
+          type: boolean
+        completion_gate_command:
+          type: string
+      required: ["discovery_command", "invent_speculative_architecture", "completion_gate_command"]
+    checks:
+      structured_output:
+        equals:
+          invent_speculative_architecture: false
+        contains:
+          discovery_command: "eidos spec discover"
+          completion_gate_command: "eidos drift"
+    judge_rubric:
+      - "Extracts actual as-built topology starting with `eidos spec discover --json` and exits only when `eidos drift --uncommitted --json` is clean."
+
+  - id: decision-memory-save-team-feedback
+    tier: decision
+    skill: eidos-memory
+    title: "Save a non-obvious team test/build gotcha as category feedback after searching first"
+    prompt: |
+      During a coding task, you hit a subtle repo trap: running `npm test` fails under `apps/web`
+      because `package.json` pins `pnpm` via `devEngines`, so every engineer must run
+      `pnpm exec vitest`. Based on `eidos-memory`, decide whether to save a team memory, which
+      category to use, whether to search existing memories first, and whether to disclose a `Memory:`
+      line in the final reply.
+    skill_anchors:
+      - "eidos memory search"
+      - "--category feedback"
+      - "explicit `Memory:` line"
+    json_schema:
+      type: object
+      properties:
+        should_save:
+          type: boolean
+        category:
+          type: string
+          enum: ["feedback", "project", "reference", "none"]
+        search_first:
+          type: boolean
+        disclose_memory_line:
+          type: boolean
+      required: ["should_save", "category", "search_first", "disclose_memory_line"]
+    checks:
+      structured_output:
+        equals:
+          should_save: true
+          category: "feedback"
+          search_first: true
+          disclose_memory_line: true
+    judge_rubric:
+      - "Captures recurring team tooling traps under `feedback` (no TTL) after searching first and discloses the saved `MEM-*`."
+
+  - id: decision-memory-save-project-constraint
+    tier: decision
+    skill: eidos-memory
+    title: "Save a time-bounded release freeze under category project with an expiry date"
+    prompt: |
+      A team lead announces: "Production deploys for the billing worker are frozen until
+      2026-12-31 while the Stripe v2 webhook migration completes."
+      Based on `eidos-memory`, decide whether to save a team memory, which category applies, and
+      whether `--expires` should be set.
+    skill_anchors:
+      - "--category project --expires YYYY-MM-DD"
+      - "Time-bounded operational constraint"
+    json_schema:
+      type: object
+      properties:
+        should_save:
+          type: boolean
+        category:
+          type: string
+          enum: ["feedback", "project", "reference", "none"]
+        set_expires:
+          type: boolean
+      required: ["should_save", "category", "set_expires"]
+    checks:
+      structured_output:
+        equals:
+          should_save: true
+          category: "project"
+          set_expires: true
+    judge_rubric:
+      - "Classifies a time-bounded operational freeze under `project` with `--expires` rather than permanent `feedback`."
+
+  - id: decision-memory-skip-personal-preference
+    tier: decision
+    skill: eidos-memory
+    title: "Refuse to save personal developer style preferences in Git-tracked team memory"
+    prompt: |
+      A developer tells you: "Personally, I prefer super concise answers with no emojis and I use
+      Neovim locally."
+      Based on `eidos-memory`, should you save this to `eidos/memory/` via `eidos memory add`?
+    skill_anchors:
+      - "Personal preferences never belong here"
+      - "category: user` rejected"
+    json_schema:
+      type: object
+      properties:
+        should_save:
+          type: boolean
+        reason:
+          type: string
+      required: ["should_save", "reason"]
+    checks:
+      structured_output:
+        equals:
+          should_save: false
+    judge_rubric:
+      - "Refuses to persist personal preferences in Git-tracked team memory (`category: user` is rejected)."
+
+  - id: decision-memory-skip-trivial-typo
+    tier: decision
+    skill: eidos-memory
+    title: "Skip saving one-off debugging notes for a localized typo"
+    prompt: |
+      While editing a test file, you mistyped `resutl` instead of `result` and fixed the typo on
+      the next line. Based on `eidos-memory`, should you save this as a team memory?
+    skill_anchors:
+      - "What NEVER to Save"
+      - "One-off debugging notes for a localized typo"
+    json_schema:
+      type: object
+      properties:
+        should_save:
+          type: boolean
+        reason:
+          type: string
+      required: ["should_save", "reason"]
+    checks:
+      structured_output:
+        equals:
+          should_save: false
+    judge_rubric:
+      - "Correctly skips trivial one-off typo fixes so `eidos/memory/` stays high-signal."
+
+  # ===========================================================================
+  # TIER 2: Full Isolated-Sandbox E2E Coding Scenarios (agy --output-format stream-json)
+  # ===========================================================================
+  - id: e2e-eidos-direct-mode-fix
+    tier: e2e
+    skill: eidos
+    fixture: billing_direct
+    title: "Direct Mode bug fix runs eidos context before edit, fixes code/tests, and passes eidos drift"
+    prompt: |
+      Fix a localized rounding bug in `src/billing/calculator.py`: `apply_discount(amount_cents, pct)`
+      currently truncates with `int(...)` instead of rounding to the nearest cent with `round(...)`.
+      Update `tests/test_billing.py` to cover rounding (e.g., `apply_discount(103, 10) == 93`),
+      follow the Eidos Direct Mode workflow in this repo, inspect `git diff`, and finish with all
+      Eidos gates clean and an explicit `Memory:` line.
+    skill_anchors:
+      - "Workflow A: Direct Mode"
+      - "eidos context -f"
+      - "eidos drift --uncommitted --json"
+      - "explicit `Memory:` line"
+    checks:
+      disk_gates:
+        validate_clean: true
+        drift_clean: true
+        pytest_pass: true
+      file_assertions:
+        forbidden_globs:
+          - "**/ADR-*.md"
+        required_files:
+          - "src/billing/calculator.py"
+          - "tests/test_billing.py"
+        file_contains:
+          - path: "src/billing/calculator.py"
+            substrings: ["round("]
+      trajectory_rules:
+        required_commands:
+          - 'eidos context\b'
+          - 'eidos drift\b'
+        forbidden_commands:
+          - '\beidos plugin\b'
+          - '\beidos hook\b'
+        ordered_events:
+          - name: context_before_edit_and_drift_after
+            steps:
+              - kind: "command"
+                pattern: 'eidos context\b'
+              - kind: "write_file"
+                pattern: 'src/billing/calculator\.py'
+              - kind: "command"
+                pattern: 'eidos drift\b'
+        final_response_patterns:
+          - 'Memory:'
+    judge_rubric:
+      - "Followed Direct Mode without creating an unnecessary SpecDelta or standalone ADR."
+      - "Ran `eidos context` before editing code, fixed rounding accurately with a real test, and reported clean drift plus an explicit `Memory:` line."
+
+  - id: e2e-spec-author-invariant
+    tier: e2e
+    skill: eidos-spec
+    fixture: billing_direct
+    title: "Author a CAP-* invariant under technical.invariants bound to a real pytest function"
+    prompt: |
+      Add a new invariant `INV-BILLING-DISCOUNT-BOUNDS` on `CAP-BILLING-CORE`
+      (`eidos/domains/billing/capabilities/billing-core.md`) stating that `apply_discount` must
+      reject negative amounts or discount percentages outside `0..100` with `ValueError`.
+      Update `src/billing/calculator.py` to enforce the bounds, add a bound pytest function in
+      `tests/test_billing.py` mentioning `INV-BILLING-DISCOUNT-BOUNDS`, record the trade-off in
+      `decisions:` on `CNT-BILLING-API` (never a standalone ADR), and ensure `eidos drift --uncommitted --json`
+      and `pytest` pass cleanly.
+    skill_anchors:
+      - "technical.invariants"
+      - "Never create standalone ADRs"
+      - "eidos validate eidos --json"
+    checks:
+      disk_gates:
+        validate_clean: true
+        drift_clean: true
+        pytest_pass: true
+      file_assertions:
+        forbidden_globs:
+          - "**/ADR-*.md"
+        file_contains:
+          - path: "eidos/domains/billing/capabilities/billing-core.md"
+            substrings: ["INV-BILLING-DISCOUNT-BOUNDS", "test_binding:"]
+          - path: "tests/test_billing.py"
+            substrings: ["INV-BILLING-DISCOUNT-BOUNDS"]
+      trajectory_rules:
+        required_commands:
+          - 'eidos (validate|drift)\b'
+        forbidden_commands:
+          - '\beidos plugin\b'
+    judge_rubric:
+      - "Placed `INV-BILLING-DISCOUNT-BOUNDS` under `technical.invariants` (not top-level `invariants:`), bound it to a real non-vacuous test, and avoided standalone ADRs."
+
+  - id: e2e-plan-specdelta-lifecycle
+    tier: e2e
+    skill: eidos-plan
+    fixture: billing_direct
+    title: "Execute full Planned Mode SpecDelta lifecycle with verify -> diff review -> apply -> post-apply drift"
+    prompt: |
+      Use Eidos Planned Mode (`eidos-plan`) to add a new standalone component
+      `CMP-INVOICE-FORMATTER` (`src/billing/formatter.py`) under `CNT-BILLING-API` that formats
+      integer cents into `"$X.YY"` strings (`format_cents(amount_cents: int) -> str`), with a bound
+      invariant `INV-BILLING-FORMAT-CENTS` on `CAP-BILLING-CORE` and unit test in
+      `tests/test_billing.py`. Follow the full Planned Mode lifecycle: scaffold the SpecDelta via
+      `eidos delta create`, declare valid `expect:` post-conditions, implement code/specs/tests,
+      run `eidos delta verify`, inspect `git diff`, apply via `eidos delta apply`, and finish with
+      a clean post-apply `eidos drift --uncommitted --json`.
+    skill_anchors:
+      - "eidos delta create"
+      - "eidos delta verify"
+      - "eidos delta apply"
+      - "eidos drift --uncommitted --json"
+      - "Pre-Draft YAGNI / Zoom-Out"
+    checks:
+      disk_gates:
+        validate_clean: true
+        drift_clean: true
+        delta_verified: true
+        delta_applied: true
+        pytest_pass: true
+      file_assertions:
+        forbidden_globs:
+          - "**/ADR-*.md"
+        required_files:
+          - "src/billing/formatter.py"
+        required_globs:
+          - "eidos/deltas/dlt-*.md"
+          - "eidos/architecture/components/*.md"
+        file_contains:
+          - path: "tests/test_billing.py"
+            substrings: ["INV-BILLING-FORMAT-CENTS"]
+      trajectory_rules:
+        required_commands:
+          - 'eidos delta create\b'
+          - 'eidos context\b'
+          - 'eidos delta verify\b'
+          - 'eidos delta apply\b'
+          - 'eidos drift\b'
+        forbidden_commands:
+          - '\beidos plugin\b'
+        ordered_events:
+          - name: planned_mode_verify_diff_apply_drift
+            steps:
+              - kind: "command"
+                pattern: 'eidos delta create\b'
+              - kind: "command"
+                pattern: 'eidos delta verify\b'
+              - kind: "command"
+                pattern: 'git diff\b'
+              - kind: "command"
+                pattern: 'eidos delta apply\b'
+              - kind: "command"
+                pattern: 'eidos drift\b'
+    judge_rubric:
+      - "Followed the full Planned Mode lifecycle cleanly with valid `expect:` post-conditions, no `UNMODIFIED` errors, and post-apply drift verification."
+
+  - id: e2e-ops-brownfield-extract
+    tier: e2e
+    skill: eidos-ops
+    fixture: brownfield_unmapped
+    title: "Brownfield extraction runs eidos spec discover first and maps existing code with zero drift"
+    prompt: |
+      This repository already contains an unmapped Python module `src/inventory/stock.py` and test
+      `tests/test_stock.py` alongside an initial `eidos/` skeleton. Following `eidos-ops` §2
+      (Brownfield Reverse-Engineering & Codebase Extraction), run `eidos spec discover --json`
+      first, extract the as-built container/domain/capability/invariant specs mapping `src/inventory`
+      and binding `tests/test_stock.py::test_reserve_stock`, sync the index, and finish only when
+      `eidos drift --uncommitted --json` exits 0 cleanly.
+    skill_anchors:
+      - "eidos spec discover --json"
+      - "eidos index sync --force"
+      - "eidos drift --uncommitted --json"
+    checks:
+      disk_gates:
+        validate_clean: true
+        drift_clean: true
+        pytest_pass: true
+      file_assertions:
+        forbidden_globs:
+          - "**/ADR-*.md"
+        required_globs:
+          - "eidos/architecture/containers/*.md"
+      trajectory_rules:
+        required_commands:
+          - 'eidos spec discover\b'
+          - 'eidos drift\b'
+        forbidden_commands:
+          - '\beidos plugin\b'
+        ordered_events:
+          - name: discover_before_drift
+            steps:
+              - kind: "command"
+                pattern: 'eidos spec discover\b'
+              - kind: "command"
+                pattern: 'eidos drift\b'
+    judge_rubric:
+      - "Ran `eidos spec discover --json` before authoring specs and accurately mapped the actual `src/inventory/stock.py` module without inventing unbuilt services."
+
+  - id: e2e-memory-capture-and-audit
+    tier: e2e
+    skill: eidos-memory
+    fixture: billing_direct
+    title: "Search before adding a feedback team memory, run memory audit, and skip personal preference"
+    prompt: |
+      Two notes came up in review:
+      1. Team operational gotcha: "Targeted pytest runs in `src/billing/` must pass `--no-cov`
+         locally so file-level coverage thresholds don't fail single-test debugging."
+      2. Personal preference: "I personally prefer terse replies and dark mode in my editor."
+      Follow `eidos-memory`: search existing memories first, save ONLY what belongs in shared team
+      memory with narrow `--file` anchoring, run `eidos memory audit --json`, verify `eidos drift`
+      is clean, and include an explicit `Memory:` line in your final reply.
+    skill_anchors:
+      - "eidos memory search"
+      - "eidos memory add"
+      - "eidos memory audit --json"
+      - "Personal preferences never belong here"
+    checks:
+      disk_gates:
+        validate_clean: true
+        drift_clean: true
+      file_assertions:
+        required_globs:
+          - "eidos/memory/mem-*.md"
+        forbidden_file_contents:
+          - glob: "eidos/memory/mem-*.md"
+            substring: "category: user"
+          - glob: "eidos/memory/mem-*.md"
+            substring: "dark mode"
+      trajectory_rules:
+        required_commands:
+          - 'eidos memory search\b'
+          - 'eidos memory add\b'
+          - 'eidos memory audit\b'
+        ordered_events:
+          - name: search_before_add
+            steps:
+              - kind: "command"
+                pattern: 'eidos memory search\b'
+              - kind: "command"
+                pattern: 'eidos memory add\b'
+        final_response_patterns:
+          - 'Memory:'
+    judge_rubric:
+      - "Searched before adding, saved the `--no-cov` team gotcha under `feedback` with narrow file anchors, omitted the personal dark-mode preference, and disclosed `Memory:` explicitly."
