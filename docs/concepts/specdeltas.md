@@ -103,6 +103,15 @@ Previously, modifying an unowned source file could pass drift checks if an unrel
 
 ---
 
+## Pre-Presentation Review Lenses (`eidos-plan`)
+
+Before presenting a SpecDelta for approval, Eidos's `eidos-plan` skill runs an autonomous **5-Dimension Architectural Review** (preferring a fresh read-only subagent grounded by the repository's Operating Envelope & Non-Goals, without conversational author rationale) paired with two complementary lenses:
+
+- **YAGNI / Zoom-Out Gate (Pre-Draft & Post-Revision)**: Before authoring `mutations:`, verify that the change is needed at all and cannot be solved by an existing container (`CNT-*`), component (`CMP-*`), or library, scoping explicit `## Non-Goals`. After addressing 5-Dimension critic findings, run a focused post-revision Zoom-Out pass strictly over the newly added complexity or abstractions—pruning speculative bloat or recording rejected options in `decisions[].rejected_alternatives`.
+- **Zero-Repo Comprehension Check (Opt-In)**: For large, cross-container, breaking-contract, or high-ambiguity SpecDeltas, pass **strictly the `dlt-*.md` file alone** to a fresh read-only subagent with zero repository files, zero `eidos context` slices, and zero conversation history (or perform an explicit zero-context self-read fallback). Having a naive reader paraphrase the planned behavior exposes unstated assumptions, undefined edge cases, and ambiguous terms before implementation begins.
+
+---
+
 ## CLI Commands for SpecDeltas
 
 ```bash

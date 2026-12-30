@@ -4,7 +4,7 @@ description: "Core Eidos workflow for repositories with eidos/: context slicing,
 license: MIT
 metadata:
   author: mchawa
-  version: "6.0.1"
+  version: "6.1.0"
   min_cli_version: "1.0.0"
 ---
 # Eidos: Master Architecture & Engineering Orchestrator
@@ -77,7 +77,7 @@ Eidos's local SQLite + AST graph (`eidos/.cache/index.db`) resolves spec ownersh
    ```bash
    eidos delta create --title "..." --kind <feature|enabler|bug>
    ```
-3. **Declare Mutations & Reconcile Plan** (full rules in `eidos-plan` §2.2–§3): Populate `mutations:` (`eidos spec schema delta`), batch-slice planned files and quoted globs (`eidos context -f "apps/*/Dockerfile" --tier guardrails --json`) to map 1-hop owners (`SYS-*`/`ARCH-*` cover unmapped files only), annotate unchanged/non-structural files inline as `(covered via parent CNT-*)` or `(body-only; no spec mutation)` to avoid `UNMODIFIED`, pair tests with `INV-*` (`expect.frontmatter: { rule, test_binding }`), and run the 5-Dimension Review autonomously before presenting (prefer a fresh-context read-only subagent, passing `dlt-*.md` without prompt rationale; loop findings back to the delta author).
+3. **Declare Mutations & Reconcile Plan** (full rules in `eidos-plan` §2.2–§3): Populate `mutations:` (`eidos spec schema delta`), batch-slice planned files and quoted globs (`eidos context -f "apps/*/Dockerfile" --tier guardrails --json`) to map 1-hop owners (`SYS-*`/`ARCH-*` cover unmapped files only), annotate unchanged/non-structural files inline as `(covered via parent CNT-*)` or `(body-only; no spec mutation)` to avoid `UNMODIFIED`, pair tests with `INV-*` (`expect.frontmatter: { rule, test_binding }`), and run the 5-Dimension Review autonomously before presenting (prefer a fresh-context read-only subagent, passing `dlt-*.md` without prompt rationale; loop findings back to the delta author). Run a pre-draft and post-revision YAGNI Zoom-Out Gate to prune speculative bloat, and run the opt-in Zero-Repo Comprehension Check (`dlt-*.md` alone, zero repo/context/history) on large or high-ambiguity deltas (`eidos-plan` §3.1).
 4. **Implement, Verify & Apply**: Implement code, `eidos/`, and `tests/` changes (prefer a fresh builder context from the approved `DLT-*` + `eidos context` slices; keep unit/`INV-*` tests with the builder). Run `eidos delta verify <DLT-ID> --json`, `eidos delta audit <DLT-ID> --strict --json` (on removals/deprecations), and §5 (Stage 1 + Stage 2 review & fixes) *before* `eidos delta apply <DLT-ID>`, then run a final post-apply `eidos drift --uncommitted --json`.
 
 ## 5. Step 4: Pre-Completion Gate & Adversarial Diff Review

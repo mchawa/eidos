@@ -4,19 +4,19 @@ description: "Planned-mode workflows: technical explorations (EXP-*), SpecDeltas
 license: MIT
 metadata:
   author: mchawa
-  version: "6.0.1"
+  version: "6.1.0"
   min_cli_version: "1.0.0"
 ---
 # Eidos Planning, SpecDeltas & Architectural Review (`eidos-plan`)
 
-Governs **Planned Mode** workflows in Eidos:
-1. **Technical Explorations (`EXP-*`)**: Hypothesis-driven spikes when feasibility is uncertain.
-2. **SpecDelta Lifecycle (`DLT-*`)**: Formal architectural mutations across product, architecture, and design specs.
-3. **Staff Architectural Review**: 5-dimension audit of SpecDeltas, PR diffs, and blast radius.
+Governs **Planned Mode** workflows:
+1. **Explorations (`EXP-*`)**: Hypothesis-driven spikes for uncertain feasibility.
+2. **SpecDeltas (`DLT-*`)**: Formal mutations across product, architecture, and design specs.
+3. **Architectural Review**: 5-dimension audit, YAGNI Zoom-Out gate, and opt-in Zero-Repo Comprehension check.
 
 ## 1. Technical Spikes & Feasibility Discovery (`EXP-*`)
 
-Search prior spikes first; start an **Exploration** (`eidos/explorations/exp-yyyy-nnn.md`) when feasibility is uncertain:
+Search prior spikes first; create an `EXP-*` (`eidos/explorations/exp-yyyy-nnn.md`) when feasibility is uncertain:
 
 ```text
 proposed ──► in_progress ──► adopted   (Graduates to DLT-* via decision.resulting_deltas)
@@ -26,14 +26,14 @@ proposed ──► in_progress ──► adopted   (Graduates to DLT-* via decis
 ```bash
 eidos index search "outbox webhook" --json
 eidos context -t "webhook dispatch and outbox throughput" --tier deep --json
-eidos spec create exploration EXP-2026-001 --title "Evaluate Outbox Pattern vs Direct Webhook Dispatch"
+eidos spec create exploration EXP-2026-001 --title "Evaluate Outbox vs Direct Webhooks"
 ```
 
 ```yaml
 ---
 type: product/exploration
 id: EXP-2026-001
-title: "Evaluate Transactional Outbox vs Direct Webhook Dispatch"
+title: "Evaluate Outbox vs Direct Webhooks"
 status: in_progress # proposed | in_progress | adopted | discarded
 
 decision:
@@ -41,54 +41,54 @@ decision:
   resulting_deltas:
     - DLT-2026-015
 ---
-# Exploration: Evaluate Transactional Outbox vs Direct Webhook Dispatch
+# Exploration: Evaluate Outbox vs Direct Webhooks
 
 ## 1. Hypothesis & Exit Criteria
-- **Hypothesis**: PostgreSQL `SKIP LOCKED` outbox polling sustains >=5,000 events/sec at p99 <50ms without Kafka.
-- **Exit Criteria**: Max 2 days; >=5,000 events/sec, p99 <50ms, zero lost events on worker kill.
+- **Hypothesis**: PostgreSQL `SKIP LOCKED` sustains >=5,000 events/sec at p99 <50ms without Kafka.
+- **Exit Criteria**: <=2 days; >=5,000 events/sec, p99 <50ms, zero lost events on worker kill.
 
 ## 2. Questions to Answer
-- Does `SKIP LOCKED` batch polling avoid ledger lock contention and recover after endpoint outages?
+- Does `SKIP LOCKED` avoid ledger lock contention and recover after outages?
 
 ## 3. Spikes & Prototypes
-- **pg-outbox-benchmark**: 4 workers polling 100k queued billing events.
+- **pg-outbox-benchmark**: 4 workers polling 100k billing events.
 
 ## 4. Outcome & Learnings
-- Batch size 250 sustained 6,400 events/sec at p99 18ms with zero duplicates.
+- Batch 250 sustained 6,400 events/sec at p99 18ms, zero duplicates.
 ```
 
-* **If `adopted`**: Scaffold a SpecDelta (`eidos delta create --title "..." --kind feature`; opt-in `--slug` for a longer slug), set `decision.outcome: adopted` + `decision.resulting_deltas: [<DLT-ID>]`, and record rationale + `rejected_alternatives` in the owning spec's `decisions:`.
-* **If `discarded`**: Set `status: discarded` + `decision.outcome: discarded`, recording empirical failure reasons for future `eidos index search` queries.
+* **`adopted`**: Run `eidos delta create --title "..." --kind feature` (opt-in `--slug`), set `decision.outcome: adopted` + `decision.resulting_deltas: [<DLT-ID>]`, and record rationale + `rejected_alternatives` in owning `decisions:`.
+* **`discarded`**: Set `status: discarded` + `decision.outcome: discarded` with failure reasons for future `eidos index search` queries.
 
 ## 2. SpecDelta Mutation Lifecycle (`DLT-*`)
 
-In **Planned Mode**, adding/removing `CNT-*`/`CMP-*`, altering `CTR-*`, adding/extending `CAP-*`, or modifying `POL-*` is governed by a **SpecDelta** (`eidos/deltas/dlt-*.md`; in monorepos, pass `-p <subproject>/eidos` or run inside `<subproject>`).
+In **Planned Mode**, adding/removing `CNT-*`/`CMP-*`, altering `CTR-*`, extending `CAP-*`, or modifying `POL-*` uses a **SpecDelta** (`eidos/deltas/dlt-*.md`; monorepos: `-p <subproject>/eidos`).
 
 ### 2.1 End-to-End SpecDelta Workflow
 
 ```bash
-# 1. Discover affected entities, symbols, and blast radius BEFORE authoring mutations
+# 1. Discover affected entities & blast radius BEFORE authoring
 eidos context -t "webhook signature verification" --tier deep --json
 eidos index search "webhook signature" --json
 eidos index find-symbol "WebhookSignatureVerifier" --json
 eidos index blast-radius CNT-BILLING-API --depth 2 --json
 
-# 2. Scaffold SpecDelta (auto-generates ID, 4-hex suffix, vcs.branch/base_commit; opt-in --slug; short prefixes accepted)
+# 2. Scaffold SpecDelta (auto-ID + 4-hex suffix + vcs; opt-in --slug; short prefixes work)
 eidos delta create --title "Add Webhook Signature Verification Contract" --kind feature
 
-# 3. List active SpecDeltas, check conflicts, or update status
+# 3. Inspect active SpecDeltas, conflicts, status
 eidos delta list --status active --json
 eidos delta conflicts --json
 eidos delta show DLT-2026-015 --json
 eidos delta status DLT-2026-015 in_review
 
-# 4. Populate mutations + Implementation Plan, then slice EVERY planned file or QUOTED glob bottom-up
-#    (Schema: `eidos spec schema delta`; §3 5-Dimension Review fresh BEFORE presenting)
+# 4. Author mutations + Implementation Plan; slice EVERY planned file/QUOTED glob bottom-up
+#    (eidos spec schema delta; §3 5-Dimension Review + YAGNI Zoom-Out BEFORE presenting)
 eidos context -f "apps/*/Dockerfile" --tier guardrails --json
 eidos context -f src/billing/verifier.py,src/billing/routes.py --tier guardrails --json
 
-# 5. Implement code, specs & unit/INV-* tests (prefer fresh builder from approved DLT-*; refresh vcs.base_commit if stale),
-#    run affected tests, verify/audit, diff review & fixes BEFORE apply, then apply + post-apply drift
+# 5. Implement (fresh builder from approved DLT-*; refresh stale vcs.base_commit),
+#    verify/audit, diff review & fixes BEFORE apply, then apply + post-apply drift
 eidos index affected-tests --uncommitted --json
 eidos delta verify DLT-2026-015 --json
 eidos delta audit DLT-2026-015 --strict --json
@@ -99,28 +99,28 @@ eidos delta changelog
 eidos delta archive --keep-recent 15 --dry-run --json
 ```
 
-> **`eidos delta apply` Semantics**: Edit code/specs *before* `delta verify`/`apply`—`apply` only verifies post-conditions and stamps `status: applied` (never edits other specs). For follow-ups on an uncommitted applied delta, reset `status: proposed` before `verify` -> `apply`.
+> **`eidos delta apply` Semantics**: Edit code/specs *before* `verify`/`apply`—`apply` verifies post-conditions and stamps `status: applied`. For follow-ups on an uncommitted applied delta, reset `status: proposed` before re-running.
 
 ### 2.2 SpecDelta Frontmatter, Plan Reconciliation & Schema Rules
 
 > **Critical Authoring & Schema Rules (`delta.schema.yaml`)**:
 > 1. **Composable `operation` + `target` Only**: Use `operation: add | modify | remove | deprecate` + `target: <ENTITY-ID>` (`CNT-*`, `CMP-*`, `CTR-*`, `CAP-*`, `INV-*`, `DOM-*`, `PER-*`, `POL-*`, `DS-*`/`UIC-*`/`CLT-*`/`SCR-*`/`FLOW-*`); never `parent:`, `affects:`, or `blast_radius:` (`additionalProperties: false`).
-> 2. **Closed `expect:` Schema**: Only `body:`/`frontmatter:` sub-blocks (§2.3); flat keys fail validation.
-> 3. **Bottom-Up `## Implementation Plan` Reconciliation**: Slice every file or **quoted** glob (`eidos context -f "apps/*/Dockerfile" --tier guardrails --json` or `-f a,b`; never unquoted shell globs). Declare 1-hop owners (`CMP-*`, parent `CNT-*`, or bound `CTR-*`/`CAP-*`) for structural/boundary changes, plus `DS-*`/`CLT-*`/`UIC-*`/`SCR-*`/`FLOW-*` on design-token or `ui_contract` edits. `SYS-*` and `ARCH-*` cover *unmapped* files only.
-> 4. **Avoid `UNMODIFIED` Catch-22s**: Never list a `CNT-*`/`CMP-*` in `mutations:` unless its `.md` changes on disk (`eidos delta verify` rejects unchanged specs as `UNMODIFIED`). Annotate unchanged parent-covered or non-structural files inline in `## Implementation Plan` as `(covered via parent CNT-*)` or `(body-only; no spec mutation)` (`eidos drift --strict` still requires test updates on body-only edits).
-> 5. **`INV-*` Pairing, Non-Goals & Review**: Pair planned/modified tests or rules with `INV-*` (`expect.frontmatter: { rule, test_binding }` + parent `invariants.id`/`technical.invariants.id`), cite `INV-*`/`POL-*` limits (word ceilings, coverage, snapshots), state `## Non-Goals` when relevant, verify CLI flags, paths/symlinks, and templates live, and run §3's 5-Dimension Review autonomously (prefer fresh, no prompt rationale) before presenting.
+> 2. **Closed `expect:` Schema**: Only `body:`/`frontmatter:` sub-blocks (§2.3); flat keys fail.
+> 3. **Bottom-Up `## Implementation Plan` Reconciliation**: Slice every file or **quoted** glob (`eidos context -f "apps/*/Dockerfile" --tier guardrails --json` or `-f a,b`; never unquoted). Declare 1-hop owners (`CMP-*`, parent `CNT-*`, bound `CTR-*`/`CAP-*`) on structural/boundary edits, plus `DS-*`/`CLT-*`/`UIC-*`/`SCR-*`/`FLOW-*` on design-token/`ui_contract` edits. `SYS-*`/`ARCH-*` cover *unmapped* files only.
+> 4. **Avoid `UNMODIFIED` Catch-22s**: Only list a `CNT-*`/`CMP-*` in `mutations:` if its `.md` changes (`eidos delta verify` rejects unchanged specs as `UNMODIFIED`). Annotate unchanged parent/non-structural files inline in `## Implementation Plan` as `(covered via parent CNT-*)` or `(body-only; no spec mutation)` (`eidos drift --strict` still requires test edits on body-only changes).
+> 5. **Pre-Draft YAGNI, `INV-*` Pairing & Review**: Before drafting `mutations:`, run a **Pre-Draft YAGNI / Zoom-Out** check (verify no existing `CNT-*`/`CMP-*` or library solves it, scope `## Non-Goals`, record rejected options in `decisions[].rejected_alternatives`). Pair tests/rules with `INV-*` (`expect.frontmatter: { rule, test_binding }` + parent `invariants.id`/`technical.invariants.id`), cite `INV-*`/`POL-*` limits (word ceilings, coverage, snapshots), verify CLI flags, paths/symlinks, and templates live, and run §3's 5-Dimension Review + Zoom-Out (plus opt-in Zero-Repo Comprehension) before presenting.
 
 ```yaml
 ---
 type: delta/mutation
 id: DLT-2026-015
-title: "Add Webhook Signature Verification Contract and Ingestor Component"
+title: "Add Webhook Signature Verification"
 status: proposed # proposed | in_review | approved | applied | rejected
 vcs:
   branch: feat/webhook-signatures
 intent:
   kind: feature # feature | enabler | bug (bug requires bug_classification + severity)
-  motivation: "Prevent spoofed billing webhooks via HMAC-SHA256 timestamped signature verification."
+  motivation: "Block spoofed billing webhooks via HMAC-SHA256 signature verification."
 mutations:
   - operation: add
     target: CMP-WEBHOOK-VERIFIER
@@ -133,7 +133,7 @@ mutations:
           - "HMAC-SHA256 signature verification"
   - operation: modify
     target: CTR-BILLING-API
-    details: "Require X-Webhook-Signature and X-Webhook-Timestamp headers on POST /v1/usage/webhooks (1.2.0)."
+    details: "Require X-Webhook-Signature/Timestamp on POST /v1/usage/webhooks (1.2.0)."
     expect:
       frontmatter:
         version: "1.2.0"
@@ -159,28 +159,28 @@ mutations:
         rule: "HMAC-SHA256"
         test_binding: "tests/billing/test_webhooks.py::test_webhook_hmac_signature"
 ---
-# SpecDelta: Add Webhook Signature Verification Contract and Ingestor Component
+# SpecDelta: Add Webhook Signature Verification
 
 ## Problem Statement
-Prevent spoofed billing webhooks via HMAC-SHA256 timestamped signature verification at ingestion.
+Block spoofed billing webhooks via timestamped HMAC-SHA256 verification.
 
 ## Proposed Specification Changes
-- Introduce `CMP-WEBHOOK-VERIFIER` (`WebhookSignatureVerifier` in `src/billing/verifier.py`) under `CNT-BILLING-API`.
-- Require `X-Webhook-Signature` and `X-Webhook-Timestamp` on `POST /v1/usage/webhooks` in `CTR-BILLING-API` (`1.2.0`).
-- Extend `CAP-METERED-USAGE` (`1.1.0`) with `INV-BILL-WEBHOOK-SIG`.
+- Add `CMP-WEBHOOK-VERIFIER` (`src/billing/verifier.py`) under `CNT-BILLING-API`.
+- Require `X-Webhook-Signature`/`X-Webhook-Timestamp` on `POST /v1/usage/webhooks` (`CTR-BILLING-API` `1.2.0`).
+- Add `INV-BILL-WEBHOOK-SIG` to `CAP-METERED-USAGE` (`1.1.0`).
 
 ## Implementation Plan
-1. **Core Verifier Component**: Implement `WebhookSignatureVerifier` in `src/billing/verifier.py` with constant-time HMAC-SHA256 and 5-minute replay window checks.
-2. **Route & Contract Integration**: Wire `WebhookSignatureVerifier` into `POST /v1/usage/webhooks` and update `CTR-BILLING-API` (`CNT-BILLING-API` covered via `CMP-WEBHOOK-VERIFIER`).
-3. **Invariant & Test Verification**: Add `tests/billing/test_webhooks.py::test_webhook_hmac_signature` referencing `INV-BILL-WEBHOOK-SIG`, run `eidos delta verify`, diff review, `eidos delta apply`, and `eidos drift`.
+1. **Verifier**: Implement `WebhookSignatureVerifier` in `src/billing/verifier.py` (constant-time HMAC-SHA256, 5-min replay window).
+2. **Route & Contract**: Wire into `POST /v1/usage/webhooks`, update `CTR-BILLING-API` (`CNT-BILLING-API` covered via `CMP-WEBHOOK-VERIFIER`).
+3. **Verification**: Add `tests/billing/test_webhooks.py::test_webhook_hmac_signature` (`INV-BILL-WEBHOOK-SIG`); run `eidos delta verify`, diff review, `eidos delta apply`, and `eidos drift`.
 ```
 
 ### 2.3 Composable `operation` + `target` & `expect:` Post-Conditions
 
-Every entity supports `operation: add | modify | deprecate | remove`, except `SYS-*`/`ARCH-*` (`add`, `modify` only) and `INV-*` (`add`, `modify`, `remove`). `eidos delta verify` checks baseline digest modification (for `modify`; refresh `vcs.base_commit` if authored on an earlier commit) and `expect:` assertions:
-* **`expect.frontmatter`**: Match `version`, `status`, `severity`, `category`, `source_path`, `rule` (substring), `test_binding` (exact `file::func`, `TBD` pre-apply), `null` (deleted), or nested paths (`technical.components`, `decisions.id`, `invariants.id`).
-* **`expect.body`** (comment-stripped Markdown): `contains`/`not_contains` (string/list). Prefer stable entity IDs, SemVer, `source_path`, and contract ops over helper filenames or fragile prose so refactors never break old deltas.
-* **`tombstone:` (on `remove`/`deprecate`)**: `tombstone: { search_tokens: ["LegacySymbol", "legacy.config_key", "old cli cmd", "assets/legacy"], allowed_reasons: [{ path: "CHANGELOG.md", reason: "Historical note" }] }`. Include retired config keys, CLI phrases, and deleted paths in `search_tokens` for `eidos delta audit <ID> --strict`; keep negative assertions single-line (avoids false `active_code_leak`).
+Entities support `add | modify | deprecate | remove` (`SYS-*`/`ARCH-*`: `add`, `modify`; `INV-*`: `add`, `modify`, `remove`). `eidos delta verify` checks baseline edits (refresh stale `vcs.base_commit`) and `expect:`:
+* **`expect.frontmatter`**: Match `version`, `status`, `severity`, `category`, `source_path`, `rule` (substring), `test_binding` (`file::func`, `TBD` pre-apply), `null` (deleted), or nested paths (`technical.components`, `decisions.id`, `invariants.id`).
+* **`expect.body`** (comment-stripped): `contains`/`not_contains` (string/list). Prefer stable IDs, SemVer, `source_path`, and contract ops over fragile prose.
+* **`tombstone:` (`remove`/`deprecate`)**: `tombstone: { search_tokens: ["LegacySymbol", "legacy.key", "old cmd", "assets/legacy"], allowed_reasons: [{ path: "CHANGELOG.md", reason: "Historical" }] }` for `eidos delta audit <ID> --strict`; keep negative assertions single-line.
 
 ## 3. Staff Systems Architect 5-Dimension Review (`eidos-review`)
 
@@ -197,11 +197,16 @@ eidos delta verify <DLT-ID> --json
 eidos delta audit <DLT-ID> --strict --json
 ```
 
-1. **Blast Radius & 1-Hop Boundary Integrity**: Every structural file/glob in `## Implementation Plan` and `git diff` resolves via `eidos context -f` to `mutations[].target` or its 1-hop neighborhood (`CMP-*`, parent `CNT-*`, bound `CTR-*`/`CAP-*`, plus `DS-*`/`CLT-*`/`UIC-*`/`SCR-*`/`FLOW-*` on design/`ui_contract` edits; `SYS-*`/`ARCH-*` cover unmapped files only), with unchanged parent/non-structural edits annotated inline (`(covered via parent CNT-*)` / `(body-only; no spec mutation)`) to avoid `UNMODIFIED`.
-2. **Contract & Public Surface Parity (`CTR-*`, `CMP-*`, `CNT-*`)**: Flags, endpoints, and RPCs are bidirectionally synchronized in `CTR-*` with SemVer bumps; `## Public Surface` matches exact AST symbols with zero `stale_removed_symbol`.
-3. **Policies & Invariant Pairing (`POL-*`, `INV-*`)**: Active `POL-*`/`INV-*` limits (word ceilings, `>90%` per-file coverage) are cited concretely, and every new/modified test or rule pairs with an `INV-*` mutation (`expect.frontmatter: { rule, test_binding }`).
-4. **Verification Rigor & Live Grounding**: `add`/`modify` targets declare stable `expect: { frontmatter, body }` post-conditions; CLI flags, snapshots, paths/symlinks, and skill templates match the live repo.
-5. **Spec Purity & Decisions (`DEC-*`)**: Zero standalone ADRs; trade-offs and `rejected_alternatives` live in `decisions:`; standalone `CMP-*` specs reside in `eidos/architecture/components/` with `container: CNT-*`.
+1. **Blast Radius & 1-Hop Boundaries**: Every structural file/glob in `## Implementation Plan` and `git diff` resolves via `eidos context -f` to `mutations[].target` or its 1-hop neighborhood (`CMP-*`, parent `CNT-*`, bound `CTR-*`/`CAP-*`, plus `DS-*`/`CLT-*`/`UIC-*`/`SCR-*`/`FLOW-*` on design/`ui_contract` edits; `SYS-*`/`ARCH-*` cover unmapped files only), with unchanged parent/non-structural edits annotated inline (`(covered via parent CNT-*)` / `(body-only; no spec mutation)`) to avoid `UNMODIFIED`.
+2. **Contract & Surface Parity (`CTR-*`, `CMP-*`, `CNT-*`)**: Sync flags/endpoints/RPCs in `CTR-*` with SemVer bumps; match `## Public Surface` to AST symbols with zero `stale_removed_symbol`.
+3. **Policies & Invariant Pairing (`POL-*`, `INV-*`)**: Cite active `POL-*`/`INV-*` limits (word ceilings, `>90%` coverage) and pair new/modified tests or rules with `INV-*` (`expect.frontmatter: { rule, test_binding }`).
+4. **Verification & Grounding**: `add`/`modify` targets declare stable `expect: { frontmatter, body }`; CLI flags, snapshots, paths/symlinks, and templates match live repo.
+5. **Spec Purity & Decisions (`DEC-*`)**: Zero ADRs; trade-offs/`rejected_alternatives` live in `decisions:`; standalone `CMP-*` reside in `eidos/architecture/components/` with `container: CNT-*`.
+
+### 3.1 Complementary Lenses: Zero-Repo Comprehension & YAGNI Zoom-Out
+
+* **Opt-In Zero-Repo Comprehension Check** *(large, cross-container, breaking-contract, or high-ambiguity `DLT-*`s)*: Pass **strictly the `dlt-*.md` file alone** to a fresh read-only subagent with **zero repo files, zero `eidos context` slices, and zero conversation history** to paraphrase intended behavior and list every unstated assumption, undefined edge case, and ambiguous term (fallback: explicit zero-context self-read pass when subagents are unavailable).
+* **YAGNI / Zoom-Out Gate** *(pre-draft necessity check + post-revision anti-bloat pass after fixing 5-Dimension critic findings)*: Challenge whether the change is needed at all or solvable by an existing `CNT-*`/`CMP-*`/library; after revisions, audit only newly introduced complexity/abstractions—pruning speculative bloat or recording rejected options in `decisions[].rejected_alternatives` / `## Non-Goals`.
 
 ### Review Report Template
 
@@ -213,10 +218,11 @@ eidos delta audit <DLT-ID> --strict --json
 - **Spec Validation (`eidos validate`)**: PASS / FAIL
 - **Drift Gate (`eidos drift`)**: CLEAN / DRIFT DETECTED
 - **Delta Verification (`eidos delta verify`)**: PASS / FAIL
+- **Comprehension & Zoom-Out** *(optional)*: PASS / SKIPPED / PRUNED
 
 ### Findings by Severity
-- **[BLOCKER]**: Reachable in-scope failure—must fix (schema errors, broken invariants, missing `expect:`, unauthorized blast radius).
+- **[BLOCKER]**: Reachable in-scope failure—must fix (schema, broken invariants, missing `expect:`, unauthorized blast radius).
 - **[WARNING]**: Reachable smell, missing `DEC-*`, or SemVer gap—fix or dismiss with spec/non-goal evidence.
 - **[NIT]**: Optional low-risk polish.
-- **[Suggested Memory]** *(optional)*: Non-obvious repo trap for author/builder to persist via `eidos memory add`.
+- **[Suggested Memory]** *(optional)*: Non-obvious trap (`eidos memory add`).
 ```
