@@ -5,7 +5,6 @@ Verifies INV-MONOREPO-SUBPROJECT-ISOLATION and DEC-CORE-MONOREPO-ISOLATED-SUBPRO
 
 from __future__ import annotations
 
-import subprocess
 from pathlib import Path
 
 from typer.testing import CliRunner
@@ -30,26 +29,10 @@ from eidos.plugin.agents_md import project_agents_md_block, refresh_agents_md_su
 from eidos.plugin.version import check_plugin_version_status, get_bundled_plugin_version
 from eidos.vcs.diff import batch_read_git_blobs, get_git_diff_files
 from eidos.vcs.drift import detect_drift
+from tests._helpers import git_stdout as _git
+from tests._helpers import init_git_repo as _init_git_monorepo
 
 runner = CliRunner()
-
-
-def _git(cwd: Path, *args: str) -> str:
-    res = subprocess.run(
-        ["git", *args],
-        cwd=cwd,
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-    return res.stdout.strip()
-
-
-def _init_git_monorepo(git_root: Path) -> None:
-    git_root.mkdir(parents=True, exist_ok=True)
-    _git(git_root, "init", "-b", "main")
-    _git(git_root, "config", "user.email", "test@example.com")
-    _git(git_root, "config", "user.name", "Test User")
 
 
 def _scaffold_subproject(subproject_root: Path, pkg_slug: str, pkg_upper: str) -> Path:

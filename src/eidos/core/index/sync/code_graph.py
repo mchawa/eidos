@@ -139,6 +139,9 @@ from eidos.core.index.sync.polyglot_manifests import (
 from eidos.core.index.sync.polyglot_manifests import (
     parse_jsonc as parse_jsonc,
 )
+from eidos.core.index.sync.polyglot_manifests import (
+    resolve_tsconfig_graph as resolve_tsconfig_graph,
+)
 from eidos.core.workspace.config import _is_symlink_or_junction
 from eidos.core.workspace.project import (
     STANDARD_EXCLUDED_DIRS,

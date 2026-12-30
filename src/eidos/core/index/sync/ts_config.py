@@ -6,10 +6,10 @@ import contextlib
 import logging
 import os
 import posixpath
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 import orjson
 
@@ -336,6 +336,104 @@ def _extract_pkg_export_target(val: Any) -> str | None:
     return hits[0] if hits else None
 
 
+_PathT = TypeVar("_PathT", Path, str)
+
+
+def _extract_pkg_extends_candidates(pkg_data: dict[str, Any], subpath: str) -> list[str]:
+    """Extract ordered ``exports``/``main`` candidate target strings from a ``package.json`` dict."""
+    exports = pkg_data.get("exports")
+    if subpath:
+        if not isinstance(exports, dict):
+            return []
+        return [t for ek in (f"./{subpath}", f"./{subpath}.json") for t in _extract_pkg_export_targets(exports.get(ek))]
+    cands = (
+        _extract_pkg_export_targets(exports.get("."))
+        if isinstance(exports, dict)
+        else ([exports.strip()] if isinstance(exports, str) and exports.strip() else [])
+    )
+    if isinstance(mv := pkg_data.get("main"), str) and mv.strip():
+        cands.append(mv.strip())
+    return cands
+
+
+def _normalize_virtual_rel(raw: str, *, anchor_dir: str = "", repo_root: Path | None = None) -> str | None:
+    """Normalize a virtual POSIX path relative to the repo root without touching disk, rejecting escapes."""
+    clean = raw.strip().replace("\\", "/")
+    if not clean:
+        return None
+    if _is_abs_or_drive_path(clean):
+        if repo_root is None:
+            return None
+        root_posix = posixpath.normpath(repo_root.as_posix().replace("\\", "/"))
+        cand_posix = posixpath.normpath(clean)
+        if cand_posix == root_posix:
+            return ""
+        root_prefix = "/" if root_posix == "/" else f"{root_posix}/"
+        return cand_posix[len(root_prefix) :].lstrip("/") if cand_posix.startswith(root_prefix) else None
+    norm = posixpath.normpath(posixpath.join(anchor_dir, clean) if anchor_dir else clean)
+    return None if norm == ".." or norm.startswith("../") else ("" if norm == "." else norm.lstrip("/"))
+
+
+def _path_to_rel(path: Path | None, eff_root: Path) -> str | None:
+    if path is None:
+        return None
+    with contextlib.suppress(ValueError):
+        return _norm_rel(path.relative_to(eff_root).as_posix())
+    return None
+
+
+def _probe_disk_ts_json(
+    base_cand: Path, eff_root: Path, *, dir_only: bool = False, max_file_bytes: int = _MAX_TSCONFIG_BYTES
+) -> Path | None:
+    cands: list[Path] = []
+    if not dir_only:
+        cands.append(base_cand)
+        if not base_cand.name.lower().endswith(".json"):
+            cands.append(Path(f"{base_cand}.json"))
+    cands.append(base_cand / "tsconfig.json")
+    for p in cands:
+        if (hit := _validate_contained_json_file(p, eff_root, max_file_bytes=max_file_bytes)) is not None:
+            return hit
+    return None
+
+
+def _resolve_extends_spec(
+    raw_spec: str,
+    config_dir: _PathT,
+    leaf_dir_str: str,
+    *,
+    probe_rel: Callable[[_PathT, str, bool], _PathT | None],
+    probe_root: Callable[[str, bool], _PathT | None],
+    iter_nm_dirs: Callable[[_PathT], Iterable[_PathT]],
+    read_pkg_json: Callable[[_PathT, str], tuple[_PathT, dict[str, Any]] | None],
+) -> _PathT | None:
+    """Resolve one ``tsconfig.json`` ``extends`` target (relative, ``${configDir}``, or ``node_modules``)."""
+    spec = raw_spec.strip().replace("\\", "/")
+    if not spec:
+        return None
+    dir_only = spec.endswith("/")
+    if _CONFIG_DIR_PLACEHOLDER in spec:
+        return probe_root(spec.replace(_CONFIG_DIR_PLACEHOLDER, leaf_dir_str), dir_only)
+    if spec in (".", "..") or spec.startswith(("./", "../")):
+        return probe_rel(config_dir, spec, dir_only)
+    if _is_abs_or_drive_path(spec):
+        return probe_root(spec, dir_only)
+    parts = [p for p in spec.split("/") if p]
+    if parts and parts[0].startswith("@"):
+        pkg_name, subpath = (f"{parts[0]}/{parts[1]}", "/".join(parts[2:])) if len(parts) >= 2 else ("", "")
+    else:
+        pkg_name, subpath = (parts[0], "/".join(parts[1:])) if parts else ("", "")
+    for nm_dir in iter_nm_dirs(config_dir):
+        if (hit := probe_rel(nm_dir, spec, False)) is not None:
+            return hit
+        if pkg_name and (pkg_hit := read_pkg_json(nm_dir, pkg_name)) is not None:
+            pkg_dir, pkg_data = pkg_hit
+            for target in _extract_pkg_extends_candidates(pkg_data, subpath):
+                if (hit := probe_rel(pkg_dir, target, False)) is not None:
+                    return hit
+    return None
+
+
 def _resolve_ts_extends_target(
     raw_spec: str,
     config_dir: Path,
@@ -345,99 +443,43 @@ def _resolve_ts_extends_target(
     max_file_bytes: int = _MAX_TSCONFIG_BYTES,
 ) -> Path | None:
     """Resolve one ``tsconfig.json`` ``extends`` target strictly within ``eff_root``."""
-    spec = raw_spec.strip().replace("\\", "/")
-    if not spec:
+
+    def _iter_nm(cur: Path) -> Iterable[Path]:
+        while cur == eff_root or cur.is_relative_to(eff_root):
+            if (nm := cur / "node_modules").is_dir():
+                yield nm
+            if cur == eff_root or cur.parent == cur:
+                break
+            cur = cur.parent
+
+    def _read_pkg(nm: Path, pkg: str) -> tuple[Path, dict[str, Any]] | None:
+        pkg_dir = nm / pkg
+        pf = _validate_contained_json_file(pkg_dir / "package.json", eff_root, max_file_bytes=max_file_bytes)
+        if pf is not None:
+            with contextlib.suppress(OSError, ValueError):
+                if isinstance(data := orjson.loads(pf.read_bytes()), dict):
+                    return pkg_dir, data
         return None
 
-    def _probe_base(base_cand: Path, *, dir_only: bool = False) -> Path | None:
-        if dir_only:
-            probes = [base_cand / "tsconfig.json"]
-        else:
-            probes = [base_cand]
-            if not base_cand.name.lower().endswith(".json"):
-                probes.append(Path(f"{base_cand}.json"))
-            probes.append(base_cand / "tsconfig.json")
-        for probe in probes:
-            if (hit := _validate_contained_json_file(probe, eff_root, max_file_bytes=max_file_bytes)) is not None:
-                return hit
-        return None
-
-    is_dir_spec = spec.endswith("/")
-    if _CONFIG_DIR_PLACEHOLDER in spec:
-        return _probe_base(
-            Path(spec.replace(_CONFIG_DIR_PLACEHOLDER, leaf_config_dir.as_posix())), dir_only=is_dir_spec
-        )
-    if spec in (".", "..") or spec.startswith(("./", "../")):
-        return _probe_base(config_dir / spec, dir_only=is_dir_spec)
-    if _is_abs_or_drive_path(spec):
-        return _probe_base(Path(spec), dir_only=is_dir_spec)
-
-    # Package specifier lookup inside repo-local node_modules only.
-    parts = [p for p in spec.split("/") if p]
-    if parts and parts[0].startswith("@"):
-        pkg_name, subpath = (f"{parts[0]}/{parts[1]}", "/".join(parts[2:])) if len(parts) >= 2 else ("", "")
-    else:
-        pkg_name, subpath = (parts[0], "/".join(parts[1:])) if parts else ("", "")
-
-    cur = config_dir
-    while cur == eff_root or cur.is_relative_to(eff_root):
-        nm = cur / "node_modules"
-        if nm.is_dir():
-            if (direct_hit := _probe_base(nm / spec)) is not None:
-                return direct_hit
-            if pkg_name:
-                pkg_dir = nm / pkg_name
-                pkg_file = _validate_contained_json_file(
-                    pkg_dir / "package.json", eff_root, max_file_bytes=max_file_bytes
-                )
-                if pkg_file is not None:
-                    with contextlib.suppress(OSError, ValueError):
-                        pkg_data = orjson.loads(pkg_file.read_bytes())
-                        if isinstance(pkg_data, dict):
-                            exports = pkg_data.get("exports")
-                            cand_targets: list[str] = []
-                            if subpath and isinstance(exports, dict):
-                                for ek in (f"./{subpath}", f"./{subpath}.json"):
-                                    cand_targets.extend(_extract_pkg_export_targets(exports.get(ek)))
-                            elif not subpath:
-                                if isinstance(exports, dict):
-                                    cand_targets.extend(_extract_pkg_export_targets(exports.get(".")))
-                                elif isinstance(exports, str) and exports.strip():
-                                    cand_targets.append(exports.strip())
-                                if isinstance(mv := pkg_data.get("main"), str) and mv.strip():
-                                    cand_targets.append(mv.strip())
-                            for target_str in cand_targets:
-                                if (hit := _probe_base(pkg_dir / target_str)) is not None:
-                                    return hit
-        if cur == eff_root or cur.parent == cur:
-            break
-        cur = cur.parent
-    return None
+    return _resolve_extends_spec(
+        raw_spec,
+        config_dir,
+        leaf_config_dir.as_posix(),
+        probe_rel=lambda d, s, do: _probe_disk_ts_json(d / s, eff_root, dir_only=do, max_file_bytes=max_file_bytes),
+        probe_root=lambda s, do: _probe_disk_ts_json(Path(s), eff_root, dir_only=do, max_file_bytes=max_file_bytes),
+        iter_nm_dirs=_iter_nm,
+        read_pkg_json=_read_pkg,
+    )
 
 
 def _resolve_ts_reference_target(
-    raw_path: str,
-    config_dir: Path,
-    eff_root: Path,
-    *,
-    max_file_bytes: int = _MAX_TSCONFIG_BYTES,
+    raw_path: str, config_dir: Path, eff_root: Path, *, max_file_bytes: int = _MAX_TSCONFIG_BYTES
 ) -> Path | None:
     """Resolve one solution-style ``tsconfig.json`` ``references[].path`` strictly within ``eff_root``."""
     spec = raw_path.strip().replace("\\", "/")
     if not spec or _is_abs_or_drive_path(spec):
         return None
-    base_cand = config_dir / spec
-    if spec.endswith("/"):
-        probes = [base_cand / "tsconfig.json"]
-    else:
-        probes = [base_cand]
-        if not base_cand.name.lower().endswith(".json"):
-            probes.append(Path(f"{base_cand}.json"))
-        probes.append(base_cand / "tsconfig.json")
-    for probe in probes:
-        if (hit := _validate_contained_json_file(probe, eff_root, max_file_bytes=max_file_bytes)) is not None:
-            return hit
-    return None
+    return _probe_disk_ts_json(config_dir / spec, eff_root, dir_only=spec.endswith("/"), max_file_bytes=max_file_bytes)
 
 
 def _extract_reference_paths(cur_data: dict[str, Any]) -> list[str]:
@@ -457,25 +499,65 @@ def _extract_reference_paths(cur_data: dict[str, Any]) -> list[str]:
     ]
 
 
-def _walk_ts_extends_only(
-    leaf_res: Path,
+def _resolve_ts_config_graph_core(
+    leaf_rel: str,
     leaf_data: dict[str, Any],
-    eff_root: Path,
     *,
-    ancestry: frozenset[Path],
-    depth: int,
-    budget: list[int],
-    max_file_bytes: int,
-    raw_cache: dict[Path, dict[str, Any] | None] | None,
-    lex_leaf_dir: Path | None = None,
-) -> tuple[list[tuple[Path, dict[str, Any]]], set[Path], list[str]]:
-    """Walk only ``extends`` parents of ``leaf_res`` in post-order (isolated from sibling ``references``)."""
-    leaf_dir_path = lex_leaf_dir if lex_leaf_dir is not None else leaf_res.parent
-    ordered: list[tuple[Path, dict[str, Any]]] = []
-    ext_paths: set[Path] = set()
-    missing_exts: list[str] = []
+    read_node: Callable[[str], tuple[str, dict[str, Any]] | None],
+    resolve_extends: Callable[[str, str, str], str | None],
+    resolve_reference: Callable[[str, str], str | None],
+    kind: str | None = None,
+    lexical_dir_rel: str | None = None,
+    _ancestry: frozenset[str] | None = None,
+    _depth: int = 0,
+    _budget: list[int] | None = None,
+) -> TsConfig:
+    """Resolve and merge one ``tsconfig.json``/``jsconfig.json`` graph over injected node/target resolvers."""
+    res_dir_rel = posixpath.dirname(leaf_rel)
+    leaf_dir_rel = lexical_dir_rel if lexical_dir_rel is not None else res_dir_rel
+    eff_kind = kind or ("jsconfig" if posixpath.basename(leaf_rel).lower() == "jsconfig.json" else "tsconfig")
+    budget = _budget if _budget is not None else [0]
+    ancestry = _ancestry if _ancestry is not None else frozenset({leaf_rel})
 
-    def _visit(cur_res: Path, cur_data: dict[str, Any], cur_anc: frozenset[Path], cur_depth: int) -> None:
+    ref_cfgs: list[TsConfig] = []
+    ext_rels: set[str] = set()
+    missing_exts: list[str] = []
+    if _depth < _MAX_TSCONFIG_EXTENDS_DEPTH:
+        for ref_spec in reversed(_extract_reference_paths(leaf_data)):
+            if budget[0] >= _MAX_TSCONFIG_EXTENDS_NODES:
+                break
+            ref_target = resolve_reference(ref_spec, res_dir_rel)
+            if ref_target is None and lexical_dir_rel is not None and lexical_dir_rel != res_dir_rel:
+                ref_target = resolve_reference(ref_spec, lexical_dir_rel)
+            if ref_target is None:
+                if ref_spec not in missing_exts:
+                    missing_exts.append(ref_spec)
+                continue
+            if ref_target in ancestry:
+                _LOGGER.debug("Skipping cyclic tsconfig reference %s -> %s", leaf_rel, ref_target)
+                continue
+            if (ref_loaded := read_node(ref_target)) is None:
+                continue
+            ref_rel, ref_data = ref_loaded
+            ref_cfg = _resolve_ts_config_graph_core(
+                ref_rel,
+                ref_data,
+                read_node=read_node,
+                resolve_extends=resolve_extends,
+                resolve_reference=resolve_reference,
+                _ancestry=ancestry | {ref_rel},
+                _depth=_depth + 1,
+                _budget=budget,
+            )
+            if ref_rel != leaf_rel:
+                ext_rels.add(ref_rel)
+            ext_rels.update(ref_cfg.extends_files)
+            missing_exts.extend(m for m in ref_cfg.missing_extends if m not in missing_exts)
+            ref_cfgs.append(ref_cfg)
+
+    ordered: list[tuple[str, dict[str, Any]]] = []
+
+    def _visit(cur_rel: str, cur_data: dict[str, Any], cur_anc: frozenset[str], cur_depth: int) -> None:
         budget[0] += 1
         if cur_depth < _MAX_TSCONFIG_EXTENDS_DEPTH:
             raw_ext = cur_data.get("extends")
@@ -486,41 +568,190 @@ def _walk_ts_extends_only(
                 if isinstance(raw_ext, list)
                 else []
             )
+            cur_dir_rel = posixpath.dirname(cur_rel)
             for ext_spec in ext_specs:
                 if budget[0] >= _MAX_TSCONFIG_EXTENDS_NODES:
                     break
-                ext_target = _resolve_ts_extends_target(
-                    ext_spec, cur_res.parent, eff_root, leaf_dir_path, max_file_bytes=max_file_bytes
-                )
+                ext_target = resolve_extends(ext_spec, cur_dir_rel, leaf_dir_rel)
                 if (
                     ext_target is None
-                    and cur_res == leaf_res
-                    and lex_leaf_dir is not None
-                    and lex_leaf_dir != leaf_res.parent
+                    and cur_rel == leaf_rel
+                    and lexical_dir_rel is not None
+                    and lexical_dir_rel != cur_dir_rel
                 ):
-                    ext_target = _resolve_ts_extends_target(
-                        ext_spec, lex_leaf_dir, eff_root, leaf_dir_path, max_file_bytes=max_file_bytes
-                    )
+                    ext_target = resolve_extends(ext_spec, lexical_dir_rel, leaf_dir_rel)
                 if ext_target is None:
                     if ext_spec not in missing_exts:
                         missing_exts.append(ext_spec)
                     continue
                 if ext_target in cur_anc:
-                    _LOGGER.debug("Skipping cyclic tsconfig extends %s -> %s", cur_res, ext_target)
+                    _LOGGER.debug("Skipping cyclic tsconfig extends %s -> %s", cur_rel, ext_target)
                     continue
-                ext_loaded = _safe_read_jsonc_dict(
-                    ext_target, eff_root, max_file_bytes=max_file_bytes, raw_cache=raw_cache
-                )
-                if ext_loaded is None:
+                if (ext_loaded := read_node(ext_target)) is None:
                     continue
-                ext_res, ext_data = ext_loaded
-                if ext_res != leaf_res:
-                    ext_paths.add(ext_res)
-                _visit(ext_res, ext_data, cur_anc | {ext_res}, cur_depth + 1)
-        ordered.append((cur_res, cur_data))
+                ext_rel, ext_data = ext_loaded
+                if ext_rel != leaf_rel:
+                    ext_rels.add(ext_rel)
+                _visit(ext_rel, ext_data, cur_anc | {ext_rel}, cur_depth + 1)
+        ordered.append((cur_rel, cur_data))
 
-    _visit(leaf_res, leaf_data, ancestry, depth)
-    return ordered, ext_paths, missing_exts
+    _visit(leaf_rel, leaf_data, ancestry, _depth)
+
+    eff_base_url: str | None = None
+    eff_root_dirs: tuple[str, ...] = ()
+    merged_raw_paths: dict[str, tuple[list[str], str, str | None, str | None, str | None]] = {}
+    for cur_rel, cur_data in ordered:
+        cur_res_dir_rel = posixpath.dirname(cur_rel)
+        is_sym_leaf = cur_rel == leaf_rel and leaf_dir_rel != cur_res_dir_rel
+        cur_dir_rel = leaf_dir_rel if is_sym_leaf else cur_res_dir_rel
+        alt_sym_dir = cur_res_dir_rel if is_sym_leaf else None
+        opts = cur_data.get("compilerOptions")
+        if not isinstance(opts, dict):
+            continue
+
+        def _norm_opt(
+            raw_v: str, _cd: str = cur_dir_rel, _ad: str | None = alt_sym_dir, _rd: str = cur_res_dir_rel
+        ) -> str | None:
+            hit = _normalize_ts_template(raw_v, anchor_dir=_cd, leaf_dir=leaf_dir_rel)
+            return (
+                hit if hit is not None or _ad is None else _normalize_ts_template(raw_v, anchor_dir=_ad, leaf_dir=_rd)
+            )
+
+        own_base_url: str | None = None
+        if (
+            isinstance(raw_base := opts.get("baseUrl"), str)
+            and raw_base.strip()
+            and (nb := _norm_opt(raw_base)) is not None
+        ):
+            own_base_url = eff_base_url = nb
+        if isinstance(raw_root_dirs := opts.get("rootDirs"), list):
+            norm_roots = tuple(
+                dict.fromkeys(
+                    nr for r in raw_root_dirs if isinstance(r, str) and r.strip() and (nr := _norm_opt(r)) is not None
+                )
+            )
+            if norm_roots:
+                eff_root_dirs = norm_roots
+        if isinstance(raw_paths := opts.get("paths"), dict):
+            for pat, vals in raw_paths.items():
+                if not (isinstance(pat, str) and pat and pat.count("*") <= 1 and isinstance(vals, list)):
+                    continue
+                if clean_targets := [t.strip() for t in vals if isinstance(t, str) and t.strip()]:
+                    merged_raw_paths[pat] = (clean_targets, cur_dir_rel, own_base_url, eff_base_url, alt_sym_dir)
+
+    exact_paths: dict[str, tuple[str, ...]] = {}
+    wildcard_by_pat: dict[str, TsPathRule] = {}
+    merged_base_url: str | None = None
+    merged_root_dirs: tuple[str, ...] = ()
+    for ref_cfg in ref_cfgs:
+        merged_base_url = ref_cfg.base_url if ref_cfg.base_url is not None else merged_base_url
+        merged_root_dirs = ref_cfg.root_dirs or merged_root_dirs
+        exact_paths.update(ref_cfg.exact_paths)
+        wildcard_by_pat.update((w.pattern, w) for w in ref_cfg.wildcard_paths)
+    merged_base_url = eff_base_url if eff_base_url is not None else merged_base_url
+    merged_root_dirs = eff_root_dirs or merged_root_dirs
+
+    for pat, (raw_targets, def_dir_rel, def_own_base, def_eff_base, alt_sym_dir) in merged_raw_paths.items():
+        primary = (
+            def_own_base if def_own_base is not None else (eff_base_url if eff_base_url is not None else def_dir_rel)
+        )
+        fallbacks = dict.fromkeys(a for a in (def_eff_base, def_dir_rel, alt_sym_dir) if a is not None and a != primary)
+        resolved_targets = tuple(
+            dict.fromkeys(
+                t
+                for anchor, skip_cd in ((primary, False), *((a, True) for a in fallbacks))
+                for raw_t in raw_targets
+                if (not skip_cd or _CONFIG_DIR_PLACEHOLDER not in raw_t)
+                and (t := _normalize_ts_template(raw_t, anchor_dir=anchor, leaf_dir=leaf_dir_rel)) is not None
+            )
+        )
+        if not resolved_targets:
+            continue
+        if "*" not in pat:
+            exact_paths[pat] = resolved_targets
+        else:
+            prefix, suffix = pat.split("*", 1)
+            wildcard_by_pat[pat] = TsPathRule(pattern=pat, prefix=prefix, suffix=suffix, targets=resolved_targets)
+
+    wildcard_rules = tuple(sorted(wildcard_by_pat.values(), key=lambda r: (-len(r.prefix), -len(r.suffix), r.pattern)))
+    ext_rels.discard(leaf_rel)
+    return TsConfig(
+        config_path=leaf_rel,
+        config_dir=leaf_dir_rel,
+        kind=eff_kind,
+        base_url=merged_base_url,
+        exact_paths=exact_paths,
+        wildcard_paths=wildcard_rules,
+        extends_files=tuple(sorted(ext_rels)),
+        missing_extends=tuple(missing_exts),
+        root_dirs=merged_root_dirs,
+    )
+
+
+def resolve_tsconfig_graph(
+    entry_path: str,
+    read_json: Callable[[str], dict[str, Any] | None],
+    *,
+    repo_root: Path | None = None,
+) -> TsConfig | None:
+    """Resolve and merge a ``tsconfig.json``/``jsconfig.json`` graph purely in memory via ``read_json``."""
+    if not (entry_rel := _normalize_virtual_rel(entry_path, repo_root=repo_root)):
+        return None
+    cache: dict[str, dict[str, Any] | None] = {}
+
+    def _read_cached(rel: str) -> dict[str, Any] | None:
+        if rel not in cache:
+            raw = read_json(rel)
+            cache[rel] = raw if isinstance(raw, dict) else None
+        return cache[rel]
+
+    if (leaf_data := _read_cached(entry_rel)) is None:
+        return None
+
+    def _probe(base_rel: str | None, *, dir_only: bool = False) -> str | None:
+        if base_rel is None:
+            return None
+        cands: list[str] = []
+        if not dir_only and base_rel:
+            cands.append(base_rel)
+            if not base_rel.lower().endswith(".json"):
+                cands.append(f"{base_rel}.json")
+        cands.append(f"{base_rel}/tsconfig.json" if base_rel else "tsconfig.json")
+        return next((p for p in cands if _read_cached(p) is not None), None)
+
+    def _iter_nm(cur: str) -> Iterable[str]:
+        while True:
+            yield f"{cur}/node_modules" if cur else "node_modules"
+            if not cur or (parent := posixpath.dirname(cur)) == cur:
+                break
+            cur = parent
+
+    def _vrel(raw: str, ad: str = "") -> str | None:
+        return _normalize_virtual_rel(raw, anchor_dir=ad, repo_root=repo_root)
+
+    def _read_pkg(nm: str, pkg: str) -> tuple[str, dict[str, Any]] | None:
+        pdir = _vrel(pkg, nm)
+        return (pdir, data) if pdir is not None and (data := _read_cached(f"{pdir}/package.json")) is not None else None
+
+    return _resolve_ts_config_graph_core(
+        entry_rel,
+        leaf_data,
+        read_node=lambda rel: (rel, data) if (data := _read_cached(rel)) is not None else None,
+        resolve_extends=lambda spec, cdir, ldir: _resolve_extends_spec(
+            spec,
+            cdir,
+            ldir or ".",
+            probe_rel=lambda d, s, do: _probe(_vrel(s, d), dir_only=do),
+            probe_root=lambda s, do: _probe(_vrel(s), dir_only=do),
+            iter_nm_dirs=_iter_nm,
+            read_pkg_json=_read_pkg,
+        ),
+        resolve_reference=lambda raw_p, cdir: (
+            None
+            if not (sp := raw_p.strip().replace("\\", "/")) or _is_abs_or_drive_path(sp)
+            else _probe(_vrel(sp, cdir), dir_only=sp.endswith("/"))
+        ),
+    )
 
 
 def _load_ts_config_file(
@@ -530,181 +761,31 @@ def _load_ts_config_file(
     max_file_bytes: int = _MAX_TSCONFIG_BYTES,
     raw_cache: dict[Path, dict[str, Any] | None] | None = None,
     lexical_dir_rel: str | None = None,
-    _ancestry: frozenset[Path] | None = None,
-    _depth: int = 0,
-    _budget: list[int] | None = None,
 ) -> TsConfig | None:
     """Parse one ``tsconfig.json`` / ``jsconfig.json``, isolating each solution ``references`` entry independently."""
-    loaded_leaf = _safe_read_jsonc_dict(config_path, eff_root, max_file_bytes=max_file_bytes, raw_cache=raw_cache)
-    if loaded_leaf is None:
+    loaded = _safe_read_jsonc_dict(config_path, eff_root, max_file_bytes=max_file_bytes, raw_cache=raw_cache)
+    if loaded is None or (leaf_rel := _path_to_rel(loaded[0], eff_root)) is None:
         return None
-    leaf_res, leaf_data = loaded_leaf
-    try:
-        leaf_rel = _norm_rel(leaf_res.relative_to(eff_root).as_posix())
-    except ValueError:
-        return None
-    res_dir_rel = posixpath.dirname(leaf_rel)
-    leaf_dir_rel = lexical_dir_rel if lexical_dir_rel is not None else res_dir_rel
-    lex_leaf_dir = (
-        ((eff_root / lexical_dir_rel) if lexical_dir_rel else eff_root) if lexical_dir_rel is not None else None
-    )
-    kind = "jsconfig" if config_path.name.lower() == "jsconfig.json" else "tsconfig"
-    budget = _budget if _budget is not None else [0]
-    ancestry = _ancestry if _ancestry is not None else frozenset({leaf_res})
 
-    ref_cfgs: list[TsConfig] = []
-    ext_paths: set[Path] = set()
-    missing_exts: list[str] = []
-    if _depth < _MAX_TSCONFIG_EXTENDS_DEPTH:
-        for ref_spec in reversed(_extract_reference_paths(leaf_data)):
-            if budget[0] >= _MAX_TSCONFIG_EXTENDS_NODES:
-                break
-            ref_target = _resolve_ts_reference_target(
-                ref_spec, leaf_res.parent, eff_root, max_file_bytes=max_file_bytes
-            )
-            if ref_target is None and lex_leaf_dir is not None and lex_leaf_dir != leaf_res.parent:
-                ref_target = _resolve_ts_reference_target(
-                    ref_spec, lex_leaf_dir, eff_root, max_file_bytes=max_file_bytes
-                )
-            if ref_target is None:
-                if ref_spec not in missing_exts:
-                    missing_exts.append(ref_spec)
-                continue
-            if ref_target in ancestry:
-                _LOGGER.debug("Skipping cyclic tsconfig reference %s -> %s", leaf_res, ref_target)
-                continue
-            ref_cfg = _load_ts_config_file(
-                ref_target,
-                eff_root,
-                max_file_bytes=max_file_bytes,
-                raw_cache=raw_cache,
-                _ancestry=ancestry | {ref_target},
-                _depth=_depth + 1,
-                _budget=budget,
-            )
-            if ref_cfg is None:
-                continue
-            if ref_target != leaf_res:
-                ext_paths.add(ref_target)
-            ext_paths.update(eff_root / r_ext for r_ext in ref_cfg.extends_files)
-            for m_ext in ref_cfg.missing_extends:
-                if m_ext not in missing_exts:
-                    missing_exts.append(m_ext)
-            ref_cfgs.append(ref_cfg)
+    def _dp(rel: str) -> Path:
+        return eff_root / rel if rel else eff_root
 
-    ordered, own_ext_paths, own_missing = _walk_ts_extends_only(
-        leaf_res,
-        leaf_data,
-        eff_root,
-        ancestry=ancestry,
-        depth=_depth,
-        budget=budget,
-        max_file_bytes=max_file_bytes,
-        raw_cache=raw_cache,
-        lex_leaf_dir=lex_leaf_dir,
-    )
-    ext_paths.update(own_ext_paths)
-    for m_ext in own_missing:
-        if m_ext not in missing_exts:
-            missing_exts.append(m_ext)
+    def _read_node(rel: str) -> tuple[str, dict[str, Any]] | None:
+        hit = _safe_read_jsonc_dict(eff_root / rel, eff_root, max_file_bytes=max_file_bytes, raw_cache=raw_cache)
+        return (r, hit[1]) if hit is not None and (r := _path_to_rel(hit[0], eff_root)) is not None else None
 
-    eff_base_url: str | None = None
-    eff_root_dirs: tuple[str, ...] = ()
-    merged_raw_paths: dict[str, tuple[list[str], str, str | None, str | None, str | None]] = {}
-    for cur_res, cur_data in ordered:
-        try:
-            cur_res_dir_rel = posixpath.dirname(_norm_rel(cur_res.relative_to(eff_root).as_posix()))
-        except ValueError:
-            continue
-        is_sym_leaf = cur_res == leaf_res and leaf_dir_rel != cur_res_dir_rel
-        cur_dir_rel = leaf_dir_rel if is_sym_leaf else cur_res_dir_rel
-        alt_sym_dir = cur_res_dir_rel if is_sym_leaf else None
-        opts = cur_data.get("compilerOptions")
-        if not isinstance(opts, dict):
-            continue
-        own_base_url: str | None = None
-        if isinstance(raw_base := opts.get("baseUrl"), str) and raw_base.strip():
-            norm_base = _normalize_ts_template(raw_base, anchor_dir=cur_dir_rel, leaf_dir=leaf_dir_rel)
-            if norm_base is None and alt_sym_dir is not None:
-                norm_base = _normalize_ts_template(raw_base, anchor_dir=alt_sym_dir, leaf_dir=cur_res_dir_rel)
-            if norm_base is not None:
-                own_base_url = eff_base_url = norm_base
-        if isinstance(raw_root_dirs := opts.get("rootDirs"), list):
-            norm_roots: list[str] = []
-            for raw_root in raw_root_dirs:
-                if isinstance(raw_root, str) and raw_root.strip():
-                    norm_root = _normalize_ts_template(raw_root, anchor_dir=cur_dir_rel, leaf_dir=leaf_dir_rel)
-                    if norm_root is None and alt_sym_dir is not None:
-                        norm_root = _normalize_ts_template(raw_root, anchor_dir=alt_sym_dir, leaf_dir=cur_res_dir_rel)
-                    if norm_root is not None and norm_root not in norm_roots:
-                        norm_roots.append(norm_root)
-            if norm_roots:
-                eff_root_dirs = tuple(norm_roots)
-        if isinstance(raw_paths := opts.get("paths"), dict):
-            for pat, targets_val in raw_paths.items():
-                if isinstance(pat, str) and pat and pat.count("*") <= 1 and isinstance(targets_val, list):
-                    clean_targets = [t.strip() for t in targets_val if isinstance(t, str) and t.strip()]
-                    if clean_targets:
-                        merged_raw_paths[pat] = (clean_targets, cur_dir_rel, own_base_url, eff_base_url, alt_sym_dir)
-
-    exact_paths: dict[str, tuple[str, ...]] = {}
-    wildcard_by_pat: dict[str, TsPathRule] = {}
-    merged_base_url: str | None = None
-    merged_root_dirs: tuple[str, ...] = ()
-    for ref_cfg in ref_cfgs:
-        if ref_cfg.base_url is not None:
-            merged_base_url = ref_cfg.base_url
-        if ref_cfg.root_dirs:
-            merged_root_dirs = ref_cfg.root_dirs
-        exact_paths.update(ref_cfg.exact_paths)
-        for w_rule in ref_cfg.wildcard_paths:
-            wildcard_by_pat[w_rule.pattern] = w_rule
-    if eff_base_url is not None:
-        merged_base_url = eff_base_url
-    if eff_root_dirs:
-        merged_root_dirs = eff_root_dirs
-
-    for pat, (raw_targets, def_dir_rel, def_own_base, def_eff_base, alt_sym_dir) in merged_raw_paths.items():
-        primary_anchor = (
-            def_own_base if def_own_base is not None else (eff_base_url if eff_base_url is not None else def_dir_rel)
-        )
-        fallback_anchors: list[str] = []
-        for cand_anchor in (def_eff_base, def_dir_rel, alt_sym_dir):
-            if cand_anchor is not None and cand_anchor != primary_anchor and cand_anchor not in fallback_anchors:
-                fallback_anchors.append(cand_anchor)
-        resolved_targets: list[str] = []
-        for raw_t in raw_targets:
-            norm_t = _normalize_ts_template(raw_t, anchor_dir=primary_anchor, leaf_dir=leaf_dir_rel)
-            if norm_t is not None and norm_t not in resolved_targets:
-                resolved_targets.append(norm_t)
-        for alt_anchor in fallback_anchors:
-            for raw_t in raw_targets:
-                if _CONFIG_DIR_PLACEHOLDER not in raw_t:
-                    alt_t = _normalize_ts_template(raw_t, anchor_dir=alt_anchor, leaf_dir=leaf_dir_rel)
-                    if alt_t is not None and alt_t not in resolved_targets:
-                        resolved_targets.append(alt_t)
-        if not resolved_targets:
-            continue
-        target_tuple = tuple(resolved_targets)
-        if "*" not in pat:
-            exact_paths[pat] = target_tuple
-        else:
-            prefix, suffix = pat.split("*", 1)
-            wildcard_by_pat[pat] = TsPathRule(pattern=pat, prefix=prefix, suffix=suffix, targets=target_tuple)
-
-    wildcard_rules = sorted(wildcard_by_pat.values(), key=lambda r: (-len(r.prefix), -len(r.suffix), r.pattern))
-    ext_paths.discard(leaf_res)
-    ext_rels = sorted(_norm_rel(ep.relative_to(eff_root).as_posix()) for ep in ext_paths if ep.is_relative_to(eff_root))
-    return TsConfig(
-        config_path=leaf_rel,
-        config_dir=leaf_dir_rel,
-        kind=kind,
-        base_url=merged_base_url,
-        exact_paths=exact_paths,
-        wildcard_paths=tuple(wildcard_rules),
-        extends_files=tuple(ext_rels),
-        missing_extends=tuple(missing_exts),
-        root_dirs=merged_root_dirs,
+    return _resolve_ts_config_graph_core(
+        leaf_rel,
+        loaded[1],
+        read_node=_read_node,
+        resolve_extends=lambda s, cd, ld: _path_to_rel(
+            _resolve_ts_extends_target(s, _dp(cd), eff_root, _dp(ld), max_file_bytes=max_file_bytes), eff_root
+        ),
+        resolve_reference=lambda s, cd: _path_to_rel(
+            _resolve_ts_reference_target(s, _dp(cd), eff_root, max_file_bytes=max_file_bytes), eff_root
+        ),
+        kind="jsconfig" if config_path.name.lower() == "jsconfig.json" else "tsconfig",
+        lexical_dir_rel=lexical_dir_rel,
     )
 
 
@@ -858,6 +939,15 @@ def discover_ts_config_context(
     )
 
 
+def _resolve_existing_dir(repo_root: Path | None) -> Path | None:
+    if repo_root is None:
+        return None
+    with contextlib.suppress(OSError, RuntimeError, ValueError):
+        eff = repo_root.resolve()
+        return eff if eff.is_dir() else None
+    return None
+
+
 def discover_package_json_dependencies(
     repo_root: Path | None,
     known_files: Iterable[str] | None = None,
@@ -868,13 +958,7 @@ def discover_package_json_dependencies(
     max_file_bytes: int = _MAX_TSCONFIG_BYTES,
 ) -> frozenset[str]:
     """Collect declared npm package names from repo-contained ``package.json`` files."""
-    if repo_root is None:
-        return frozenset()
-    try:
-        eff_root = repo_root.resolve()
-    except (OSError, RuntimeError, ValueError):
-        return frozenset()
-    if not eff_root.is_dir():
+    if (eff_root := _resolve_existing_dir(repo_root)) is None:
         return frozenset()
 
     eff_nested = nested_roots or set()
@@ -925,13 +1009,7 @@ def _resolve_nearest_ts_config_lazy(
     max_file_bytes: int = _MAX_TSCONFIG_BYTES,
 ) -> TsConfig | None:
     """Resolve the nearest ancestor ``TsConfig`` for ``rel_path`` using a stat-validated bounded cache."""
-    if repo_root is None or not rel_path:
-        return None
-    try:
-        eff_root = repo_root.resolve()
-    except (OSError, RuntimeError, ValueError):
-        return None
-    if not eff_root.is_dir():
+    if not rel_path or (eff_root := _resolve_existing_dir(repo_root)) is None:
         return None
     cur = posixpath.dirname(_norm_rel(rel_path))
     while True:
@@ -1008,10 +1086,7 @@ def _iter_js_ts_probe_candidates(cand: str, *, dir_only: bool = False) -> list[s
 
 def _probe_js_ts_target(cand: str, norm_known: set[str], *, dir_only: bool = False) -> str | None:
     """Probe a repo-relative JS/TS candidate path with ESM extension remapping, extension probing, and barrel indexes."""
-    for probe in _iter_js_ts_probe_candidates(cand, dir_only=dir_only):
-        if probe in norm_known:
-            return probe
-    return None
+    return next((p for p in _iter_js_ts_probe_candidates(cand, dir_only=dir_only) if p in norm_known), None)
 
 
 def _probe_js_ts_target_on_disk(
@@ -1050,14 +1125,13 @@ def _iter_ts_root_dirs_candidates(norm_src: str, spec: str, ts_cfg: TsConfig | N
     if joined == ".." or joined.startswith("../"):
         return []
     rel_target = "" if joined == "." else _norm_rel(joined)
-    cands: list[str] = []
-    for alt_root in ts_cfg.root_dirs:
-        if alt_root == src_root:
-            continue
-        cand = posixpath.join(alt_root, rel_target) if (alt_root and rel_target) else (alt_root or rel_target)
-        if cand not in cands:
-            cands.append(cand)
-    return cands
+    return list(
+        dict.fromkeys(
+            posixpath.join(r, rel_target) if (r and rel_target) else (r or rel_target)
+            for r in ts_cfg.root_dirs
+            if r != src_root
+        )
+    )
 
 
 def _is_framework_virtual_relative_import(clean_spec: str) -> bool:
@@ -1088,38 +1162,31 @@ def _match_ts_paths_rule(
     return None
 
 
-def _resolves_js_ts_import_on_disk(
-    norm_src: str,
-    imp: str,
-    eff_root: Path | None,
-    ts_cfg: TsConfig | None,
-) -> bool:
+def _resolves_js_ts_import_on_disk(norm_src: str, imp: str, eff_root: Path | None, ts_cfg: TsConfig | None) -> bool:
     """Return True when a relative or tsconfig-mapped JS/TS import targets an existing repo-contained file on disk."""
-    if eff_root is None:
-        return False
-    spec = _strip_js_ts_spec_query_hash(imp)
-    if not spec:
+    if eff_root is None or not (spec := _strip_js_ts_spec_query_hash(imp)):
         return False
     dir_only = _is_dir_only_js_ts_spec(spec)
     if spec in (".", "..") or spec.startswith(("./", "../")):
         joined = posixpath.normpath(posixpath.join(posixpath.dirname(norm_src), spec))
-        if joined != ".." and not joined.startswith("../"):
-            cand = "" if joined == "." else _norm_rel(joined)
-            if _probe_js_ts_target_on_disk(cand, eff_root, dir_only=dir_only):
-                return True
+        if (
+            joined != ".."
+            and not joined.startswith("../")
+            and _probe_js_ts_target_on_disk("" if joined == "." else _norm_rel(joined), eff_root, dir_only=dir_only)
+        ):
+            return True
         return any(
-            _probe_js_ts_target_on_disk(root_cand, eff_root, excluded_dirs=_HARD_EXCLUDED_DISK_DIRS, dir_only=dir_only)
-            for root_cand in _iter_ts_root_dirs_candidates(norm_src, spec, ts_cfg)
+            _probe_js_ts_target_on_disk(rc, eff_root, excluded_dirs=_HARD_EXCLUDED_DISK_DIRS, dir_only=dir_only)
+            for rc in _iter_ts_root_dirs_candidates(norm_src, spec, ts_cfg)
         )
     if ts_cfg is not None:
-        if (matched_rule := _match_ts_paths_rule(ts_cfg, spec)) is not None:
-            targets, wildcard_val = matched_rule
-            for target_tpl in targets:
-                raw_cand = target_tpl.replace("*", wildcard_val, 1) if "*" in target_tpl else target_tpl
-                if _probe_js_ts_target_on_disk(raw_cand, eff_root, dir_only=dir_only):
-                    return True
+        if (matched := _match_ts_paths_rule(ts_cfg, spec)) is not None and any(
+            _probe_js_ts_target_on_disk(t.replace("*", matched[1], 1) if "*" in t else t, eff_root, dir_only=dir_only)
+            for t in matched[0]
+        ):
+            return True
         if ts_cfg.base_url is not None and not spec.startswith("/"):
-            base_cand = posixpath.join(ts_cfg.base_url, spec) if ts_cfg.base_url else spec
-            if _probe_js_ts_target_on_disk(base_cand, eff_root, dir_only=dir_only):
-                return True
+            return _probe_js_ts_target_on_disk(
+                posixpath.join(ts_cfg.base_url, spec) if ts_cfg.base_url else spec, eff_root, dir_only=dir_only
+            )
     return False

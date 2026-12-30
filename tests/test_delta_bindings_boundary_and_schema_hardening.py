@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import subprocess
 from pathlib import Path
 
 from eidos.core.index.ast.preprocess import matches_bound_test_symbol
@@ -19,25 +18,8 @@ from eidos.core.spec.parser import parse_spec_file
 from eidos.core.spec.test_bindings import test_symbol_exists as check_test_symbol_exists
 from eidos.core.spec.test_bindings import validate_test_bindings
 from eidos.core.spec.validator import SpecValidator
-
-
-def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        ["git", *args],
-        cwd=cwd,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        check=True,
-    )
-
-
-def _init_git_repo(repo: Path) -> None:
-    repo.mkdir(parents=True, exist_ok=True)
-    _git(repo, "init", "-b", "main")
-    _git(repo, "config", "user.email", "ci@example.com")
-    _git(repo, "config", "user.name", "CI Bot")
+from tests._helpers import init_git_repo as _init_git_repo
+from tests._helpers import run_git as _git
 
 
 def test_s1_boundary_validator_mixed_cnt_cmp_ratchets_and_shrink_counts(tmp_path: Path) -> None:

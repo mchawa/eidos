@@ -17,7 +17,9 @@ Compiles self-contained, zero-backend static documentation portals (`index.html`
 - **Contained Atomic Output Writes & Unlinks (`safe_fs`, `INV-PORTAL-SAFE-BUILD-AND-MERMAID-FUZZ`, `INV-SAFE-FS-ATOMIC-WRITE-GUARDRAIL`)**: Routes every static portal directory, artifact write, and stale-file unlink (`output_dir`, `assets/`, `specs/`, `index.html`, `data.json`, `favicon.svg`) exclusively through `CMP-PROJECT-RESOLVER`'s `safe_fs` primitives (`safe_mkdir`, `safe_write_bytes`, `safe_unlink`), pre-validating targets before disk mutation and refusing symlinked output directories, subdirectories, or files across both chunked and `--single-file` builds.
 
 ## Public Surface
+- `compact_portal_payload(data: dict[str, Any]) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]`
 - `build_static_portal(eidos_dir: Path, output_dir: Path, single_file: bool = False) -> Path`
 
 ## Design Constraints & Operational Notes
+- **Pure In-Memory Payload Compaction**: `compact_portal_payload` performs payload deduplication, per-spec chunk splitting (`specs/<chunk_name>.json` keyed identically to `body_chunk`), frontmatter normalization, and historical delta mutation compaction without mutating caller data or touching disk; `build_static_portal` delegates chunked payload splitting directly to it.
 - **100% Static & Network-Silent (`INV-PORTAL-STATIC-SCALABILITY`)**: Emitted static builds contain pre-computed graph edges and validation diagnostics, requiring zero backend API servers or external CDN requests.

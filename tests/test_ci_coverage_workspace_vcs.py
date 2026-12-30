@@ -56,20 +56,9 @@ from eidos.vcs.snapshot import (
     _symlink_needs_neutralization,
     _validate_onboarding_governance,
 )
-
-
-def _write(path: Path, text: str) -> Path:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text, encoding="utf-8")
-    return path
-
-
-def _init_git_repo(repo: Path) -> None:
-    repo.mkdir(parents=True, exist_ok=True)
-    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
-    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=repo, check=True)
-    subprocess.run(["git", "config", "user.name", "Test User"], cwd=repo, check=True)
-
+from tests._helpers import commit_all
+from tests._helpers import init_git_repo as _init_git_repo
+from tests._helpers import write_text as _write
 
 # ---------------------------------------------------------------------------
 # Task 1: Python 3.11/3.12 Symlink Loop Fix in project.py
@@ -701,8 +690,7 @@ def test_snapshot_edge_cases_and_onboarding_governance(tmp_path: Path, monkeypat
     )
     if os.name != "nt":
         (git_repo / "out_sym").symlink_to("/etc/passwd")
-    subprocess.run(["git", "add", "."], cwd=git_repo, check=True)
-    subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=git_repo, check=True)
+    commit_all(git_repo, "init")
 
     # Newline in repo_root relative to git_root
     if os.name != "nt":

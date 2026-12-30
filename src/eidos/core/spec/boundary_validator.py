@@ -1,6 +1,7 @@
 """Declarative architectural import boundary & monotonic ratchet evaluator (CMP-ARCHITECTURE-BOUNDARY-VALIDATOR)."""
 
 import contextlib
+from collections.abc import Collection, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -216,6 +217,352 @@ def _rel_doc_path(fp: Path, spec_root: Path, repo_root: Path) -> str:
     return res.as_posix()
 
 
+def _row_field(row: Any, key: str, default: Any = "") -> Any:
+    """Read a field from either a Mapping or a sqlite3.Row, returning ``default`` for missing or None."""
+    val = row.get(key, default) if isinstance(row, Mapping) else row[key]
+    return default if val is None else val
+
+
+def _extract_boundary_rule(raw_rule: Any) -> tuple[set[str], set[str], str]:
+    """Normalize an allow/deny boundary rule from a Mapping or ImportBoundaryRuleModel."""
+    if isinstance(raw_rule, Mapping):
+        allow_raw, deny_raw = raw_rule.get("allow") or (), raw_rule.get("deny") or ()
+        spec_path = str(raw_rule.get("spec_path") or "")
+    else:
+        allow_raw, deny_raw = getattr(raw_rule, "allow", ()) or (), getattr(raw_rule, "deny", ()) or ()
+        spec_path = str(getattr(raw_rule, "spec_path", "") or "")
+    allow_ids = {str(x).strip() for x in allow_raw if x and str(x).strip()}
+    deny_ids = {str(x).strip() for x in deny_raw if x and str(x).strip()}
+    return allow_ids, deny_ids, spec_path
+
+
+def _add_ratchet_entries(
+    ratchet_map: dict[tuple[str, str], tuple[int, str, str]],
+    raw_entries: Sequence[Any] | Mapping[tuple[str, str], Any] | None,
+    *,
+    default_spec_path: str,
+) -> None:
+    """Merge ratchet_baseline entries (sequence of dicts/models or pair->ceiling mapping) into ``ratchet_map``."""
+    if not raw_entries:
+        return
+    if isinstance(raw_entries, Mapping):
+        for (r_src_raw, r_dst_raw), ceiling in raw_entries.items():
+            r_src, r_dst = str(r_src_raw or "").strip(), str(r_dst_raw or "").strip()
+            if r_src and r_dst:
+                is_map = isinstance(ceiling, Mapping)
+                max_imp = int(ceiling.get("max_imports") or 0) if is_map else int(ceiling or 0)
+                reason = str(ceiling.get("reason") or "") if is_map else ""
+                spec_p = str(ceiling.get("spec_path") or default_spec_path) if is_map else default_spec_path
+                ratchet_map[(r_src, r_dst)] = (max_imp, reason, spec_p)
+        return
+    for rb in raw_entries:
+        is_map = isinstance(rb, Mapping)
+        r_src = str(_row_field(rb, "source") if is_map else (getattr(rb, "source", "") or "")).strip()
+        r_dst = str(_row_field(rb, "target") if is_map else (getattr(rb, "target", "") or "")).strip()
+        if r_src and r_dst:
+            raw_max = _row_field(rb, "max_imports", 0) if is_map else getattr(rb, "max_imports", 0)
+            reason = str(_row_field(rb, "reason") if is_map else (getattr(rb, "reason", "") or ""))
+            spec_p = (
+                str(_row_field(rb, "spec_path") if is_map else (getattr(rb, "spec_path", "") or ""))
+                or default_spec_path
+            )
+            ratchet_map[(r_src, r_dst)] = (int(raw_max or 0), reason, spec_p)
+
+
+def evaluate_boundary_rules(
+    couplings: Sequence[Any],
+    *,
+    container_boundaries: Mapping[str, Any] | None = None,
+    component_boundaries: Mapping[str, Any] | None = None,
+    container_tiers: Mapping[str, str] | None = None,
+    component_to_container: Mapping[str, str] | None = None,
+    tier_rules: Mapping[str, Any] | None = None,
+    enforce_declared_containers: bool = False,
+    declared_container_pairs: Collection[tuple[str, str]] | None = None,
+    ratchet_baseline: Sequence[Any] | Mapping[tuple[str, str], Any] | None = None,
+    arch_id: str = "ARCH-SYSTEM",
+    arch_spec_path: str = "",
+    arch_rules: Sequence[Mapping[str, Any]] | None = None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Evaluate allow/deny, tier_rules, enforce_declared_containers, and monotonic ratchet baselines purely in memory.
+
+    Accepts in-memory coupling edge records (dicts or ``sqlite3.Row`` objects containing
+    ``source_entity_id``, ``target_entity_id``, ``source_cnt_id``, ``target_cnt_id``,
+    ``provenance``, ``src_file``, ``line_start``, ``target_ref``) with zero SQLite, Git,
+    or filesystem I/O, returning ``(violations, shrink_candidates)``.
+    """
+    norm_cnt_bounds: dict[str, tuple[set[str], set[str], str]] = {}
+    for cnt_id, raw_rule in (container_boundaries or {}).items():
+        allow_ids, deny_ids, spec_p = _extract_boundary_rule(raw_rule)
+        if allow_ids or deny_ids:
+            norm_cnt_bounds[str(cnt_id)] = (allow_ids, deny_ids, spec_p)
+
+    norm_cmp_bounds: dict[str, tuple[set[str], set[str], str]] = {}
+    for cmp_id, raw_rule in (component_boundaries or {}).items():
+        allow_ids, deny_ids, spec_p = _extract_boundary_rule(raw_rule)
+        if allow_ids or deny_ids:
+            norm_cmp_bounds[str(cmp_id)] = (allow_ids, deny_ids, spec_p)
+
+    norm_arch_rules: list[tuple[str, str, dict[str, tuple[set[str], set[str]]], bool]] = []
+    ratchet_map: dict[tuple[str, str], tuple[int, str, str]] = {}
+
+    for arch_entry in arch_rules or ():
+        a_id = str(arch_entry.get("arch_id") or arch_id)
+        a_spec = str(arch_entry.get("spec_path") or "")
+        a_tiers: dict[str, tuple[set[str], set[str]]] = {}
+        for t_slug, raw_t_rule in (arch_entry.get("tier_rules") or {}).items():
+            t_allow, t_deny, _ = _extract_boundary_rule(raw_t_rule)
+            a_tiers[str(t_slug).strip()] = (t_allow, t_deny)
+        a_enforce = bool(arch_entry.get("enforce_declared_containers", False))
+        a_ratchets = arch_entry.get("ratchet_baseline")
+        _add_ratchet_entries(ratchet_map, a_ratchets, default_spec_path=a_spec)
+        if a_tiers or a_enforce or a_ratchets:
+            norm_arch_rules.append((a_id, a_spec, a_tiers, a_enforce))
+
+    if tier_rules or enforce_declared_containers or ratchet_baseline:
+        standalone_tiers: dict[str, tuple[set[str], set[str]]] = {}
+        for t_slug, raw_t_rule in (tier_rules or {}).items():
+            t_allow, t_deny, _ = _extract_boundary_rule(raw_t_rule)
+            standalone_tiers[str(t_slug).strip()] = (t_allow, t_deny)
+        _add_ratchet_entries(ratchet_map, ratchet_baseline, default_spec_path=arch_spec_path)
+        norm_arch_rules.append((arch_id, arch_spec_path, standalone_tiers, bool(enforce_declared_containers)))
+
+    if not norm_arch_rules and not norm_cnt_bounds and not norm_cmp_bounds:
+        return [], []
+
+    cnt_tiers_norm = {
+        str(k).strip(): str(v).strip() for k, v in (container_tiers or {}).items() if k and v and str(v).strip()
+    }
+    cmp_to_cnt_norm = {
+        str(k).strip(): str(v).strip() for k, v in (component_to_container or {}).items() if k and v and str(v).strip()
+    }
+    declared_pairs_set = {(str(s), str(d)) for s, d in (declared_container_pairs or ()) if s and d}
+
+    violations: list[dict[str, Any]] = []
+    shrink_candidates: list[dict[str, Any]] = []
+    handled_ratchet_pairs: set[tuple[str, str]] = set()
+
+    def _evaluate_pair(
+        src_id: str,
+        dst_id: str,
+        rule_name: str,
+        spec_rel: str,
+        ev_items: list[str],
+    ) -> None:
+        obs = len(ev_items)
+        r_entry = ratchet_map.get((src_id, dst_id))
+        handled_ratchet_pairs.add((src_id, dst_id))
+        if r_entry is None:
+            if obs > 0:
+                violations.append(
+                    {
+                        "source": src_id,
+                        "target": dst_id,
+                        "rule": rule_name,
+                        "observed_imports": obs,
+                        "max_imports": 0,
+                        "reason": "",
+                        "spec_path": spec_rel,
+                        "evidence": list(ev_items),
+                        "total_evidence": len(ev_items),
+                    }
+                )
+            return
+        max_imp, r_reason, r_spec = r_entry
+        if obs > max_imp:
+            violations.append(
+                {
+                    "source": src_id,
+                    "target": dst_id,
+                    "rule": rule_name,
+                    "observed_imports": obs,
+                    "max_imports": max_imp,
+                    "reason": r_reason,
+                    "spec_path": r_spec,
+                    "evidence": list(ev_items),
+                    "total_evidence": len(ev_items),
+                }
+            )
+        elif obs < max_imp:
+            shrink_candidates.append(
+                {
+                    "source": src_id,
+                    "target": dst_id,
+                    "observed_imports": obs,
+                    "max_imports": max_imp,
+                    "suggested_max_imports": obs,
+                    "action": "remove_entry" if obs == 0 else f"lower max_imports to {obs}",
+                    "spec_path": r_spec,
+                }
+            )
+
+    def _coupling_site_and_evidence(r: Any) -> tuple[tuple[str, int, str, str], str]:
+        src_file = str(_row_field(r, "src_file", ""))
+        line_start = int(_row_field(r, "line_start", 0) or 0)
+        target_ref = str(_row_field(r, "target_ref", ""))
+        provenance = str(_row_field(r, "provenance", ""))
+        return (src_file, line_start, target_ref, provenance), f"{src_file}:{line_start} -> {target_ref}"
+
+    pair_eval: dict[tuple[str, str], tuple[set[str], str, dict[tuple[str, int, str, str], str]]] = {}
+
+    def _record_pair_eval(
+        pair_key: tuple[str, str],
+        rule_name: str,
+        spec_rel: str,
+        site_key: tuple[str, int, str, str] | None = None,
+        ev: str | None = None,
+    ) -> None:
+        entry = pair_eval.get(pair_key)
+        if entry is None:
+            rule_set: set[str] = set()
+            ev_map: dict[tuple[str, int, str, str], str] = {}
+            pair_eval[pair_key] = (rule_set, spec_rel, ev_map)
+        else:
+            rule_set, _existing_spec, ev_map = entry
+        rule_set.add(rule_name)
+        if site_key is not None and ev is not None:
+            ev_map[site_key] = ev
+
+    couplings_by_src_ent: dict[str, list[Any]] = {}
+    cnt_coupling_rows: dict[tuple[str, str], list[Any]] = {}
+    for r in couplings:
+        src_ent = str(_row_field(r, "source_entity_id", ""))
+        if src_ent:
+            couplings_by_src_ent.setdefault(src_ent, []).append(r)
+        s_cnt = str(_row_field(r, "source_cnt_id", ""))
+        d_cnt = str(_row_field(r, "target_cnt_id", ""))
+        if s_cnt.startswith("CNT-") and d_cnt.startswith("CNT-") and s_cnt != d_cnt:
+            cnt_coupling_rows.setdefault((s_cnt, d_cnt), []).append(r)
+
+    # (a) Component-level CMP-*.import_boundary rules
+    for src_cmp, (allow_ids, deny_ids, cmp_rel) in sorted(norm_cmp_bounds.items()):
+        allow_has_cmp = any(x.startswith("CMP-") for x in allow_ids)
+        src_parent_cnt = cmp_to_cnt_norm.get(src_cmp, "")
+        for r in couplings_by_src_ent.get(src_cmp, ()):
+            dst_ent = str(_row_field(r, "target_entity_id", ""))
+            dst_cnt = str(_row_field(r, "target_cnt_id", ""))
+            site_key, ev = _coupling_site_and_evidence(r)
+            if dst_ent in deny_ids:
+                if (src_cmp, dst_ent) in ratchet_map:
+                    target_key = dst_ent
+                elif dst_cnt and (src_cmp, dst_cnt) in ratchet_map:
+                    target_key = dst_cnt
+                else:
+                    target_key = dst_ent
+                _record_pair_eval((src_cmp, target_key), f"{src_cmp}.import_boundary.deny", cmp_rel, site_key, ev)
+            elif dst_cnt and dst_cnt != src_parent_cnt and dst_cnt in deny_ids:
+                if dst_ent and (src_cmp, dst_ent) in ratchet_map:
+                    target_key = dst_ent
+                elif (src_cmp, dst_cnt) in ratchet_map:
+                    target_key = dst_cnt
+                else:
+                    target_key = dst_cnt
+                _record_pair_eval((src_cmp, target_key), f"{src_cmp}.import_boundary.deny", cmp_rel, site_key, ev)
+            elif allow_ids:
+                same_cnt = bool(src_parent_cnt and dst_cnt == src_parent_cnt)
+                if same_cnt and not allow_has_cmp:
+                    continue
+                if dst_ent not in allow_ids and (not dst_cnt or dst_cnt not in allow_ids):
+                    if (src_cmp, dst_ent) in ratchet_map:
+                        target_key = dst_ent
+                    elif dst_cnt and (src_cmp, dst_cnt) in ratchet_map:
+                        target_key = dst_cnt
+                    else:
+                        target_key = dst_ent if (allow_has_cmp or not dst_cnt) else dst_cnt
+                    _record_pair_eval((src_cmp, target_key), f"{src_cmp}.import_boundary.allow", cmp_rel, site_key, ev)
+
+    # (b), (c), (d) Cross-container rules: CNT-*.import_boundary -> ARCH-*.tier_rules -> enforce_declared_containers
+    ratchet_cnt_pairs: set[tuple[str, str]] = set()
+    for r_src, r_dst in ratchet_map:
+        src_c = r_src if r_src.startswith("CNT-") else cmp_to_cnt_norm.get(r_src, "")
+        dst_c = r_dst if r_dst.startswith("CNT-") else cmp_to_cnt_norm.get(r_dst, "")
+        if src_c.startswith("CNT-") and dst_c.startswith("CNT-") and src_c != dst_c:
+            ratchet_cnt_pairs.add((src_c, dst_c))
+
+    candidate_cnt_pairs = sorted(set(cnt_coupling_rows) | ratchet_cnt_pairs)
+    for s_cnt, d_cnt in candidate_cnt_pairs:
+        violated_rule = ""
+        violated_spec = ""
+        if s_cnt in norm_cnt_bounds:
+            c_allow, c_deny, c_rel = norm_cnt_bounds[s_cnt]
+            if d_cnt in c_deny:
+                violated_rule = f"{s_cnt}.import_boundary.deny"
+                violated_spec = c_rel
+            elif c_allow and d_cnt not in c_allow:
+                violated_rule = f"{s_cnt}.import_boundary.allow"
+                violated_spec = c_rel
+
+        if not violated_rule:
+            s_tier = cnt_tiers_norm.get(s_cnt, "")
+            d_tier = cnt_tiers_norm.get(d_cnt, "")
+            for a_id, a_spec, a_tiers, a_enforce in norm_arch_rules:
+                if s_tier and d_tier and s_tier in a_tiers:
+                    t_allow, t_deny = a_tiers[s_tier]
+                    if d_tier in t_deny:
+                        violated_rule = f"{a_id}.tier_rules.{s_tier}.deny({d_tier})"
+                        violated_spec = a_spec
+                        break
+                    if t_allow and d_tier not in t_allow:
+                        violated_rule = f"{a_id}.tier_rules.{s_tier}.allow({d_tier})"
+                        violated_spec = a_spec
+                        break
+                if a_enforce and (s_cnt, d_cnt) not in declared_pairs_set:
+                    violated_rule = f"{a_id}.enforce_declared_containers"
+                    violated_spec = a_spec
+                    break
+
+        if violated_rule:
+            # Pre-seed all ratchet entries spanning (s_cnt, d_cnt) so zero-import entries emit shrink candidates.
+            for r_src, r_dst in ratchet_map:
+                src_c = r_src if r_src.startswith("CNT-") else cmp_to_cnt_norm.get(r_src, "")
+                dst_c = r_dst if r_dst.startswith("CNT-") else cmp_to_cnt_norm.get(r_dst, "")
+                if src_c == s_cnt and dst_c == d_cnt:
+                    _record_pair_eval((r_src, r_dst), violated_rule, violated_spec)
+
+            # Partition coupling rows into the most specific matching ratchet bucket:
+            # (src_cmp, dst_cmp) -> (src_cmp, d_cnt) -> (s_cnt, dst_cmp) -> (s_cnt, d_cnt).
+            for r in cnt_coupling_rows.get((s_cnt, d_cnt), ()):
+                src_ent = str(_row_field(r, "source_entity_id", ""))
+                dst_ent = str(_row_field(r, "target_entity_id", ""))
+                site_key, ev = _coupling_site_and_evidence(r)
+                matched_key: tuple[str, str] | None = None
+                for cand_key in (
+                    (src_ent, dst_ent) if (src_ent and dst_ent) else None,
+                    (src_ent, d_cnt) if src_ent else None,
+                    (s_cnt, dst_ent) if dst_ent else None,
+                    (s_cnt, d_cnt),
+                ):
+                    if cand_key is not None and cand_key in ratchet_map:
+                        matched_key = cand_key
+                        break
+                bucket_key = matched_key or (s_cnt, d_cnt)
+                _record_pair_eval(bucket_key, violated_rule, violated_spec, site_key, ev)
+
+    for (b_src, b_dst), (rule_names, spec_rel, ev_by_site) in sorted(pair_eval.items()):
+        if ev_by_site or (b_src, b_dst) in ratchet_map:
+            ev_list = [ev for _, ev in sorted(ev_by_site.items())]
+            _evaluate_pair(b_src, b_dst, ", ".join(sorted(rule_names)), spec_rel, ev_list)
+
+    # Any ratchet_baseline entry absent from handled_ratchet_pairs has 0 active violating couplings
+    # (entity retired/deleted, pair explicitly allowed, or forbidding rule removed) -> suggest removal.
+    for (r_src, r_dst), (max_imp, _r_reason, r_spec) in sorted(ratchet_map.items()):
+        if (r_src, r_dst) in handled_ratchet_pairs:
+            continue
+        shrink_candidates.append(
+            {
+                "source": r_src,
+                "target": r_dst,
+                "observed_imports": 0,
+                "max_imports": max_imp,
+                "suggested_max_imports": 0,
+                "action": "remove_entry",
+                "spec_path": r_spec,
+            }
+        )
+
+    return violations, shrink_candidates
+
+
 def evaluate_import_boundaries(
     eidos_dir: Path,
     *,
@@ -265,11 +612,9 @@ def evaluate_import_boundaries(
         )
 
     arch_specs: list[tuple[str, str, Path, Any]] = []
-    cnt_bounds: dict[str, tuple[str, Path, Any]] = {}
-    cmp_bounds: dict[str, tuple[str, Path, Any]] = {}
+    cnt_bounds: dict[str, dict[str, Any]] = {}
+    cmp_bounds: dict[str, dict[str, Any]] = {}
     cnt_tiers: dict[str, str] = {}
-    cnt_rel_paths: dict[str, str] = {}
-    cmp_rel_paths: dict[str, str] = {}
     cmp_to_cnt: dict[str, str] = {}
 
     for doc in documents:
@@ -281,21 +626,27 @@ def evaluate_import_boundaries(
             if ibs.tier_rules or ibs.enforce_declared_containers or ibs.ratchet_baseline:
                 arch_specs.append((doc.doc_id, rel_p, doc.file_path, ibs))
         elif doc.doc_type == "tech/container":
-            cnt_rel_paths[doc.doc_id] = rel_p
             if doc.model.tier:
                 cnt_tiers[doc.doc_id] = doc.model.tier.strip()
             if doc.model.import_boundary is not None and (
                 doc.model.import_boundary.allow or doc.model.import_boundary.deny
             ):
-                cnt_bounds[doc.doc_id] = (rel_p, doc.file_path, doc.model.import_boundary)
+                cnt_bounds[doc.doc_id] = {
+                    "allow": {_res_id(x, doc.file_path) for x in doc.model.import_boundary.allow if x},
+                    "deny": {_res_id(x, doc.file_path) for x in doc.model.import_boundary.deny if x},
+                    "spec_path": rel_p,
+                }
         elif doc.doc_type == "tech/component":
-            cmp_rel_paths[doc.doc_id] = rel_p
             if doc.model.container:
                 cmp_to_cnt[doc.doc_id] = _res_id(doc.model.container, doc.file_path)
             if doc.model.import_boundary is not None and (
                 doc.model.import_boundary.allow or doc.model.import_boundary.deny
             ):
-                cmp_bounds[doc.doc_id] = (rel_p, doc.file_path, doc.model.import_boundary)
+                cmp_bounds[doc.doc_id] = {
+                    "allow": {_res_id(x, doc.file_path) for x in doc.model.import_boundary.allow if x},
+                    "deny": {_res_id(x, doc.file_path) for x in doc.model.import_boundary.deny if x},
+                    "spec_path": rel_p,
+                }
 
     if not arch_specs and not cnt_bounds and not cmp_bounds:
         return [], []
@@ -369,238 +720,35 @@ def evaluate_import_boundaries(
                     r for r in coupling_rows if normalize_rel_path(str(r["src_file"] or "")) not in excluded_src
                 ]
 
-    ratchet_map: dict[tuple[str, str], tuple[int, str, str]] = {}
-    for _arch_id, arch_rel, arch_fp, ibs in arch_specs:
-        for rb in ibs.ratchet_baseline:
-            r_src, r_dst = _res_id(rb.source, arch_fp), _res_id(rb.target, arch_fp)
-            if r_src and r_dst:
-                ratchet_map[(r_src, r_dst)] = (int(rb.max_imports), str(rb.reason or ""), arch_rel)
-
-    violations: list[dict[str, Any]] = []
-    shrink_candidates: list[dict[str, Any]] = []
-    handled_ratchet_pairs: set[tuple[str, str]] = set()
-
-    def _evaluate_pair(
-        src_id: str,
-        dst_id: str,
-        rule_name: str,
-        spec_rel: str,
-        ev_items: list[str],
-    ) -> None:
-        obs = len(ev_items)
-        r_entry = ratchet_map.get((src_id, dst_id))
-        handled_ratchet_pairs.add((src_id, dst_id))
-        if r_entry is None:
-            if obs > 0:
-                violations.append(
-                    {
-                        "source": src_id,
-                        "target": dst_id,
-                        "rule": rule_name,
-                        "observed_imports": obs,
-                        "max_imports": 0,
-                        "reason": "",
-                        "spec_path": spec_rel,
-                        "evidence": list(ev_items),
-                        "total_evidence": len(ev_items),
-                    }
-                )
-            return
-        max_imp, r_reason, r_spec = r_entry
-        if obs > max_imp:
-            violations.append(
-                {
-                    "source": src_id,
-                    "target": dst_id,
-                    "rule": rule_name,
-                    "observed_imports": obs,
-                    "max_imports": max_imp,
-                    "reason": r_reason,
-                    "spec_path": r_spec,
-                    "evidence": list(ev_items),
-                    "total_evidence": len(ev_items),
-                }
-            )
-        elif obs < max_imp:
-            shrink_candidates.append(
-                {
-                    "source": src_id,
-                    "target": dst_id,
-                    "observed_imports": obs,
-                    "max_imports": max_imp,
-                    "suggested_max_imports": obs,
-                    "action": "remove_entry" if obs == 0 else f"lower max_imports to {obs}",
-                    "spec_path": r_spec,
-                }
-            )
-
-    def _coupling_site_key(r: Any) -> tuple[str, int, str, str]:
-        return (
-            str(r["src_file"] or ""),
-            int(r["line_start"] or 0),
-            str(r["target_ref"] or ""),
-            str(r["provenance"] or ""),
-        )
-
-    pair_eval: dict[tuple[str, str], tuple[set[str], str, dict[tuple[str, int, str, str], str]]] = {}
-
-    def _record_pair_eval(
-        pair_key: tuple[str, str],
-        rule_name: str,
-        spec_rel: str,
-        site_key: tuple[str, int, str, str] | None = None,
-        ev: str | None = None,
-    ) -> None:
-        entry = pair_eval.get(pair_key)
-        if entry is None:
-            rule_set: set[str] = set()
-            ev_map: dict[tuple[str, int, str, str], str] = {}
-            pair_eval[pair_key] = (rule_set, spec_rel, ev_map)
-        else:
-            rule_set, _existing_spec, ev_map = entry
-        rule_set.add(rule_name)
-        if site_key is not None and ev is not None:
-            ev_map[site_key] = ev
-
-    # (a) Component-level CMP-*.import_boundary rules
-    for src_cmp, (cmp_rel, cmp_fp, ib) in sorted(cmp_bounds.items()):
-        allow_ids = {_res_id(x, cmp_fp) for x in ib.allow if x}
-        deny_ids = {_res_id(x, cmp_fp) for x in ib.deny if x}
-        allow_has_cmp = any(x.startswith("CMP-") for x in allow_ids)
-        src_parent_cnt = cmp_to_cnt.get(src_cmp, "")
-        for r in coupling_rows:
-            if r["source_entity_id"] != src_cmp:
-                continue
-            dst_ent = str(r["target_entity_id"] or "")
-            dst_cnt = str(r["target_cnt_id"] or "")
-            site_key = _coupling_site_key(r)
-            ev = f"{r['src_file']}:{r['line_start']} -> {r['target_ref']}"
-            if dst_ent in deny_ids:
-                if (src_cmp, dst_ent) in ratchet_map:
-                    target_key = dst_ent
-                elif dst_cnt and (src_cmp, dst_cnt) in ratchet_map:
-                    target_key = dst_cnt
-                else:
-                    target_key = dst_ent
-                _record_pair_eval((src_cmp, target_key), f"{src_cmp}.import_boundary.deny", cmp_rel, site_key, ev)
-            elif dst_cnt and dst_cnt != src_parent_cnt and dst_cnt in deny_ids:
-                if dst_ent and (src_cmp, dst_ent) in ratchet_map:
-                    target_key = dst_ent
-                elif (src_cmp, dst_cnt) in ratchet_map:
-                    target_key = dst_cnt
-                else:
-                    target_key = dst_cnt
-                _record_pair_eval((src_cmp, target_key), f"{src_cmp}.import_boundary.deny", cmp_rel, site_key, ev)
-            elif allow_ids:
-                same_cnt = bool(src_parent_cnt and dst_cnt == src_parent_cnt)
-                if same_cnt and not allow_has_cmp:
-                    continue
-                if dst_ent not in allow_ids and (not dst_cnt or dst_cnt not in allow_ids):
-                    if (src_cmp, dst_ent) in ratchet_map:
-                        target_key = dst_ent
-                    elif dst_cnt and (src_cmp, dst_cnt) in ratchet_map:
-                        target_key = dst_cnt
-                    else:
-                        target_key = dst_ent if (allow_has_cmp or not dst_cnt) else dst_cnt
-                    _record_pair_eval((src_cmp, target_key), f"{src_cmp}.import_boundary.allow", cmp_rel, site_key, ev)
-
-    # (b), (c), (d) Cross-container rules: CNT-*.import_boundary -> ARCH-*.tier_rules -> enforce_declared_containers
-    cnt_coupling_rows: dict[tuple[str, str], list[Any]] = {}
-    for r in coupling_rows:
-        s_cnt = str(r["source_cnt_id"] or "")
-        d_cnt = str(r["target_cnt_id"] or "")
-        if s_cnt.startswith("CNT-") and d_cnt.startswith("CNT-") and s_cnt != d_cnt:
-            cnt_coupling_rows.setdefault((s_cnt, d_cnt), []).append(r)
-
-    ratchet_cnt_pairs: set[tuple[str, str]] = set()
-    for r_src, r_dst in ratchet_map:
-        src_c = r_src if r_src.startswith("CNT-") else cmp_to_cnt.get(r_src, "")
-        dst_c = r_dst if r_dst.startswith("CNT-") else cmp_to_cnt.get(r_dst, "")
-        if src_c.startswith("CNT-") and dst_c.startswith("CNT-") and src_c != dst_c:
-            ratchet_cnt_pairs.add((src_c, dst_c))
-
-    candidate_cnt_pairs = sorted(set(cnt_coupling_rows) | ratchet_cnt_pairs)
-    for s_cnt, d_cnt in candidate_cnt_pairs:
-        violated_rule = ""
-        violated_spec = ""
-        if s_cnt in cnt_bounds:
-            c_rel, c_fp, c_ib = cnt_bounds[s_cnt]
-            c_allow = {_res_id(x, c_fp) for x in c_ib.allow if x}
-            c_deny = {_res_id(x, c_fp) for x in c_ib.deny if x}
-            if d_cnt in c_deny:
-                violated_rule = f"{s_cnt}.import_boundary.deny"
-                violated_spec = c_rel
-            elif c_allow and d_cnt not in c_allow:
-                violated_rule = f"{s_cnt}.import_boundary.allow"
-                violated_spec = c_rel
-
-        if not violated_rule:
-            s_tier = cnt_tiers.get(s_cnt, "")
-            d_tier = cnt_tiers.get(d_cnt, "")
-            for arch_id, arch_rel, _arch_fp, ibs in arch_specs:
-                if s_tier and d_tier and s_tier in ibs.tier_rules:
-                    t_rule = ibs.tier_rules[s_tier]
-                    if d_tier in t_rule.deny:
-                        violated_rule = f"{arch_id}.tier_rules.{s_tier}.deny({d_tier})"
-                        violated_spec = arch_rel
-                        break
-                    if t_rule.allow and d_tier not in t_rule.allow:
-                        violated_rule = f"{arch_id}.tier_rules.{s_tier}.allow({d_tier})"
-                        violated_spec = arch_rel
-                        break
-                if ibs.enforce_declared_containers and (s_cnt, d_cnt) not in declared_ctr_pairs:
-                    violated_rule = f"{arch_id}.enforce_declared_containers"
-                    violated_spec = arch_rel
-                    break
-
-        if violated_rule:
-            # Pre-seed all ratchet entries spanning (s_cnt, d_cnt) so zero-import entries emit shrink candidates.
-            for r_src, r_dst in ratchet_map:
-                src_c = r_src if r_src.startswith("CNT-") else cmp_to_cnt.get(r_src, "")
-                dst_c = r_dst if r_dst.startswith("CNT-") else cmp_to_cnt.get(r_dst, "")
-                if src_c == s_cnt and dst_c == d_cnt:
-                    _record_pair_eval((r_src, r_dst), violated_rule, violated_spec)
-
-            # Partition coupling rows into the most specific matching ratchet bucket:
-            # (src_cmp, dst_cmp) -> (src_cmp, d_cnt) -> (s_cnt, dst_cmp) -> (s_cnt, d_cnt).
-            for r in cnt_coupling_rows.get((s_cnt, d_cnt), []):
-                src_ent = str(r["source_entity_id"] or "")
-                dst_ent = str(r["target_entity_id"] or "")
-                site_key = _coupling_site_key(r)
-                ev = f"{r['src_file']}:{r['line_start']} -> {r['target_ref']}"
-                matched_key: tuple[str, str] | None = None
-                for cand_key in (
-                    (src_ent, dst_ent) if (src_ent and dst_ent) else None,
-                    (src_ent, d_cnt) if src_ent else None,
-                    (s_cnt, dst_ent) if dst_ent else None,
-                    (s_cnt, d_cnt),
-                ):
-                    if cand_key is not None and cand_key in ratchet_map:
-                        matched_key = cand_key
-                        break
-                bucket_key = matched_key or (s_cnt, d_cnt)
-                _record_pair_eval(bucket_key, violated_rule, violated_spec, site_key, ev)
-
-    for (b_src, b_dst), (rule_names, spec_rel, ev_by_site) in sorted(pair_eval.items()):
-        if ev_by_site or (b_src, b_dst) in ratchet_map:
-            ev_list = [ev for _, ev in sorted(ev_by_site.items())]
-            _evaluate_pair(b_src, b_dst, ", ".join(sorted(rule_names)), spec_rel, ev_list)
-
-    # Any ratchet_baseline entry absent from handled_ratchet_pairs has 0 active violating couplings
-    # (entity retired/deleted, pair explicitly allowed, or forbidding rule removed) -> suggest removal.
-    for (r_src, r_dst), (max_imp, _r_reason, r_spec) in sorted(ratchet_map.items()):
-        if (r_src, r_dst) in handled_ratchet_pairs:
-            continue
-        shrink_candidates.append(
+    resolved_arch_rules: list[dict[str, Any]] = []
+    for arch_id, arch_rel, arch_fp, ibs in arch_specs:
+        resolved_ratchets = [
             {
                 "source": r_src,
                 "target": r_dst,
-                "observed_imports": 0,
-                "max_imports": max_imp,
-                "suggested_max_imports": 0,
-                "action": "remove_entry",
-                "spec_path": r_spec,
+                "max_imports": int(rb.max_imports),
+                "reason": str(rb.reason or ""),
+                "spec_path": arch_rel,
+            }
+            for rb in ibs.ratchet_baseline
+            if (r_src := _res_id(rb.source, arch_fp)) and (r_dst := _res_id(rb.target, arch_fp))
+        ]
+        resolved_arch_rules.append(
+            {
+                "arch_id": arch_id,
+                "spec_path": arch_rel,
+                "tier_rules": ibs.tier_rules,
+                "enforce_declared_containers": bool(ibs.enforce_declared_containers),
+                "ratchet_baseline": resolved_ratchets,
             }
         )
 
-    return violations, shrink_candidates
+    return evaluate_boundary_rules(
+        coupling_rows,
+        container_boundaries=cnt_bounds,
+        component_boundaries=cmp_bounds,
+        container_tiers=cnt_tiers,
+        component_to_container=cmp_to_cnt,
+        declared_container_pairs=declared_ctr_pairs,
+        arch_rules=resolved_arch_rules,
+    )

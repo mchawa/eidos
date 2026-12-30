@@ -1,66 +1,46 @@
 import * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { createRoot, type Root } from "react-dom/client";
-import { afterEach, describe, expect, test } from "vitest";
-import { DesignView } from "@/components/views/DesignView";
+import { afterEach, describe, expect, test, vi } from "vitest";
+import { FullscreenDialog } from "@/components/ui/FullscreenDialog";
+import { DesignView, normalizeNamedItem } from "@/components/views/DesignView";
+import {
+  FlowCard,
+  FlowFullscreenDialog,
+  FlowStepsList,
+} from "@/components/views/design/DesignFlowsSection";
 import { CatalogView } from "@/components/views/CatalogView";
 import { BusinessView } from "@/components/views/BusinessView";
 import { DeltasView } from "@/components/views/DeltasView";
 import { EntityLabelProvider } from "@/lib/presentation";
-import type { PortalData } from "@/types";
+import type { SpecFlow } from "@/types";
+import {
+  makePortalData,
+  makeSpecItem,
+  mountElement,
+  setSelectValue,
+  unmountAllMounted,
+} from "./helpers";
 
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-
-let mountedContainer: HTMLDivElement | null = null;
-let mountedRoot: Root | null = null;
+vi.mock("@/lib/mermaid", async () => {
+  const { createMermaidMockModule } = await import("./helpers");
+  return createMermaidMockModule();
+});
 
 afterEach(async () => {
-  if (mountedRoot) {
-    await React.act(async () => {
-      mountedRoot!.unmount();
-    });
-    mountedRoot = null;
-  }
-  if (mountedContainer) {
-    mountedContainer.remove();
-    mountedContainer = null;
-  }
+  await unmountAllMounted();
+  vi.restoreAllMocks();
 });
 
 describe("INV-PORTAL-LIVE-DRIFT-SSE: DesignView schema resilience", () => {
   test("INV-PORTAL-LIVE-DRIFT-SSE: renders object/string UIC states, string/object variants, and polymorphic screen slots without throwing", () => {
     const invPfx = "INV";
-    const data: PortalData = {
+    const data = makePortalData({
       overview: {
         system_id: "SYS-TEST",
         system_title: "Test System",
         total_specs: 6,
         valid_specs: 6,
-        is_clean: true,
-        domains_count: 0,
-        capabilities_count: 0,
-        policies_count: 0,
-        personas_count: 0,
-        components_count: 0,
-        contracts_count: 0,
-        deltas_count: 0,
         invariants_count: 1,
-        decisions_count: 0,
-      },
-      specs: [],
-      components: [],
-      contracts: [],
-      domains: [],
-      capabilities: [],
-      personas: [],
-      policies: [],
-      invariants: [],
-      decisions: [],
-      deltas: {
-        proposed: [],
-        in_review: [],
-        approved: [],
-        applied: [],
       },
       design_systems: [
         {
@@ -133,13 +113,7 @@ describe("INV-PORTAL-LIVE-DRIFT-SSE: DesignView schema resilience", () => {
           ],
         },
       ],
-      flows: [],
-      diagrams: {
-        c4_context: "",
-        c4_containers: "",
-        c4_components: {},
-      },
-    };
+    });
 
     const html = renderToStaticMarkup(
       React.createElement(
@@ -168,46 +142,37 @@ describe("INV-PORTAL-LIVE-DRIFT-SSE: DesignView schema resilience", () => {
   test("INV-PORTAL-DOCS-READER-AND-FLOW-FULLSCREEN: renders Full Screen flow controls, default Catalog Docs Reader, Business rules table, and Timeline Deltas without raw IDs", () => {
     const invPfx = "INV";
     const syntheticRuleId = `${invPfx}-BILLING-LEDGER-BALANCE`;
-    const data: PortalData = {
+    const data = makePortalData({
       overview: {
         system_id: "SYS-ACME",
         system_title: "Acme Platform",
         total_specs: 2,
         valid_specs: 2,
-        is_clean: true,
         domains_count: 1,
         capabilities_count: 1,
-        policies_count: 0,
-        personas_count: 0,
-        components_count: 0,
-        contracts_count: 0,
         deltas_count: 1,
         invariants_count: 1,
-        decisions_count: 0,
       },
       specs: [
-        {
+        makeSpecItem({
           id: "SYS-ACME",
           title: "Acme Platform",
           type: "product/system",
           path: "eidos/system.md",
-          is_valid: true,
           body: "# Acme Platform\n\n## Overview\nPlatform overview prose.",
-        },
-        {
+        }),
+        makeSpecItem({
           id: "DOM-BILLING",
           title: "Billing Domain",
           type: "product/domain",
           path: "eidos/domains/billing/domain.md",
-          is_valid: true,
           body: "# Billing Domain\n\n## Vision\nManages invoices.",
-        },
-        {
+        }),
+        makeSpecItem({
           id: "CAP-INVOICING",
           title: "Automated Invoicing",
           type: "product/capability",
           path: "eidos/domains/billing/capabilities/invoicing.md",
-          is_valid: true,
           frontmatter: {
             domain: "DOM-BILLING",
             technical: {
@@ -221,10 +186,8 @@ describe("INV-PORTAL-LIVE-DRIFT-SSE: DesignView schema resilience", () => {
             },
           },
           body: "# Automated Invoicing\n\n## Intent\nGenerates monthly invoices.",
-        },
+        }),
       ],
-      components: [],
-      contracts: [],
       domains: [
         {
           id: "DOM-BILLING",
@@ -242,19 +205,17 @@ describe("INV-PORTAL-LIVE-DRIFT-SSE: DesignView schema resilience", () => {
           status: "active",
         },
       ],
-      personas: [],
-      policies: [],
       invariants: [
         {
           id: syntheticRuleId,
           rule: "Every ledger entry must balance debits and credits.",
           category: "reliability",
           severity: "blocking",
+          source_type: "capability",
           source_title: "Automated Invoicing",
           test_binding: "tests/test_billing.py::test_balance",
         },
       ],
-      decisions: [],
       deltas: {
         proposed: [
           {
@@ -266,13 +227,8 @@ describe("INV-PORTAL-LIVE-DRIFT-SSE: DesignView schema resilience", () => {
             mutations: [{ operation: "update", target: "CAP-INVOICING" }],
           },
         ],
-        in_review: [],
-        approved: [],
-        applied: [],
       },
-      design_systems: [
-        { id: "DS-ACME", title: "Acme Design System", tokens: {} },
-      ],
+      design_systems: [{ id: "DS-ACME", title: "Acme Design System", tokens: {} }],
       clients: [
         {
           id: "CLT-WEB",
@@ -282,8 +238,6 @@ describe("INV-PORTAL-LIVE-DRIFT-SSE: DesignView schema resilience", () => {
           screens: [],
         },
       ],
-      ui_components: [],
-      screens: [],
       flows: [
         {
           id: "FLOW-CHECKOUT",
@@ -302,8 +256,7 @@ describe("INV-PORTAL-LIVE-DRIFT-SSE: DesignView schema resilience", () => {
           mermaid: "sequenceDiagram\n  Web->>Mobile: Sync",
         },
       ],
-      diagrams: { c4_context: "", c4_containers: "", c4_components: {} },
-    };
+    });
 
     const designHtml = renderToStaticMarkup(
       React.createElement(EntityLabelProvider, { data }, React.createElement(DesignView, { data }))
@@ -349,33 +302,13 @@ describe("INV-PORTAL-LIVE-DRIFT-SSE: DesignView schema resilience", () => {
   });
 
   test("INV-PORTAL-DOCS-READER-AND-FLOW-FULLSCREEN: clicking Full Screen on a flow opens #flowFullscreenDialog with toggleable Steps and closes cleanly", async () => {
-    const data: PortalData = {
+    const data = makePortalData({
       overview: {
         system_id: "SYS-ACME",
         system_title: "Acme Platform",
         total_specs: 1,
         valid_specs: 1,
-        is_clean: true,
-        domains_count: 0,
-        capabilities_count: 0,
-        policies_count: 0,
-        personas_count: 0,
-        components_count: 0,
-        contracts_count: 0,
-        deltas_count: 0,
-        invariants_count: 0,
-        decisions_count: 0,
       },
-      specs: [],
-      components: [],
-      contracts: [],
-      domains: [],
-      capabilities: [],
-      personas: [],
-      policies: [],
-      invariants: [],
-      decisions: [],
-      deltas: { proposed: [], in_review: [], approved: [], applied: [] },
       design_systems: [{ id: "DS-ACME", title: "Acme Design System", tokens: {} }],
       clients: [
         {
@@ -386,8 +319,6 @@ describe("INV-PORTAL-LIVE-DRIFT-SSE: DesignView schema resilience", () => {
           screens: [],
         },
       ],
-      ui_components: [],
-      screens: [],
       flows: [
         {
           id: "FLOW-CHECKOUT",
@@ -399,20 +330,13 @@ describe("INV-PORTAL-LIVE-DRIFT-SSE: DesignView schema resilience", () => {
           mermaid: "flowchart LR\n  Cart --> Pay",
         },
       ],
-      diagrams: { c4_context: "", c4_containers: "", c4_components: {} },
-    };
-
-    mountedContainer = document.createElement("div");
-    document.body.appendChild(mountedContainer);
-    mountedRoot = createRoot(mountedContainer);
-
-    await React.act(async () => {
-      mountedRoot!.render(
-        React.createElement(EntityLabelProvider, { data }, React.createElement(DesignView, { data }))
-      );
     });
 
-    const expandBtn = mountedContainer.querySelector<HTMLButtonElement>(
+    const { container } = await mountElement(
+      React.createElement(EntityLabelProvider, { data }, React.createElement(DesignView, { data }))
+    );
+
+    const expandBtn = container.querySelector<HTMLButtonElement>(
       'button[data-flow-fullscreen="FLOW-CHECKOUT"]'
     );
     expect(expandBtn).not.toBeNull();
@@ -421,7 +345,7 @@ describe("INV-PORTAL-LIVE-DRIFT-SSE: DesignView schema resilience", () => {
       expandBtn!.click();
     });
 
-    const dialog = mountedContainer.querySelector<HTMLDialogElement>("#flowFullscreenDialog");
+    const dialog = container.querySelector<HTMLDialogElement>("#flowFullscreenDialog");
     expect(dialog).not.toBeNull();
     expect(dialog!.hasAttribute("open")).toBe(true);
     expect(dialog!.textContent).toContain("Checkout Journey");
@@ -434,4 +358,347 @@ describe("INV-PORTAL-LIVE-DRIFT-SSE: DesignView schema resilience", () => {
     });
     expect(dialog!.hasAttribute("open")).toBe(false);
   });
+
+  test("handles W3C DTCG object/alpha $value tokens, dynamic spacing width, normalizeNamedItem, and activeClient/activeScreen sync", async () => {
+    expect(normalizeNamedItem("compact")).toEqual({ name: "compact" });
+    expect(normalizeNamedItem({ name: "loading", description: "Fetching rows" })).toEqual({
+      name: "loading",
+      description: "Fetching rows",
+    });
+
+    const data = makePortalData({
+      design_systems: [
+        {
+          id: "DS-DTCG",
+          title: "DTCG Design System",
+          status: "active",
+          brand_name: "DTCG",
+          tokens: {
+            color: {
+              brand: {
+                primary: { $value: { colorSpace: "srgb", components: [0.2, 0.4, 0.8] }, $description: "Brand blue" },
+                translucent: {
+                  $value: { colorSpace: "srgb", components: [1, 0, 0], hex: "#ff0000", alpha: 0.5 },
+                  $type: "color",
+                },
+                accent: { $value: { hex: "#0f0", alpha: 0.25 }, $type: "color" },
+                p3: { $value: { colorSpace: "display-p3", components: [1, 0.2, 0.1], alpha: 0.5 }, $type: "color" },
+              },
+            },
+            spacing: {
+              sm: { $value: { value: 12, unit: "px" } },
+              md: { $value: { value: 16, unit: "px" }, $type: "dimension" },
+            },
+            border: {
+              radius: { md: { $value: { value: 10, unit: "px" } } },
+            },
+            typography: {
+              font_family: {
+                sans: { $value: ["Inter", "sans-serif"] },
+                mono: { $value: ["JetBrains Mono", "monospace"] },
+              },
+            },
+          },
+          body: "# DTCG",
+        },
+      ],
+      clients: [
+        { id: "CLT-WEB", title: "Web App", platform: "web", design_system: "DS-DTCG", screens: [] },
+      ],
+      screens: [
+        { id: "SCR-HOME", title: "Home", client: "CLT-WEB", route: "/", states: ["idle"], body: "# Home" },
+      ],
+    });
+
+    const html = renderToStaticMarkup(
+      React.createElement(EntityLabelProvider, { data }, React.createElement(DesignView, { data })),
+    );
+    expect(html).toContain("#3366cc");
+    expect(html).toContain("12px");
+    expect(html).toContain("width:42px");
+    expect(html).not.toContain(">8px<");
+    expect(html).toContain("Inter, sans-serif");
+    expect(html).toContain("rgba(255, 0, 0, 0.5)");
+    expect(html).toContain("rgba(0, 255, 0, 0.25)");
+    expect(html).toContain("color(display-p3 1 0.2 0.1 / 0.5)");
+    expect(html).toContain("16px");
+    expect(html).not.toContain('{"value":16,"unit":"px"}');
+    expect(html).toContain("background-color:rgba(255, 0, 0, 0.5)");
+    expect(html).toContain("background-color:color(display-p3 1 0.2 0.1 / 0.5)");
+
+    // Mount with empty clients/screens first, then live-update with populated client & screen
+    const emptyData = makePortalData({ design_systems: data.design_systems });
+    const { container, rerender } = await mountElement(
+      React.createElement(EntityLabelProvider, { data: emptyData }, React.createElement(DesignView, { data: emptyData })),
+    );
+    await rerender(
+      React.createElement(EntityLabelProvider, { data }, React.createElement(DesignView, { data })),
+    );
+    expect(container.querySelector<HTMLSelectElement>("#designClientSelect")?.value).toBe("CLT-WEB");
+    const pressedPills = Array.from(container.querySelectorAll('button[aria-pressed="true"]'));
+    expect(pressedPills.some((btn) => btn.textContent?.includes("Home"))).toBe(true);
+  });
+
+  test("filters client screens to activeClient.id when activeClient.screens is empty and switches active client on FLOW-* deep links (C5)", async () => {
+    const data = makePortalData({
+      design_systems: [{ id: "DS-ACME", title: "Acme DS", tokens: {} }],
+      clients: [
+        { id: "CLT-WEB", title: "Web Portal Client", platform: "web", design_system: "DS-ACME", screens: [] },
+        { id: "CLT-MOBILE", title: "Mobile Client", platform: "ios", design_system: "DS-ACME", screens: [] },
+      ],
+      screens: [
+        { id: "SCR-DASHBOARD", title: "Billing Dashboard", client: "CLT-WEB", route: "/dashboard" },
+      ],
+      flows: [
+        {
+          id: "FLOW-WEB",
+          title: "Web Checkout",
+          client: "CLT-WEB",
+          flow_type: "user_journey",
+          steps: [{ step: 1, action: "Click checkout" }],
+          body: "# Web Checkout\n\nWeb checkout flow body.",
+        },
+        {
+          id: "FLOW-MOBILE",
+          title: "Mobile Tap",
+          client: "CLT-MOBILE",
+          flow_type: "user_journey",
+          steps: [{ step: 1, action: "Tap pay" }],
+          body: "# Mobile Tap\n\nMobile tap flow body.",
+        },
+      ],
+    });
+
+    const { container, rerender } = await mountElement(
+      React.createElement(EntityLabelProvider, { data }, React.createElement(DesignView, { data })),
+    );
+    const clientSelect = container.querySelector<HTMLSelectElement>("#designClientSelect")!;
+    expect(clientSelect).not.toBeNull();
+    const details = () => container.querySelector("#activeClientDetails")!.textContent || "";
+    expect(details()).toContain("Supported Screens (1)");
+    expect(details()).toContain("Billing Dashboard");
+
+    await React.act(async () => {
+      setSelectValue(clientSelect, "CLT-MOBILE");
+    });
+    expect(details()).toContain("Supported Screens (0)");
+    expect(details()).not.toContain("Billing Dashboard");
+
+    // Deep-link to FLOW-MOBILE switches active client to CLT-MOBILE and shows Mobile Tap in #clientFlowsPanel
+    await rerender(
+      React.createElement(
+        EntityLabelProvider,
+        { data },
+        React.createElement(DesignView, {
+          data,
+          darkMode: true,
+          initialSelectedId: "FLOW-MOBILE",
+          initialSelectedNonce: 1,
+        }),
+      ),
+    );
+    const flowSelect = container.querySelector<HTMLSelectElement>("#designClientSelect")!;
+    expect(flowSelect.value).toBe("CLT-MOBILE");
+    expect(container.querySelector("#clientFlowsPanel")?.textContent).toContain("Mobile Tap");
+    expect(container.querySelector("#clientFlowsPanel")?.textContent).not.toContain("Web Checkout");
+
+    await React.act(async () => {
+      setSelectValue(flowSelect, "CLT-WEB");
+    });
+    expect(container.querySelector("#clientFlowsPanel")?.textContent).toContain("Web Checkout");
+    expect(container.querySelector("#clientFlowsPanel")?.textContent).not.toContain("Mobile Tap");
+
+    // Omnichannel flow with lowercase clients[] entry selects CLT-MOBILE and renders it
+    const omniData = makePortalData({
+      ...data,
+      flows: [
+        ...data.flows,
+        {
+          id: "FLOW-OMNI-MOBILE",
+          title: "Omni Mobile Sync",
+          client: "omnichannel",
+          clients: ["clt-mobile"],
+          flow_type: "cross_client",
+          steps: [{ step: 1, action: "Sync state" }],
+          body: "# Omni Mobile Sync\n\nBody.",
+        },
+      ],
+    });
+    await rerender(
+      React.createElement(
+        EntityLabelProvider,
+        { data: omniData },
+        React.createElement(DesignView, {
+          data: omniData,
+          darkMode: true,
+          initialSelectedId: "FLOW-OMNI-MOBILE",
+          initialSelectedNonce: 2,
+        }),
+      ),
+    );
+    expect(container.querySelector<HTMLSelectElement>("#designClientSelect")?.value).toBe("CLT-MOBILE");
+    expect(container.querySelector("#clientFlowsPanel")?.textContent).toContain("Omni Mobile Sync");
+  });
+
+  test("PORTAL-6 & F7: FlowStepsList/FlowCard/FlowFullscreenDialog survive malformed step objects and UI cards reject placeholder test_bindings", async () => {
+    const malformedFlow = {
+      id: "FLOW-BAD",
+      title: "Malformed Checkout Flow",
+      status: "draft",
+      flow_type: "client_internal",
+      client: null,
+      clients: [],
+      capabilities: [],
+      description: { unexpected: "object" } as unknown as string,
+      steps: [
+        {
+          step: { nested: 1 } as unknown as number,
+          title: { bad: true } as unknown as string,
+          action: "Click Pay",
+          outcome: { obj: 2 } as unknown as string,
+        },
+      ],
+      mermaid: "",
+    } as SpecFlow;
+
+    const { container } = await mountElement(
+      React.createElement(
+        "div",
+        null,
+        React.createElement(FlowStepsList, { steps: malformedFlow.steps!, variant: "card" }),
+        React.createElement(FlowStepsList, { steps: malformedFlow.steps!, variant: "ordered" }),
+        React.createElement(FlowCard, {
+          flow: malformedFlow,
+          badgeLabel: "Flow",
+          stepsHeading: "Steps",
+          diagramHeading: "Diagram",
+          diagramIdPrefix: "flow",
+          minHeight: "200px",
+          expandedHeight: "400px",
+          onOpenFullscreen: () => {},
+        }),
+        React.createElement(FlowFullscreenDialog, {
+          fullscreenFlow: malformedFlow,
+          showFullscreenSteps: true,
+          onToggleSteps: () => {},
+          onClose: () => {},
+          onReadSpec: () => {},
+        }),
+      ),
+    );
+    expect(container.textContent).toContain("Click Pay");
+    expect(container.textContent).toContain("Malformed Checkout Flow");
+
+    // F7: DesignView UI component cards reject TBD / none / N/A and check all invariants
+    const invPfx = "INV";
+    const designData = makePortalData({
+      design_systems: [{ id: "DS-ACME", title: "Acme Design System", tokens: {} }],
+      ui_components: [
+        {
+          id: "UIC-BTN-REAL",
+          title: "Verified Button",
+          design_system: "DS-ACME",
+          category: "action",
+          invariants: [{ id: `${invPfx}-UIC-REAL`, rule: "Real UI binding.", test_binding: "tests/test_ui.py::test_btn" }],
+        },
+        {
+          id: "UIC-BTN-SECOND-REAL",
+          title: "Multi-Rule Button",
+          design_system: "DS-ACME",
+          category: "action",
+          invariants: [
+            { id: `${invPfx}-UIC-TBD-FIRST`, rule: "Placeholder first.", test_binding: "TBD" },
+            { id: `${invPfx}-UIC-REAL-SECOND`, rule: "Real second binding.", test_binding: "tests/test_ui.py::test_focus" },
+          ],
+        },
+        {
+          id: "UIC-BTN-TBD",
+          title: "Pending Button",
+          design_system: "DS-ACME",
+          category: "action",
+          invariants: [{ id: `${invPfx}-UIC-TBD`, rule: "Placeholder TBD.", test_binding: "TBD" }],
+        },
+        {
+          id: "UIC-BTN-NONE",
+          title: "Unbound Button",
+          design_system: "DS-ACME",
+          category: "action",
+          invariants: [
+            { id: `${invPfx}-UIC-NONE`, rule: "Placeholder none.", test_binding: "none" },
+            { id: `${invPfx}-UIC-NA`, rule: "Placeholder N/A.", test_binding: "N/A" },
+          ],
+        },
+      ],
+    });
+    const { container: cDesign } = await mountElement(
+      React.createElement(EntityLabelProvider, { data: designData }, React.createElement(DesignView, { data: designData })),
+    );
+    expect(cDesign.textContent).toContain("Verified Button");
+    expect(cDesign.textContent).toContain("Multi-Rule Button");
+    expect(cDesign.textContent).toContain("Pending Button");
+    expect(cDesign.textContent).toContain("Unbound Button");
+    expect((cDesign.textContent || "").match(/Test Verified/g)?.length).toBe(2);
+  });
+
+  test("INV-PORTAL-UNIFIED-STAGE-DRAWER-AND-SELECTION: FullscreenDialog sets closedby='any', toggles open state, light-dismisses only when press and release are outside, and handles Escape", async () => {
+    let closedCount = 0;
+    const { container } = await mountElement(
+      React.createElement(
+        FullscreenDialog,
+        {
+          id: "testFullscreenDlg",
+          open: true,
+          onClose: () => {
+            closedCount += 1;
+          },
+          title: "Interactive Flow Stage",
+        },
+        React.createElement("div", null, "Dialog Body"),
+      ),
+    );
+    const dlg = container.querySelector<HTMLDialogElement>("#testFullscreenDlg")!;
+    expect(dlg).not.toBeNull();
+    expect(dlg.getAttribute("closedby")).toBe("any");
+    expect(dlg.hasAttribute("open")).toBe(true);
+    expect(dlg.textContent).toContain("Interactive Flow Stage");
+    const headingEl = dlg.querySelector("h2")!;
+    expect(headingEl).not.toBeNull();
+    expect(dlg.querySelector("h1")).toBeNull();
+    expect(headingEl.textContent).toBe("Interactive Flow Stage");
+    expect(dlg.getAttribute("aria-labelledby")).toBe(headingEl.id);
+
+    dlg.getBoundingClientRect = () =>
+      ({ left: 100, right: 500, top: 100, bottom: 400, width: 400, height: 300 }) as DOMRect;
+
+    // Press inside, release outside -> must NOT dismiss
+    await React.act(async () => {
+      dlg.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, clientX: 200, clientY: 200 }));
+      dlg.dispatchEvent(new MouseEvent("pointerup", { bubbles: true, clientX: 20, clientY: 20 }));
+    });
+    expect(closedCount).toBe(0);
+
+    // Press outside AND release outside -> light-dismisses
+    await React.act(async () => {
+      dlg.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, clientX: 20, clientY: 20 }));
+      dlg.dispatchEvent(new MouseEvent("pointerup", { bubbles: true, clientX: 25, clientY: 25 }));
+    });
+    expect(closedCount).toBe(1);
+
+    // Escape keydown fallback invokes onClose and stops propagation
+    let bubbledEscape = false;
+    const onBodyKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") bubbledEscape = true;
+    };
+    document.body.addEventListener("keydown", onBodyKeyDown);
+    try {
+      await React.act(async () => {
+        dlg.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      });
+      expect(closedCount).toBe(2);
+      expect(bubbledEscape).toBe(false);
+    } finally {
+      document.body.removeEventListener("keydown", onBodyKeyDown);
+    }
+  });
 });
+

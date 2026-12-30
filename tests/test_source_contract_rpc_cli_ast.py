@@ -31,36 +31,14 @@ from eidos.core.spec.contracts.source_rpc import (
     _extract_trpc_procedures_from_chunk,
     _sg_parse_rpc_root,
 )
-from eidos.core.spec.models import SpecDocument, ValidationReport
+from eidos.core.spec.models import ValidationReport
+from tests._helpers import make_contract_doc as _make_contract_doc
+from tests._helpers import write_text as _write
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 _IDENT_ST = st.from_regex(r"[a-z][a-z0-9]{1,8}", fullmatch=True)
-_PASCAL_ST = st.from_regex(r"[A-Z][a-z]{2,7}[A-Z][a-z]{2,7}", fullmatch=True)
 _FLAG_ST = st.from_regex(r"[a-z][a-z0-9-]{2,10}[a-z0-9]", fullmatch=True)
-
-
-def _write(path: Path, text: str) -> Path:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text, encoding="utf-8")
-    return path
-
-
-def _make_contract_doc(tmp_path: Path, doc_id: str, protocol: str, spec_file: str, body: str) -> SpecDocument:
-    return SpecDocument(
-        file_path=tmp_path / f"{doc_id.lower()}.md",
-        doc_id=doc_id,
-        doc_type="tech/contract",
-        frontmatter={
-            "type": "tech/contract",
-            "id": doc_id,
-            "title": doc_id,
-            "status": "active",
-            "protocol": protocol,
-            "specification_file": spec_file,
-        },
-        body=body,
-    )
 
 
 def test_inv_contract_parity_rpc_cli_ast_decomposition(tmp_path: Path) -> None:
@@ -375,85 +353,174 @@ var opt2 = new Option("""--strict""");
     ]
 
 
-@settings(max_examples=25, deadline=None)
+_WORD_ST = st.from_regex(r"[a-z]{2,7}", fullmatch=True)
+_TRPC_CHAIN_ST = st.sampled_from(
+    (
+        "query",
+        "mutation",
+        "subscription",
+        "input_query",
+        "input_mutation",
+        "use_subscription",
+    )
+)
+
+
+@st.composite
+def _trpc_proc_specs(draw: st.DrawFn) -> list[tuple[str, str]]:
+    names = draw(st.lists(_IDENT_ST, min_size=1, max_size=5, unique=True))
+    return [(name, draw(_TRPC_CHAIN_ST)) for name in names]
+
+
+@settings(max_examples=80, deadline=None, derandomize=True)
 @given(
-    proc_names=st.lists(_IDENT_ST, min_size=1, max_size=5, unique=True),
+    proc_specs=_trpc_proc_specs(),
     group_name=_IDENT_ST,
     decoy_name=_IDENT_ST,
+    router_fn=st.sampled_from(("router", "createTRPCRouter")),
+    use_ts_wrapper=st.booleans(),
 )
 def test_property_trpc_ast_exact_extraction_and_comment_immunity(
-    proc_names: list[str],
+    proc_specs: list[tuple[str, str]],
     group_name: str,
     decoy_name: str,
+    router_fn: str,
+    use_ts_wrapper: bool,
 ) -> None:
-    """Property: tRPC SgRoot extractor recovers exact nested procedures regardless of comments or decoy strings."""
+    """Property: tRPC SgRoot extractor recovers exact nested query/mutation/subscription chains while ignoring decoys."""
     lines = [
         f"// {decoy_name}: publicProcedure.query(() => 0),",
         f'const note = "{decoy_name}: publicProcedure.mutation(() => 0)";',
-        "export const appRouter = router({",
-        f"  {group_name}: router({{",
+        f"export const appRouter = {router_fn}({{",
+        f"  {group_name}: ({router_fn}({{" if use_ts_wrapper else f"  {group_name}: {router_fn}({{",
     ]
-    for pname in proc_names:
-        lines.append(f"    {pname}: publicProcedure.query(() => '{decoy_name}.mutation(() => 0)'),")
-    lines.extend(["  }),", "});"])
+    for pname, chain_kind in proc_specs:
+        body = f"() => '{decoy_name}.mutation(() => 0)'"
+        if chain_kind == "query":
+            expr = f"publicProcedure.query({body})"
+        elif chain_kind == "mutation":
+            expr = f"publicProcedure.mutation({body})"
+        elif chain_kind == "subscription":
+            expr = f"protectedProcedure.subscription({body})"
+        elif chain_kind == "input_query":
+            expr = f"publicProcedure.input(z.object({{ id: z.string() }})).query({body})"
+        elif chain_kind == "input_mutation":
+            expr = f"publicProcedure.input(z.string()).mutation({body})"
+        else:
+            expr = f"protectedProcedure.use(authMiddleware).subscription({body})"
+        lines.append(f"    {pname}: {expr},")
+    lines.append("  }) as unknown)," if use_ts_wrapper else "  }),")
+    lines.append("} satisfies Record<string, unknown>);" if use_ts_wrapper else "});")
     extracted = _extract_trpc_file_procedures_ast("\n".join(lines), ".ts")
-    assert extracted == [(p, f"{group_name}.{p}") for p in proc_names]
+    assert extracted == [(p, f"{group_name}.{p}") for p, _ in proc_specs]
 
 
-@settings(max_examples=25, deadline=None)
+@st.composite
+def _clap_variant_pairs(draw: st.DrawFn) -> list[tuple[str, str]]:
+    """Independently generate (PascalCase, expected-kebab) subcommand pairs from lowercase words (no self-oracle)."""
+    n_items = draw(st.integers(min_value=1, max_value=4))
+    pairs: list[tuple[str, str]] = []
+    seen_pascal: set[str] = set()
+    for _ in range(n_items):
+        words = draw(st.lists(_WORD_ST, min_size=2, max_size=3))
+        pascal = "".join(w.capitalize() for w in words)
+        if pascal in seen_pascal:
+            continue
+        seen_pascal.add(pascal)
+        pairs.append((pascal, "-".join(words)))
+    if not pairs:
+        w1 = draw(_WORD_ST)
+        w2 = draw(_WORD_ST)
+        pairs.append((f"{w1.capitalize()}{w2.capitalize()}", f"{w1}-{w2}"))
+    return pairs
+
+
+@settings(max_examples=80, deadline=None, derandomize=True)
 @given(
-    variants=st.lists(_PASCAL_ST, min_size=1, max_size=4, unique=True),
+    variants=_clap_variant_pairs(),
     custom_flags=st.lists(_FLAG_ST, min_size=1, max_size=4, unique=True),
+    bare_flag_words=st.tuples(_WORD_ST, _WORD_ST),
     decoy_flag=_FLAG_ST,
 )
 def test_property_rust_clap_ast_exact_commands_and_flags(
-    variants: list[str],
+    variants: list[tuple[str, str]],
     custom_flags: list[str],
+    bare_flag_words: tuple[str, str],
     decoy_flag: str,
 ) -> None:
-    """Property: Rust Clap SgRoot extractor recovers exact kebab-case subcommands and flags while ignoring comments/strings."""
+    """Property: Rust Clap SgRoot extractor recovers exact independent kebab-case subcommands and flags."""
+    bw1, bw2 = bare_flag_words
     lines = [
         f'// #[arg(long = "{decoy_flag}")] pub fake_field: bool,',
         f'const HELP: &str = r#"#[arg(long = "{decoy_flag}")] Command::new("{decoy_flag}")"#;',
         "#[derive(Debug, Subcommand)]",
         "pub enum Commands {",
     ]
-    for v in variants:
-        lines.append(f"    {v},")
+    for pascal_name, _expected_kebab in variants:
+        lines.append(f"    {pascal_name},")
     lines.append("}")
     lines.append("pub struct Opts {")
     for idx, flg in enumerate(custom_flags):
         lines.append(f'    #[arg(long = "{flg}", help = "desc ({decoy_flag})")]')
         lines.append(f"    pub f_{idx}: bool,")
+    lines.append("    #[arg(long)]")
+    lines.append(f"    pub {bw1}_{bw2}: bool,")
     lines.append("}")
     cmds, flgs = _extract_rust_clap_cli_ast("\n".join(lines))
-    assert cmds == [cli_mod._camel_to_kebab(v) for v in variants]
-    assert flgs == [f"--{f}" for f in custom_flags]
+    assert cmds == [expected_kebab for _pascal, expected_kebab in variants]
+    assert flgs == [*(f"--{f}" for f in custom_flags), f"--{bw1}-{bw2}"]
 
 
-@settings(max_examples=25, deadline=None)
+@settings(max_examples=80, deadline=None, derandomize=True)
 @given(
-    tool_names=st.lists(_IDENT_ST, min_size=1, max_size=5, unique=True),
+    tool_names=st.lists(_IDENT_ST, min_size=1, max_size=4, unique=True),
+    resource_slugs=st.lists(_IDENT_ST, min_size=0, max_size=3, unique=True),
+    prompt_names=st.lists(_IDENT_ST, min_size=0, max_size=3, unique=True),
+    use_async=st.booleans(),
+    use_register_verbs=st.booleans(),
     decoy=_IDENT_ST,
 )
-def test_property_mcp_python_and_ts_ast_parity(tool_names: list[str], decoy: str) -> None:
-    """Property: Python AST and TS SgRoot MCP extractors return identical tool lists and ignore comments/decoy strings."""
+def test_property_mcp_python_and_ts_ast_parity(
+    tool_names: list[str],
+    resource_slugs: list[str],
+    prompt_names: list[str],
+    use_async: bool,
+    use_register_verbs: bool,
+    decoy: str,
+) -> None:
+    """Property: Python AST (sync/async) and TS SgRoot MCP extractors match exactly across tools, resources, and prompts."""
+    resource_uris = [f"docs://{slug}" for slug in resource_slugs]
+    def_kw = "async def" if use_async else "def"
+    ts_tool_fn = "registerTool" if use_register_verbs else "tool"
+    ts_res_fn = "registerResource" if use_register_verbs else "resource"
+    ts_prompt_fn = "registerPrompt" if use_register_verbs else "prompt"
+
     py_lines = [
         f'# @mcp.tool(name="{decoy}")',
-        f'DOC = "@mcp.tool(name=\\"{decoy}\\")"',
+        f'# @mcp.resource(uri="docs://{decoy}")',
+        f'# @mcp.prompt(name="{decoy}")',
+        f'DOC = "@mcp.tool(name=\\"{decoy}\\") @mcp.prompt(\\"{decoy}\\")"',
     ]
     ts_lines = [
         f'// server.tool("{decoy}", () => {{}})',
-        f'const doc = `server.tool("{decoy}", () => {{}})`;',
+        f'// server.resource("docs://{decoy}", () => {{}})',
+        f'const doc = `server.prompt("{decoy}", () => {{}})`;',
     ]
     for idx, tname in enumerate(tool_names):
         py_lines.append(f'@mcp.tool(description="name=\\"{decoy}\\"", name="{tname}")')
-        py_lines.append(f"def fn_{idx}(): pass")
-        ts_lines.append(f'server.tool("{tname}", () => "{decoy}");')
+        py_lines.append(f"{def_kw} tool_fn_{idx}(): pass")
+        ts_lines.append(f'server.{ts_tool_fn}("{tname}", async () => "{decoy}");')
+    for idx, ruri in enumerate(resource_uris):
+        py_lines.append(f'@mcp.resource(uri="{ruri}")')
+        py_lines.append(f"{def_kw} res_fn_{idx}(): pass")
+        ts_lines.append(f'server.{ts_res_fn}("{ruri}", async () => "{decoy}");')
+    for idx, pname in enumerate(prompt_names):
+        py_lines.append(f'@mcp.prompt("{pname}")')
+        py_lines.append(f"{def_kw} prompt_fn_{idx}(): pass")
+        ts_lines.append(f'server.{ts_prompt_fn}("{pname}", async () => "{decoy}");')
 
     py_tools, py_res, py_prompts = extract_mcp_symbols_from_text(".py", "\n".join(py_lines))
     ts_tools, ts_res, ts_prompts = extract_mcp_symbols_from_text(".ts", "\n".join(ts_lines))
-    assert py_tools == tool_names
-    assert ts_tools == tool_names
-    assert py_res == ts_res == []
-    assert py_prompts == ts_prompts == []
+    assert py_tools == ts_tools == tool_names
+    assert py_res == ts_res == resource_uris
+    assert py_prompts == ts_prompts == prompt_names

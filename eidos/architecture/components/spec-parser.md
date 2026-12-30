@@ -10,7 +10,7 @@ source_path:
 invariants:
   - id: INV-MARKDOWN-LINEAR-TIME-SCANNING
     rule: "Unified CommonMark fenced/indented block and inline code-span scanning in src/eidos/core/spec/markdown_blocks.py (shared across markdown_dialect.py, mermaid_validator.py, memory/format.py, and managed_block.py) MUST execute in strictly linear O(N) time (< 250ms on 20k+ char adversarial inputs) without catastrophic regex backtracking."
-    test_binding: "tests/test_phase3_markdown_blocks.py::test_inv_markdown_linear_time_scanning"
+    test_binding: "tests/test_markdown_blocks.py::test_inv_markdown_linear_time_scanning"
 ---
 # Component: SpecParser
 

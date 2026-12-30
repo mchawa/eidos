@@ -34,18 +34,16 @@ from eidos.core.lifecycle.memory import (
 )
 from eidos.core.spec.parser import parse_spec_file
 from eidos.core.spec.validator import SpecValidator
+from tests._helpers import commit_all, init_git_repo, run_git
 
 
 def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, check=False)
+    return run_git(cwd, *args, check=False)
 
 
 def _setup_memory_repo(tmp_path: Path, name: str = "mem_cli_repo") -> tuple[Path, Path, str]:
     repo = tmp_path / name
-    repo.mkdir()
-    _git(repo, "init", "-b", "main")
-    _git(repo, "config", "user.email", "test@eidos.dev")
-    _git(repo, "config", "user.name", "Test")
+    init_git_repo(repo)
 
     init_repository(repo, title="Team Memory Test Repo")
     eidos_dir = repo / "eidos"
@@ -120,9 +118,7 @@ def _setup_memory_repo(tmp_path: Path, name: str = "mem_cli_repo") -> tuple[Path
     (repo / "src" / "core").mkdir(parents=True, exist_ok=True)
     (repo / "src" / "core" / "db.py").write_text("def open_db():\n    return True\n", encoding="utf-8")
 
-    _git(repo, "add", "-A")
-    _git(repo, "commit", "-m", "initial")
-    head_sha = _git(repo, "rev-parse", "HEAD").stdout.strip()
+    head_sha = commit_all(repo, "initial")
     return repo, eidos_dir, head_sha
 
 
@@ -1097,7 +1093,6 @@ def test_doctor_team_memories_advisory_nonblocking(tmp_path: Path, monkeypatch: 
 def test_memory_deep_review_hardening_regressions(tmp_path: Path) -> None:
     """Comprehensive regression suite covering deep-review security, graph, freshness, sanitizer, CLI, and portal fixes."""
     import os
-    import subprocess
     from datetime import date
 
     import pytest
@@ -1187,11 +1182,7 @@ def test_memory_deep_review_hardening_regressions(tmp_path: Path) -> None:
         encoding="utf-8",
     )
 
-    subprocess.run(["git", "init", "-b", "main"], cwd=repo, check=True, capture_output=True)
-    subprocess.run(["git", "config", "user.email", "dev@example.com"], cwd=repo, check=True, capture_output=True)
-    subprocess.run(["git", "config", "user.name", "Dev"], cwd=repo, check=True, capture_output=True)
-    subprocess.run(["git", "add", "."], cwd=repo, check=True, capture_output=True)
-    subprocess.run(["git", "commit", "-m", "init"], cwd=repo, check=True, capture_output=True)
+    init_git_repo(repo, commit_msg="init")
 
     # 1. Path traversal & symlink escape blocked BEFORE reading/mutating external files
     external_mem = tmp_path / "external-secret-mem.md"

@@ -37,7 +37,8 @@ _DEFAULT_URLOPEN = urllib.request.urlopen
 SEMVER_PATTERN = re.compile(
     r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)"
     r"(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?"
-    r"(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?$"
+    r"(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?$",
+    re.ASCII,
 )
 
 
@@ -68,7 +69,7 @@ def compare_semver(v1: str, v2: str) -> int:
     for part1, part2 in zip(parts1, parts2, strict=False):
         if part1 == part2:
             continue
-        n1, n2 = part1.isdigit(), part2.isdigit()
+        n1, n2 = part1.isascii() and part1.isdigit(), part2.isascii() and part2.isdigit()
         if n1 and n2:
             return -1 if int(part1) < int(part2) else 1
         if n1 != n2:
@@ -77,21 +78,21 @@ def compare_semver(v1: str, v2: str) -> int:
     return (len(parts1) > len(parts2)) - (len(parts1) < len(parts2))
 
 
-_PEP440_BASE_SEMVER_PATTERN = re.compile(r"^[vV]?(\d+)\.(\d+)\.(\d+)")
+_PEP440_BASE_SEMVER_PATTERN = re.compile(r"^[vV]?(\d+)\.(\d+)\.(\d+)", re.ASCII)
 _PEP440_PRERELEASE_PATTERN = re.compile(
     r"^v?(?P<maj>\d+)\.(?P<min>\d+)\.(?P<pat>\d+)"
     r"(?:"
     r"[._-]?(?P<pre_kind>alpha|beta|preview|pre|rc|a|b|c)(?:[._-]?(?P<pre_num>\d+))?(?P<has_pre_dev>[._-]?dev(?:[._-]?(?P<pre_dev>\d+))?)?"
     r"|[._-]?dev(?:[._-]?(?P<dev_only>\d+))?"
     r")$",
-    re.IGNORECASE,
+    re.IGNORECASE | re.ASCII,
 )
 _PEP440_REST_SUFFIX_PATTERN = re.compile(
     r"^(?:[._-]?(?:alpha|beta|preview|pre|rc|a|b|c)(?:[._-]?\d+)?)?"
     r"(?:-\d+|[._-]?(?:post|rev|r)(?:[._-]?\d+)?)?"
     r"(?:[._-]?dev(?:[._-]?\d+)?)?"
     r"(?:\+[0-9a-zA-Z._-]+)?$",
-    re.IGNORECASE,
+    re.IGNORECASE | re.ASCII,
 )
 _PEP440_STAGE_MAP: dict[str, tuple[str, str, str]] = {
     "a": ("pre-alpha", "pre-0a", "a"),
@@ -108,14 +109,14 @@ _PEP440_COMPARABLE_PATTERN = re.compile(
     r"(?:(?P<pre_sep>[._-]?)(?P<pre_kind>alpha|beta|preview|pre|rc|a|b|c)(?:[._-]?(?P<pre_num>\d+))?)?"
     r"(?:(?P<post_sep>[._-]?)(?P<post_kind>post|rev|r)(?:[._-]?(?P<post_num>\d+))?)?"
     r"(?:[._-]?(?P<dev_kind>dev)(?:[._-]?(?P<dev_num>\d+))?)?$",
-    re.IGNORECASE,
+    re.IGNORECASE | re.ASCII,
 )
-_LOCAL_META_PATTERN = re.compile(r"^[0-9a-zA-Z._-]+$")
+_LOCAL_META_PATTERN = re.compile(r"^[0-9a-zA-Z._-]+$", re.ASCII)
 _PEP440_POST_TAG_DEV_PATTERN = re.compile(
     r"^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.([1-9]\d*)\.dev\d+(?:\+[0-9a-zA-Z._-]+)?$",
-    re.IGNORECASE,
+    re.IGNORECASE | re.ASCII,
 )
-_PEP440_DEV_SUFFIX_PATTERN = re.compile(r"\.dev\d*(?:\+[0-9a-zA-Z._-]+)?$", re.IGNORECASE)
+_PEP440_DEV_SUFFIX_PATTERN = re.compile(r"\.dev\d*(?:\+[0-9a-zA-Z._-]+)?$", re.IGNORECASE | re.ASCII)
 
 
 def normalize_to_semver(version: str) -> str | None:
@@ -125,10 +126,12 @@ def normalize_to_semver(version: str) -> str | None:
     cleaned = version.strip()
     if is_valid_semver(cleaned):
         return cleaned
-    if cleaned.startswith(("v", "V")) and is_valid_semver(cleaned[1:]):
-        return cleaned[1:]
+    if cleaned.startswith(("v", "V")):
+        unprefixed = cleaned[1:].strip()
+        if is_valid_semver(unprefixed):
+            return unprefixed
     base_check = cleaned.split("+", 1)[0].lstrip("vV")
-    m_plain = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)", base_check)
+    m_plain = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)", base_check, re.ASCII)
     if m_plain and any(len(g) > 1 and g.startswith("0") for g in m_plain.groups()):
         return None
     m = _PEP440_BASE_SEMVER_PATTERN.match(cleaned)
@@ -207,7 +210,7 @@ def _to_comparable_semver(version: str) -> str | None:
         cand = f"{maj}.{minor}.{pat}-dev.{int(m_pep.group('dev_num') or '0')}"
         return cand if is_valid_semver(cand) else None
 
-    semver_cand = cleaned[1:] if cleaned.startswith(("v", "V")) else cleaned
+    semver_cand = cleaned[1:].strip() if cleaned.startswith(("v", "V")) else cleaned
     parsed = parse_semver(semver_cand)
     if parsed is not None:
         maj, minor, pat, prerelease, _ = parsed

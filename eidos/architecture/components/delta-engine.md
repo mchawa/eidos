@@ -16,7 +16,7 @@ invariants:
     test_binding: tests/test_delta_bindings_boundary_and_schema_hardening.py::test_inv_delta_bindings_boundary_and_schema_parity
   - id: INV-DELTA-NON-EMPTY-EXPECT-AND-CORRELATED-MATCH
     rule: "delta.schema.yaml MUST enforce minProperties: 1 on expect, expect.body, and expect.frontmatter; verify_delta_mutations MUST reject nonexistent SYS-*/ARCH-* modify targets, require a single matching element for correlated list-of-dicts expect.frontmatter assertions, and enforce strict bool vs int equality."
-    test_binding: "tests/test_bug_hunt_wave_b_delta.py::test_b4_bool_vs_int_strict_equality_and_empty_expect_schema"
+    test_binding: "tests/test_delta_invariants.py::test_b4_bool_vs_int_strict_equality_and_empty_expect_schema"
 ---
 # Component: DeltaEngine
 

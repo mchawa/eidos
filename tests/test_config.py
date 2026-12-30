@@ -12,8 +12,6 @@ from __future__ import annotations
 import glob
 import io
 import json
-import os
-import subprocess
 import urllib.request
 from pathlib import Path
 from typing import Any
@@ -56,26 +54,10 @@ from eidos.plugin.version import check_cli_update_status
 from eidos.vcs.diff import _resolve_base_ref, classify_changed_files
 from eidos.vcs.drift import detect_drift
 from eidos.vcs.invariants import detect_orphan_invariants, extract_invariants_and_verify
+from tests._helpers import init_git_repo
+from tests._helpers import run_git as _git
 
 runner = CliRunner()
-
-
-def _git(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
-    env = {
-        **os.environ,
-        "GIT_AUTHOR_NAME": "Eidos Test",
-        "GIT_AUTHOR_EMAIL": "test@example.com",
-        "GIT_COMMITTER_NAME": "Eidos Test",
-        "GIT_COMMITTER_EMAIL": "test@example.com",
-    }
-    return subprocess.run(
-        ["git", *args],
-        cwd=repo,
-        capture_output=True,
-        text=True,
-        check=True,
-        env=env,
-    )
 
 
 def _clear_config_env(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -87,9 +69,7 @@ def _write_minimal_governed_repo(repo: Path, *, with_git: bool = True) -> Path:
     """Create a minimal clean governed repository with system, domain, capability, container, component, and test."""
     repo.mkdir(parents=True, exist_ok=True)
     if with_git:
-        _git(repo, "init", "-b", "main")
-        _git(repo, "config", "user.email", "test@example.com")
-        _git(repo, "config", "user.name", "Eidos Test")
+        init_git_repo(repo)
 
     eidos_dir = repo / "eidos"
     init_repository(repo, title="Demo System")

@@ -19,7 +19,6 @@ from __future__ import annotations
 
 import json
 import sqlite3
-import subprocess
 from pathlib import Path
 
 import pytest
@@ -27,15 +26,10 @@ from typer.testing import CliRunner
 
 from eidos.cli._workspace import resolve_cli_repo_root
 from eidos.cli.main import app
+from tests._helpers import commit_all
+from tests._helpers import init_git_repo as _init_git_repo
 
 runner = CliRunner()
-
-
-def _init_git_repo(repo: Path) -> None:
-    repo.mkdir(parents=True, exist_ok=True)
-    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=str(repo), check=True)
-    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=str(repo), check=True)
-    subprocess.run(["git", "config", "user.name", "Test User"], cwd=str(repo), check=True)
 
 
 def _seed_minimal_project(repo: Path) -> Path:
@@ -63,8 +57,7 @@ def _seed_minimal_project(repo: Path) -> Path:
     (repo / "docs" / "guide.md").write_text("# Guide\n", encoding="utf-8")
     (repo / "pyproject.toml").write_text("[project]\nname = 'demo'\n", encoding="utf-8")
     (repo / "CHANGELOG.md").write_text("# Existing Changelog\n", encoding="utf-8")
-    subprocess.run(["git", "add", "."], cwd=str(repo), check=True)
-    subprocess.run(["git", "commit", "-q", "-m", "initial"], cwd=str(repo), check=True)
+    commit_all(repo, "initial")
     return eidos_dir
 
 

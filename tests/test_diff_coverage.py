@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import json
-import subprocess
 from pathlib import Path
 
+from tests._helpers import commit_all, init_git_repo
+from tests._helpers import run_git as _git
 from tests.check_diff_coverage import (
     evaluate_diff_coverage,
     format_line_ranges,
@@ -13,10 +14,6 @@ from tests.check_diff_coverage import (
     parse_unified_diff_added_lines,
     render_markdown_summary,
 )
-
-
-def _git(cwd: Path, *args: str) -> None:
-    subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True)
 
 
 def test_format_line_ranges_and_diff_parser():
@@ -99,16 +96,12 @@ def test_evaluate_diff_coverage_branches(tmp_path: Path):
 def test_check_diff_coverage_cli_end_to_end(tmp_path: Path, capsys):
     """Verify CLI main() against a real Git repo for uncommitted diffs, untracked files, branch diffs, JSON, and summary output."""
     repo = tmp_path / "repo"
-    repo.mkdir()
-    _git(repo, "init", "-b", "main")
-    _git(repo, "config", "user.email", "dev@example.com")
-    _git(repo, "config", "user.name", "Dev")
+    init_git_repo(repo)
 
     mod = repo / "src" / "eidos" / "sample.py"
     mod.parent.mkdir(parents=True)
     mod.write_text("def a():\n    return 1\n", encoding="utf-8")
-    _git(repo, "add", ".")
-    _git(repo, "commit", "-m", "base")
+    commit_all(repo, "base")
 
     # Missing coverage.json -> exit code 2
     assert main(["--repo-root", str(repo), "--coverage", "missing.json"]) == 2

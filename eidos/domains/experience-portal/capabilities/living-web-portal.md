@@ -53,10 +53,10 @@ technical:
       test_binding: "tests/test_portal.py::test_portal_data_generation"
     - id: INV-PORTAL-AIR-GAPPED-BUNDLE
       rule: "The portal bundle served by 'eidos portal serve' and emitted by 'eidos portal build' must load zero scripts, stylesheets, fonts, or other subresources from remote origins; Mermaid.js, markdown-it, and web fonts are embedded."
-      test_binding: "tests/test_portal.py::test_portal_bundle_has_no_remote_subresources"
+      test_binding: "tests/test_portal_static_and_cli.py::test_portal_bundle_has_no_remote_subresources"
     - id: INV-PORTAL-INTERACTIVE-C4
       rule: "The portal must render a dynamic hierarchical C4 architecture explorer enabling clickable drill-down from L1 System Context to L2 Containers and L3 Component Whiteboxes with breadcrumbs and component inspection."
-      test_binding: "tests/test_portal.py::test_static_portal_builder"
+      test_binding: "tests/test_portal_static_and_cli.py::test_static_portal_builder"
     - id: INV-PORTAL-READING-ERGONOMICS
       rule: "The portal living specification viewer must enforce a minimum 15px body prose, 90ch optimal narrative reading measure, dynamic in-page Table of Contents (TOC) outlines, and non-blocking metadata headers."
       test_binding: "tests/test_portal.py::test_portal_reading_ergonomics"
@@ -65,10 +65,10 @@ technical:
       test_binding: "tests/test_portal.py::test_c4_level2_container_hierarchy_and_connections"
     - id: INV-PORTAL-STATIC-SCALABILITY
       rule: "Static portal builds must escape '\\u003c!--' and '<\\/' in embedded JSON, externalize specification bodies into lazy local 'specs/<id>.json' chunks by default (with opt-in '--single-file' archive support), deduplicate window.__EIDOS_DATA__ and data.json payloads, and export pre-computed directed graph edges, validation diagnostics, and hash-based deep-linking routes."
-      test_binding: "tests/test_portal.py::test_portal_static_scalability_and_deep_linking"
+      test_binding: "tests/test_portal_static_and_cli.py::test_portal_static_scalability_and_deep_linking"
     - id: INV-PORTAL-XSS-AND-SERVER-ISOLATION
       rule: "The Living Web Portal must render Mermaid diagrams under securityLevel 'strict', sanitize Markdown HTML with DOMPurify SANITIZE_DOM=true and idprefix='spec-', escape HTML/comment delimiters in flow diagrams and embedded JSON, reject tokens.manifest paths resolving outside repo_root, omit wildcard CORS headers, and reject mismatched Host headers on eidos portal serve."
-      test_binding: "tests/test_portal.py::test_portal_xss_sanitization_path_containment_and_host_cors_isolation"
+      test_binding: "tests/test_portal_static_and_cli.py::test_portal_xss_sanitization_path_containment_and_host_cors_isolation"
     - id: INV-PORTAL-LIVE-DRIFT-SSE
       rule: "eidos portal serve must track eidos/, src/, and tests/ modifications in its snapshot cache, fail closed on _get_cached_drift errors, stream live updates via GET /api/events (SSE) wired to /api/drift in the UI, format object-typed external_systems in C4 Level 1 diagrams without Python dict reprs, and hydrate Screen Spec bodies and Exploration exit_criteria/recommendations."
       test_binding: "tests/test_portal.py::test_portal_live_drift_sse_c4_context_and_screen_hydration"
@@ -95,10 +95,10 @@ technical:
       test_binding: "tests/test_portal.py::test_portal_hotspot_payload_and_c4_heatmap_bundle"
     - id: INV-PORTAL-AND-CLI-RESILIENCE-HARDENING
       rule: "CLI --json commands must emit pure ANSI-free UTF-8 JSON via echo_json even under FORCE_COLOR=1, 'eidos doctor' must handle sqlite3.Error gracefully, 'eidos delta status' must reject non-delta specs, 'eidos portal serve' and 'eidos portal build' must resolve subdirectory/custom -p spec roots accurately, PortalServer must drain unexpected client bytes in /api/events without CPU spin loops while supporting IPv6 (--host ::1) and rejecting %00 NUL bytes with HTTP 400, PortalGenerator and mermaid.py must tolerate null/malformed frontmatter dicts and sanitize custom C4 tier IDs/titles, and the compiled Portal SPA bundle (bundle.html.gz) must preserve lowercase 'all' CatalogView filtering, tolerate malformed '%' URL/fragment encodings without URIError, and clear stale entity selections on hash/command navigation."
-      test_binding: "tests/test_bug_hunt_wave4_cli_portal.py::test_inv_portal_and_cli_resilience_hardening"
+      test_binding: "tests/test_portal_contracts_and_invariants.py::test_inv_portal_and_cli_resilience_hardening"
     - id: INV-PORTAL-UNIFIED-STAGE-DRAWER-AND-SELECTION
       rule: "PortalGenerator, PortalServer, and the compiled Portal SPA bundle (bundle.html.gz) must share build_validation_summary across static and live server endpoints, extract FLOW-* [mermaid]/[source,mermaid] blocks via extract_mermaid_blocks (ignoring //// block comments and honoring .Title/.... fences) and Markdown H2 summaries outside fenced blocks, recognize ARCH-* and MEM-* prefixes in Mermaid humanization, guard SVG getBBox() calls against exceptions across both MermaidDiagram and ArchitectureView, suppress duplicate leading H1 titles inside all entity drawers (including ArchitectureView), and resolve relative ../ and .html cross-references uniformly in CatalogView via resolveSpecTarget."
-      test_binding: "tests/test_dedup_wave4_portal.py::test_inv_portal_unified_stage_drawer_and_selection"
+      test_binding: "tests/test_portal_contracts_and_invariants.py::test_inv_portal_unified_stage_drawer_and_selection"
     - id: INV-PORTAL-CANONICAL-SPEC-PATH-RESOLUTION
       rule: "All Living Web Portal views (including CatalogView.tsx, BusinessView.tsx, and presentation.ts) must resolve source-relative .md paths exclusively through specNav.ts's single canonical resolveRelativeSpecPath and specPathSegmentsMatchResolved helpers with zero duplicate private implementations, guarded by dev-only fast-check property tests while keeping assets/portal/bundle.html.gz <= 5 MiB uncompressed."
       test_binding: "tests/test_portal_spec_nav_invariants.py::test_inv_portal_canonical_spec_path_resolution"

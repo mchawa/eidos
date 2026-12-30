@@ -71,6 +71,8 @@ def _strip_spec_comments(raw_text: str) -> str:
     raw_yaml, body = split_frontmatter_and_body(raw_text)
     if raw_yaml is not None:
         fm_lines = [ln for ln in raw_yaml.splitlines() if not ln.strip().startswith("#")]
+        while fm_lines and fm_lines[-1] == "":
+            fm_lines.pop()
         fm_out = ["---", *fm_lines, "---"]
         body_clean = strip_markdown_comments(body)
         if body_clean:
@@ -79,9 +81,11 @@ def _strip_spec_comments(raw_text: str) -> str:
     cleaned_no_bom = raw_text.lstrip("\ufeff")
     lines = cleaned_no_bom.splitlines()
     if lines and lines[0].strip() == "---":
-        fm_unclosed = [lines[0], *[ln for ln in lines[1:] if not ln.strip().startswith("#")]]
-        return "\n".join(fm_unclosed)
-    return strip_markdown_comments(raw_text)
+        fm_body = [ln for ln in lines[1:] if not ln.strip().startswith("#")]
+        while fm_body and fm_body[-1] == "":
+            fm_body.pop()
+        return "\n".join([lines[0], *fm_body])
+    return strip_markdown_comments(cleaned_no_bom)
 
 
 def _normalize_expect_spec(

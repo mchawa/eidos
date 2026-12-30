@@ -11,8 +11,6 @@ Covers:
 
 from __future__ import annotations
 
-import os
-import subprocess
 import types
 from pathlib import Path
 from typing import Any
@@ -35,26 +33,10 @@ from eidos.core.workspace.config import (
 )
 from eidos.vcs.drift import detect_drift
 from eidos.vcs.report import generate_remediation_prompt
+from tests._helpers import commit_all, init_git_repo
+from tests._helpers import run_git as _git
 
 runner = CliRunner()
-
-
-def _git(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
-    env = {
-        **os.environ,
-        "GIT_AUTHOR_NAME": "Eidos Test",
-        "GIT_AUTHOR_EMAIL": "test@example.com",
-        "GIT_COMMITTER_NAME": "Eidos Test",
-        "GIT_COMMITTER_EMAIL": "test@example.com",
-    }
-    return subprocess.run(
-        ["git", *args],
-        cwd=repo,
-        capture_output=True,
-        text=True,
-        check=True,
-        env=env,
-    )
 
 
 def _clear_config_env(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -69,11 +51,7 @@ def _build_two_tier_repo(
     with_public_surface: bool = True,
 ) -> Path:
     """Create a clean governed Git repo with CNT-UI (presentation) denied from importing CNT-DB (persistence)."""
-    repo.mkdir(parents=True, exist_ok=True)
-    _git(repo, "init", "-b", "main")
-    _git(repo, "config", "user.email", "test@example.com")
-    _git(repo, "config", "user.name", "Eidos Test")
-
+    init_git_repo(repo)
     init_repository(repo, title="Saraab Trial Repo")
     eidos_dir = repo / "eidos"
 
@@ -178,8 +156,7 @@ def _build_two_tier_repo(
         encoding="utf-8",
     )
 
-    _git(repo, "add", ".")
-    _git(repo, "commit", "-q", "-m", "initial clean baseline")
+    commit_all(repo, "initial clean baseline")
     return eidos_dir
 
 
@@ -707,10 +684,7 @@ def test_end_to_end_unresolved_ts_alias_warning_and_resolution(tmp_path: Path, m
     """End-to-end integration with collect_unresolved_js_ts_imports: warns when @/ alias lacks tsconfig.json, then enforces boundary once tsconfig.json is added."""
     _clear_config_env(monkeypatch)
     repo = tmp_path / "saraab_ts_e2e"
-    repo.mkdir(parents=True)
-    _git(repo, "init", "-b", "main")
-    _git(repo, "config", "user.email", "test@example.com")
-    _git(repo, "config", "user.name", "Eidos Test")
+    init_git_repo(repo)
     init_repository(repo, title="Saraab TS")
     eidos_dir = repo / "eidos"
 

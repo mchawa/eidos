@@ -603,13 +603,13 @@ def parse_test_binding(raw_binding: Any, *, allow_bare_file: bool = False) -> tu
         or raw_sym_stripped.upper() in _PLACEHOLDER_PATHS
     ):
         return None
+    if raw_sym_stripped.startswith(":") or not raw_sym_stripped.strip(": \t\r\n"):
+        return None
     if any(ch.isspace() for ch in raw_sym_stripped):
-        if raw_sym_stripped.startswith(":") or not raw_sym_stripped.strip(": \t\r\n"):
-            return None
         sym = raw_sym_stripped
     else:
         sym_parts = raw_sym_stripped.split("::")
-        if any(not pt.strip() for pt in sym_parts):
+        if ":::" in raw_sym_stripped or any(not pt.strip() for pt in sym_parts):
             return None
         sym = "::".join(pt.strip() for pt in sym_parts)
     if not sym or sym.upper() in _PLACEHOLDER_PATHS:

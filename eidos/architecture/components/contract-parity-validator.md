@@ -48,7 +48,7 @@ decisions:
 invariants:
   - id: INV-CONTRACTS-AND-DELTAS-FAIL-CLOSED
     rule: "Contract parity verifiers across all 16 verifiable protocols (parity.py, cli_python.py, source_cli.py, source_rpc.py, source_parity.py) and SpecDelta verification (delta_verifier.py, delta_expectations.py) MUST fail closed on unreadable, binary, non-UTF-8, syntax-broken, missing-target, unbalanced-delimiter, or malformed inputs rather than silently passing."
-    test_binding: "tests/test_phase5_fail_closed_contracts.py::test_inv_contracts_and_deltas_fail_closed"
+    test_binding: "tests/test_contracts_fail_closed.py::test_inv_contracts_and_deltas_fail_closed"
 ---
 # Component: ContractParityValidator
 

@@ -1,6 +1,7 @@
 """Unified data generator synthesizing living specifications into the Web Portal data model."""
 
 import time
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -809,19 +810,17 @@ def _enrich_governance_health_titles(governance_health: dict[str, Any], componen
                 sv["container_b_title"] = entity_title_map.get(cb, cb)
 
 
-def get_portal_data(eidos_dir: Path) -> dict[str, Any]:
-    """Inspect and extract all living specifications into a structured portal payload."""
-    eidos_path, repo_root_resolved = _resolve_portal_roots(eidos_dir)
-    project = load_project(repo_root_resolved)
-    validator = SpecValidator()
-    report = validator.validate_directory(eidos_path)
-
+def assemble_portal_spec_items(
+    documents: Sequence[Any],
+    repo_root_resolved: Path,
+) -> tuple[list[dict[str, Any]], dict[str, list[dict[str, Any]]]]:
+    """Convert SpecDocument objects into portal spec items grouped by doc_type purely in memory."""
     specs: list[dict[str, Any]] = []
     specs_by_type: dict[str, list[dict[str, Any]]] = {}
 
-    for doc in report.documents:
+    for doc in documents:
         rel_path = _to_repo_rel_posix(doc.file_path, repo_root_resolved)
-        doc_fm = doc.frontmatter if isinstance(doc.frontmatter, dict) else {}
+        doc_fm = dict(doc.frontmatter) if isinstance(doc.frontmatter, dict) else {}
         doc_id = _coerce_portal_str(doc.doc_id)
         doc_title = _coerce_portal_str(doc.title, doc_id)
         doc_body = doc.body
@@ -832,13 +831,13 @@ def get_portal_data(eidos_dir: Path) -> dict[str, Any]:
                 intent_dict = raw_intent if isinstance(raw_intent, dict) else {}
                 mot = _coerce_portal_str(intent_dict.get("motivation")).strip()
                 doc_body = f"# SpecDelta: {doc_title}\n\n{mot}\n" if mot else f"# SpecDelta: {doc_title}\n"
-        item = {
+        item: dict[str, Any] = {
             "id": doc_id,
             "title": doc_title,
             "type": doc.doc_type,
             "schema": doc.schema_ref,
             "path": rel_path,
-            "filename": doc.file_path.name,
+            "filename": Path(doc.file_path).name,
             "frontmatter": doc_fm,
             "body": doc_body,
             "is_valid": doc.is_valid,
@@ -846,6 +845,18 @@ def get_portal_data(eidos_dir: Path) -> dict[str, Any]:
         }
         specs.append(item)
         specs_by_type.setdefault(doc.doc_type, []).append(item)
+
+    return specs, specs_by_type
+
+
+def get_portal_data(eidos_dir: Path) -> dict[str, Any]:
+    """Inspect and extract all living specifications into a structured portal payload."""
+    eidos_path, repo_root_resolved = _resolve_portal_roots(eidos_dir)
+    project = load_project(repo_root_resolved)
+    validator = SpecValidator()
+    report = validator.validate_directory(eidos_path)
+
+    specs, specs_by_type = assemble_portal_spec_items(report.documents, repo_root_resolved)
 
     arch_doc = next((s for s in specs if s["type"] == "tech/architecture"), None)
     sys_doc = next((s for s in specs if s["type"] == "product/system"), None)

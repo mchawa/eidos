@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import subprocess
 from pathlib import Path
 
 from typer.testing import CliRunner
@@ -16,30 +15,11 @@ from eidos.core.index.graph.hotspots import (
 )
 from eidos.core.spec.validator import SpecValidator
 from eidos.vcs.drift import detect_drift
+from tests._helpers import commit_all as _commit_all
+from tests._helpers import init_git_repo as _init_git_repo
+from tests._helpers import inv_id
 
 runner = CliRunner()
-
-
-def _git(repo: Path, *args: str) -> str:
-    res = subprocess.run(
-        ["git", *args],
-        cwd=repo,
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    return res.stdout.strip()
-
-
-def _init_git_repo(repo: Path) -> None:
-    _git(repo, "init", "-b", "main")
-    _git(repo, "config", "user.name", "Eidos Test")
-    _git(repo, "config", "user.email", "test@eidos.local")
-
-
-def _commit_all(repo: Path, msg: str) -> None:
-    _git(repo, "add", "-A")
-    _git(repo, "commit", "-m", msg, "--quiet")
 
 
 def _build_hotspot_fixture_repo(tmp_path: Path, *, with_git: bool = True) -> Path:
@@ -55,9 +35,9 @@ def _build_hotspot_fixture_repo(tmp_path: Path, *, with_git: bool = True) -> Pat
     for src_sub in ("src/billing", "src/identity", "src/ui", "src/core", "src/ratchet", "docs", "tests"):
         (tmp_path / src_sub).mkdir(parents=True, exist_ok=True)
 
-    inv_direct = "INV" + "-HOTSPOT-DIRECT"
-    inv_cap_impl = "INV" + "-HOTSPOT-CAP-IMPL"
-    inv_cap_test = "INV" + "-HOTSPOT-CAP-TEST"
+    inv_direct = inv_id("HOTSPOT-DIRECT")
+    inv_cap_impl = inv_id("HOTSPOT-CAP-IMPL")
+    inv_cap_test = inv_id("HOTSPOT-CAP-TEST")
 
     (eidos_dir / "personas" / "eng.md").write_text(
         "---\ntype: product/persona\nid: PER-ENG\ntitle: Engineer\nstatus: active\nrole_type: human\n---\n# Engineer\n",
@@ -658,7 +638,7 @@ def test_hotspots_and_shadow_boundaries_edge_cases(tmp_path: Path) -> None:
                 ),
                 # Invariant belonging to deprecated CAP-OLD (must NOT credit CMP-A)
                 (
-                    "INV" + "-DEPRECATED-CAP",
+                    inv_id("DEPRECATED-CAP"),
                     "invariant",
                     "Deprecated inv",
                     "active",
@@ -666,7 +646,7 @@ def test_hotspots_and_shadow_boundaries_edge_cases(tmp_path: Path) -> None:
                     "eidos/cap_old.md",
                     json.dumps(
                         {
-                            "id": "INV" + "-DEPRECATED-CAP",
+                            "id": inv_id("DEPRECATED-CAP"),
                             "source_id": "CAP-OLD",
                             "capability_id": "CAP-OLD",
                             "test_binding": "tests/test_a.py::test_a",

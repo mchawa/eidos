@@ -15,10 +15,10 @@ invariants:
     test_binding: tests/test_portal_generator_hardening.py::test_inv_portal_handoff_chunks_and_draft_resilience
   - id: INV-PORTAL-SCHEMA-CONTRACT
     rule: "Live get_portal_data(), chunked static builds (data.json, portal-data-*.js, specs/*.json SpecChunk), and single-file static portal payloads MUST conform strictly to assets/schemas/portal/portal-data.v1.schema.yaml (Draft 2020-12) and share identical C4 node slug sanitization across Python and TypeScript (tests/fixtures/mermaid_node_slug_vectors.json)."
-    test_binding: "tests/test_phase2_portal_contract.py::test_inv_portal_schema_contract"
+    test_binding: "tests/test_portal_contracts_and_invariants.py::test_inv_portal_schema_contract"
   - id: INV-PORTAL-DRAFT-FRONTMATTER-FUZZ-SCHEMA
     rule: "get_portal_data() and design_payload.py MUST strictly coerce arbitrary malformed draft frontmatter (nulls, scalars, wrong container types across domain/capability/persona/policy/exploration/flow) so emitted payloads ALWAYS validate against assets/schemas/portal/portal-data.v1.schema.yaml without crashing."
-    test_binding: "tests/test_wave2_portal_hardening.py::test_hypothesis_malformed_draft_frontmatter_always_validates_against_portal_schema"
+    test_binding: "tests/test_portal_contracts_and_invariants.py::test_hypothesis_malformed_draft_frontmatter_always_validates_against_portal_schema"
 ---
 # Component: PortalGenerator
 
@@ -31,7 +31,8 @@ Synthesizes all 17 living specification types (including Git-native `agent/memor
 
 ## Public Surface
 - `get_portal_data(eidos_dir: Path) -> dict[str, Any]`
+- `assemble_portal_spec_items(documents: Sequence[Any], repo_root_resolved: Path) -> tuple[list[dict[str, Any]], dict[str, list[dict[str, Any]]]]`
 - `build_validation_summary(report: ValidationReport, repo_root_resolved: Path) -> dict[str, Any]`
 
 ## Design Constraints & Operational Notes
-- **Archived SpecDelta Slimming**: Replaces verbose bodies on `applied` and `rejected` SpecDeltas in `data.specs` with concise motivation summaries to keep static portal payloads compact.
+- **Archived SpecDelta Slimming & Pure Spec Assembly**: `assemble_portal_spec_items` converts `SpecDocument` instances into `(specs, specs_by_type)` purely in memory without SQLite or validator I/O, replacing verbose bodies on `applied` and `rejected` SpecDeltas in `data.specs` with concise motivation summaries to keep static portal payloads compact.

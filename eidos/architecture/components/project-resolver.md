@@ -63,7 +63,7 @@ invariants:
     test_binding: "tests/test_windows_native_hardening.py::test_inv_windows_native_hardening_all_subprocess_text_calls_specify_utf8"
   - id: INV-VCS-GIT-PRE240-ATTR-ISOLATION
     rule: "CMP-PROJECT-RESOLVER (project_git.py::is_generated_or_vendored) must evaluate source_ref .gitattributes strictly from <source_ref>^{tree} via a temporary GIT_INDEX_FILE (core.sparseCheckout=false read-tree + check-attr --cached --stdin -z) whenever git check-attr --source= exits 129 on Git < 2.40 (failing closed on invalid refs without leaking working-tree .gitattributes), and _subproject_cache_signature must include st_size and a bounded <=64 KiB blake2b digest for regular .gitignore files so same-tick writes never serve stale subproject roots."
-    test_binding: "tests/test_bug_hunt_v42_vcs.py::test_git_pre_240_check_attr_source_fallback_isolates_working_tree_gitattributes"
+    test_binding: "tests/test_vcs_workspace_invariants.py::test_git_pre_240_check_attr_source_fallback_isolates_working_tree_gitattributes"
 ---
 # Component: ProjectResolver
 

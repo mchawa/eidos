@@ -23,7 +23,7 @@ decisions:
 invariants:
   - id: INV-ACTIVE-ENTITY-SQL-VIEW-GUARDRAIL
     rule: "Governance boundary, FTS, semantic, and k-hop traversal SQL queries (boundary_validator.py, fts_query.py, semantic/__init__.py, traversal_impact.py) MUST route active-entity filtering through SQLite active_entities/active_invariants views (and is_active_entity_status / json_valid guards), never hardcoding partial ('deprecated', 'retired') tuples, _INACTIVE_STATUS_SQL, or unguarded json_extract."
-    test_binding: "tests/test_wave2_vcs_graph.py::test_mini_refactor_3_ast_guardrail_active_entity_views_and_json_valid"
+    test_binding: "tests/test_vcs_workspace_invariants.py::test_mini_refactor_3_ast_guardrail_active_entity_views_and_json_valid"
 ---
 # Component: ArchitectureBoundaryValidator
 
@@ -40,9 +40,10 @@ Enforces code-to-architecture conformance across active C4 specifications: stati
 - `resolve_all_source_paths(repo_root: Path, root_dir: Path, raw_path: str) -> list[Path]`, `resolve_source_path(repo_root: Path, root_dir: Path, raw_path: str) -> Path | None`
 - `format_evidence_preview(ev_items: list[Any], *, max_items: int, total_evidence: int | None = None, sep: str = "; ") -> str`, `format_boundary_violation_message(violation: dict[str, Any], *, max_evidence: int = 3) -> str`
 - `validate_import_boundary_declarations(report: ValidationReport, root_dir: Path, schema_error_key_fn: Any) -> None`
+- `evaluate_boundary_rules(couplings: Sequence[Any], *, container_boundaries: Mapping[str, Any] | None = None, component_boundaries: Mapping[str, Any] | None = None, container_tiers: Mapping[str, str] | None = None, component_to_container: Mapping[str, str] | None = None, tier_rules: Mapping[str, Any] | None = None, enforce_declared_containers: bool = False, declared_container_pairs: Collection[tuple[str, str]] | None = None, ratchet_baseline: Sequence[Any] | Mapping[tuple[str, str], Any] | None = None, arch_id: str = "ARCH-SYSTEM", arch_spec_path: str = "", arch_rules: Sequence[Mapping[str, Any]] | None = None) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]`
 - `evaluate_import_boundaries(eidos_dir: Path, *, repo_root: Path | None = None, documents: list[SpecDocument] | None = None, git_repo_root: Path | None = None, source_ref: str | None = None) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]`
 
 ## Design Constraints & Operational Notes
-- **Deterministic Coupling Attribution**: Evaluates raw `code_couplings` rows independently from precedence-collapsed `edges` so declared `CTR-*` links never mask forbidden cross-boundary imports or HTTP calls.
+- **Deterministic Coupling Attribution & Pure Rule Evaluation**: `evaluate_boundary_rules` encapsulates the pure SQLite-free, Git-free allow/deny, `tier_rules`, `enforce_declared_containers`, and monotonic `ratchet_baseline` / shrink-candidate algebra over in-memory coupling records, while `evaluate_import_boundaries` syncs and filters raw `code_couplings` rows independently from precedence-collapsed `edges` so declared `CTR-*` links never mask forbidden cross-boundary imports or HTTP calls.
 - **TypeScript & JavaScript Public Surface**: Resolves exported TypeScript and JavaScript variable bindings (`.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs`, `.cjs`, ESM and CommonJS) through the shared AST extractor (`CMP-AST-SYMBOL-INDEXER`), without a validator-specific regex fallback; genuinely absent or container-private symbols remain errors.
 - **PHP Namespace-Qualified Public Surface**: Accepts PHP namespace-qualified (`App\Billing\Service::method`, `App\Billing\Service::$prop`) and unambiguous short declarations through shared PHP AST extraction, rejecting missing or ambiguous short names when multiple PHP namespaces collide while also linking `.php` files by declared namespaces during intra-component ownership checks.

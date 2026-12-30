@@ -6,7 +6,6 @@ import contextlib
 import json
 import os
 import sqlite3
-import subprocess
 from pathlib import Path
 
 import pytest
@@ -31,25 +30,8 @@ from eidos.core.workspace.safe_fs import safe_rmtree
 from eidos.core.workspace.workspace_context import resolve_workspace_context
 from eidos.plugin.agents_md import project_claude_import_block
 from eidos.plugin.managed_block import BlockStatus
-
-
-def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        ["git", *args],
-        cwd=cwd,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        check=True,
-    )
-
-
-def _init_git_repo(repo: Path) -> None:
-    repo.mkdir(parents=True, exist_ok=True)
-    _git(repo, "init", "-b", "main")
-    _git(repo, "config", "user.email", "ci@example.com")
-    _git(repo, "config", "user.name", "CI Bot")
+from tests._helpers import init_git_repo as _init_git_repo
+from tests._helpers import run_git as _git
 
 
 def test_x1_readonly_memory_freshness_never_writes_to_index_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
