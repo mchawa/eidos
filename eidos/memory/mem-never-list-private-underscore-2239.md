@@ -12,14 +12,18 @@ targets:
     - CMP-INCREMENTAL-SYNC-ENGINE
     - CMP-MEMORY-ENGINE
     - CMP-SEMANTIC-EMBEDDING-ENGINE
+    - CMP-CLI-INDEX-COMMANDS
+    - CMP-GRAPH-STORAGE
   paths:
     - src/eidos/core/index/ast/preprocess.py
     - src/eidos/core/index/semantic/__init__.py
     - src/eidos/core/index/sync/__init__.py
     - src/eidos/core/index/http/ast_http.py
     - src/eidos/core/lifecycle/memory/__init__.py
-verified_at: "2026-12-06"
-verified_commit: 222f623888f6144a938c68df1d060616c0ee8072
+    - src/eidos/core/index/graph/storage.py
+    - src/eidos/cli/index_commands.py
+verified_at: "2026-12-30"
+verified_commit: 9c8397a06a7d8363ad842436a11ec944eb5a8282
 ---
 # Memory: Never list private underscore symbols in Python facade __all__
 
@@ -29,4 +33,4 @@ When re-exporting symbols from decomposed internal submodules on a Python facade
 
 ## Why
 
-ast_preprocess._evaluate_symbol_visibility and _evaluate_boundary_export treat every name listed in __all__ as is_public=True and is_boundary_export=True. Listing private underscore symbols in __all__ promotes internal helpers into public API/boundary exports, pollutes specs_fts.symbols and repo-map, and turns private edits into structural drift triggers.
+src/eidos/core/index/ast/visibility.py (_evaluate_symbol_visibility and _evaluate_boundary_export) treats every name listed in __all__ as is_public=True and is_boundary_export=True. Listing private underscore symbols in __all__ promotes internal helpers into public API/boundary exports, pollutes specs_fts.symbols and repo-map, and turns private edits into structural drift triggers.

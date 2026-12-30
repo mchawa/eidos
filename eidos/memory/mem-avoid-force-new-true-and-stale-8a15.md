@@ -17,8 +17,8 @@ targets:
     - src/eidos/core/lifecycle/catalog.py
     - src/eidos/core/lifecycle/scaffolder.py
     - src/eidos/core/spec/boundary_validator.py
-verified_at: "2026-12-05"
-verified_commit: 8bd59a00f5c38ab61a1fd47dc1c4516c0696169c
+verified_at: "2026-12-30"
+verified_commit: 9c8397a06a7d8363ad842436a11ec944eb5a8282
 ---
 # Memory: Avoid force_new=True and stale SQLite conn across index calls
 

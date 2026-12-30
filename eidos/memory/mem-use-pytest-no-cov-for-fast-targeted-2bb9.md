@@ -9,8 +9,8 @@ targets:
   paths:
     - pyproject.toml
     - tests/check_diff_coverage.py
-verified_at: "2026-12-05"
-verified_commit: 21454958c11d727699958a425756e66d2b368629
+verified_at: "2026-12-30"
+verified_commit: 9c8397a06a7d8363ad842436a11ec944eb5a8282
 ---
 # Memory: Use pytest --no-cov for fast targeted runs and check diff coverage
 

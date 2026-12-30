@@ -11,8 +11,8 @@ targets:
   paths:
     - src/eidos/cli/_shared.py
     - tests/test_cli_lazy_startup.py
-verified_at: "2026-12-06"
-verified_commit: 15c5015af9c594643588964ec1fa9f3e6755e4ec
+verified_at: "2026-12-30"
+verified_commit: 9c8397a06a7d8363ad842436a11ec944eb5a8282
 ---
 # Memory: Add future annotations with TYPE_CHECKING and strip ANSI in CI CLI tests
 

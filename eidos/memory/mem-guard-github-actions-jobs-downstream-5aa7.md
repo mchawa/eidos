@@ -9,8 +9,8 @@ targets:
   paths:
     - ".github/workflows/release.yml"
     - ".github/workflows/ci.yml"
-verified_at: "2026-12-05"
-verified_commit: 45f71cffe328c152a4eb23f03b94f2b6e389ae45
+verified_at: "2026-12-30"
+verified_commit: 9c8397a06a7d8363ad842436a11ec944eb5a8282
 ---
 # Memory: Guard GitHub Actions jobs downstream of skipped ancestors
 

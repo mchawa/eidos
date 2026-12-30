@@ -10,8 +10,8 @@ targets:
     - CMP-GRAPH-STORAGE
   paths:
     - src/eidos/core/index/graph/graph_index.py
-verified_at: "2026-12-08"
-verified_commit: 40b8c1e8b54615f4dd479d659d82d5bab00c9096
+verified_at: "2026-12-30"
+verified_commit: 9c8397a06a7d8363ad842436a11ec944eb5a8282
 ---
 # Memory: Track thread-owned SQLite connections via weakref.ref(Thread), not OS tid
 

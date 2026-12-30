@@ -14,14 +14,15 @@ targets:
     - src/eidos/core/spec/contracts/source_parity.py
     - src/eidos/core/spec/contracts/source_cli.py
     - src/eidos/core/index/ast/visibility.py
-verified_at: "2026-12-10"
-verified_commit: 59a808730d6b92612f85011d5d8faf2bde502a7c
+    - src/eidos/core/index/ast/lexers.py
+verified_at: "2026-12-30"
+verified_commit: 9c8397a06a7d8363ad842436a11ec944eb5a8282
 ---
 # Memory: Filter Tree-sitter comment nodes out of is_named() children
 
 ## Guidance
 
-When inspecting ast-grep-py SgNode children in contract parity and AST extractors, never assume is_named() excludes comments. Filter with c.is_named() and c.kind() not in ("comment", "line_comment", "block_comment") before indexing named[0] or checking len(named).
+When inspecting ast-grep-py SgNode children in contract parity, HTTP, and AST extractors, never assume is_named() excludes comments. Prefer non_comment_named_children(node) from src/eidos/core/index/ast/lexers.py (or filter c.is_named() and c.kind() not in ('comment', 'line_comment', 'block_comment')) before indexing named[0] or checking len(named).
 
 ## Why
 

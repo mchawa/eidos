@@ -10,8 +10,8 @@ targets:
     - CMP-DRIFT-DETECTOR
   paths:
     - src/eidos/vcs/structural.py
-verified_at: "2026-12-06"
-verified_commit: ecc58bd69ce5abe1aca53c4590a8bd0355a91869
+verified_at: "2026-12-30"
+verified_commit: 9c8397a06a7d8363ad842436a11ec944eb5a8282
 ---
 # Memory: Remove relocated symbols from former CMP-* specs on cross-component re-exports
 
