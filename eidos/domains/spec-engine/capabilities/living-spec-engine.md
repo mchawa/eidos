@@ -101,16 +101,16 @@ technical:
       test_binding: "tests/test_modular_architecture.py::test_modular_component_boundaries_and_facade_parity"
     - id: INV-CONTRACT-PROTOCOL-SCHEMA-SYNC
       rule: "tech/contract must enforce a strict canonical 17-value protocol enum (openapi, rest_http, protobuf, graphql, asyncapi, json_schema, json_rpc_stdio, python_protocol, cli_args, code_interface, wsdl, avro, sql_ddl, trpc, websocket, mcp, other) with conditional custom_protocol (required iff protocol == 'other', forbidden otherwise) synchronized across assets/schemas/v1/tech/contract.schema.yaml, ContractParityValidator, skills/eidos-spec/SKILL.md, and docs/concepts/schema-glossary.md."
-      test_binding: "tests/test_validator.py::test_contract_protocol_schema_and_grpc_proto_parity"
+      test_binding: "tests/test_validator_contracts_and_boundaries.py::test_contract_protocol_schema_and_grpc_proto_parity"
     - id: INV-CONTRACT-REST-HTTP-PARITY
       rule: "Active rest_http CTR-* contracts whose specification_file points to modern REST source file(s), directories, or glob/brace-glob patterns must enforce bidirectional (METHOD, normalized_path) route parity (with a zero-route fallback skipping reverse scans on custom/stdlib servers) and opt-in contradiction-only ASP.NET Core [Authorize]/[Authorize(Roles/Policy=...)]/[AllowAnonymous] and Minimal API .RequireAuthorization()/.AllowAnonymous() verification via CMP-CONTRACT-PARITY-VALIDATOR and CMP-HTTP-TOPOLOGY-LINKER, intentionally excluding legacy SOAP/WCF and Web API 2."
       test_binding: "tests/test_contract_parity.py::test_rest_http_bidirectional_route_and_authorize_parity"
     - id: INV-VALIDATION-ADVISORY-WARNINGS
       rule: "ValidationReport.warnings must emit non-blocking advisory diagnostics (surfaced in eidos validate --json as warnings and in DriftCheckResult / eidos drift --json as validation_warnings without failing is_clean or exit code 0) for over-scoped code-bearing CMP-*.source_path entries (directories or standalone files with 0 Public Surface symbols, no intra-component import linkage, and no body citation) and unmatched explicit prose code references (Type.member, Type::member, func_name(...)) outside ## Public Surface while producing zero false warnings on Eidos's own specification catalog."
-      test_binding: "tests/test_validator.py::test_advisory_warnings_overscoped_source_path_and_prose_symbols"
+      test_binding: "tests/test_validator_surface_and_bindings.py::test_advisory_warnings_overscoped_source_path_and_prose_symbols"
     - id: INV-LIFECYCLE-AND-TIER-GUARDRAIL-WARNINGS
       rule: "SpecValidator and validate_import_boundary_declarations must emit non-blocking ValidationReport.warnings whenever an active non-delta/non-exploration living specification references a deprecated or retired entity via x-eidos-ref or whenever an active CNT-* container declares a tier slug absent from configured ARCH-*.import_boundaries.tier_rules, while producing zero false warnings on Eidos's own specification catalog."
-      test_binding: "tests/test_validator.py::test_active_to_deprecated_and_undeclared_tier_warnings"
+      test_binding: "tests/test_validator_contracts_and_boundaries.py::test_active_to_deprecated_and_undeclared_tier_warnings"
     - id: INV-OVERLAPPING-SOURCE-PATH-AND-BASE-CONTROLLER-PARITY
       rule: "PublicSurfaceValidator must emit non-blocking ValidationReport.warnings whenever two active CMP-* components claim overlapping source_path code files, and CMP-HTTP-TOPOLOGY-LINKER / CMP-CONTRACT-PARITY-VALIDATOR must resolve cross-file ASP.NET Core base-controller [Route] and [Authorize]/[AllowAnonymous] inheritance across multi-file rest_http specification_file targets."
       test_binding: "tests/test_contract_parity.py::test_overlapping_component_source_paths_and_base_controller_inheritance"
@@ -128,7 +128,7 @@ technical:
       test_binding: "tests/test_scaffolder.py::test_init_repository_ci_workflow_templates"
     - id: INV-VALIDATION-WARNINGS-PORTAL-AND-CI-ESCALATION
       rule: "Living Web Portal (/api/data, /api/validate, and HomeView) must surface non-blocking advisory validation warnings and warning_count without altering is_clean, while eidos validate --fail-on-warnings and eidos drift --fail-on-warnings must escalate non-empty advisory warnings to exit code 1 (respecting --warn-only on drift) while keeping default runs exit code 0."
-      test_binding: "tests/test_portal.py::test_validation_warnings_in_portal_and_cli_fail_on_warnings"
+      test_binding: "tests/test_portal_static_and_cli.py::test_validation_warnings_in_portal_and_cli_fail_on_warnings"
     - id: INV-MARKDOWN-DIALECT-ENFORCEMENT
       rule: "All active living specifications under eidos/**/*.md must conform strictly to portable Eidos Markdown (CommonMark 0.31.2 + GFM pipe tables + strikethrough + fenced code/mermaid blocks + ATX headings + relative .md links + pure HTML comments + top-level GitHub/GitLab 5 alerts) enforced by lint_markdown_dialect (drift.checks.markdown_dialect: error | warn | off, default error) and mirrored by the Portal markdown-it renderer (src/eidos/portal/frontend/tests/markdown.test.ts), portal Vite 8 config must use ESM import.meta.dirname instead of __dirname, and tests/test_context.py::test_cli_index_commands must invoke eidos index sync with --no-semantic so local suites never stall on CPU ONNX embedding."
       test_binding: "tests/test_markdown_dialect.py::test_inv_markdown_dialect_enforcement"
@@ -158,10 +158,10 @@ technical:
       test_binding: "tests/test_cli_json.py::test_cli_contract_json_and_create_flags"
     - id: INV-SPEC-VALIDATION-AND-PARITY-HARDENING
       rule: "SpecValidator, PublicSurfaceValidator, ArchitectureBoundaryValidator, MermaidValidator, ContractParityValidator, SpecParser, and DomainModels must execute SignalR attribute matching in linear time, restrict Python top-level Public Surface symbols to module-scope statements (never function locals or private-class methods), strip comments without truncating URLs inside string literals, aggregate multi-file Python cli_args contracts before reverse verification, resolve literal bracket paths ([id]) and reject absolute Path.glob patterns without crashing, resolve doc-relative .md import_boundary references, compute exact Markdown line offsets in MermaidValidator, strip CRLF newlines cleanly in dump_spec_document, and anchor infer_entity_type_from_path to spec-root-relative segments."
-      test_binding: "tests/test_bug_hunt_wave1_spec_lifecycle.py::test_inv_spec_validation_and_parity_hardening"
+      test_binding: "tests/test_spec_lifecycle_invariants.py::test_inv_spec_validation_and_parity_hardening"
     - id: INV-CORE-SHARED-PRIMITIVES-DEDUP
       rule: "SpecParser, DomainModels, RepoConfig, ProjectResolver, SpecValidator, PublicSurfaceValidator, and ContractParityValidator must share single canonical implementations of root system.md detection (including memory/ and nested design/systems/*/system.md exclusions), brace-glob parsing/expansion, cycle-safe local #/$defs schema reference resolution, fence-aware Markdown comment/section scanning, ENTITY_ID_PREFIXES-derived prose prefix recognition (including MEM), single-H2-safe contract interface section splitting, test-pruned rest_http directory scanning, and headerless-table-safe auth contradiction verification."
-      test_binding: "tests/test_dedup_wave1_core_plugin.py::test_inv_core_shared_primitives_dedup"
+      test_binding: "tests/test_spec_lifecycle_invariants.py::test_inv_core_shared_primitives_dedup"
     - id: INV-WORKSPACE-CONTEXT-BOUNDARY
       rule: "WorkspaceContext (constructed via resolve_workspace_context in src/eidos/core/workspace/workspace_context.py with zero eidos.vcs.* imports) and canonical validate_contained_path must serve as the single fail-closed choke point for symlink containment, monorepo nested_prefixes isolation, eidos.yaml config validation, and explicit head_ref/base_ref scoping across CMP-PROJECT-RESOLVER, CMP-SPEC-VALIDATOR, and CMP-DRIFT-DETECTOR."
       test_binding: "tests/test_workspace_context_invariants.py::test_inv_workspace_context_single_choke_point"
@@ -194,7 +194,7 @@ technical:
       test_binding: "tests/test_contract_and_surface_hardening.py::test_inv_contract_and_surface_hardening"
     - id: INV-VALIDATE-VS-DRIFT-PARITY
       rule: "SpecValidator.validate_directory MUST agree identically with detect_drift on import_boundaries and ratchet_baseline verdicts, and validate_config_data MUST agree identically with load_repo_config_with_errors across valid and invalid eidos/eidos.yaml configurations."
-      test_binding: "tests/test_phase2_equivalence_invariants.py::test_inv_validate_vs_drift_parity"
+      test_binding: "tests/test_equivalence_invariants.py::test_inv_validate_vs_drift_parity"
 ---
 # Capability: Living Baseline Specification Engine
 

@@ -23,7 +23,7 @@ decisions:
 invariants:
   - id: INV-ACTIVE-ENTITY-SQL-VIEW-GUARDRAIL
     rule: "Governance boundary, FTS, semantic, and k-hop traversal SQL queries (boundary_validator.py, fts_query.py, semantic/__init__.py, traversal_impact.py) MUST route active-entity filtering through SQLite active_entities/active_invariants views (and is_active_entity_status / json_valid guards), never hardcoding partial ('deprecated', 'retired') tuples, _INACTIVE_STATUS_SQL, or unguarded json_extract."
-    test_binding: "tests/test_wave2_vcs_graph.py::test_mini_refactor_3_ast_guardrail_active_entity_views_and_json_valid"
+    test_binding: "tests/test_vcs_workspace_invariants.py::test_mini_refactor_3_ast_guardrail_active_entity_views_and_json_valid"
 ---
 # Component: ArchitectureBoundaryValidator
 

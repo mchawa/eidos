@@ -49,10 +49,10 @@ invariants:
     test_binding: tests/test_cli_hostile_workspace_matrix.py::test_inv_cli_hostile_workspace_matrix
   - id: INV-CLI-SAFE-FS-CHOKEPOINT
     rule: "Every CLI module under src/eidos/cli/ outside _shared.py safe wrappers MUST avoid raw Path/os.path filesystem checks and writes, routing workspace discovery and containment through _workspace.py and safe_fs.py."
-    test_binding: "tests/test_phase1_cli_uniformity.py::test_inv_cli_safe_fs_chokepoint_guardrail"
+    test_binding: "tests/test_cli_invariants.py::test_inv_cli_safe_fs_chokepoint_guardrail"
   - id: INV-CLI-UNIFORM-JSON-ERROR-HARNESS
     rule: "Every workspace CLI command MUST declare uniform None/readable=False path options via workspace_path_option() and emit valid structured JSON error envelopes under --json across hostile filesystem, symlink, and invalid config states."
-    test_binding: "tests/test_phase1_cli_uniformity.py::test_inv_cli_uniform_json_error_and_hostile_harness"
+    test_binding: "tests/test_cli_invariants.py::test_inv_cli_uniform_json_error_and_hostile_harness"
 ---
 # Component: CliApp
 

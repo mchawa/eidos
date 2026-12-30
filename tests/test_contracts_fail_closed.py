@@ -1,9 +1,9 @@
-"""Executable invariant INV-CONTRACTS-AND-DELTAS-FAIL-CLOSED and Phase 5 fail-closed regression suite."""
+"""Executable invariant INV-CONTRACTS-AND-DELTAS-FAIL-CLOSED and fail-closed contract/delta regression suite."""
 
 from __future__ import annotations
 
 import os
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -34,7 +34,7 @@ def _write_bytes(path: Path, payload: bytes) -> Path:
 
 
 @contextmanager
-def _unreadable_file(path: Path) -> Iterator[Path]:
+def _unreadable_file(path: Path) -> Generator[Path, None, None]:
     """Temporarily chmod 000 a file and restore 0644 on exit (POSIX non-root)."""
     os.chmod(path, 0o000)
     try:

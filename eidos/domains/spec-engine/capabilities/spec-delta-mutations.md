@@ -51,10 +51,10 @@ technical:
       test_binding: "tests/test_delta_engine.py::test_delta_parallel_target_and_blast_radius_conflicts"
     - id: INV-LIFECYCLE-AND-DELTA-HARDENING
       rule: "Lifecycle catalog, scaffolder, design, memory, audit, and SpecDelta engines must preserve YAML keys when plain scalars contain apostrophes or quotes in _set_frontmatter_scalar, reject path traversal and symlinks outside eidos_dir in create_spec and archive helpers while protecting root directories on rollback/delete, normalize baseline INV-* dicts via InvariantModel and preserve 0-byte Git blobs in _resolve_git_baseline_sha, require non-empty expect assertions and pure /{4,} Markdown block-comment delimiters in verify_delta_mutations, resolve active specs ahead of archived specs using relative paths, and match normalized tombstone allowed_reasons paths on exact or directory boundaries."
-      test_binding: "tests/test_bug_hunt_wave1_spec_lifecycle.py::test_inv_lifecycle_and_delta_hardening"
+      test_binding: "tests/test_delta_invariants.py::test_inv_lifecycle_and_delta_hardening"
     - id: INV-LIFECYCLE-PLUGIN-ATOMIC-AND-ARCHIVE-DEDUP
       rule: "Workspace, Lifecycle, and Plugin operations must enforce symlink rejection (including symlinked target roots), preserve existing file permissions (or apply umask-compatible 0o666 defaults instead of 0o600) across atomic writes to AGENTS.md/CLAUDE.md and eidos/eidos.yaml, resolve Git worktree/HEAD/shallow state in CNT-EIDOS-CORE without upward imports into CNT-EIDOS-VCS, handle ambiguous SpecDelta prefixes cleanly in AuditEngine.audit_delta without uncaught ValueError, and parse SKILL.md frontmatter via canonical SpecParser primitives."
-      test_binding: "tests/test_dedup_wave1_core_plugin.py::test_inv_lifecycle_plugin_atomic_and_archive_dedup"
+      test_binding: "tests/test_spec_lifecycle_invariants.py::test_inv_lifecycle_plugin_atomic_and_archive_dedup"
     - id: INV-DELTA-EMPTY-LIST-AND-STATE-GUARD
       rule: "CMP-DELTA-ENGINE must fail closed in _evaluate_declarative_postcondition when expect.frontmatter asserts an empty list [] against a non-empty target list, route both apply_delta and set_delta_status(..., 'applied') through one shared precondition check rejecting direct rejected -> applied transitions and empty mutations: [], and expose canonical resolve_delta_target_path on delta_verifier.py/delta_engine.py with zero eidos.vcs.* imports."
       test_binding: "tests/test_delta_state_and_postcondition_guardrails.py::test_inv_delta_empty_list_and_state_guard"

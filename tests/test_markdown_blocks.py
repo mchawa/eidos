@@ -1,4 +1,4 @@
-"""Tests and executable invariant INV-MARKDOWN-LINEAR-TIME-SCANNING for unified CommonMark scanner (Phase 3.1)."""
+"""Tests and executable invariant INV-MARKDOWN-LINEAR-TIME-SCANNING for unified CommonMark block scanning."""
 
 from __future__ import annotations
 
@@ -44,6 +44,7 @@ from eidos.core.spec.markdown_blocks import (
 from eidos.core.spec.markdown_dialect import lint_markdown_dialect
 from eidos.core.spec.mermaid_validator import extract_mermaid_blocks
 from eidos.plugin.managed_block import BlockStatus, find_managed_block, upsert_managed_block
+from tests._helpers import write_text
 
 
 def test_inv_markdown_linear_time_scanning(tmp_path: Path) -> None:
@@ -109,8 +110,7 @@ def test_inv_markdown_linear_time_scanning(tmp_path: Path) -> None:
         assert found is None
 
     for name in ("unclosed_footnotes_20k", "list_nested_fences_20k", "many_fences_8k_plus_footnote"):
-        md_file = tmp_path / f"{name}_AGENTS.md"
-        md_file.write_text(adversarial_cases[name], encoding="utf-8")
+        md_file = write_text(tmp_path / f"{name}_AGENTS.md", adversarial_cases[name])
         t0 = time.perf_counter()
         res = upsert_managed_block(md_file, "agents-md", "managed rules\n", force=True)
         elapsed_upsert = time.perf_counter() - t0

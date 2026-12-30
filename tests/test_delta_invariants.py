@@ -1,26 +1,59 @@
-"""Regression tests for Wave B SpecDelta audit, verification, changelog, and conflict fixes (B3, B4, B5, B8)."""
+"""Executable invariants and regression tests for SpecDelta verification, audit, changelog, conflicts, and lifecycle hardening.
+
+Covers INV-DELTA-NON-EMPTY-EXPECT-AND-CORRELATED-MATCH and INV-LIFECYCLE-AND-DELTA-HARDENING.
+"""
 
 from __future__ import annotations
 
+import os
+from datetime import date
 from pathlib import Path
 from typing import Any
 
 import orjson
+import pytest
 from typer.testing import CliRunner
 
 from eidos.cli.main import app
-from eidos.core.index.graph.graph_index import _INDEX_INSTANCES
+from eidos.core.index.graph.graph_index import _INDEX_INSTANCES, get_architectural_index
+from eidos.core.lifecycle.archiver import _resolve_safe_archive_dest, archive_deltas, archive_explorations
 from eidos.core.lifecycle.audit import AuditEngine
+from eidos.core.lifecycle.catalog import (
+    _set_frontmatter_scalar,
+    _split_yaml_inline_comment,
+    find_spec_by_id_or_path,
+)
 from eidos.core.lifecycle.changelog import ChangelogGenerator
-from eidos.core.lifecycle.delta_engine import apply_delta
+from eidos.core.lifecycle.delta_engine import apply_delta, create_delta, delete_delta
 from eidos.core.lifecycle.delta_expectations import (
     _evaluate_declarative_postcondition,
     _list_contains_value,
     _values_equal,
 )
-from eidos.core.lifecycle.delta_verifier import detect_delta_conflicts, verify_delta_mutations
-from eidos.core.spec.parser import parse_spec_file
+from eidos.core.lifecycle.delta_verifier import (
+    _strip_spec_comments,
+    detect_delta_conflicts,
+    verify_delta_mutations,
+)
+from eidos.core.lifecycle.design_engine import _validate_design_doc_id, build_design_spec
+from eidos.core.lifecycle.initializer import init_repository
+from eidos.core.lifecycle.memory import (
+    _has_symlink_component,
+    _render_memory_body_from_sections,
+    _unique_archive_dest,
+    add_memory,
+    find_memory_by_id_or_path,
+    infer_memory_entities_for_paths,
+    sanitize_memory_markdown_body,
+)
+from eidos.core.lifecycle.scaffolder import (
+    create_spec,
+    delete_spec,
+    discover_repository_blueprint,
+)
+from eidos.core.spec.parser import parse_spec_file, safe_load_yaml
 from eidos.core.spec.validator import SpecValidator
+from tests._helpers import commit_all, init_git_repo, write_text
 from tests._helpers import git_stdout as _git
 from tests._helpers import init_git_repo as _init_git_repo
 
@@ -42,9 +75,9 @@ def _write_delta(
     filename: str | None = None,
     extra_body: str = "",
 ) -> Path:
-    deltas_dir.mkdir(parents=True, exist_ok=True)
     path = deltas_dir / (filename or f"{delta_id.lower()}.md")
-    path.write_text(
+    return write_text(
+        path,
         "---\n"
         "type: delta/mutation\n"
         f"id: {delta_id}\n"
@@ -59,14 +92,12 @@ def _write_delta(
         "---\n"
         f"# {title}\n"
         f"{extra_body}",
-        encoding="utf-8",
     )
-    return path
 
 
-# ---------------------------------------------------------------------------
-# B3: Active living-spec leaks must never bypass audit --strict via Rule 7
-# ---------------------------------------------------------------------------
+def _git_init_and_commit(repo: Path, msg: str = "init") -> str:
+    init_git_repo(repo)
+    return commit_all(repo, msg)
 
 
 def test_b3_living_spec_rationale_words_flagged_as_active_spec_leak(tmp_path: Path) -> None:
@@ -188,11 +219,6 @@ def test_b3_living_spec_rationale_words_flagged_as_active_spec_leak(tmp_path: Pa
         )
     finally:
         _close_index_instances()
-
-
-# ---------------------------------------------------------------------------
-# B4: verify_delta_mutations & apply_delta false-positive verification fixes
-# ---------------------------------------------------------------------------
 
 
 def test_b4_verify_rejects_nonexistent_sys_and_arch_targets(tmp_path: Path) -> None:
@@ -762,11 +788,6 @@ def test_b4_bool_vs_int_strict_equality_and_empty_expect_schema(tmp_path: Path) 
     assert validator.validate_document(parse_spec_file(ok_df), check_mermaid=False) == []
 
 
-# ---------------------------------------------------------------------------
-# B5: ChangelogGenerator branch/tag collisions, side-branch merges, co-tags
-# ---------------------------------------------------------------------------
-
-
 def test_b5_changelog_branch_tag_collision(tmp_path: Path) -> None:
     """B5(a): Branch and tag sharing the exact same name (v1.0.0) never emit tags/v1.0.0 or lose tag ancestors."""
     _init_git_repo(tmp_path)
@@ -948,11 +969,6 @@ def test_b5_changelog_cotagged_commits_prefer_canonical_semver(tmp_path: Path) -
     assert "DLT-2026-001" in md.split("## [1.0.0]", 1)[1]
 
 
-# ---------------------------------------------------------------------------
-# B8: detect_delta_conflicts parent spec vs child INV-* direct conflicts
-# ---------------------------------------------------------------------------
-
-
 def test_b8_delta_conflicts_parent_vs_child_invariant(tmp_path: Path) -> None:
     """B8: Removing or modifying a parent spec while another delta mutates its child INV-* is a direct conflict."""
     eidos_dir = tmp_path / "eidos"
@@ -1101,3 +1117,479 @@ def test_b8_delta_conflicts_parent_vs_child_invariant(tmp_path: Path) -> None:
         assert payload["summary"]["high"] == 1
     finally:
         _close_index_instances()
+
+
+def test_inv_lifecycle_and_delta_hardening(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify INV-LIFECYCLE-AND-DELTA-HARDENING across C3, C4, C5, H22, M28b, M31(a)-(e), and L10."""
+    # 1. C3: _set_frontmatter_scalar preserves keys when plain scalars contain apostrophes, quotes, or brackets
+    raw_spec = (
+        "---\n"
+        "type: delta/mutation\n"
+        "id: DLT-2026-001-USER-LOGIN-A1B2\n"
+        'title: Fix user\'s "fast" [v2] login flow # keep comment\n'
+        "status: proposed\n"
+        "intent:\n"
+        "  kind: bug\n"
+        "  motivation: Restore user's session handling.\n"
+        "mutations:\n"
+        "  - operation: modify\n"
+        "    target: CMP-BILLING\n"
+        "---\n"
+        "# Body\n"
+    )
+    updated_status = _set_frontmatter_scalar(raw_spec, "status", "approved")
+    fm_after_status, _ = updated_status.split("\n---\n", 1)
+    parsed_status = safe_load_yaml(fm_after_status.removeprefix("---\n"))
+    assert parsed_status["status"] == "approved"
+    assert parsed_status["intent"]["kind"] == "bug"
+    assert len(parsed_status["mutations"]) == 1
+    assert "# keep comment" in updated_status
+
+    updated_title = _set_frontmatter_scalar(updated_status, "title", "Updated user's flow")
+    fm_after_title, _ = updated_title.split("\n---\n", 1)
+    parsed_title = safe_load_yaml(fm_after_title.removeprefix("---\n"))
+    assert parsed_title["title"] == "Updated user's flow"
+    assert parsed_title["status"] == "approved"
+    assert parsed_title["intent"]["kind"] == "bug"
+    assert len(parsed_title["mutations"]) == 1
+    assert "# keep comment" in updated_title
+    val_part, cmt_part = _split_yaml_inline_comment("  &anc [1, {'k': 'user''s', \"x\": [2, 3]}] # trailing")
+    assert cmt_part == " # trailing" and "'user''s'" in val_part
+
+    flow_spec = (
+        "---\n"
+        "type: product/policy\n"
+        "id: POL-FLOW\n"
+        "meta: &m {tags: [a, 'b''c', \"d\\\"e\"], nested: {k: 1}}\n"
+        "status: draft\n"
+        "---\n"
+        "# Flow\n"
+    )
+    flow_updated = _set_frontmatter_scalar(flow_spec, "status", "active")
+    assert "status: active" in flow_updated and "meta: &m" in flow_updated
+
+    # Multiline plain-scalar continuation with leading apostrophe + quoted top-level key must never duplicate status:
+    cont_quote_spec = (
+        "---\n"
+        "type: delta/mutation\n"
+        "id: DLT-2026-002-CONT\n"
+        "title: Fix login for\n"
+        "  'tis a bug\n"
+        "status: proposed\n"
+        "---\n"
+        "# Body\n"
+    )
+    cont_updated = _set_frontmatter_scalar(cont_quote_spec, "status", "approved")
+    assert cont_updated.count("status:") == 1
+    assert safe_load_yaml(cont_updated.split("\n---\n", 1)[0].removeprefix("---\n"))["status"] == "approved"
+
+    quoted_key_spec = '---\ntype: product/policy\nid: POL-QUOTED\n"status": draft\n---\n# Quoted\n'
+    quoted_updated = _set_frontmatter_scalar(quoted_key_spec, "status", "active")
+    assert '"status"' not in quoted_updated and quoted_updated.count("status:") == 1
+    assert safe_load_yaml(quoted_updated.split("\n---\n", 1)[0].removeprefix("---\n"))["status"] == "active"
+
+    # 2. C4: create_spec & build_design_spec reject empty post-prefix slugs, traversal, and invalid inputs before touching disk
+    archive_parent = tmp_path / "archive" / "acme_repo"
+    init_repository(archive_parent, title="Acme Platform")
+    eidos_dir = archive_parent / "eidos"
+    systems_dir = eidos_dir / "design" / "systems"
+    systems_dir.mkdir(parents=True, exist_ok=True)
+
+    for bad_type, bad_id in (
+        ("design-system", "DS-"),
+        ("domain", "DOM-"),
+        ("component", "CMP---"),
+        ("container", "CNT-../escape"),
+        ("policy", "POL-a/b"),
+        ("persona", "PER-bad\x00id"),
+    ):
+        with pytest.raises(ValueError):
+            create_spec(eidos_dir, bad_type, bad_id, "Valid Title")
+    assert systems_dir.is_dir()
+    assert not (systems_dir / "tokens.json").exists()
+
+    with pytest.raises(ValueError):
+        create_spec(eidos_dir, "design-system", "DS-BRAND", "")
+    assert not (systems_dir / "brand").exists()
+
+    with pytest.raises(ValueError):
+        build_design_spec(
+            "screen",
+            eidos_dir=eidos_dir,
+            doc_id="SCR-LOGIN",
+            slug="scr-login",
+            title="Login",
+            heading="Login",
+            client="../outside",
+        )
+    for bad_ds_id in ("", "DS-", "DS---", "DS-../bad"):
+        with pytest.raises(ValueError):
+            _validate_design_doc_id(bad_ds_id)
+    ds_dir, ds_file, _, _ = build_design_spec(
+        "design-system",
+        eidos_dir=eidos_dir,
+        doc_id="DS-PORTAL",
+        slug="ds-portal",
+        title="Portal Tokens",
+        heading="Portal Tokens",
+        write_tokens=True,
+    )
+    assert (ds_dir / "tokens.json").is_file() and not ds_file.exists()
+    (ds_dir / "tokens.json").unlink()
+    ds_dir.rmdir()
+
+    # Pre-planted symlinked tokens.json during create_spec("design-system") cleans up and raises ValueError
+    pre_sym_dir = systems_dir / "symbrand"
+    pre_sym_dir.mkdir(parents=True, exist_ok=True)
+    os.symlink(tmp_path / "outside_tokens.json", pre_sym_dir / "tokens.json")
+    with pytest.raises(ValueError, match="symbolic link"):
+        create_spec(eidos_dir, "design-system", "DS-SYMBRAND", "Sym Brand")
+    (pre_sym_dir / "tokens.json").unlink()
+    pre_sym_dir.rmdir()
+
+    # Symlinked destination file is rejected before write (both outside-escaping and intra-eidos symlinks)
+    pol_dir = eidos_dir / "policies"
+    pol_dir.mkdir(parents=True, exist_ok=True)
+    sym_pol = pol_dir / "sym-pol.md"
+    os.symlink(tmp_path / "outside_pol.md", sym_pol)
+    with pytest.raises(ValueError, match="escapes"):
+        create_spec(eidos_dir, "policy", "POL-SYM-POL", "Sym Policy")
+    sym_pol.unlink()
+    os.symlink(eidos_dir / "system.md", sym_pol)
+    with pytest.raises(ValueError, match="symbolic link"):
+        create_spec(eidos_dir, "policy", "POL-SYM-POL", "Sym Policy")
+    sym_pol.unlink()
+
+    # Write failure during design-system creation cleans up newly written tokens.json and directories
+    import eidos.core.lifecycle.scaffolder as scaffolder_mod
+
+    orig_safe_write_text = scaffolder_mod.safe_write_text
+
+    def _fail_system_adoc_write(path: Path, text: str, *args: Any, **kwargs: Any) -> Path:
+        if path.name == "system.md" and "rollbackbrand" in path.as_posix():
+            raise OSError("simulated disk full")
+        return orig_safe_write_text(path, text, *args, **kwargs)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(scaffolder_mod, "safe_write_text", _fail_system_adoc_write)
+        with pytest.raises(OSError, match="simulated disk full"):
+            create_spec(eidos_dir, "design-system", "DS-ROLLBACKBRAND", "Rollback Brand")
+    assert not (systems_dir / "rollbackbrand").exists()
+
+    # 3. C5: _unique_archive_dest refuses symlinked arch_dir and dangling symlink destinations
+    mem_arch = eidos_dir / "memory" / "archive"
+    mem_arch.mkdir(parents=True, exist_ok=True)
+    outside_target = tmp_path / "outside_victim.md"
+    dangling_link = mem_arch / "mem-note-1234.md"
+    os.symlink(outside_target, dangling_link)
+    src_mem = eidos_dir / "memory" / "mem-note-1234.md"
+    src_mem.parent.mkdir(parents=True, exist_ok=True)
+    src_mem.write_text("placeholder", encoding="utf-8")
+
+    safe_dest = _unique_archive_dest(mem_arch, src_mem)
+    assert safe_dest.is_relative_to(mem_arch.resolve())
+    assert safe_dest != outside_target.resolve()
+    assert not outside_target.exists()
+    dangling_link.unlink()
+    src_mem.unlink()
+
+    sym_arch = eidos_dir / "memory" / "sym_archive"
+    os.symlink(tmp_path, sym_arch)
+    with pytest.raises(ValueError, match="symlink"):
+        _unique_archive_dest(sym_arch, eidos_dir / "memory" / "mem-a.md")
+    assert _has_symlink_component(sym_arch / "mem-a.md", sym_arch) is True
+    sym_arch.unlink()
+    with pytest.raises(ValueError, match="Invalid memory filename"):
+        _unique_archive_dest(mem_arch, Path("."))
+    existing_in_arch = mem_arch / "mem-same-1111.md"
+    existing_in_arch.write_text("same", encoding="utf-8")
+    assert _unique_archive_dest(mem_arch, existing_in_arch) == existing_in_arch.resolve()
+    existing_in_arch.unlink()
+
+    # 4. M31(c): _has_symlink_component stops at eidos/memory even when repo sits under a symlinked parent dir
+    symlink_ws = tmp_path / "symlink_ws"
+    os.symlink(archive_parent, symlink_ws)
+    monkeypatch.chdir(symlink_ws)
+    (eidos_dir / "src_mod.py").unlink(missing_ok=True)
+    _git_init_and_commit(archive_parent, "initial commit")
+    added_mem = add_memory(
+        Path("eidos"),
+        title="Always validate webhook signatures",
+        category="feedback",
+        guidance="Verify HMAC headers before JSON body parsing.",
+        use_semantic=False,
+        today=date(2026, 12, 1),
+    )
+    mem_fname = Path(str(added_mem.get("path") or added_mem["relative_path"])).name
+    resolved_mem = find_memory_by_id_or_path(Path("eidos"), str(symlink_ws / "eidos" / "memory" / mem_fname))
+    assert resolved_mem.is_file()
+    assert _has_symlink_component(resolved_mem, Path("eidos/memory")) is False
+
+    # Exercise sanitize_memory_markdown_body, extra_sections, and infer_memory_entities_for_paths (>200 files & brace fallback)
+    sanitized_md = sanitize_memory_markdown_body(
+        "Intro line\n----\nBody\n# Section One\nText\n## Section Two\nMore\n1. Step one\n"
+    )
+    assert "**Section One**" in sanitized_md and "**Section Two**" in sanitized_md and "1. Step one" in sanitized_md
+    rendered_extra = _render_memory_body_from_sections(
+        "Title",
+        "Guidance body",
+        "Why body",
+        extra_sections=[("References", "See CMP-BILLING.")],
+    )
+    assert "## References" in rendered_extra and "See CMP-BILLING." in rendered_extra
+
+    bulk_dir = archive_parent / "src" / "bulk_comp"
+    bulk_dir.mkdir(parents=True, exist_ok=True)
+    for idx_b in range(205):
+        (bulk_dir / f"mod_{idx_b:03d}.py").write_text(f"VAL_{idx_b} = {idx_b}\n", encoding="utf-8")
+    (eidos_dir / "architecture" / "components").mkdir(parents=True, exist_ok=True)
+    (eidos_dir / "architecture" / "components" / "bulk-comp.md").write_text(
+        "---\ntype: tech/component\nid: CMP-BULK-COMP\ntitle: BulkComp\ncontainer: CNT-ACME\n"
+        "status: active\nsource_path: src/bulk_comp\n---\n# BulkComp\n",
+        encoding="utf-8",
+    )
+    inferred_bulk = infer_memory_entities_for_paths(
+        eidos_dir,
+        ["   ", "src/{bulk_comp,missing}/*.no_such_ext", "src/bulk_comp/*.py"],
+    )
+    assert "CMP-BULK-COMP" in inferred_bulk
+    get_architectural_index(eidos_dir=eidos_dir, repo_root=archive_parent).close()
+
+    # 5. M28b: find_spec_by_id_or_path inside a parent path containing 'archive' prefers active over archived specs
+    arch_deltas = eidos_dir / "deltas" / "archive"
+    arch_deltas.mkdir(parents=True, exist_ok=True)
+    archived_dlt = arch_deltas / "dlt-2026-050-billing-aaaa.md"
+    archived_dlt.write_text(
+        "---\ntype: delta/mutation\nid: DLT-2026-050-BILLING-AAAA\ntitle: Old\nstatus: applied\n"
+        "intent:\n  kind: bug\n  motivation: Old\nmutations:\n  - operation: modify\n    target: CMP-BILLING\n---\n# Old\n",
+        encoding="utf-8",
+    )
+    active_dlt = eidos_dir / "deltas" / "dlt-2026-050-billing-bbbb.md"
+    active_dlt.write_text(
+        "---\ntype: delta/mutation\nid: DLT-2026-050-BILLING-BBBB\ntitle: Active\nstatus: proposed\n"
+        "intent:\n  kind: bug\n  motivation: Active\nmutations:\n  - operation: modify\n    target: CMP-BILLING\n---\n# Active\n",
+        encoding="utf-8",
+    )
+    assert find_spec_by_id_or_path(eidos_dir, "DLT-2026-050") == active_dlt.resolve()
+    archived_dlt.unlink()
+    active_dlt.unlink()
+
+    # 6. H22 & M31(a),(b): Baseline INV-* block-scalar normalization, 0-byte Git blobs, empty expect, and HTML comments
+    assert "Visible line" in _strip_spec_comments(
+        "<!-- single-line banner comment -->\nVisible line\n<!--\nhidden\n-->\n"
+    )
+    assert "hidden" not in _strip_spec_comments("<!--\nhidden\n-->\n")
+    # Wave F B4: empty expect blocks fail closed (False) rather than returning None; omitted expect returns None.
+    assert (
+        _evaluate_declarative_postcondition(
+            {"expect": {"frontmatter": {}, "body": {"contains": []}}},
+            "CMP-BILLING",
+            {},
+            {},
+        )
+        is False
+    )
+    assert (
+        _evaluate_declarative_postcondition({"operation": "modify", "target": "CMP-BILLING"}, "CMP-BILLING", {}, {})
+        is None
+    )
+
+    zero_repo = tmp_path / "zero_blob_repo"
+    zero_repo.mkdir()
+    (zero_repo / "eidos" / "policies").mkdir(parents=True)
+    (zero_repo / "eidos" / "deltas").mkdir(parents=True)
+    (zero_repo / "tests").mkdir(parents=True)
+    (zero_repo / "tests" / "test_pay.py").write_text("def test_rule() -> None:\n    assert True\n", encoding="utf-8")
+    (zero_repo / "eidos" / "system.md").write_bytes(b"")  # 0-byte Git blob!
+    (zero_repo / "eidos" / "policies" / "pol-pay.md").write_text(
+        "---\n"
+        "type: product/policy\n"
+        "id: POL-PAY\n"
+        "title: Payment Policy\n"
+        "status: active\n"
+        "category: security\n"
+        "invariants:\n"
+        "  - id: INV-PAY-GUARD\n"  # eidos:fixture
+        "    rule: >\n"
+        "      Enforce idempotent payment capture.\n"
+        "    test_binding: tests/test_pay.py::test_rule\n"
+        "---\n"
+        "# Payment Policy\n",
+        encoding="utf-8",
+    )
+    base_sha = _git_init_and_commit(zero_repo, "zero blob and folded invariant")
+
+    # Create delta modifying SYS-ACME (currently 0-byte!) and folded INV-PAY-GUARD  # eidos:fixture
+    dlt_zero = zero_repo / "eidos" / "deltas" / "dlt-2026-001-verify-1111.md"
+    dlt_zero.write_text(
+        "---\n"
+        "type: delta/mutation\n"
+        "id: DLT-2026-001-VERIFY-1111\n"
+        "title: Verify Baseline\n"
+        "status: approved\n"
+        "intent:\n"
+        "  kind: bug\n"
+        "  motivation: Test 0-byte and folded INV baseline.\n"
+        "mutations:\n"
+        "  - operation: modify\n"
+        "    target: eidos/system.md\n"
+        "  - operation: modify\n"
+        "    target: INV-PAY-GUARD\n"  # eidos:fixture
+        "vcs:\n"
+        "  branch: main\n"
+        f"  base_commit: {base_sha}\n"
+        "---\n"
+        "# Delta\n",
+        encoding="utf-8",
+    )
+    # Neither 0-byte system.md nor folded INV-PAY-GUARD was modified yet -> BOTH must fail UNMODIFIED!  # eidos:fixture
+    ok_before, _, rep_before = verify_delta_mutations(zero_repo / "eidos", "DLT-2026-001")
+    assert ok_before is False and rep_before is not None
+    assert [m.status for m in rep_before.mutations] == ["UNMODIFIED", "UNMODIFIED"]
+
+    # Now populate system.md and update INV-PAY-GUARD -> BOTH must pass MODIFIED!  # eidos:fixture
+    (zero_repo / "eidos" / "system.md").write_text(
+        "---\ntype: product/system\nid: SYS-PAY\ntitle: Pay\nstatus: active\narchetypes: [service]\n---\n# Pay\n",
+        encoding="utf-8",
+    )
+    (zero_repo / "eidos" / "policies" / "pol-pay.md").write_text(
+        "---\n"
+        "type: product/policy\n"
+        "id: POL-PAY\n"
+        "title: Payment Policy\n"
+        "status: active\n"
+        "category: security\n"
+        "invariants:\n"
+        "  - id: INV-PAY-GUARD\n"  # eidos:fixture
+        "    rule: Enforce strict idempotent payment capture with replay tokens.\n"
+        "    test_binding: tests/test_pay.py::test_rule\n"
+        "---\n"
+        "# Payment Policy\n",
+        encoding="utf-8",
+    )
+    idx_zero = get_architectural_index(eidos_dir=zero_repo / "eidos", repo_root=zero_repo)
+    try:
+        idx_zero.get_spec_catalog(eidos_dir=zero_repo / "eidos", bypass_debounce=True)
+        # Colliding working-tree filename + unsafe flag-like base_commit must never break or inject git options
+        decoy_path = zero_repo / f"{base_sha}:eidos" / "system.md"
+        decoy_path.parent.mkdir(parents=True, exist_ok=True)
+        decoy_path.write_text("decoy\n", encoding="utf-8")
+        ok_after, _, rep_after = verify_delta_mutations(zero_repo / "eidos", "DLT-2026-001")
+        decoy_path.unlink()
+        decoy_path.parent.rmdir()
+        assert ok_after is True and rep_after is not None
+        assert [m.status for m in rep_after.mutations] == ["MODIFIED", "MODIFIED"]
+
+        pwn_delta_out = tmp_path / "pwn_delta_out.txt"
+        dlt_unsafe = zero_repo / "eidos" / "deltas" / "dlt-2026-002-unsafe-2222.md"
+        dlt_unsafe.write_text(
+            dlt_zero.read_text(encoding="utf-8")
+            .replace("DLT-2026-001-VERIFY-1111", "DLT-2026-002-UNSAFE-2222")
+            .replace(f"base_commit: {base_sha}", f"base_commit: --output={pwn_delta_out}"),
+            encoding="utf-8",
+        )
+        verify_delta_mutations(zero_repo / "eidos", "DLT-2026-002")
+        assert not pwn_delta_out.exists()
+        dlt_unsafe.unlink()
+    finally:
+        idx_zero.close()
+
+    # 7. M31(d): archive_explorations & archive_deltas refuse symlinks and disambiguate colliding filenames
+    exp_dir = zero_repo / "eidos" / "explorations"
+    exp_arch = exp_dir / "archive"
+    exp_arch.mkdir(parents=True, exist_ok=True)
+    (exp_arch / "spike.md").write_text(
+        "---\ntype: product/exploration\nid: EXP-2026-001\ntitle: First Spike\nstatus: adopted\n---\n# Exploration: First Spike\n",
+        encoding="utf-8",
+    )
+    (exp_dir / "spike.md").write_text(
+        "---\ntype: product/exploration\nid: EXP-2026-002\ntitle: Second Spike\nstatus: adopted\n---\n# Exploration: Second Spike\n",
+        encoding="utf-8",
+    )
+    arch_res = archive_explorations(zero_repo / "eidos", keep_recent=0)
+    assert arch_res["archived_ids"] == ["EXP-2026-002"]
+    assert parse_spec_file(exp_arch / "spike.md").doc_id == "EXP-2026-001"
+    assert any(parse_spec_file(p).doc_id == "EXP-2026-002" for p in exp_arch.glob("*.md") if p.name != "spike.md")
+
+    sym_dlt_arch = zero_repo / "eidos" / "deltas" / "archive"
+    os.symlink(tmp_path, sym_dlt_arch)
+    with pytest.raises(ValueError, match="symbolic link"):
+        _resolve_safe_archive_dest(sym_dlt_arch, "d.md", "DLT-2026-001", create_dir=False)
+    with pytest.raises(ValueError, match="symbolic link"):
+        archive_deltas(zero_repo / "eidos", keep_recent=0, include_explorations=False)
+    sym_dlt_arch.unlink()
+    sym_fallback = exp_arch / "exp-2026-099.md"
+    os.symlink(tmp_path / "outside_fb.md", sym_fallback)
+    alt_resolved = _resolve_safe_archive_dest(exp_arch, "spike.md", "EXP-2026-099", create_dir=False)
+    assert alt_resolved != sym_fallback and alt_resolved.parent == exp_arch
+    sym_fallback.unlink()
+    with pytest.raises(ValueError, match="Invalid archive filename"):
+        _resolve_safe_archive_dest(exp_arch, "../escape.md", "EXP-2026-009", create_dir=False)
+    assert _resolve_safe_archive_dest(exp_arch, "spike.md", "EXP-2026-001", create_dir=False) == exp_arch / "spike.md"
+    sym_spike = exp_arch / "sym-spike.md"
+    os.symlink(tmp_path / "outside_exp.md", sym_spike)
+    with pytest.raises(ValueError, match="symbolic link"):
+        _resolve_safe_archive_dest(exp_arch, "sym-spike.md", "EXP-2026-010", create_dir=False)
+    sym_spike.unlink()
+
+    # Parent symlink rejection on eidos/explorations and eidos/deltas
+    sym_parent_eidos = tmp_path / "sym_parent_eidos"
+    sym_parent_eidos.mkdir(parents=True, exist_ok=True)
+    os.symlink(tmp_path, sym_parent_eidos / "explorations")
+    with pytest.raises(ValueError, match="symbolic link"):
+        archive_explorations(sym_parent_eidos, keep_recent=0)
+    (sym_parent_eidos / "explorations").unlink()
+    os.symlink(tmp_path, sym_parent_eidos / "deltas")
+    with pytest.raises(ValueError, match="symbolic link"):
+        archive_deltas(sym_parent_eidos, keep_recent=0, include_explorations=False)
+    (sym_parent_eidos / "deltas").unlink()
+
+    # 8. M31(e): AuditEngine._classify_occurrence anchored path matching & dot-directory preservation
+    auditor = AuditEngine(zero_repo / "eidos")
+    allowed = [
+        {"path": "./.github/workflows/", "reason": "CI workflow reference"},
+        {"path": "api", "reason": "Top-level api dir only"},
+    ]
+    f_ci = auditor._classify_occurrence(
+        rel_path=Path(".github/workflows/ci.yml"),
+        line_number=3,
+        line_text="uses CMP-OLD",
+        matched_term="CMP-OLD",
+        delta_rel=Path("eidos/deltas/dlt-2026-099.md"),
+        allowed_reasons=allowed,
+        prev_line="",
+    )
+    assert f_ci.is_approved is True
+
+    f_unanchored = auditor._classify_occurrence(
+        rel_path=Path("src/capital/billing.py"),
+        line_number=5,
+        line_text="CMP-OLD",
+        matched_term="CMP-OLD",
+        delta_rel=Path("eidos/deltas/dlt-2026-099.md"),
+        allowed_reasons=allowed,
+        prev_line="",
+    )
+    assert f_unanchored.is_approved is False
+
+    # 9. L10: delete_spec & delete_delta protect relative Path("eidos") root; discover_repository_blueprint skips broken symlinks
+    del_repo = tmp_path / "del_repo"
+    (del_repo / "eidos").mkdir(parents=True)
+    (del_repo / "eidos" / "system.md").write_text(
+        "---\ntype: product/system\nid: SYS-DEL\ntitle: Del\nstatus: draft\narchetypes: [cli]\n---\n# Del\n",
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(del_repo)
+    ok_del, _, _ = delete_spec(Path("eidos"), "SYS-DEL", force=True)
+    assert ok_del is True
+    assert (del_repo / "eidos").is_dir()
+
+    dlt_created = create_delta(Path("eidos"), title="Temp Delta", kind="bug", slug_suffix=True)
+    ok_dlt_del, _, _ = delete_delta(Path("eidos"), dlt_created.stem, force=True)
+    assert ok_dlt_del is True
+    assert (del_repo / "eidos").is_dir()
+
+    for broken_manifest in ("package.json", "pyproject.toml", "Cargo.toml", "go.mod", "pom.xml", "Billing.csproj"):
+        os.symlink(del_repo / "missing_target", del_repo / broken_manifest)
+    blueprint = discover_repository_blueprint(del_repo, del_repo / "eidos")
+    assert blueprint["containers"] == []

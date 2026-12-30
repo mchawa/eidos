@@ -24,7 +24,7 @@ decisions:
 invariants:
   - id: INV-LANGUAGE-ADAPTER-CAPABILITY-TRUTH
     rule: "LanguageAdapterSpec extensions, structural_member_extensions, and effective_capabilities() MUST truthfully match AST-indexed languages without double-counting unanalyzed files (.sql, .pyi, .csx, non-opted-in YAML) as both covered and unanalyzed, and structural member extractors MUST filter function-local, non-exported, private, and #[cfg(test)] declarations across all languages."
-    test_binding: "tests/test_wave2_lang_sync.py::test_lang9_adapter_capability_truth_and_per_extension_effective_capabilities"
+    test_binding: "tests/test_analysis_coverage_invariants.py::test_lang9_adapter_capability_truth_and_per_extension_effective_capabilities"
 ---
 # Component: AstDiffClassifier
 

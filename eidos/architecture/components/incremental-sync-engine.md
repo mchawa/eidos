@@ -30,13 +30,13 @@ decisions:
 invariants:
   - id: INV-INDEX-ACTIVE-STATUS-AND-TS-ISOLATION
     rule: "Solution-style tsconfig.json references MUST isolate each referenced config's baseUrl and rootDirs independently, repo-contained symlinked tsconfig.json MUST mark dirty and resolve lexically, sync_index MUST propagate normalized parent spec status onto child invariants and preserve count-1 co-change pairs / .git/shallow recovery / manifest reprojection, and commit-range snapshot sync MUST accept explicit git_repo_root and head_ref."
-    test_binding: "tests/test_bug_hunt_wave_c_sync.py::test_c6_solution_tsconfig_isolates_sibling_reference_baseurl_and_rootdirs"
+    test_binding: "tests/test_index_sync_invariants.py::test_c6_solution_tsconfig_isolates_sibling_reference_baseurl_and_rootdirs"
   - id: INV-INDEX-INCREMENTAL-FORCE-EQUIVALENCE
     rule: "Incremental ArchitecturalIndex.sync() across spec, source, manifest, config, and .gitattributes mutations MUST produce identical SQLite knowledge graph tables (entities, edges, code_symbols, code_couplings, symbol_references, symbol_mappings, specs_fts, git_cochange_pairs) to a fresh sync(force=True) rebuild."
-    test_binding: "tests/test_phase2_equivalence_invariants.py::test_inv_index_incremental_force_equivalence"
+    test_binding: "tests/test_equivalence_invariants.py::test_inv_index_incremental_force_equivalence"
   - id: INV-ANALYSIS-COVERAGE-HONESTY
     rule: "collect_analysis_coverage (src/eidos/core/index/sync/analysis_coverage.py) MUST report deterministic, honest language_capability_tiers, unanalyzed_owned_files, and unresolved_local_imports_by_lang telemetry across eidos index health --json and eidos drift --json (single-project live/snapshot and monorepo) with zero false positives on stdlib, external packages, or resolved local imports and identical parity between health and drift."
-    test_binding: "tests/test_phase5_analysis_coverage.py::test_inv_analysis_coverage_honesty"
+    test_binding: "tests/test_analysis_coverage_invariants.py::test_inv_analysis_coverage_honesty"
 ---
 # Component: IncrementalSyncEngine
 

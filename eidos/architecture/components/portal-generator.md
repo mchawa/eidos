@@ -15,10 +15,10 @@ invariants:
     test_binding: tests/test_portal_generator_hardening.py::test_inv_portal_handoff_chunks_and_draft_resilience
   - id: INV-PORTAL-SCHEMA-CONTRACT
     rule: "Live get_portal_data(), chunked static builds (data.json, portal-data-*.js, specs/*.json SpecChunk), and single-file static portal payloads MUST conform strictly to assets/schemas/portal/portal-data.v1.schema.yaml (Draft 2020-12) and share identical C4 node slug sanitization across Python and TypeScript (tests/fixtures/mermaid_node_slug_vectors.json)."
-    test_binding: "tests/test_phase2_portal_contract.py::test_inv_portal_schema_contract"
+    test_binding: "tests/test_portal_contracts_and_invariants.py::test_inv_portal_schema_contract"
   - id: INV-PORTAL-DRAFT-FRONTMATTER-FUZZ-SCHEMA
     rule: "get_portal_data() and design_payload.py MUST strictly coerce arbitrary malformed draft frontmatter (nulls, scalars, wrong container types across domain/capability/persona/policy/exploration/flow) so emitted payloads ALWAYS validate against assets/schemas/portal/portal-data.v1.schema.yaml without crashing."
-    test_binding: "tests/test_wave2_portal_hardening.py::test_hypothesis_malformed_draft_frontmatter_always_validates_against_portal_schema"
+    test_binding: "tests/test_portal_contracts_and_invariants.py::test_hypothesis_malformed_draft_frontmatter_always_validates_against_portal_schema"
 ---
 # Component: PortalGenerator
 

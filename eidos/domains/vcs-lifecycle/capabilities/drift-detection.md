@@ -44,28 +44,28 @@ technical:
       test_binding: "tests/test_monorepo_subprojects.py::test_monorepo_subproject_eidos_isolation"
     - id: INV-DRIFT-SHALLOW-AND-COMMIT-TREE-FIDELITY
       rule: "eidos drift must detect shallow repositories across standard checkouts and linked Git worktrees via 'git rev-parse --is-shallow-repository' (failing closed instead of diffing HEAD..HEAD on fetch-depth: 1 pushes), parse uncommitted paths via NUL-delimited 'git status --porcelain=v1 -z', and evaluate specifications and invariants from the '--head' commit tree rather than the dirty working tree when '--base'/'--head' are specified."
-      test_binding: "tests/test_drift.py::test_shallow_clone_worktree_and_commit_range_tree_isolation"
+      test_binding: "tests/test_drift_boundaries_and_git.py::test_shallow_clone_worktree_and_commit_range_tree_isolation"
     - id: INV-DRIFT-UIC-AND-SKIPPED-TEST-GUARD
       rule: "eidos drift must scan eidos/design/ for UIC-* invariants, enforce verify_delta_mutations and _spec_coverage_verdict on applied SpecDeltas without planned-mode short-circuiting, match INV-* tokens cleanly across lowercase prose suffixes without colliding on uppercase suffix IDs, and reject disabled test modifiers (.skip, .todo, .fixme) and suite-only describe(...) blocks as test bindings."
-      test_binding: "tests/test_drift.py::test_uic_invariants_planned_delta_verify_and_skipped_test_rejection"
+      test_binding: "tests/test_drift_deltas_and_invariants.py::test_uic_invariants_planned_delta_verify_and_skipped_test_rejection"
     - id: INV-DRIFT-IMPORT-BOUNDARY-RATCHET
       rule: "detect_drift and 'eidos drift' must enforce ARCH-*.import_boundaries (tier_rules, enforce_declared_containers, ratchet_baseline) and CNT-*/CMP-*.import_boundary (allow, deny) fail-closed across ast_import and ast_http code_couplings (even when declared_spec CTR-* edges exist and isolated strictly to the --head snapshot on commit-range runs), failing when forbidden couplings or observed_imports > ratchet_baseline[].max_imports occur while surfacing non-blocking ratchet_shrink_candidates when observed_imports < max_imports."
-      test_binding: "tests/test_drift.py::test_executable_import_boundaries_and_ratchet_baseline"
+      test_binding: "tests/test_drift_boundaries_and_git.py::test_executable_import_boundaries_and_ratchet_baseline"
     - id: INV-DRIFT-MEMORY-FILE-ISOLATION
       rule: "classify_changed_files must isolate top-level eidos/memory/** files into ChangedFilesClassification.memory_files (without misclassifying domains such as eidos/domains/memory/domain.md) so team memory edits never pollute spec_files to mask structural code drift in detect_drift."
-      test_binding: "tests/test_drift.py::test_agent_memory_classification_drift_and_stop_hook_isolation"
+      test_binding: "tests/test_drift_deltas_and_invariants.py::test_agent_memory_classification_drift_and_stop_hook_isolation"
     - id: INV-DRIFT-READY-TO-APPLY-DELTAS
       rule: "detect_drift and 'eidos drift' must detect diff-touched and spec-overlapping open non-archived SpecDeltas (proposed, in_review, approved with non-empty mutations) whose declared mutations are already 100% verified on disk, surface them as advisory ready_to_apply_deltas in JSON and Rich terminal outputs without flipping is_clean or blaming unrelated open deltas, and escalate all non-empty ready_to_apply_deltas to exit code 1 when --fail-on-warnings is supplied without --warn-only."
-      test_binding: "tests/test_drift.py::test_drift_ready_to_apply_deltas_and_fail_on_warnings"
+      test_binding: "tests/test_drift_deltas_and_invariants.py::test_drift_ready_to_apply_deltas_and_fail_on_warnings"
     - id: INV-DRIFT-UNTOUCHED-CONSUMERS
       rule: "detect_drift and 'eidos drift' must deterministically resolve untouched governed non-test source files outside the diff that import or depend on modified code files (via SQLite code_symbols/file_tokens_fts, including 1-hop re-export barrels/facades, namespace imports, and deleted targets) and reference modified, removed, or body-changed symbols, surfacing them as strictly non-blocking advisory untouched_consumers in JSON and Rich terminal outputs without flipping is_clean or failing --fail-on-warnings."
-      test_binding: "tests/test_drift.py::test_drift_untouched_consumers_advisory_and_barrels"
+      test_binding: "tests/test_drift_boundaries_and_git.py::test_drift_untouched_consumers_advisory_and_barrels"
     - id: INV-DRIFT-CONFIG-ENFORCEMENT-AND-SNAPSHOT-ISOLATION
       rule: "SpecValidator, CMP-GIT-DIFF-INSPECTOR, CMP-DRIFT-DETECTOR, CMP-INVARIANT-TRACEABILITY-VERIFIER, and CMP-INCREMENTAL-SYNC-ENGINE must validate <eidos_dir>/eidos.yaml fail-closed into report.schema_errors['eidos/eidos.yaml'], route <eidos_dir>/eidos.yaml strictly to other_files (never spec_files or code_files), enforce drift.ignore_paths strictly on code_files, honor drift.checks severities (error|warn|off across mermaid, import_boundaries, public_surface, contract_parity, deprecated_references while keeping missing source_path/specification_file blocking), load eidos/eidos.yaml strictly from --head / eval_root on commit-range runs without working-tree leakage, honor workspace.exclude and workspace.tests.{include,exclude} consistently across diff, invariants, and incremental sync (reclassifying code/source <-> code/test via repo_config_sha256), and allow CLI dual negation flags (--no-strict, --no-warn-only, --no-fail-on-warnings) to override config defaults."
       test_binding: "tests/test_config.py::test_drift_and_validator_config_enforcement_and_head_snapshot_isolation"
     - id: INV-DRIFT-AFFECTED-MEMORIES-ADVISORY
       rule: "detect_drift (via find_affected_memories) and 'eidos drift' must deterministically match diff-changed non-memory paths and touched_components against active non-archived agent/memory entries isolated to eval_root on --base/--head commit-range runs, annotate each entry with cached freshness verdicts, and surface strictly non-blocking affected_memories in JSON and Rich terminal outputs without flipping is_clean, drift_detected, or failing --fail-on-warnings."
-      test_binding: "tests/test_drift.py::test_drift_affected_memories_advisory_isolation"
+      test_binding: "tests/test_drift_deltas_and_invariants.py::test_drift_affected_memories_advisory_isolation"
     - id: INV-PHP-VALIDATION-AND-DRIFT-TRACEABILITY
       rule: "CMP-SPEC-VALIDATOR, CMP-ARCHITECTURE-BOUNDARY-VALIDATOR, and CMP-INVARIANT-TRACEABILITY-VERIFIER must validate PHP namespace-qualified Public Surface declarations (flagging missing or colliding ambiguous short names), classify PHP declaration-level vs body/hook/PHPDoc-only drift accurately, and reject unconditionally skipped, incomplete, todo, or ambiguous PHPUnit/Pest test bindings without executing PHP."
       test_binding: "tests/test_drift.py::test_php_public_surface_validation_declaration_drift_and_disabled_test_rejection"
@@ -74,10 +74,10 @@ technical:
       test_binding: "tests/test_affected_tests.py::test_affected_test_selection_tiers_formatting_and_drift_advisory"
     - id: INV-VCS-DRIFT-AND-WORKSPACE-HARDENING
       rule: "CMP-GIT-DIFF-INSPECTOR, CMP-DRIFT-DETECTOR, CMP-INVARIANT-TRACEABILITY-VERIFIER, CMP-PROJECT-RESOLVER, CMP-REPO-CONFIG, and CMP-ASSET-LOCATOR must reject flag-like or control-char Git refs and pass --end-of-options/-- separators, materialize commit-range --head snapshots without dropping export-ignore files while preserving linguist-generated/vendored check-attr filtering and WAL-safe SQLite cache backups, resolve auto base refs relative to head_ref and prepend subproject prefixes unconditionally in batch_read_git_blobs, detect untouched constructor/dunder and Kotlin/Swift simple_identifier consumers plus wildcard-barrel re-exports, strip TS skipped/describe blocks with comment awareness and consistent package_paths test classification, match literal [id] paths and segment-bounded ** globs accurately, anchor relative eidos_dir to repo_root, refresh nested subproject discovery across depth >= 2 changes, and perform single-pass template substitution."
-      test_binding: "tests/test_bug_hunt_wave2_vcs_workspace.py::test_inv_vcs_drift_and_workspace_hardening"
+      test_binding: "tests/test_vcs_workspace_invariants.py::test_inv_vcs_drift_and_workspace_hardening"
     - id: INV-VCS-UNIFIED-TEST-DISCOVERY-AND-OWNERSHIP
       rule: "CNT-EIDOS-VCS diff, invariant traceability, and drift engines must discover polyglot test files via ProjectResolver (pruning .NET bin/ outputs and normalizing POSIX paths across Git and non-Git trees), prioritize child CMP-* ownership ahead of parent CNT-* globs for unindexed files in map_code_to_components, pass container package_paths during affected-test classification, and batch >400 changed-file symbol lookups via iter_sqlite_chunks."
-      test_binding: "tests/test_dedup_wave2_index_vcs.py::test_inv_vcs_unified_test_discovery_and_ownership"
+      test_binding: "tests/test_index_sync_invariants.py::test_inv_vcs_unified_test_discovery_and_ownership"
     - id: INV-ORCHESTRATOR-TYPED-PIPELINE-STAGES
       rule: "Backend orchestrator pipelines across CMP-TIERED-CONTEXT-COMPRESSOR (context/resolve.py, expand.py, rank.py), CMP-INCREMENTAL-SYNC-ENGINE (sync/write_phases.py), CMP-DRIFT-DETECTOR (immutable DriftEvalContext in snapshot.py plus drift_stages.py and structural.py), and CMP-CONTRACT-PARITY-VALIDATOR (contracts/cli_lazy.py, cli_python.py, cli.py) must enforce strictly < 1,200 LOC per module, acyclic facade-to-stage imports, exact identity facade re-exports, and DriftEvalContext isolation between working-tree and materialized --head snapshot evaluation without path leakage."
       test_binding: "tests/test_orchestrator_decomposition.py::test_inv_orchestrator_typed_pipeline_stages"
@@ -98,7 +98,7 @@ technical:
       test_binding: "tests/test_drift_saraab_ux.py::test_fix3_boundaries_only_cli_and_engine_workflow"
     - id: INV-DRIFT-LIVE-VS-SNAPSHOT-EQUIVALENCE
       rule: "detect_drift(..., uncommitted=True) on working-tree edits MUST produce equivalent verdicts, structural/body-only classifications, boundary violations, untouched consumers, and analysis_coverage telemetry to detect_drift(..., base_ref=..., head_ref=...) on identical committed edits."
-      test_binding: "tests/test_phase2_equivalence_invariants.py::test_inv_drift_live_vs_snapshot_equivalence"
+      test_binding: "tests/test_equivalence_invariants.py::test_inv_drift_live_vs_snapshot_equivalence"
 ---
 # Capability: Git-Native Spec-to-Code Drift Detection
 

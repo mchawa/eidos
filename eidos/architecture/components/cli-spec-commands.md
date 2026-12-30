@@ -8,7 +8,7 @@ source_path: src/eidos/cli/spec_commands.py
 invariants:
   - id: INV-CLI-VALIDATE-PATH-AND-PORTAL-SAFE-EXPORT
     rule: "eidos validate MUST support -p/--path alongside positional PATH with override precedence over global -p and fail-closed rejection when both positional PATH and --path are supplied; all spec/delta/memory subcommands MUST default path to None so Click never stats an unused ./eidos."
-    test_binding: "tests/test_bug_hunt_wave_d_cli.py::test_d19_validate_path_option_parity_and_conflict_rejection"
+    test_binding: "tests/test_cli_invariants.py::test_d19_validate_path_option_parity_and_conflict_rejection"
 ---
 # Component: SpecCommands
 

@@ -1,9 +1,10 @@
-"""Phase 2 differential & property-based equivalence invariant tests.
+"""Differential and property-based equivalence invariant tests.
 
 Verifies executable equivalence oracles across paired execution paths:
 - Incremental index sync vs. fresh forced rebuild
 - Live uncommitted drift detection vs. committed base..head snapshot drift detection
 - SpecValidator import-boundary & config validation parity with detect_drift and config loaders
+- Pure property-based algebraic, monotonicity, precedence, and bucketing invariants for evaluate_boundary_rules
 """
 
 from __future__ import annotations
