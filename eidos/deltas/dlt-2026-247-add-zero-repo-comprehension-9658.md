@@ -2,7 +2,7 @@
 type: delta/mutation
 id: DLT-2026-247-ADD-ZERO-REPO-COMPREHENSION-9658
 title: "Add Zero-Repo Comprehension and YAGNI Zoom-Out Lenses to SpecDelta Reviews"
-status: proposed
+status: applied
 vcs:
   branch: feat/skill-review-lenses-and-behavioral-evals
   base_commit: b455de4a86a665fe31a57d2330c9540a7a4978f7

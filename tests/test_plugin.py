@@ -1806,6 +1806,66 @@ def test_eidos_plan_skill_blast_radius_reconciliation_rules():
     assert ps_verify < ps_review < ps_apply < ps_drift
 
 
+def test_eidos_plan_skill_comprehension_and_zoom_out_lenses():
+    """Verify INV-PLUGIN-SKILL-COMPREHENSION-AND-ZOOM-OUT: canonical skills/eidos-plan/SKILL.md and
+    skills/eidos/SKILL.md enforce the opt-in Zero-Repo Comprehension Check (strictly dlt-*.md alone with zero repo
+    files, zero eidos context slices, and zero conversation history plus zero-context self-read fallback) and the
+    pre-draft/post-revision YAGNI Zoom-Out Gate while staying within INV-PLUGIN-SKILL-SIZE-CEILING budgets."""
+    plan_fm, plan_body = _skill_frontmatter_and_body(_SKILLS_DIR / "eidos-plan" / "SKILL.md")
+    core_fm, core_body = _skill_frontmatter_and_body(_SKILLS_DIR / "eidos" / "SKILL.md")
+
+    # Preserve INV-PLUGIN-SKILL-SIZE-CEILING and bundled VERSION parity
+    expected_ver = get_bundled_plugin_version()
+    assert plan_fm["metadata"]["version"] == expected_ver
+    assert core_fm["metadata"]["version"] == expected_ver
+    assert len(plan_body.split()) <= _SKILL_WORD_CEILINGS["eidos-plan"]
+    assert len(plan_fm["description"]) <= 400
+    assert len(core_body.split()) <= _SKILL_WORD_CEILINGS["eidos"]
+    assert len(core_fm["description"]) <= 400
+
+    # §2.2 Pre-Draft YAGNI / Zoom-Out check before drafting mutations
+    sec2_2 = plan_body.split("### 2.2", 1)[1].split("### 2.3", 1)[0]
+    assert "Pre-Draft YAGNI / Zoom-Out" in sec2_2
+    assert "CNT-*" in sec2_2 and "CMP-*" in sec2_2 and "library" in sec2_2
+    assert "## Non-Goals" in sec2_2 and "decisions[].rejected_alternatives" in sec2_2
+
+    # §3.1 Opt-In Zero-Repo Comprehension Check and YAGNI / Zoom-Out Gate
+    sec3_1 = plan_body.split("### 3.1 Complementary Lenses", 1)[1].split("### Review Report Template", 1)[0]
+    assert "Opt-In Zero-Repo Comprehension Check" in sec3_1
+    assert "high-ambiguity" in sec3_1
+    assert "strictly the `dlt-*.md` file alone" in sec3_1
+    assert "fresh read-only subagent" in sec3_1
+    assert "zero repo files" in sec3_1
+    assert "zero `eidos context` slices" in sec3_1
+    assert "zero conversation history" in sec3_1
+    assert "paraphrase" in sec3_1
+    assert "unstated assumption" in sec3_1 and "undefined edge case" in sec3_1 and "ambiguous term" in sec3_1
+    assert "zero-context self-read" in sec3_1
+
+    assert "YAGNI / Zoom-Out Gate" in sec3_1
+    assert "pre-draft" in sec3_1 and "post-revision" in sec3_1
+    assert "5-Dimension" in sec3_1
+    assert "CNT-*" in sec3_1 and "CMP-*" in sec3_1 and "library" in sec3_1
+    assert "newly introduced complexity" in sec3_1 and "pruning speculative bloat" in sec3_1
+    assert "decisions[].rejected_alternatives" in sec3_1 and "## Non-Goals" in sec3_1
+
+    # Review Report Template optional Comprehension & Zoom-Out summary line
+    report_tpl = plan_body.split("### Review Report Template", 1)[1]
+    assert "- **Comprehension & Zoom-Out** *(optional)*: PASS / SKIPPED / PRUNED" in report_tpl
+
+    # skills/eidos/SKILL.md Workflow B Step 3 pointer
+    workflow_b = core_body.split("### Workflow B:", 1)[1].split("## 5.", 1)[0]
+    assert "pre-draft" in workflow_b and "post-revision" in workflow_b and "YAGNI Zoom-Out Gate" in workflow_b
+    assert "opt-in Zero-Repo Comprehension Check" in workflow_b
+    assert "dlt-*.md" in workflow_b and "zero repo/context/history" in workflow_b
+    assert "`eidos-plan` §3.1" in workflow_b
+
+    # Companion user documentation parity in docs/concepts/specdeltas.md
+    specdeltas_doc = (Path(__file__).parent.parent / "docs" / "concepts" / "specdeltas.md").read_text(encoding="utf-8")
+    assert "Zero-Repo Comprehension Check" in specdeltas_doc
+    assert "YAGNI / Zoom-Out Gate" in specdeltas_doc
+
+
 def test_doctor_detects_wiped_agents_md(tmp_path):
     """Verify INV-DOCTOR-ONBOARDING-INTEGRITY: eidos doctor verifies the root AGENTS.md managed block whenever
     installed eidos/SKILL.md or root skills-lock.json tracking 'eidos' exists (unless opted out via <!-- eidos:agents-md off -->),

@@ -4,7 +4,7 @@ description: "Git-native team operational memory (eidos/memory/mem-*.md via eido
 license: MIT
 metadata:
   author: mchawa
-  version: "6.0.1"
+  version: "6.1.0"
   min_cli_version: "1.0.0"
 ---
 # Eidos Team Auto-Memory (`eidos-memory`)
