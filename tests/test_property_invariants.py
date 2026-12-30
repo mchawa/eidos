@@ -37,10 +37,12 @@ from eidos.core.workspace.project_globs import (
 from eidos.core.workspace.project_globs import (
     split_brace_aware_csv,
 )
+from eidos.core.workspace.project_paths import normalize_repo_rel_path
 
-_HYP_SETTINGS = settings(max_examples=75, deadline=None, derandomize=True)
+_HYP_SETTINGS = settings(max_examples=100, deadline=None, derandomize=True)
 
 _SAFE_SEG = st.from_regex(r"[a-z][a-z0-9_-]{0,10}", fullmatch=True)
+_NON_SHARED_SEG = _SAFE_SEG.filter(lambda s: s != "shared")
 _SAFE_IDENT = st.from_regex(r"[a-z][a-z0-9_]{1,12}", fullmatch=True).filter(
     lambda s: (
         s
@@ -118,6 +120,7 @@ _ROUTE_SEG = st.one_of(
 _PATH_SEG = st.one_of(_SAFE_SEG, _ROUTE_SEG)
 _REL_PATH_PARTS = st.lists(_SAFE_SEG, min_size=1, max_size=4)
 _ROUTE_PATH_PARTS = st.lists(_PATH_SEG, min_size=1, max_size=4)
+_DOT_SEG = st.from_regex(r"\.[a-z][a-z0-9_-]{1,8}", fullmatch=True)
 
 
 @_HYP_SETTINGS
@@ -127,35 +130,54 @@ _ROUTE_PATH_PARTS = st.lists(_PATH_SEG, min_size=1, max_size=4)
     trail_slashes=st.integers(min_value=0, max_value=3),
     dot_prefixes=st.integers(min_value=0, max_value=2),
     use_backslash=st.booleans(),
+    interior_noise=st.sampled_from(("clean", "double_slash", "dot_seg")),
 )
-def test_prop_normalize_rel_path_idempotent_and_canonical(
+def _prop_normalize_rel_path_idempotent_and_canonical(
     parts: list[str],
     lead_slashes: int,
     trail_slashes: int,
     dot_prefixes: int,
     use_backslash: bool,
+    interior_noise: str,
 ) -> None:
     sep = "\\" if use_backslash else "/"
-    raw = ("./" * dot_prefixes) + (sep * lead_slashes) + sep.join(parts) + (sep * trail_slashes)
+    if interior_noise == "double_slash":
+        inner = (sep * 2).join(parts)
+    elif interior_noise == "dot_seg":
+        inner = f"{sep}.{sep}".join(parts)
+    else:
+        inner = sep.join(parts)
+    raw = ("./" * dot_prefixes) + (sep * lead_slashes) + inner + (sep * trail_slashes)
     norm = normalize_rel_path(raw)
     assert norm == normalize_rel_path(norm)
     assert "\\" not in norm
     assert not norm.startswith("/")
     assert not norm.endswith("/")
     assert not norm.startswith("./")
-    assert norm == "/".join(parts)
+    if interior_noise == "clean":
+        assert norm == "/".join(parts)
+
+    # Repo-relative canonicalizer also collapses interior '//' and '/./' cleanly
+    rel_raw = ("./" * dot_prefixes) + inner + (sep * trail_slashes)
+    repo_norm, escaped = normalize_repo_rel_path(rel_raw)
+    assert escaped is False
+    assert repo_norm == "/".join(parts)
+    assert normalize_repo_rel_path(repo_norm) == (repo_norm, False)
 
 
 @_HYP_SETTINGS
-@given(dot_name=st.from_regex(r"\.[a-z][a-z0-9_-]{1,8}", fullmatch=True), tail=_SAFE_SEG)
-def test_prop_normalize_rel_path_preserves_dotfiles(dot_name: str, tail: str) -> None:
-    assert normalize_rel_path(f"./{dot_name}/{tail}") == f"{dot_name}/{tail}"
-    assert normalize_rel_path(f"/{dot_name}") == dot_name
+@given(dot_a=_DOT_SEG, dot_b=_DOT_SEG, parent=_SAFE_SEG, tail=_SAFE_SEG)
+def _prop_normalize_rel_path_preserves_dotfiles(dot_a: str, dot_b: str, parent: str, tail: str) -> None:
+    assert normalize_rel_path(f"./{dot_a}/{tail}") == f"{dot_a}/{tail}"
+    assert normalize_rel_path(f"/{dot_a}") == dot_a
+    # Nested dotfiles at any depth must be preserved verbatim
+    assert normalize_rel_path(f"./{dot_a}/{dot_b}/{tail}") == f"{dot_a}/{dot_b}/{tail}"
+    assert normalize_rel_path(f"/{parent}/{dot_a}/{dot_b}") == f"{parent}/{dot_a}/{dot_b}"
 
 
 @_HYP_SETTINGS
 @given(parts=_ROUTE_PATH_PARTS)
-def test_prop_match_path_pattern_exact_self_match_including_bracket_routes(parts: list[str]) -> None:
+def _prop_match_path_pattern_exact_self_match_including_bracket_routes(parts: list[str]) -> None:
     path = "/".join(parts) + ".ts"
     exact_score = match_path_pattern(path, path)
     assert exact_score >= 2000
@@ -171,26 +193,32 @@ def test_prop_match_path_pattern_exact_self_match_including_bracket_routes(parts
     prefix=_SAFE_SEG,
     opt_a=_SAFE_SEG,
     opt_b=_SAFE_SEG,
+    opt_c=_SAFE_SEG,
     leaf=_SAFE_SEG,
     target_branch=_SAFE_SEG,
+    nested=st.booleans(),
 )
-def test_prop_brace_glob_distributes_over_match_path_pattern(
+def _prop_brace_glob_distributes_over_match_path_pattern(
     prefix: str,
     opt_a: str,
     opt_b: str,
+    opt_c: str,
     leaf: str,
     target_branch: str,
+    nested: bool,
 ) -> None:
     file_path = f"{prefix}/{target_branch}/{leaf}.py"
-    brace_pat = f"{prefix}/{{{opt_a},{opt_b}}}/*.py"
-    expected = max(
-        match_path_pattern(file_path, f"{prefix}/{opt_a}/*.py"),
-        match_path_pattern(file_path, f"{prefix}/{opt_b}/*.py"),
-    )
+    if nested:
+        brace_pat = f"{prefix}/{{{opt_a},{{{opt_b},{opt_c}}}}}/*.py"
+        branches = (opt_a, opt_b, opt_c)
+    else:
+        brace_pat = f"{prefix}/{{{opt_a},{opt_b}}}/*.py"
+        branches = (opt_a, opt_b)
+    expected = max(match_path_pattern(file_path, f"{prefix}/{opt}/*.py") for opt in branches)
     assert match_path_pattern(file_path, brace_pat) == expected
     expanded = expand_brace_globs(brace_pat)
-    assert f"{prefix}/{opt_a}/*.py" in expanded
-    assert f"{prefix}/{opt_b}/*.py" in expanded
+    for opt in branches:
+        assert f"{prefix}/{opt}/*.py" in expanded
 
 
 @_HYP_SETTINGS
@@ -199,19 +227,22 @@ def test_prop_brace_glob_distributes_over_match_path_pattern(
         st.one_of(
             _SAFE_SEG.map(lambda s: f"src/{s}/*.py"),
             st.tuples(_SAFE_SEG, _SAFE_SEG, _SAFE_SEG).map(lambda t: f"src/{{{t[0]},{t[1]}}}/{t[2]}.py"),
+            st.tuples(_SAFE_SEG, _SAFE_SEG, _SAFE_SEG, _SAFE_SEG).map(
+                lambda t: f"src/{{{t[0]},{{{t[1]},{t[2]}}}}}/{t[3]}.py"
+            ),
         ),
         min_size=1,
         max_size=5,
     )
 )
-def test_prop_split_brace_aware_csv_roundtrips_balanced_braces(items: list[str]) -> None:
+def _prop_split_brace_aware_csv_roundtrips_balanced_braces(items: list[str]) -> None:
     joined = ", ".join(items)
     assert split_brace_aware_csv(joined) == items
 
 
 @_HYP_SETTINGS
 @given(chars=st.from_regex(r"[a-z0-9_]{1,6}", fullmatch=True), prefix=_SAFE_SEG)
-def test_prop_normalize_glob_char_class_negation_idempotent(chars: str, prefix: str) -> None:
+def _prop_normalize_glob_char_class_negation_idempotent(chars: str, prefix: str) -> None:
     pat = f"{prefix}/[^{chars}]*.py"
     norm = _normalize_glob_char_class_negation(pat)
     assert norm == f"{prefix}/[!{chars}]*.py"
@@ -220,31 +251,63 @@ def test_prop_normalize_glob_char_class_negation_idempotent(chars: str, prefix: 
 
 @_HYP_SETTINGS
 @given(
-    route_name=st.from_regex(r"[a-z]{3,8}", fullmatch=True),
+    route_name=st.one_of(
+        st.from_regex(r"[a-z]{3,8}", fullmatch=True),
+        st.sampled_from(("de", "hi", "no")),
+    ),
+    char_class_pair=st.sampled_from(("ab", "cd", "ef", "pq", "xy")),
     leaf=_SAFE_SEG,
 )
-def test_prop_literal_bracket_route_never_matches_single_char_as_char_class(
+def _prop_literal_bracket_route_never_matches_single_char_as_char_class(
     route_name: str,
+    char_class_pair: str,
     leaf: str,
 ) -> None:
+    # Multi-char routes and 2-char contiguous locale routes ([de], [hi], [no]) remain literal segments
     pat = f"app/[{route_name}]/{leaf}.tsx"
     assert _match_pattern_with_literal_brackets(pat, pat) is True
-    # Single character from inside route_name must NEVER match as a glob char class!
     single_char_path = f"app/{route_name[0]}/{leaf}.tsx"
     assert _match_pattern_with_literal_brackets(single_char_path, pat) is False
 
+    # Non-locale contiguous 2-char bracket pairs ([ab], [cd], ...) act as glob character classes
+    cc_pat = f"app/[{char_class_pair}]/{leaf}.tsx"
+    assert _match_pattern_with_literal_brackets(f"app/{char_class_pair[0]}/{leaf}.tsx", cc_pat) is True
+    assert _match_pattern_with_literal_brackets(f"app/{char_class_pair[1]}/{leaf}.tsx", cc_pat) is True
+    assert _match_pattern_with_literal_brackets(f"app/z/{leaf}.tsx", cc_pat) is False
+
+
+@st.composite
+def _dirs_leaf_and_symlink_depth(draw: st.DrawFn) -> tuple[list[str], str, int]:
+    """Draw a directory chain, leaf name, and uniform symlink depth in [0, len(dirs)] with zero clamping skew."""
+    dirs = draw(st.lists(_SAFE_SEG, min_size=1, max_size=3))
+    leaf = draw(_SAFE_SEG)
+    depth = draw(st.integers(min_value=0, max_value=len(dirs)))
+    return dirs, leaf, depth
+
+
+def _check_constant_containment_escapes() -> None:
+    """Deterministic once-only containment escape verification for constant parent-traversal path."""
+    with tempfile.TemporaryDirectory() as tmp:
+        base = Path(tmp)
+        root = base / "repo"
+        outside = base / "outside"
+        root.mkdir()
+        outside.mkdir()
+        (outside / "secret.txt").write_text("x", encoding="utf-8")
+        escape_raised = False
+        try:
+            validate_contained_path(root / ".." / "outside" / "secret.txt", root=root)
+        except ValueError:
+            escape_raised = True
+        assert escape_raised
+
 
 @_HYP_SETTINGS
-@given(
-    dirs=st.lists(_SAFE_SEG, min_size=1, max_size=3),
-    leaf=_SAFE_SEG,
-    symlink_depth=st.integers(min_value=0, max_value=3),
-)
-def test_prop_check_not_symlink_rejects_any_symlink_along_path(
-    dirs: list[str],
-    leaf: str,
-    symlink_depth: int,
+@given(sample=_dirs_leaf_and_symlink_depth())
+def _prop_check_not_symlink_rejects_any_symlink_along_path(
+    sample: tuple[list[str], str, int],
 ) -> None:
+    dirs, leaf, depth = sample
     with tempfile.TemporaryDirectory() as tmp:
         base = Path(tmp)
         root = base / "repo"
@@ -260,8 +323,7 @@ def test_prop_check_not_symlink_rejects_any_symlink_along_path(
         clean_file.write_text("ok", encoding="utf-8")
         check_not_symlink(clean_file, root=root)
 
-        # 2. Replacing any segment at depth <= len(dirs) with a symlink must fail closed
-        depth = min(symlink_depth, len(dirs))
+        # 2. Replacing the segment at exact drawn depth in [0, len(dirs)] with a symlink must fail closed
         sym_root = base / "repo_sym"
         sym_root.mkdir()
         cur = sym_root
@@ -284,78 +346,175 @@ def test_prop_check_not_symlink_rejects_any_symlink_along_path(
             raised = True
         assert raised, f"Expected symlink rejection for {check_target}"
 
-        # 3. Canonical validate_contained_path accepts clean paths and rejects symlinks & traversal
+        # 3. Canonical validate_contained_path accepts clean paths and rejects depth-dependent '..' escapes
         resolved_clean = validate_contained_path(clean_file, root=root)
         assert resolved_clean == clean_file.resolve()
+        escaped_path = root.joinpath(*dirs, *([".."] * (len(dirs) + 1)), "outside", f"{leaf}.txt")
         escape_raised = False
         try:
-            validate_contained_path(root / ".." / "outside" / "secret.txt", root=root)
+            validate_contained_path(escaped_path, root=root)
         except ValueError:
             escape_raised = True
-        assert escape_raised
+        assert escape_raised, f"Expected containment rejection for {escaped_path}"
 
 
-@_HYP_SETTINGS
-@given(fn_name=_SAFE_IDENT, mod_name=_SAFE_IDENT)
-def test_prop_rust_visibility_excludes_cfg_test_and_private_mod_keeps_pub_not_test(
-    fn_name: str,
-    mod_name: str,
-) -> None:
+def _check_rust_visibility_truth_table() -> None:
+    """Deterministic once-only truth-table assertions for constant classify_rust_visibility inputs."""
     assert classify_rust_visibility("pub") == "pub"
     assert classify_rust_visibility("pub(crate)") == "restricted"
     assert classify_rust_visibility("pub(super)") == "restricted"
-    assert classify_rust_visibility(f"pub(in crate::{mod_name})") == "restricted"
     assert classify_rust_visibility("pub(self)") == "private"
     assert classify_rust_visibility("pub(in self)") == "private"
     assert classify_rust_visibility("") == "none"
 
-    src_cfg_test = f"#[cfg(test)]\nmod {mod_name} {{\n    pub fn {fn_name}() {{}}\n}}\n"
-    root_cfg = SgRoot(src_cfg_test, "rust").root()
-    fn_cfg = root_cfg.find(kind="function_item")
-    assert fn_cfg is not None
-    assert is_rust_test_or_private_mod_item(fn_cfg) is True
 
-    src_priv_mod = f"mod {mod_name} {{\n    pub fn {fn_name}() {{}}\n}}\n"
-    root_priv = SgRoot(src_priv_mod, "rust").root()
-    fn_priv = root_priv.find(kind="function_item")
-    assert fn_priv is not None
-    assert is_rust_test_or_private_mod_item(fn_priv) is True
+_RUST_NON_PRIV_MOD_VIS_ST = st.sampled_from(("pub", "pub(crate)", "pub(super)"))
+_RUST_PRIV_MOD_VIS_ST = st.sampled_from(("", "pub(self)", "pub(in self)"))
+_RUST_ALL_MOD_VIS_ST = st.one_of(_RUST_NON_PRIV_MOD_VIS_ST, _RUST_PRIV_MOD_VIS_ST)
+_RUST_NON_TEST_CFG_ST = st.sampled_from(
+    (
+        ("", False),
+        ("#[cfg(not(test))]", False),
+        ("#[cfg(any(test, unix))]", False),
+        ('#[cfg(feature = "extra")]', False),
+    )
+)
+_RUST_TEST_CFG_ST = st.sampled_from(
+    (
+        ("#[cfg(test)]", True),
+        ("#[cfg(all(test, unix))]", True),
+        ('#[cfg(any(test, all(test, feature = "x")))]', True),
+    )
+)
+_RUST_ALL_CFG_ST = st.one_of(_RUST_NON_TEST_CFG_ST, _RUST_TEST_CFG_ST)
 
-    src_pub_prod = f"#[cfg(not(test))]\npub mod {mod_name} {{\n    pub fn {fn_name}() {{}}\n}}\n"
-    root_pub = SgRoot(src_pub_prod, "rust").root()
-    fn_pub = root_pub.find(kind="function_item")
-    assert fn_pub is not None
-    assert is_rust_test_or_private_mod_item(fn_pub) is False
+
+@st.composite
+def _rust_nested_mod_case(
+    draw: st.DrawFn,
+) -> tuple[list[tuple[str, str, str, bool]], str, str, str, bool]:
+    """Generate balanced 1..3 level nested Rust module chains exercising both excluded and kept outcomes."""
+    n_mods = draw(st.sampled_from((1, 2, 3)))
+    mod_names = draw(st.lists(_SAFE_IDENT, min_size=n_mods, max_size=n_mods, unique=True))
+    fn_name = draw(_SAFE_IDENT)
+    want_kept_prod = draw(st.booleans())
+    mods: list[tuple[str, str, str, bool]] = []
+    if want_kept_prod:
+        for mname in mod_names:
+            mvis = draw(_RUST_NON_PRIV_MOD_VIS_ST)
+            mcfg, mcfg_is_test = draw(_RUST_NON_TEST_CFG_ST)
+            mods.append((mname, mvis, mcfg, mcfg_is_test))
+        fn_vis = draw(st.sampled_from(("pub", "pub(crate)", "pub(super)", "")))
+        fn_cfg, fn_cfg_is_test = draw(_RUST_NON_TEST_CFG_ST)
+    else:
+        for mname in mod_names:
+            mvis = draw(_RUST_ALL_MOD_VIS_ST)
+            mcfg, mcfg_is_test = draw(_RUST_ALL_CFG_ST)
+            mods.append((mname, mvis, mcfg, mcfg_is_test))
+        fn_vis = draw(_RUST_ALL_MOD_VIS_ST)
+        fn_cfg, fn_cfg_is_test = draw(_RUST_ALL_CFG_ST)
+    return mods, fn_name, fn_vis, fn_cfg, fn_cfg_is_test
 
 
 @_HYP_SETTINGS
-@given(
-    exported_names=st.lists(_SAFE_IDENT, min_size=1, max_size=4, unique=True),
-    private_name=_SAFE_IDENT,
-)
-def test_prop_ts_exported_names_sound_and_excludes_private(
-    exported_names: list[str],
-    private_name: str,
+@given(case=_rust_nested_mod_case(), scope_ident=_SAFE_IDENT)
+def _prop_rust_visibility_excludes_cfg_test_and_private_mod_keeps_pub_not_test(
+    case: tuple[list[tuple[str, str, str, bool]], str, str, str, bool],
+    scope_ident: str,
 ) -> None:
-    priv = f"priv_{private_name}"
-    lines = [f"export const {name} = 1;" for name in exported_names]
-    lines.append(f"const {priv} = 2;")
+    # Dynamic visibility classification across scoped paths and comment-interleaved modifiers
+    assert classify_rust_visibility(f"pub(in crate::{scope_ident})") == "restricted"
+    assert classify_rust_visibility(f"pub(in super::{scope_ident})") == "restricted"
+    assert classify_rust_visibility(f"pub /* {scope_ident} */ (crate)") == "restricted"
+    assert classify_rust_visibility(f"pub /* {scope_ident} */ (self)") == "private"
+    assert classify_rust_visibility(f"pub /* {scope_ident} */") == "pub"
+
+    mods, fn_name, fn_vis, fn_cfg, fn_cfg_is_test = case
+    lines: list[str] = []
+    for depth_i, (mname, mvis, mcfg, _is_test) in enumerate(mods):
+        indent = "    " * depth_i
+        if mcfg:
+            lines.append(f"{indent}{mcfg}")
+        vis_prefix = f"{mvis} " if mvis else ""
+        lines.append(f"{indent}{vis_prefix}mod {mname} {{")
+
+    fn_indent = "    " * len(mods)
+    if fn_cfg:
+        lines.append(f"{fn_indent}{fn_cfg}")
+    fn_vis_prefix = f"{fn_vis} " if fn_vis else ""
+    lines.append(f"{fn_indent}{fn_vis_prefix}fn {fn_name}() {{}}")
+
+    for depth_i in range(len(mods) - 1, -1, -1):
+        lines.append(f"{'    ' * depth_i}}}")
+
+    src = "\n".join(lines) + "\n"
+    root = SgRoot(src, "rust").root()
+    fn_node = root.find(kind="function_item")
+    assert fn_node is not None
+
+    expected_excluded = (
+        fn_cfg_is_test
+        or fn_vis in ("pub(self)", "pub(in self)")
+        or any(mcfg_is_test or mvis in ("", "pub(self)", "pub(in self)") for _nm, mvis, _mcfg, mcfg_is_test in mods)
+    )
+    assert is_rust_test_or_private_mod_item(fn_node) is expected_excluded, (
+        f"Unexpected Rust visibility exclusion for:\n{src}\nexpected={expected_excluded}"
+    )
+
+
+_TS_DECL_KIND_ST = st.sampled_from(("const", "function", "class", "type", "interface"))
+
+
+@st.composite
+def _ts_export_decls(draw: st.DrawFn) -> tuple[list[tuple[str, str]], str]:
+    """Generate unique exported TS declarations across const/function/class/type/interface plus a private name."""
+    names = draw(st.lists(_SAFE_IDENT, min_size=1, max_size=5, unique=True))
+    decls = [(draw(_TS_DECL_KIND_ST), name) for name in names]
+    private_name = draw(_SAFE_IDENT)
+    return decls, private_name
+
+
+@_HYP_SETTINGS
+@given(sample=_ts_export_decls())
+def _prop_ts_exported_names_sound_and_excludes_private(
+    sample: tuple[list[tuple[str, str]], str],
+) -> None:
+    decls, private_name = sample
+    priv_const = f"priv_c_{private_name}"
+    priv_fn = f"priv_f_{private_name}"
+    priv_iface = f"priv_i_{private_name}"
+
+    lines: list[str] = []
+    exported_names: list[str] = []
+    for kind, name in decls:
+        exported_names.append(name)
+        if kind == "const":
+            lines.append(f"export const {name} = 1;")
+        elif kind == "function":
+            lines.append(f"export function {name}() {{ return 1; }}")
+        elif kind == "class":
+            lines.append(f"export class {name} {{}}")
+        elif kind == "type":
+            lines.append(f"export type {name} = string;")
+        else:
+            lines.append(f"export interface {name} {{ id: number; }}")
+    lines.append(f"const {priv_const} = 2;")
+    lines.append(f"function {priv_fn}() {{ return 2; }}")
+    lines.append(f"interface {priv_iface} {{ secret: boolean; }}")
     src = "\n".join(lines) + "\n"
     root = SgRoot(src, "typescript").root()
     exports = extract_ts_exported_bindings(src, root, "typescript")
-    for name in exported_names:
-        assert name in exports
-    assert priv not in exports
+    assert exports == set(exported_names)
 
 
 @_HYP_SETTINGS
 @given(
     dir_a=_SAFE_SEG,
     dir_b=_SAFE_SEG,
-    stem_a=_SAFE_SEG,
-    stem_b=_SAFE_SEG,
+    stem_a=_NON_SHARED_SEG,
+    stem_b=_NON_SHARED_SEG,
 )
-def test_prop_build_spec_path_resolver_unambiguous_and_rejects_ambiguous_bare(
+def _prop_build_spec_path_resolver_unambiguous_and_rejects_ambiguous_bare(
     dir_a: str,
     dir_b: str,
     stem_a: str,
@@ -422,15 +581,19 @@ def test_inv_canonical_cross_cutting_primitives_and_properties() -> None:
     assert ast_preprocess._is_component_surface_symbol is ast_visibility._is_component_surface_symbol
     assert ast_preprocess._is_boundary_export_symbol is ast_visibility._is_boundary_export_symbol
 
-    # 2. Execute deterministic Hypothesis property checks directly as invariant proof
-    test_prop_normalize_rel_path_idempotent_and_canonical()
-    test_prop_normalize_rel_path_preserves_dotfiles()
-    test_prop_match_path_pattern_exact_self_match_including_bracket_routes()
-    test_prop_brace_glob_distributes_over_match_path_pattern()
-    test_prop_split_brace_aware_csv_roundtrips_balanced_braces()
-    test_prop_normalize_glob_char_class_negation_idempotent()
-    test_prop_literal_bracket_route_never_matches_single_char_as_char_class()
-    test_prop_check_not_symlink_rejects_any_symlink_along_path()
-    test_prop_rust_visibility_excludes_cfg_test_and_private_mod_keeps_pub_not_test()
-    test_prop_ts_exported_names_sound_and_excludes_private()
-    test_prop_build_spec_path_resolver_unambiguous_and_rejects_ambiguous_bare()
+    # 2. Deterministic once-only checks (truth tables and constant escape paths)
+    _check_rust_visibility_truth_table()
+    _check_constant_containment_escapes()
+
+    # 3. Execute deterministic Hypothesis property checks exactly once as invariant proof
+    _prop_normalize_rel_path_idempotent_and_canonical()
+    _prop_normalize_rel_path_preserves_dotfiles()
+    _prop_match_path_pattern_exact_self_match_including_bracket_routes()
+    _prop_brace_glob_distributes_over_match_path_pattern()
+    _prop_split_brace_aware_csv_roundtrips_balanced_braces()
+    _prop_normalize_glob_char_class_negation_idempotent()
+    _prop_literal_bracket_route_never_matches_single_char_as_char_class()
+    _prop_check_not_symlink_rejects_any_symlink_along_path()
+    _prop_rust_visibility_excludes_cfg_test_and_private_mod_keeps_pub_not_test()
+    _prop_ts_exported_names_sound_and_excludes_private()
+    _prop_build_spec_path_resolver_unambiguous_and_rejects_ambiguous_bare()

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 from eidos.portal.generator import _extract_exploration_fields, get_portal_data
 from eidos.portal.mermaid import (
@@ -187,7 +188,7 @@ def test_bug_5_humanize_explicit_mermaid_sanitizes_sequence_aliases_and_flowchar
     assert len(extracted.splitlines()) == 3
 
 
-def test_bug_7_exploration_inline_double_star_exit_criteria_extracted() -> None:
+def test_bug_7_exploration_inline_double_star_exit_criteria_extracted(live_portal_data: dict[str, Any]) -> None:
     """Bug 7: Inline Markdown bold `**Exit Criteria**` must populate exit_criteria (unit + real repo)."""
     body_double_star = (
         "# Exploration: Sidebar Layout\n\n"
@@ -245,8 +246,7 @@ def test_bug_7_exploration_inline_double_star_exit_criteria_extracted() -> None:
     assert ec_table == []
 
     # Real repository explorations EXP-2026-001, EXP-2026-010, EXP-2026-011 now populate non-empty exit_criteria
-    repo_eidos = Path(__file__).resolve().parents[1] / "eidos"
-    portal_data = get_portal_data(repo_eidos)
+    portal_data = live_portal_data
     by_id = {exp["id"]: exp for exp in portal_data["explorations"]}
     for exp_id in ("EXP-2026-001", "EXP-2026-010", "EXP-2026-011"):
         assert exp_id in by_id, f"Expected {exp_id} in repo explorations"

@@ -18,6 +18,7 @@ from eidos.core.spec.contracts.sql_lexer import (
     match_dollar_quote_delim,
     parse_sql_create_declaration,
     skip_block_comment,
+    split_sql_tokens_into_statements,
     split_sql_top_level_statements,
     tokenize_sql,
     try_scan_bracket_ident,
@@ -502,23 +503,215 @@ def test_sql_lexer_linear_time_adversarial_inputs() -> None:
         )
 
 
-@settings(max_examples=100, deadline=None)
-@given(text=st.text(max_size=300))
-def test_prop_sql_lexer_span_and_statement_invariants(text: str) -> None:
-    """Arbitrary Unicode never crashes sql_lexer and always produces monotonic, non-overlapping token spans."""
+_SQL_IDENT_RESERVED = frozenset(
+    {
+        "CREATE",
+        "TABLE",
+        "VIEW",
+        "FUNCTION",
+        "PROCEDURE",
+        "PROC",
+        "TRIGGER",
+        "EVENT",
+        "IF",
+        "NOT",
+        "EXISTS",
+        "OR",
+        "REPLACE",
+        "ALTER",
+        "DROP",
+        "TEMP",
+        "TEMPORARY",
+        "GLOBAL",
+        "LOCAL",
+        "UNLOGGED",
+        "MATERIALIZED",
+        "BEGIN",
+        "END",
+        "CASE",
+        "WHEN",
+        "THEN",
+        "ELSE",
+        "SELECT",
+        "FROM",
+        "COMMIT",
+        "GO",
+        "DELIMITER",
+    }
+)
+_SQL_IDENT_ST = st.from_regex(r"[a-z][a-z0-9_]{2,10}", fullmatch=True).filter(
+    lambda s: s.upper() not in _SQL_IDENT_RESERVED
+)
+_SQL_NOISE_ST = st.text(alphabet="SELECT 1 + 'a''b' /* c */ -- n\n;()$[]`\"#0123456789_,", max_size=60)
+
+
+def _assert_sql_token_and_partition_invariants(text: str) -> tuple[list[SqlToken], list[list[SqlToken]]]:
+    """Verify determinism, monotonic spans, exact slice fidelity, exact line oracle, and statement partition."""
     tokens = tokenize_sql(text)
+    assert tokens == tokenize_sql(text)
+
     prev_end = 0
     prev_line = 1
     for tok in tokens:
         assert 0 <= tok.start < tok.end <= len(text)
         assert tok.start >= prev_end
         assert tok.line >= prev_line
+        assert tok.line == text.count("\n", 0, tok.start) + 1
+        raw_slice = text[tok.start : tok.end]
+        if tok.kind in ("ident", "number", "punct", "delimiter"):
+            assert raw_slice == tok.text
+        elif tok.kind == "string":
+            assert raw_slice.startswith(("'", "E'", "e'", "$"))
+        elif tok.kind == "quoted_ident":
+            assert raw_slice.startswith(('"', "`", "["))
+        else:
+            raise AssertionError(f"Unexpected SqlToken kind: {tok.kind!r}")
         prev_end = tok.end
         prev_line = tok.line
 
     stmts = split_sql_top_level_statements(text)
+    assert stmts == split_sql_tokens_into_statements(tokens)
+
+    # Exact statement-splitter partition: flattened statement tokens form an ordered subsequence of `tokens`,
+    # and every omitted token is strictly a top-level ';', custom delimiter, or standalone GO [count] separator.
+    flat = [tok for stmt in stmts for tok in stmt]
     for stmt in stmts:
         assert len(stmt) > 0
 
+    flat_idx = 0
+    tok_idx = 0
+    n_toks = len(tokens)
+    while tok_idx < n_toks:
+        tok = tokens[tok_idx]
+        if flat_idx < len(flat) and flat[flat_idx] == tok:
+            flat_idx += 1
+            tok_idx += 1
+            continue
+        if (tok.kind == "punct" and tok.text == ";") or tok.kind == "delimiter":
+            tok_idx += 1
+            continue
+        if tok.kind == "ident" and tok.text.upper() == "GO":
+            # Standalone `GO` or `GO <digits>` batch separator on its own line
+            tok_idx += 1
+            if (
+                tok_idx < n_toks
+                and tokens[tok_idx].kind == "number"
+                and tokens[tok_idx].text.isdigit()
+                and tokens[tok_idx].line == tok.line
+            ):
+                tok_idx += 1
+            continue
+        raise AssertionError(f"Token {tok!r} unexpectedly dropped by statement splitter")
+    assert flat_idx == len(flat)
+    return tokens, stmts
+
+
+@st.composite
+def _sql_ddl_grammar_with_noise(draw: st.DrawFn) -> tuple[str, list[str], list[str]]:
+    """Generate realistic SQL DDL scripts with comments, strings, dollar quotes, BEGIN..END routines, and noise."""
+    n_real = draw(st.integers(min_value=1, max_value=3))
+    real_names = draw(st.lists(_SQL_IDENT_ST, min_size=n_real, max_size=n_real, unique=True))
+    schema_name = draw(_SQL_IDENT_ST)
+    decoy_base = f"decoy_{draw(_SQL_IDENT_ST)}"
+    dq_tag = draw(st.sampled_from(("", "fn", "body_1")))
+    delim = f"${dq_tag}$"
+
+    parts: list[str] = [
+        f"-- CREATE TABLE {decoy_base}_line (id INT);",
+        f"/* outer /* CREATE TABLE {decoy_base}_nested (id INT); */ still comment */",
+        "BEGIN TRANSACTION;",
+    ]
+    expected_decls: list[str] = []
+    decoys = [
+        f"{decoy_base}_line",
+        f"{decoy_base}_nested",
+        f"{decoy_base}_str",
+        f"{decoy_base}_esc",
+        f"{decoy_base}_dq",
+        f"{decoy_base}_begin",
+    ]
+
+    for idx, name in enumerate(real_names):
+        quote_style = draw(st.sampled_from(("plain", "double", "backtick", "bracket")))
+        use_schema = draw(st.booleans())
+        if quote_style == "double":
+            q_name = f'"{name}"'
+        elif quote_style == "backtick":
+            q_name = f"`{name}`"
+        elif quote_style == "bracket":
+            q_name = f"[{name}]"
+        else:
+            q_name = name
+
+        if use_schema:
+            full_ref = f"{schema_name}.{q_name}"
+            expected_decls.append(f"{schema_name}.{name}")
+        else:
+            full_ref = q_name
+            expected_decls.append(name)
+
+        kind = draw(st.sampled_from(("table", "view", "function", "procedure")))
+        if kind == "table":
+            parts.append(
+                f"CREATE UNLOGGED TABLE IF NOT EXISTS {full_ref} (\n"
+                f"  id INT PRIMARY KEY,\n"
+                f"  s1 TEXT DEFAULT 'it''s CREATE TABLE {decoy_base}_str (id INT);',\n"
+                f"  s2 TEXT DEFAULT E'it\\'s CREATE TABLE {decoy_base}_esc (id INT);'\n"
+                f");"
+            )
+        elif kind == "view":
+            parts.append(f"CREATE OR REPLACE VIEW {full_ref} AS SELECT 1 AS ok;")
+        elif kind == "function":
+            parts.append(
+                f"CREATE OR REPLACE FUNCTION {full_ref}(x INT) RETURNS INT LANGUAGE plpgsql AS {delim}\n"
+                f"BEGIN\n"
+                f"  CREATE TEMP TABLE {decoy_base}_dq (id INT);\n"
+                f"  RETURN x;\n"
+                f"END;\n"
+                f"{delim};"
+            )
+        else:
+            parts.append(
+                f"CREATE PROCEDURE {full_ref}()\n"
+                f"BEGIN\n"
+                f"  CREATE TEMP TABLE {decoy_base}_begin (id INT);\n"
+                f"  SELECT CASE WHEN 1 = 1 THEN 1 ELSE 0 END;\n"
+                f"END;"
+            )
+        if draw(st.booleans()):
+            parts.append(f"SELECT {idx};")
+
+    parts.append("COMMIT;")
+    return "\n".join(parts) + "\n", expected_decls, decoys
+
+
+@settings(max_examples=150, deadline=None, derandomize=True)
+@given(sample=_sql_ddl_grammar_with_noise())
+def test_prop_sql_lexer_grammar_ddl_spans_partition_and_isolation(
+    sample: tuple[str, list[str], list[str]],
+) -> None:
+    """Grammar-seeded SQL DDL property: exact token-slice fidelity, statement partition, non-zero DDL, and decoy isolation."""
+    sql_text, expected_decls, decoys = sample
+    tokens, stmts = _assert_sql_token_and_partition_invariants(sql_text)
+    assert len(tokens) > 0
+    assert len(stmts) >= len(expected_decls)
+
+    decls = parse_sql_ddl_declarations(sql_text)
+    assert decls == parse_sql_ddl_declarations(sql_text)
+    extracted_names = [full for full, _parts in decls]
+    assert len(extracted_names) == len(expected_decls)
+    assert extracted_names == expected_decls
+    for decoy in decoys:
+        assert decoy not in extracted_names
+
+
+@settings(max_examples=150, deadline=None, derandomize=True)
+@given(text=st.one_of(st.text(max_size=300), _SQL_NOISE_ST))
+def test_prop_sql_lexer_span_and_statement_invariants(text: str) -> None:
+    """Arbitrary Unicode + SQL noise never crashes sql_lexer and preserves exact token-slice, line, and partition invariants."""
+    _assert_sql_token_and_partition_invariants(text)
     decls = parse_sql_ddl_declarations(text)
-    assert isinstance(decls, list)
+    assert decls == parse_sql_ddl_declarations(text)
+    for full, parts in decls:
+        assert full and parts
+        assert full == ".".join(parts)

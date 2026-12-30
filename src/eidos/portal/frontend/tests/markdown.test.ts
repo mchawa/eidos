@@ -256,18 +256,209 @@ describe("every living specification converts", () => {
 
 // --- Mermaid sources emitted by the portal generator parse with the bundled mermaid -------------
 
-const PY_DUMP = `
-import orjson, sys
+// Directly parse diagram-relevant living specs and invoke Eidos's own Mermaid generators
+// without triggering SpecValidator.validate_directory(), ArchitecturalIndex.sync(),
+// audit_memories(), or compute_governance_health().
+const PY_DUMP = String.raw`
+import contextlib, orjson, posixpath, sqlite3, sys
 from pathlib import Path
-from eidos.portal.generator import get_portal_data
-d = get_portal_data(Path(sys.argv[1]))
-out = {"c4_context": d["diagrams"]["c4_context"], "c4_containers": d["diagrams"]["c4_containers"]}
-for k, v in (d["diagrams"].get("c4_components") or {}).items():
-    out["c4_components:" + k] = v
-for s in d.get("screens", []):
-    if s.get("mermaid"): out["screen:" + s["id"]] = s["mermaid"]
-for f in d.get("flows", []):
-    if f.get("mermaid"): out["flow:" + f["id"]] = f["mermaid"]
+from eidos.core.spec.parser import parse_spec_file
+from eidos.core.workspace.project import load_project, normalize_rel_path
+from eidos.portal.design_payload import _extract_design_systems
+from eidos.portal.explorations import _coerce_portal_str, _resolve_portal_roots
+from eidos.portal.generator import _build_portal_architecture_payload, _to_repo_rel_posix
+from eidos.portal.mermaid import (
+    _generate_c4_component_mermaid,
+    _generate_c4_containers_mermaid,
+    _generate_c4_context_mermaid,
+)
+
+eidos_path, repo_root = _resolve_portal_roots(Path(sys.argv[1]))
+project = load_project(repo_root)
+needed_types = {
+    "product/system",
+    "tech/architecture",
+    "product/persona",
+    "tech/container",
+    "tech/component",
+    "tech/contract",
+    "design/system",
+    "design/client",
+    "design/screen",
+    "design/flow",
+    "design/ui-component",
+}
+
+specs = []
+specs_by_type = {}
+path_to_id = {}
+for fp in sorted(eidos_path.rglob("*.md")):
+    if fp.name.lower() == "readme.md" or fp.name.startswith("_") or fp.is_symlink():
+        continue
+    rel_parts = fp.relative_to(eidos_path).parts
+    if any(part.startswith(".") for part in rel_parts):
+        continue
+    if rel_parts and rel_parts[0] in ("deltas", "memory", "explorations"):
+        continue
+    doc = parse_spec_file(fp)
+    if doc.doc_type not in needed_types:
+        continue
+    rel_path = _to_repo_rel_posix(doc.file_path, repo_root)
+    doc_fm = doc.frontmatter if isinstance(doc.frontmatter, dict) else {}
+    doc_id = _coerce_portal_str(doc.doc_id)
+    doc_title = _coerce_portal_str(doc.title, doc_id)
+    item = {
+        "id": doc_id,
+        "title": doc_title,
+        "type": doc.doc_type,
+        "schema": doc.schema_ref,
+        "path": rel_path,
+        "filename": doc.file_path.name,
+        "frontmatter": doc_fm,
+        "body": doc.body,
+        "is_valid": doc.is_valid,
+        "errors": doc.errors,
+    }
+    specs.append(item)
+    specs_by_type.setdefault(doc.doc_type, []).append(item)
+    clean_fp = normalize_rel_path(rel_path).lower()
+    if doc_id and clean_fp:
+        path_to_id[clean_fp] = doc_id
+        path_to_id[clean_fp[6:] if clean_fp.startswith("eidos/") else f"eidos/{clean_fp}"] = doc_id
+
+def resolve_ref_id(raw_val, source_file_path=None):
+    val = str(raw_val or "").strip()
+    if not val:
+        return ""
+    raw_slash = val.replace("\\", "/")
+    is_explicit_rel = raw_slash.startswith(("./", "../")) or ".." in raw_slash.split("/")
+    norm = normalize_rel_path(val).lower()
+    if source_file_path and ("/" in norm or norm.endswith(".md")):
+        base_dir = posixpath.dirname(normalize_rel_path(str(source_file_path)).lower())
+        joined = posixpath.normpath(posixpath.join(base_dir, norm)) if base_dir else posixpath.normpath(norm)
+        if joined in path_to_id:
+            return path_to_id[joined]
+        if is_explicit_rel:
+            return val
+    if norm in path_to_id:
+        return path_to_id[norm]
+    rel_tail = norm
+    while rel_tail.startswith("../"):
+        rel_tail = rel_tail[3:]
+    if rel_tail and ("/" in rel_tail or rel_tail.endswith(".md")):
+        matched = {cid for cp, cid in path_to_id.items() if cp == rel_tail or cp.endswith(f"/{rel_tail}")}
+        if len(matched) == 1:
+            return next(iter(matched))
+    return val
+
+live_ids = {s["id"] for s in specs if s["id"]}
+edge_rows = []
+seen_edges = set()
+
+db_path = eidos_path / ".cache" / "index.db"
+if db_path.is_file():
+    try:
+        with contextlib.closing(sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True, timeout=0.5)) as ro:
+            cached_rows = ro.execute(
+                "SELECT source_id, target_id, rel_type FROM edges WHERE rel_type IN ('consumes_api', 'depends_on', 'part_of', 'realizes', 'delivered_by', 'has_screen', 'has_flow');"
+            ).fetchall()
+        for src_id, dst_id, rel_type in cached_rows:
+            if src_id in live_ids and dst_id in live_ids:
+                key = (src_id, dst_id, rel_type)
+                if key not in seen_edges:
+                    seen_edges.add(key)
+                    edge_rows.append(key)
+    except sqlite3.Error:
+        pass
+
+ctr_owner = {}
+for ct in specs_by_type.get("tech/contract", []):
+    cid = _coerce_portal_str(ct.get("id"))
+    cnt = resolve_ref_id(_coerce_portal_str(ct["frontmatter"].get("container")), source_file_path=ct.get("path"))
+    if cid and cnt:
+        ctr_owner[cid] = cnt
+for c in specs_by_type.get("tech/container", []):
+    cnt_id = _coerce_portal_str(c.get("id"))
+    raw_ctrs = c["frontmatter"].get("contracts")
+    if isinstance(raw_ctrs, dict):
+        raw_prov = raw_ctrs.get("provides")
+        prov_list = raw_prov if isinstance(raw_prov, list) else ([raw_prov] if raw_prov else [])
+        for prov in prov_list:
+            pid = resolve_ref_id(_coerce_portal_str(prov.get("id") if isinstance(prov, dict) else prov), source_file_path=c.get("path"))
+            if pid and cnt_id:
+                ctr_owner.setdefault(pid, cnt_id)
+for c in specs_by_type.get("tech/container", []):
+    src_cnt = _coerce_portal_str(c.get("id"))
+    raw_ctrs = c["frontmatter"].get("contracts")
+    if isinstance(raw_ctrs, dict):
+        raw_cons = raw_ctrs.get("consumes")
+        cons_list = raw_cons if isinstance(raw_cons, list) else ([raw_cons] if raw_cons else [])
+        for cons in cons_list:
+            cid = resolve_ref_id(_coerce_portal_str(cons.get("id") if isinstance(cons, dict) else cons), source_file_path=c.get("path"))
+            dst_cnt = ctr_owner.get(cid)
+            if src_cnt and dst_cnt and src_cnt != dst_cnt:
+                key = (src_cnt, dst_cnt, "depends_on")
+                if key not in seen_edges:
+                    seen_edges.add(key)
+                    edge_rows.append(key)
+
+with contextlib.closing(sqlite3.connect(":memory:")) as conn:
+    conn.row_factory = sqlite3.Row
+    conn.execute("CREATE TABLE edges (source_id TEXT, target_id TEXT, rel_type TEXT);")
+    if edge_rows:
+        conn.executemany("INSERT INTO edges (source_id, target_id, rel_type) VALUES (?, ?, ?);", edge_rows)
+
+    contracts, components, _ = _build_portal_architecture_payload(specs_by_type, conn, resolve_ref_id)
+    personas = []
+    for s in specs_by_type.get("product/persona", []):
+        p = dict(s["frontmatter"])
+        p["id"] = _coerce_portal_str(p.get("id")) or _coerce_portal_str(s.get("id"))
+        p["title"] = _coerce_portal_str(p.get("title")) or _coerce_portal_str(s.get("title")) or p["id"] or "Persona"
+        raw_role = _coerce_portal_str(p.get("role_type")).strip()
+        p["role"] = raw_role.replace("_", " ").title() if raw_role else "Actor Persona"
+        p["archetype"] = raw_role if raw_role else "persona"
+        personas.append(p)
+
+    arch_doc = next((s for s in specs if s["type"] == "tech/architecture"), None)
+    sys_doc = next((s for s in specs if s["type"] == "product/system"), None)
+    system_title = (
+        _coerce_portal_str(sys_doc["frontmatter"].get("title") if sys_doc else None)
+        or _coerce_portal_str(arch_doc["frontmatter"].get("title") if arch_doc else None)
+        or _coerce_portal_str(getattr(project, "system_title", None))
+        or "Living Architecture System"
+    )
+    system_id = (
+        _coerce_portal_str(sys_doc["id"] if sys_doc else None)
+        or _coerce_portal_str(getattr(project, "system_id", None))
+        or "SYS-001"
+    )
+    raw_arch_fm = arch_doc.get("frontmatter") if arch_doc else None
+    arch_fm = raw_arch_fm if isinstance(raw_arch_fm, dict) else {}
+    c4_ctx_raw = arch_fm.get("c4_context")
+    c4_ctx_dict = c4_ctx_raw if isinstance(c4_ctx_raw, dict) else {}
+    ext_raw = c4_ctx_dict.get("external_systems")
+    ext_systems = ext_raw if isinstance(ext_raw, list) else []
+
+    design_data = _extract_design_systems(eidos_path, specs_by_type, resolve_ref_id, conn=conn, repo_root=repo_root)
+
+out = {
+    "c4_context": _generate_c4_context_mermaid(personas, system_id, system_title, external_systems=ext_systems),
+    "c4_containers": _generate_c4_containers_mermaid(
+        components,
+        system_id=system_id,
+        system_title=system_title,
+        contracts=contracts,
+        personas=personas,
+    ),
+}
+for comp in components:
+    out["c4_components:" + comp["id"]] = _generate_c4_component_mermaid(comp, components, contracts=contracts)
+for s in design_data.get("screens", []):
+    if s.get("mermaid"):
+        out["screen:" + s["id"]] = s["mermaid"]
+for f in design_data.get("flows", []):
+    if f.get("mermaid"):
+        out["flow:" + f["id"]] = f["mermaid"]
 print(orjson.dumps(out).decode("utf-8"))
 `;
 

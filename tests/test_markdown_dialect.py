@@ -288,20 +288,122 @@ def test_markdown_parser_helpers_and_validate_document_flag(tmp_path: Path) -> N
     assert errs_off == []
 
 
-@settings(derandomize=True, max_examples=60)
+def _min_safe_fence(text: str, fence_char: str) -> str:
+    """Return a CommonMark fence run strictly longer than any contiguous fence_char run in text."""
+    max_run = 0
+    cur_run = 0
+    for ch in text:
+        if ch == fence_char:
+            cur_run += 1
+            if cur_run > max_run:
+                max_run = cur_run
+        else:
+            cur_run = 0
+    return fence_char * max(3, max_run + 1)
+
+
+_DIALECT_WORD_ST = st.from_regex(r"[A-Za-z][A-Za-z0-9_-]{1,14}", fullmatch=True)
+
+
+@st.composite
+def _dialect_violating_markdown(draw: st.DrawFn) -> tuple[str, str]:
+    """Generate real dialect-violating payloads across all lint_markdown_dialect rules."""
+    word = draw(_DIALECT_WORD_ST)
+    word2 = draw(_DIALECT_WORD_ST)
+    kind = draw(
+        st.sampled_from(
+            (
+                "setext_heading",
+                "indented_code",
+                "raw_html_block",
+                "raw_html_inline",
+                "obsidian_wikilink",
+                "mkdocs_admonition",
+                "pandoc_fenced_div",
+                "pandoc_attr_list",
+                "gitlab_multiline_quote",
+                "footnote_syntax",
+                "invalid_alert",
+                "unclosed_fence",
+            )
+        )
+    )
+    if kind == "setext_heading":
+        underline = draw(st.sampled_from(("=", "-"))) * draw(st.integers(min_value=3, max_value=10))
+        return f"{word} {word2}\n{underline}\n", "setext_heading"
+    if kind == "indented_code":
+        return f"Intro {word}.\n\n    {word2} = 1\n", "indented_code"
+    if kind == "raw_html_block":
+        tag = draw(st.sampled_from(("div", "section", "details", "aside", "table")))
+        return f"<{tag}>{word} {word2}</{tag}>\n", "raw_html"
+    if kind == "raw_html_inline":
+        tag = draw(st.sampled_from(("span", "kbd", "mark", "custom-tag")))
+        return f"See <{tag}>{word}</{tag}> in {word2}.\n", "raw_html"
+    if kind == "obsidian_wikilink":
+        prefix = "!" if draw(st.booleans()) else ""
+        return f"Link {prefix}[[{word}/{word2}]] here.\n", "obsidian_wikilink"
+    if kind == "mkdocs_admonition":
+        marker = draw(st.sampled_from(("!!!", "???", "???+")))
+        admon_type = draw(st.sampled_from(("note", "warning", "tip", "danger")))
+        return f'{marker} {admon_type} "{word}"\n    {word2}\n', "mkdocs_admonition"
+    if kind == "pandoc_fenced_div":
+        colons = ":" * draw(st.integers(min_value=3, max_value=5))
+        return f"{colons} {word}\n{word2}\n{colons}\n", "pandoc_fenced_div"
+    if kind == "pandoc_attr_list":
+        hashes = "#" * draw(st.integers(min_value=1, max_value=3))
+        return f"{hashes} {word} {{#{word2} .cls}}\n", "pandoc_attr_list"
+    if kind == "gitlab_multiline_quote":
+        return f">>>\n{word} {word2}\n>>>\n", "gitlab_multiline_quote"
+    if kind == "footnote_syntax":
+        return f"Claim {word}[^{word2}].\n\n[^{word2}]: Note {word}.\n", "footnote_syntax"
+    if kind == "invalid_alert":
+        variant = draw(st.sampled_from(("non_canonical", "foldable", "titled", "nested")))
+        if variant == "non_canonical":
+            bad = draw(st.sampled_from(("INFO", "BUG", "TODO", "note", "warning")))
+            return f"> [!{bad}]\n> {word}\n", "invalid_alert"
+        if variant == "foldable":
+            flag = draw(st.sampled_from(("+", "-")))
+            return f"> [!NOTE]{flag}\n> {word}\n", "invalid_alert"
+        if variant == "titled":
+            return f"> [!TIP] {word}\n> {word2}\n", "invalid_alert"
+        return f"> Outer {word}\n>\n> > [!CAUTION]\n> > {word2}\n", "invalid_alert"
+    # unclosed_fence: deliberately includes backticks or tildes so dynamic fence length > inner run is tested
+    inner_char = draw(st.sampled_from(("`", "~")))
+    inner_fence = inner_char * draw(st.integers(min_value=3, max_value=5))
+    return f"{inner_fence}text\n{word} {word2}\n", "unclosed_fence"
+
+
+@settings(max_examples=150, deadline=None, derandomize=True)
+@given(sample=_dialect_violating_markdown())
+def test_markdown_dialect_linter_exempts_fenced_code(sample: tuple[str, str]) -> None:
+    """Property: genuine dialect violations fail unfenced and pass cleanly inside both backtick and tilde fences."""
+    raw, expected_rule = sample
+    raw_violations = lint_markdown_dialect(raw)
+    assert raw_violations != [], f"Strategy generated non-violating payload: {raw!r}"
+    assert expected_rule in {v.rule for v in raw_violations}, (
+        f"Expected rule {expected_rule!r} for {raw!r}, got {[v.rule for v in raw_violations]}"
+    )
+
+    # Wrapping in a fence strictly longer than any inner run of that fence character exempts all violations
+    for fence_char in ("`", "~"):
+        fence = _min_safe_fence(raw, fence_char)
+        body = raw.rstrip("\n")
+        fenced = f"# Heading\n\n{fence}text\n{body}\n{fence}\n"
+        assert lint_markdown_dialect(fenced) == [], (
+            f"Fenced ({fence_char * len(fence)}) payload unexpectedly violated dialect: {fenced!r}"
+        )
+
+
+@settings(max_examples=120, deadline=None, derandomize=True)
 @given(st.text(alphabet=st.characters(blacklist_categories=("Cs",)), max_size=200))
-def test_markdown_dialect_linter_never_crashes_and_exempts_fenced_code(payload: str) -> None:
-    """Property: lint_markdown_dialect is total on arbitrary Unicode and never flags content safely fenced."""
+def test_markdown_dialect_linter_never_crashes_and_is_deterministic(payload: str) -> None:
+    """Property: lint_markdown_dialect is total and deterministic on arbitrary Unicode."""
     violations = lint_markdown_dialect(payload)
-    assert isinstance(violations, list)
+    assert violations == lint_markdown_dialect(payload)
     for v in violations:
         assert v.body_line >= 1
         assert v.rule
-
-    # Wrapping arbitrary payload without backticks inside a 4-backtick fence yields zero violations
-    safe_payload = payload.replace("`", "'").replace("\r", "")
-    fenced = f"# Heading\n\n````text\n{safe_payload}\n````\n"
-    assert lint_markdown_dialect(fenced) == []
+        assert v.message
 
 
 def test_migrated_applied_legacy_adoc_delta_drift_behavior(tmp_path: Path) -> None:

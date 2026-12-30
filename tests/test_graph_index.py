@@ -9,6 +9,7 @@ Verifies:
 """
 
 import os
+import shutil
 import sqlite3
 import sys
 import time
@@ -25,29 +26,61 @@ from eidos.core.index.graph.graph_index import (
 
 
 @pytest.fixture
-def temp_index(tmp_path):
-    """Fixture providing an isolated ArchitecturalIndex instance with a test database."""
+def temp_index(tmp_path: Path, live_repo_root: Path, live_repo_index_db: Path):
+    """Fixture providing an isolated ArchitecturalIndex instance copied from the pre-synced session DB."""
     db_file = tmp_path / "test_index.db"
-    eidos_dir = Path("eidos").resolve()
-    repo_root = Path.cwd().resolve()
-    idx = ArchitecturalIndex(db_path=db_file, repo_root=repo_root, eidos_dir=eidos_dir)
-    idx.sync(force=True)
+    shutil.copy2(live_repo_index_db, db_file)
+    eidos_dir = live_repo_root / "eidos"
+    idx = ArchitecturalIndex(db_path=db_file, repo_root=live_repo_root, eidos_dir=eidos_dir)
     yield idx
     idx.close()
 
 
-def test_spike_a_schema_initialization_and_sync(temp_index):
+def test_spike_a_schema_initialization_and_sync(temp_index, tmp_path: Path):
     """Spike A: Verify SQLite schema initialization, table structures, and complete sync (INV-KNOWLEDGE-GRAPH-CATALOG)."""
-    stats = temp_index.sync(force=True)
-    assert stats.total_specs_scanned >= 50
-    assert stats.indexed_new >= 50
-    is_instrumented = (
-        "coverage" in sys.modules or sys.gettrace() is not None or bool(os.environ.get("PYTEST_XDIST_WORKER"))
+    # 1. Verify fresh SQLite schema initialization and bulk sync(force=True) on a deterministic 55-spec repo
+    bulk_repo = tmp_path / "bulk_repo"
+    bulk_eidos = bulk_repo / "eidos"
+    caps_dir = bulk_eidos / "domains" / "core" / "capabilities"
+    caps_dir.mkdir(parents=True)
+    (bulk_repo / "src").mkdir()
+    (bulk_repo / "src" / "app.py").write_text("def handle() -> int:\n    return 1\n", encoding="utf-8")
+    (bulk_eidos / "system.md").write_text(
+        "---\ntype: product/system\nid: SYS-BULK\ntitle: Bulk System\nstatus: active\n---\n# Bulk\n",
+        encoding="utf-8",
     )
-    max_bulk_sync_ms = 25000.0 if is_instrumented else 2000.0
-    assert stats.duration_ms < max_bulk_sync_ms  # Initial bulk sync within limits
+    (bulk_eidos / "domains" / "core" / "domain.md").write_text(
+        "---\ntype: product/domain\nid: DOM-CORE\ntitle: Core Domain\nstatus: active\nsystem: SYS-BULK\n---\n# Core\n",
+        encoding="utf-8",
+    )
+    for i in range(55):
+        (caps_dir / f"cap-{i:03d}.md").write_text(
+            f"---\ntype: product/capability\nid: CAP-BULK-{i:03d}\ntitle: Bulk Cap {i}\n"
+            f"status: active\ndomain: DOM-CORE\n---\n# Cap {i}\n",
+            encoding="utf-8",
+        )
+    bulk_idx = ArchitecturalIndex(
+        db_path=tmp_path / "bulk_index.db",
+        repo_root=bulk_repo,
+        eidos_dir=bulk_eidos,
+    )
+    try:
+        stats = bulk_idx.sync(force=True)
+        assert stats.total_specs_scanned >= 50
+        assert stats.indexed_new >= 50
+        is_instrumented = (
+            "coverage" in sys.modules or sys.gettrace() is not None or bool(os.environ.get("PYTEST_XDIST_WORKER"))
+        )
+        max_bulk_sync_ms = 25000.0 if is_instrumented else 2000.0
+        assert stats.duration_ms < max_bulk_sync_ms  # Initial bulk sync within limits
+        bulk_conn = bulk_idx._get_connection()
+        assert bulk_conn.execute("SELECT COUNT(*) FROM entities;").fetchone()[0] >= 50
+        assert bulk_conn.execute("SELECT COUNT(*) FROM edges;").fetchone()[0] >= 50
+        assert bulk_conn.execute("SELECT COUNT(*) FROM specs_fts;").fetchone()[0] >= 50
+    finally:
+        bulk_idx.close()
 
-    # Verify tables contain entities and edges
+    # 2. Verify live-repo tables contain entities, edges, FTS entries, and C4 Level 1 / EXP-* graph edges (DLT-2026-105)
     conn = temp_index._get_connection()
     entity_count = conn.execute("SELECT COUNT(*) FROM entities;").fetchone()[0]
     edge_count = conn.execute("SELECT COUNT(*) FROM edges;").fetchone()[0]
@@ -57,7 +90,6 @@ def test_spike_a_schema_initialization_and_sync(temp_index):
     assert edge_count > 10
     assert fts_count >= 50
 
-    # Verify C4 Level 1 (ARCH-*, SYS-*) and exploration (EXP-*) graph edges & k-hop neighborhood (DLT-2026-105)
     arch_neighbors = temp_index.get_k_hop_neighborhood("ARCH-EIDOS", max_depth=2)
     arch_hop1_ids = {n["id"] for n in arch_neighbors if n["depth"] == 1}
     arch_hop2_ids = {n["id"] for n in arch_neighbors if n["depth"] == 2}
@@ -69,7 +101,12 @@ def test_spike_a_schema_initialization_and_sync(temp_index):
         "PER-AUTONOMOUS-AGENT",
         "EXP-2026-004",
     } <= arch_hop1_ids
-    assert {"CMP-GRAPH-STORAGE", "CMP-INCREMENTAL-SYNC-ENGINE", "CTR-EIDOS-CLI", "DOM-SPEC-ENGINE"} <= arch_hop2_ids
+    assert {
+        "CMP-GRAPH-STORAGE",
+        "CMP-INCREMENTAL-SYNC-ENGINE",
+        "CTR-EIDOS-CLI",
+        "DOM-SPEC-ENGINE",
+    } <= arch_hop2_ids
 
     exp_neighbors = temp_index.get_k_hop_neighborhood("EXP-2026-004", max_depth=1)
     assert "ARCH-EIDOS" in {n["id"] for n in exp_neighbors if n["depth"] == 1}

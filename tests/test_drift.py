@@ -1,6 +1,9 @@
 """Tests for Eidos PR verification gate, drift detection, and spec reconciliation."""
 
+import copy
+import os
 from pathlib import Path
+from typing import Any
 
 import orjson
 import pytest
@@ -13,6 +16,169 @@ from eidos.vcs.drift import (
 )
 
 runner = CliRunner()
+
+_LIVE_REPO_ROOT = Path(__file__).resolve().parent.parent
+_LIVE_EIDOS_DIR = (_LIVE_REPO_ROOT / "eidos").resolve()
+_VALIDATOR_METHODS_TO_GUARD: tuple[str, ...] = (
+    "validate_document",
+    "_validate_directory_config_and_containment",
+    "_load_and_validate_directory_docs",
+    "_validate_directory_markdown_dialect",
+    "_validate_directory_mermaid_blocks",
+    "_validate_cross_references",
+    "_validate_directory_import_boundaries",
+)
+_DEFAULT_VALIDATOR_ATTRS: frozenset[str] = frozenset(
+    {"_schema_cache", "_schema_hash", "schema_hash", "entity_id_prefixes"}
+)
+
+
+def _live_eidos_fingerprint(eidos_dir: Path) -> tuple[tuple[str, int, int], ...] | None:
+    """Return a fast (path, mtime_ns, size) stat fingerprint of live eidos/ specs and configs, excluding .cache."""
+    entries: list[tuple[str, int, int]] = []
+    try:
+        for root, dirs, files in os.walk(eidos_dir):
+            dirs[:] = sorted(d for d in dirs if d != ".cache")
+            for fname in sorted(files):
+                if fname.endswith((".md", ".yaml", ".yml", ".json")):
+                    fpath = os.path.join(root, fname)
+                    st = os.lstat(fpath)
+                    entries.append((fpath, st.st_mtime_ns, st.st_size))
+    except OSError:
+        return None
+    return tuple(entries)
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _cache_live_repo_validation_report():
+    """Cache SpecValidator.validate_directory for unmodified live repo eidos/ once per worker.
+
+    Live-repo drift tests monkeypatch git diff inputs without modifying live eidos/ on disk.
+    Any call targeting tmp_path, materialized git snapshots, symlinks, custom repo_config,
+    boundaries_only=True, non-HEAD workspace, modified eidos/ files, or monkeypatched
+    SpecValidator methods bypasses the cache cleanly.
+    """
+    from eidos.core.spec.validator import SpecValidator
+    from eidos.core.workspace.config import load_repo_config_with_errors
+    from eidos.core.workspace.project import WorkspaceContext
+
+    live_eidos_raw = _LIVE_REPO_ROOT / "eidos"
+    if not _LIVE_EIDOS_DIR.is_dir() or live_eidos_raw.is_symlink():
+        yield
+        return
+
+    orig_validate_directory = SpecValidator.validate_directory
+    orig_methods = {name: getattr(SpecValidator, name, None) for name in _VALIDATOR_METHODS_TO_GUARD}
+    live_default_config, live_default_config_errors = load_repo_config_with_errors(
+        eidos_dir=_LIVE_EIDOS_DIR,
+        repo_root=_LIVE_REPO_ROOT,
+    )
+    live_default_config_errors_tuple = tuple(live_default_config_errors)
+    live_eidos_norm = os.path.normpath(str(_LIVE_EIDOS_DIR))
+    live_repo_norm = os.path.normpath(str(_LIVE_REPO_ROOT))
+    cache: dict[tuple[bool, str, tuple[tuple[str, int, int], ...]], tuple[Any, str]] = {}
+
+    def _is_unmodified_live_call(
+        validator: SpecValidator,
+        root_dir: Path,
+        *,
+        repo_config: Any,
+        workspace: Any,
+        boundaries_only: bool,
+    ) -> bool:
+        if (
+            type(validator) is not SpecValidator
+            or validator.schema_hash != validator._schema_hash
+            or not set(validator.__dict__).issubset(_DEFAULT_VALIDATOR_ATTRS)
+            or any(getattr(SpecValidator, name, None) is not orig_fn for name, orig_fn in orig_methods.items())
+            or repo_config is not None
+            or boundaries_only
+        ):
+            return False
+        root_path = Path(root_dir)
+        raw_root = root_path if root_path.is_absolute() else (Path.cwd() / root_path)
+        try:
+            if (
+                raw_root.is_symlink()
+                or os.path.normpath(str(raw_root)) != live_eidos_norm
+                or raw_root.resolve() != _LIVE_EIDOS_DIR
+            ):
+                return False
+        except OSError:
+            return False
+        if workspace is None:
+            return True
+        return isinstance(workspace, WorkspaceContext) and not (
+            workspace.is_symlink_or_escape
+            or workspace.containment_error
+            or workspace.head_ref != "HEAD"
+            or workspace.resolved_eidos_dir != _LIVE_EIDOS_DIR
+            or workspace.resolved_repo_root != _LIVE_REPO_ROOT
+            or os.path.normpath(str(workspace.raw_eidos_dir)) != live_eidos_norm
+            or os.path.normpath(str(workspace.raw_repo_root)) != live_repo_norm
+            or tuple(workspace.config_errors) != live_default_config_errors_tuple
+            or workspace.repo_config != live_default_config
+        )
+
+    def _cached_validate_directory(
+        self: SpecValidator,
+        root_dir: Path,
+        *,
+        check_import_boundaries: bool = True,
+        repo_config: Any = None,
+        workspace: Any = None,
+        boundaries_only: bool = False,
+    ):
+        if not _is_unmodified_live_call(
+            self,
+            root_dir,
+            repo_config=repo_config,
+            workspace=workspace,
+            boundaries_only=boundaries_only,
+        ):
+            return orig_validate_directory(
+                self,
+                root_dir,
+                check_import_boundaries=check_import_boundaries,
+                repo_config=repo_config,
+                workspace=workspace,
+                boundaries_only=boundaries_only,
+            )
+
+        fp = _live_eidos_fingerprint(_LIVE_EIDOS_DIR)
+        if fp is None:
+            return orig_validate_directory(
+                self,
+                root_dir,
+                check_import_boundaries=check_import_boundaries,
+                repo_config=repo_config,
+                workspace=workspace,
+                boundaries_only=boundaries_only,
+            )
+
+        key = (bool(check_import_boundaries), self._schema_hash, fp)
+        hit = cache.get(key)
+        if hit is not None:
+            cached_report, cached_schema_hash = hit
+            self.schema_hash = cached_schema_hash
+            return copy.deepcopy(cached_report)
+
+        report = orig_validate_directory(
+            self,
+            root_dir,
+            check_import_boundaries=check_import_boundaries,
+            repo_config=repo_config,
+            workspace=workspace,
+            boundaries_only=boundaries_only,
+        )
+        cache[key] = (copy.deepcopy(report), self.schema_hash)
+        return report
+
+    SpecValidator.validate_directory = _cached_validate_directory  # type: ignore[method-assign]
+    try:
+        yield
+    finally:
+        SpecValidator.validate_directory = orig_validate_directory  # type: ignore[method-assign]
 
 
 def test_classify_changed_files():

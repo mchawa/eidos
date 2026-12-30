@@ -13,7 +13,6 @@ from eidos.core.spec.contracts import dsl_parsers, schema
 from eidos.core.spec.contracts.dsl_parsers import (
     AvdlDeclarations,
     DslToken,
-    GraphqlDeclarations,
     ProtoDeclarations,
     parse_avdl_declarations,
     parse_graphql_declarations,
@@ -450,143 +449,346 @@ def test_dsl_parsers_structural_edge_cases() -> None:
 # Hypothesis Property-Based Tests
 # ---------------------------------------------------------------------------
 
+_DSL_KINDS = frozenset({"ident", "quoted_ident", "string", "number", "punct"})
+_SQL_RESERVED_UPPER = frozenset(
+    {
+        "CREATE",
+        "TABLE",
+        "VIEW",
+        "FUNCTION",
+        "PROCEDURE",
+        "PROC",
+        "IF",
+        "NOT",
+        "EXISTS",
+        "OR",
+        "REPLACE",
+        "ALTER",
+        "TEMP",
+        "TEMPORARY",
+        "GLOBAL",
+        "LOCAL",
+        "UNLOGGED",
+        "MATERIALIZED",
+        "BEGIN",
+        "END",
+        "SELECT",
+        "FROM",
+        "GO",
+        "DELIMITER",
+    }
+)
+_SAFE_SQL_IDENT_ST = _LOWER_IDENT_ST.filter(lambda s: s.upper() not in _SQL_RESERVED_UPPER)
+_GQL_RESERVED = frozenset(
+    {"type", "interface", "input", "schema", "extend", "directive", "implements", "query", "mutation", "subscription"}
+)
+_SAFE_GQL_OP_ST = _LOWER_IDENT_ST.filter(lambda s: s not in _GQL_RESERVED)
+_SAFE_GQL_TYPE_ST = _PASCAL_ST.filter(lambda s: s not in {"Query", "Mutation", "Subscription"})
+_AVDL_RESERVED = frozenset(
+    {"import", "schema", "protocol", "record", "enum", "fixed", "error", "namespace", "throws", "oneway", "void"}
+)
+_SAFE_AVDL_MSG_ST = _LOWER_IDENT_ST.filter(lambda s: s not in _AVDL_RESERVED)
 
-@settings(max_examples=80, deadline=None)
-@given(text=st.text(max_size=250))
-def test_prop_all_five_dsl_parsers_never_crash_on_arbitrary_text(text: str) -> None:
-    """Every DSL parser and tokenizer terminates cleanly without unhandled exceptions on arbitrary Unicode input."""
+
+def _assert_tokenize_dsl_invariants(text: str, **kwargs: object) -> list[DslToken]:
+    """Verify determinism, valid kinds, monotonic line tracking, and ordered raw-token fidelity."""
+    tokens = tokenize_dsl(text, **kwargs)  # type: ignore[arg-type]
+    assert tokens == tokenize_dsl(text, **kwargs)  # type: ignore[arg-type]
+    max_line = text.count("\n") + 1
+    prev_line = 1
+    raw_cursor = 0
+    for tok in tokens:
+        assert tok.kind in _DSL_KINDS
+        assert 1 <= prev_line <= tok.line <= max_line
+        prev_line = tok.line
+        if tok.kind in ("ident", "number", "punct"):
+            assert tok.text != ""
+            found = text.find(tok.text, raw_cursor)
+            assert found != -1, f"Raw token {tok!r} not found in source order after offset {raw_cursor}"
+            raw_cursor = found + len(tok.text)
+    return tokens
+
+
+@st.composite
+def _grammar_seeded_or_fuzz_dsl(draw: st.DrawFn) -> tuple[str, str]:
+    """Generate either a valid grammar-seeded DSL snippet (75% of runs) or arbitrary Unicode fuzz (25%)."""
+    mode = draw(
+        st.sampled_from(("sql", "graphql", "proto", "prisma", "avdl", "sql", "graphql", "proto", "fuzz", "fuzz"))
+    )
+    if mode == "fuzz":
+        return "fuzz", draw(st.text(max_size=220))
+    name_p = draw(_SAFE_GQL_TYPE_ST)
+    name_l = draw(_SAFE_SQL_IDENT_ST)
+    noise = draw(st.text(alphabet=" \t\n;,", max_size=8))
+    if mode == "sql":
+        return "sql", f"-- note\nCREATE TABLE {name_l} (id INT);{noise}"
+    if mode == "graphql":
+        op = draw(_SAFE_GQL_OP_ST)
+        return "graphql", f"type Query {{ {op}: String }}{noise}"
+    if mode == "proto":
+        return (
+            "proto",
+            f'syntax = "proto3";\nservice {name_p} {{ rpc Call({name_p}Req) returns ({name_p}Resp); }}\nmessage {name_p}Req {{ string id = 1; }}{noise}',
+        )
+    if mode == "prisma":
+        return "prisma", f"model {name_p} {{ id Int @id }}{noise}"
+    msg = draw(_SAFE_AVDL_MSG_ST)
+    return "avdl", f"protocol {name_p} {{ record {name_p}Item {{ string id; }} void {msg}({name_p}Item x); }}{noise}"
+
+
+@settings(max_examples=120, deadline=None, derandomize=True)
+@given(sample=_grammar_seeded_or_fuzz_dsl())
+def test_prop_all_five_dsl_parsers_never_crash_on_arbitrary_text(sample: tuple[str, str]) -> None:
+    """Grammar-seeded + fuzz property: tokenize_dsl invariants, parser determinism, and non-zero decls on seeded inputs."""
+    kind, text = sample
+    _assert_tokenize_dsl_invariants(text, line_comments=("//",), block_comments=True, single_quotes=True)
+    _assert_tokenize_dsl_invariants(text, line_comments=("#",), block_strings=True)
+    _assert_tokenize_dsl_invariants(
+        text,
+        line_comments=("--",),
+        block_comments=True,
+        double_quote_mode="ident",
+        single_quotes=True,
+        sql_single_quote_escape=True,
+        dollar_quotes=True,
+        backtick_ident=True,
+        bracket_ident=True,
+        nested_block_comments=True,
+    )
+
     proto = parse_proto_declarations(text)
     gql = parse_graphql_declarations(text)
     sql = parse_sql_ddl_declarations(text)
     prisma = parse_prisma_declarations(text)
     avdl = parse_avdl_declarations(text)
 
-    assert isinstance(proto, ProtoDeclarations)
-    assert isinstance(gql, GraphqlDeclarations)
-    assert isinstance(sql, list)
-    assert isinstance(prisma, list)
-    assert isinstance(avdl, AvdlDeclarations)
+    # Determinism across all 5 parsers
+    assert proto == parse_proto_declarations(text)
+    assert gql == parse_graphql_declarations(text)
+    assert sql == parse_sql_ddl_declarations(text)
+    assert prisma == parse_prisma_declarations(text)
+    assert avdl == parse_avdl_declarations(text)
+
+    # Non-zero parsed declarations on every grammar-seeded input
+    if kind == "sql":
+        assert len(sql) >= 1
+    elif kind == "graphql":
+        assert len(gql.operations) >= 1
+    elif kind == "proto":
+        assert len(proto.services) >= 1 and len(proto.rpcs) >= 1 and len(proto.top_level_types) >= 1
+    elif kind == "prisma":
+        assert len(prisma) >= 1
+    elif kind == "avdl":
+        assert len(avdl.types) >= 2 and len(avdl.messages) >= 1
 
 
-@settings(max_examples=60, deadline=None)
+@settings(max_examples=100, deadline=None, derandomize=True)
 @given(
-    real_tbl=_LOWER_IDENT_ST,
-    fake_tbl=_LOWER_IDENT_ST,
+    real_tbls=st.lists(_SAFE_SQL_IDENT_ST, min_size=1, max_size=3, unique=True),
+    fake_tbl=_SAFE_SQL_IDENT_ST,
     tag=st.sampled_from(["", "body", "fn_tag"]),
 )
-def test_prop_sql_string_and_dollar_quote_isolation(real_tbl: str, fake_tbl: str, tag: str) -> None:
-    """CREATE TABLE statements inside SQL single-quoted strings, dollar-quoted bodies, or comments never leak."""
-    if real_tbl == fake_tbl:
-        fake_tbl = f"{fake_tbl}_fake"
+def test_prop_sql_string_and_dollar_quote_isolation(real_tbls: list[str], fake_tbl: str, tag: str) -> None:
+    """Multiple CREATE statements with escaped strings, nested block comments, and dollar quotes extract exact decls."""
+    fake_base = f"fake_{fake_tbl}"
     delim = f"${tag}$"
-    sql_text = (
-        f"-- CREATE TABLE {fake_tbl}_line (id INT);\n"
-        f"/* CREATE TABLE {fake_tbl}_blk (id INT); */\n"
-        f"CREATE TABLE {real_tbl} (\n"
-        f"  id INT,\n"
-        f"  note TEXT DEFAULT '-- CREATE TABLE {fake_tbl}_str (id INT);'\n"
-        f");\n"
-        f"CREATE FUNCTION fn_{real_tbl}() RETURNS VOID AS {delim}\n"
-        f"  CREATE TABLE {fake_tbl}_dq (id INT);\n"
-        f"{delim} LANGUAGE sql;\n"
-    )
+    chunks = [
+        f"-- CREATE TABLE {fake_base}_line (id INT);",
+        f"/* outer /* CREATE TABLE {fake_base}_nested (id INT); */ still comment */",
+    ]
+    expected: set[str] = set()
+    for idx, tbl in enumerate(real_tbls):
+        expected.add(tbl)
+        fn_name = f"fn_{idx}_{tbl}"
+        expected.add(fn_name)
+        chunks.append(
+            f"CREATE TABLE {tbl} (\n"
+            f"  id INT,\n"
+            f"  note TEXT DEFAULT 'don''t CREATE TABLE {fake_base}_str_{idx} (id INT);',\n"
+            f"  pg_esc TEXT DEFAULT E'it\\'s CREATE TABLE {fake_base}_esc_{idx} (id INT);'\n"
+            f");"
+        )
+        chunks.append(
+            f"CREATE OR REPLACE FUNCTION {fn_name}() RETURNS VOID AS {delim}\n"
+            f"  CREATE TABLE {fake_base}_dq_{idx} (id INT);\n"
+            f"{delim} LANGUAGE sql;"
+        )
+    sql_text = "\n".join(chunks) + "\n"
     names = {full for full, _parts in parse_sql_ddl_declarations(sql_text)}
-    assert real_tbl in names
-    assert f"fn_{real_tbl}" in names
-    assert f"{fake_tbl}_line" not in names
-    assert f"{fake_tbl}_blk" not in names
-    assert f"{fake_tbl}_str" not in names
-    assert f"{fake_tbl}_dq" not in names
+    assert names == expected
 
 
-@settings(max_examples=60, deadline=None)
+@settings(max_examples=100, deadline=None, derandomize=True)
 @given(
-    root_name=_PASCAL_ST,
-    real_op=_LOWER_IDENT_ST,
-    fake_op=_LOWER_IDENT_ST,
-    schema_first=st.booleans(),
+    root_q=_SAFE_GQL_TYPE_ST,
+    root_m=_SAFE_GQL_TYPE_ST,
+    real_ops=st.lists(_SAFE_GQL_OP_ST, min_size=2, max_size=4, unique=True),
+    helper_field=_SAFE_GQL_OP_ST,
+    fake_op=_SAFE_GQL_OP_ST,
 )
 def test_prop_graphql_custom_root_and_description_isolation(
-    root_name: str, real_op: str, fake_op: str, schema_first: bool
+    root_q: str,
+    root_m: str,
+    real_ops: list[str],
+    helper_field: str,
+    fake_op: str,
 ) -> None:
-    """Custom schema root type is honored regardless of declaration order, and block-string/comment phantoms never leak."""
-    if real_op == fake_op:
-        fake_op = f"{fake_op}_fake"
-    schema_block = f"schema {{ query: {root_name} }}\n"
-    type_block = (
-        f'"""\ntype {root_name} {{ {fake_op}: String }}\n"""\n'
-        f"# type {root_name} {{ {fake_op}_c: String }}\n"
-        f"type {root_name} {{\n"
-        f"  {real_op}(id: ID!): String\n"
-        f"}}\n"
+    """GraphQL custom schema roots commute with type declarations and isolate escaped descriptions/comments."""
+    if root_q == root_m:
+        root_m = f"{root_m}Mut"
+    fake_u = f"fake_{fake_op}"
+    helper_u = f"hlp_{helper_field}"
+    q_ops = real_ops[: len(real_ops) // 2]
+    m_ops = real_ops[len(real_ops) // 2 :]
+
+    schema_block = f"schema {{ query: {root_q} mutation: {root_m} }}\n"
+    q_fields = "\n".join(f"  {op}(id: ID!): String" for op in q_ops)
+    m_fields = "\n".join(f"  {op}(id: ID!): Boolean" for op in m_ops)
+    block_q = (
+        f'"""\nEscaped \\""" type {root_q} {{ {fake_u}: String }}\n"""\n'
+        f"# type {root_q} {{ {fake_u}_c: String }}\n"
+        f"type {root_q} {{\n{q_fields}\n}}\n"
     )
-    sdl = (schema_block + type_block) if schema_first else (type_block + schema_block)
-    parsed = parse_graphql_declarations(sdl)
-    assert real_op in parsed.operations
-    assert fake_op not in parsed.operations
-    assert f"{fake_op}_c" not in parsed.operations
-    assert root_name in parsed.root_type_names
+    block_m = f"type {root_m} {{\n{m_fields}\n}}\ntype HelperType {{\n  {helper_u}: Int\n}}\n"
+
+    # Commutativity: schema-first == schema-last (exact equality), and swapping type blocks preserves sets
+    parsed_sf = parse_graphql_declarations(schema_block + block_q + block_m)
+    parsed_sl = parse_graphql_declarations(block_q + block_m + schema_block)
+    parsed_swapped = parse_graphql_declarations(block_m + schema_block + block_q)
+
+    assert parsed_sf == parsed_sl
+    assert set(parsed_sf.operations) == set(parsed_swapped.operations) == set(real_ops)
+    assert parsed_sf.root_type_names == parsed_swapped.root_type_names == frozenset({root_q, root_m})
+    assert parsed_sf.non_root_fields == parsed_swapped.non_root_fields == frozenset({helper_u})
+    assert fake_u not in parsed_sf.operations
+    assert f"{fake_u}_c" not in parsed_sf.operations
 
 
-@settings(max_examples=60, deadline=None)
-@given(svc=_PASCAL_ST, rpc=_PASCAL_ST, msg=_PASCAL_ST, fake=_PASCAL_ST)
-def test_prop_proto_message_fields_never_leak_as_service_or_rpc(svc: str, rpc: str, msg: str, fake: str) -> None:
-    """Fields named service/rpc and string/option payloads inside a message never leak as gRPC services or RPCs."""
+@settings(max_examples=100, deadline=None, derandomize=True)
+@given(
+    svcs=st.lists(_PASCAL_ST, min_size=1, max_size=2, unique=True),
+    rpcs=st.lists(_PASCAL_ST, min_size=1, max_size=3, unique=True),
+    msgs=st.lists(_PASCAL_ST, min_size=1, max_size=3, unique=True),
+    fake=_PASCAL_ST,
+)
+def test_prop_proto_message_fields_never_leak_as_service_or_rpc(
+    svcs: list[str],
+    rpcs: list[str],
+    msgs: list[str],
+    fake: str,
+) -> None:
+    """Multiple Protobuf services/messages/nested types with escaped options never leak fake services or RPCs."""
     fake_unique = f"Fake{fake}"
-    proto_text = (
-        'syntax = "proto3";\n'
-        f'option (meta) = {{ service: "{fake_unique}" rpc: "{fake_unique}" }};\n'
-        f"service {svc} {{ rpc {rpc}({msg}) returns ({msg}); }}\n"
-        f"message {msg} {{\n"
-        f"  string service = 1;\n"
-        f"  string rpc = 2;\n"
-        f'  string note = 3 [(doc) = "service {fake_unique} {{ rpc {fake_unique}(A) returns (B); }}"];\n'
-        f"}}\n"
-    )
+    lines = [
+        'syntax = "proto3";',
+        f'option (meta) = {{ service: "escaped \\" service {fake_unique}" rpc: \'{fake_unique}\' }};',
+    ]
+    for s_idx, svc in enumerate(svcs):
+        svc_rpcs = rpcs if s_idx == 0 else [f"{r}V{s_idx}" for r in rpcs]
+        rpc_lines = "\n".join(f"  rpc {r}({msgs[0]}) returns ({msgs[0]});" for r in svc_rpcs)
+        lines.append(f"service {svc} {{\n{rpc_lines}\n}}")
+    expected_nested: set[str] = set()
+    for m_idx, msg in enumerate(msgs):
+        nested_name = f"Inner{m_idx}{msg}"
+        expected_nested.add(nested_name)
+        lines.append(
+            f"message {msg} {{\n"
+            f"  string service = 1;\n"
+            f"  string rpc = 2;\n"
+            f'  string note = 3 [(doc) = "escaped \\" service {fake_unique} {{ rpc {fake_unique}(A) returns (B); }}"];\n'
+            f"  message {nested_name} {{ string k = 1; }}\n"
+            f"}}"
+        )
+    proto_text = "\n".join(lines) + "\n"
     parsed = parse_proto_declarations(proto_text)
-    assert parsed.services == (svc,)
-    assert parsed.rpcs == (rpc,)
-    assert parsed.top_level_types == (msg,)
+    expected_rpcs = tuple(rpcs + [f"{r}V{s_idx}" for s_idx in range(1, len(svcs)) for r in rpcs])
+    assert parsed.services == tuple(svcs)
+    assert parsed.rpcs == expected_rpcs
+    assert parsed.top_level_types == tuple(msgs)
+    assert parsed.all_types == frozenset(msgs) | expected_nested
     assert fake_unique not in parsed.services
     assert fake_unique not in parsed.rpcs
 
 
-@settings(max_examples=60, deadline=None)
-@given(real_model=_PASCAL_ST, fake_model=_PASCAL_ST)
-def test_prop_prisma_string_defaults_never_leak_as_models(real_model: str, fake_model: str) -> None:
-    """Model/enum/view text embedded in Prisma string defaults or comments never leaks as depth-0 declarations."""
+@settings(max_examples=100, deadline=None, derandomize=True)
+@given(
+    decls=st.lists(
+        st.tuples(st.sampled_from(("model", "enum", "view")), _PASCAL_ST),
+        min_size=1,
+        max_size=4,
+        unique_by=lambda item: item[1],
+    ),
+    fake_model=_PASCAL_ST,
+)
+def test_prop_prisma_string_defaults_never_leak_as_models(
+    decls: list[tuple[str, str]],
+    fake_model: str,
+) -> None:
+    """Multiple Prisma model/enum/view blocks with escaped defaults & comments extract exact depth-0 declarations."""
     fake_unique = f"Fake{fake_model}"
-    prisma_text = (
-        f"// model {fake_unique}Line {{ id Int }}\n"
-        f"/* enum {fake_unique}Blk {{ A }} */\n"
-        f"model {real_model} {{\n"
-        f'  id String @id @default("model {fake_unique}Str {{ id Int }}")\n'
-        f"}}\n"
-    )
-    decls = parse_prisma_declarations(prisma_text)
-    assert decls == [real_model]
+    lines = [
+        f"// model {fake_unique}Line {{ id Int }}",
+        f"/// view {fake_unique}Doc {{ id Int }}",
+        f"/* enum {fake_unique}Blk {{ A }} */",
+    ]
+    for kind, name in decls:
+        if kind == "model":
+            lines.append(
+                f"model {name} {{\n"
+                f'  id String @id @default("escaped \\" model {fake_unique}Str {{ id Int }}")\n'
+                f'  @@map("view {fake_unique}Map {{")\n'
+                f"}}"
+            )
+        elif kind == "enum":
+            lines.append(f"enum {name} {{\n  ACTIVE\n  CLOSED\n}}")
+        else:
+            lines.append(f"view {name} {{\n  id String\n}}")
+    prisma_text = "\n".join(lines) + "\n"
+    assert parse_prisma_declarations(prisma_text) == [name for _kind, name in decls]
 
 
-@settings(max_examples=60, deadline=None)
-@given(proto_name=_PASCAL_ST, rec_name=_PASCAL_ST, msg_name=_LOWER_IDENT_ST, fake_name=_PASCAL_ST)
-def test_prop_avdl_string_and_comment_isolation(proto_name: str, rec_name: str, msg_name: str, fake_name: str) -> None:
-    """Fake types, namespaces, and messages inside Avro IDL strings, annotations, or comments never leak."""
-    if proto_name == rec_name:
-        rec_name = f"{rec_name}Rec"
+@settings(max_examples=100, deadline=None, derandomize=True)
+@given(
+    proto_name=_PASCAL_ST,
+    rec_names=st.lists(_PASCAL_ST, min_size=1, max_size=3, unique=True),
+    msg_names=st.lists(_SAFE_AVDL_MSG_ST, min_size=1, max_size=3, unique=True),
+    fake_name=_PASCAL_ST,
+    use_oneway=st.booleans(),
+)
+def test_prop_avdl_string_and_comment_isolation(
+    proto_name: str,
+    rec_names: list[str],
+    msg_names: list[str],
+    fake_name: str,
+    use_oneway: bool,
+) -> None:
+    """Multiple Avro IDL records/messages with escaped annotations, comments, and oneway/throws isolate decoys."""
+    safe_recs = [f"{r}Rec" if r == proto_name else r for r in rec_names]
     fake_unique = f"Fake{fake_name}"
-    avdl_text = (
-        f"/* record {fake_unique}Comment {{ string x; }} */\n"
-        '@namespace("com.acme.real")\n'
-        f'@doc("@namespace(\\"com.fake.ns\\") record {fake_unique}Doc {{}} void fake_{msg_name}();")\n'
-        f"protocol {proto_name} {{\n"
-        f"  record {rec_name} {{\n"
-        f'    string payload = "record {fake_unique}Field {{}}; void fake2_{msg_name}();";\n'
-        f"  }}\n"
-        f"  void {msg_name}({rec_name} item);\n"
-        f"}}\n"
-    )
+    lines = [
+        f"// record {fake_unique}Line {{ string x; }}",
+        f"/* record {fake_unique}Comment {{ string x; }} */",
+        '@namespace("com.acme.real")',
+        f'@doc("@namespace(\\"com.fake.ns\\") record {fake_unique}Doc {{}} void fake_{msg_names[0]}();")',
+        f"protocol {proto_name} {{",
+        "  error Fault { string detail; }",
+    ]
+    expected_fields = {"detail"}
+    for idx, rec in enumerate(safe_recs):
+        fld = f"payload_{idx}"
+        expected_fields.add(fld)
+        lines.append(
+            f"  record `{rec}` {{\n"
+            f'    string {fld} = "escaped \\" record {fake_unique}Field {{}}; void fake2_{msg_names[0]}();";\n'
+            f"  }}"
+        )
+    for m_idx, msg in enumerate(msg_names):
+        tail = " oneway" if (use_oneway and m_idx % 2 == 0) else " throws Fault"
+        lines.append(f"  void `{msg}`({safe_recs[0]} item){tail};")
+    lines.append("}")
+    avdl_text = "\n".join(lines) + "\n"
     parsed = parse_avdl_declarations(avdl_text)
     assert parsed.namespaces == frozenset({"com.acme.real"})
-    assert set(parsed.types) == {proto_name, rec_name}
-    assert parsed.messages == (msg_name,)
-    assert "payload" in parsed.allowed_members
+    assert set(parsed.types) == {proto_name, "Fault", *safe_recs}
+    assert parsed.messages == tuple(msg_names)
+    assert expected_fields <= parsed.allowed_members

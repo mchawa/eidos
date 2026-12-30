@@ -357,21 +357,189 @@ def test_inline_code_spans_and_escaping_helpers() -> None:
     assert neutralize_inline_tilde_spans(bq_fence) == ("> ```\n> ~~~inside_fence~~~\n> ```\n> \\~~~after_fence~~~\n")
 
 
-@settings(max_examples=120)
+_MD_WORD_ST = st.from_regex(r"[A-Za-z][A-Za-z0-9_-]{1,10}", fullmatch=True)
+
+
+@st.composite
+def _commonmark_document(draw: st.DrawFn) -> tuple[str, list[str], list[str], bool]:
+    """Generate realistic CommonMark documents mixing fenced blocks (```/~~~~), inline backticks, tables, and prose."""
+    eol = draw(st.sampled_from(("\n", "\r\n")))
+    # Guarantee fenced code blocks in ~90% of runs so masking is heavily exercised.
+    include_fence = draw(st.sampled_from((True, True, True, True, True, True, True, True, True, False)))
+    blocks: list[str] = []
+    prose_sentinels: list[str] = []
+    code_sentinels: list[str] = []
+
+    n_prose = draw(st.integers(min_value=1, max_value=3))
+    for i in range(n_prose):
+        tok = f"PROSE_{i}_{draw(_MD_WORD_ST)}"
+        prose_sentinels.append(tok)
+        kind = draw(st.sampled_from(("paragraph", "inline_code", "table")))
+        if kind == "paragraph":
+            blocks.append(f"Paragraph {tok} text.")
+        elif kind == "inline_code":
+            blocks.append(f"Use `{tok}` and ``inner ` {tok}`` in prose.")
+        else:
+            blocks.append(f"| ColA | ColB |{eol}| --- | --- |{eol}| `{tok}` | val |")
+
+    if include_fence:
+        n_fences = draw(st.integers(min_value=1, max_value=2))
+        for j in range(n_fences):
+            ctok = f"CODE_{j}_{draw(_MD_WORD_ST)}"
+            code_sentinels.append(ctok)
+            fchar = draw(st.sampled_from(("`", "~")))
+            flen = draw(st.integers(min_value=3, max_value=4))
+            fence = fchar * flen
+            lang = draw(st.sampled_from(("python", "text", "mermaid", "")))
+            blocks.append(f"{fence}{lang}{eol}x = '{ctok}'{eol}{fence}")
+
+    doc = (eol + eol).join(blocks) + eol
+    return doc, prose_sentinels, code_sentinels, include_fence
+
+
+@settings(max_examples=150, deadline=None, derandomize=True)
+@given(sample=_commonmark_document())
+def test_markdown_blocks_properties_commonmark_masking_and_idempotence(
+    sample: tuple[str, list[str], list[str], bool],
+) -> None:
+    """Property: mask_commonmark_code_blocks blanks fenced blocks, preserves non-code bytes & EOLs, and is idempotent."""
+    doc, prose_sentinels, code_sentinels, has_fence = sample
+    orig_pairs = split_commonmark_lines(doc)
+    assert "".join(body + ending for body, ending in orig_pairs) == doc
+
+    masked = mask_commonmark_code_blocks(doc)
+    masked_pairs = split_commonmark_lines(masked)
+    assert len(masked) == len(doc)
+    assert [ending for _b, ending in masked_pairs] == [ending for _b, ending in orig_pairs]
+    assert [i for i, ch in enumerate(masked) if ch in "\r\n"] == [i for i, ch in enumerate(doc) if ch in "\r\n"]
+
+    # Idempotence
+    assert mask_commonmark_code_blocks(masked) == masked
+
+    # Non-code byte identity on every unmasked line
+    masked_ranges = find_code_block_line_ranges(doc)
+    masked_line_idxs = {ln for start, end in masked_ranges for ln in range(start, end)}
+    for idx, (orig_pair, masked_pair) in enumerate(zip(orig_pairs, masked_pairs, strict=True)):
+        if idx not in masked_line_idxs:
+            assert masked_pair == orig_pair
+
+    for ptok in prose_sentinels:
+        assert ptok in masked
+
+    if has_fence:
+        assert masked != doc
+        assert masked_ranges != []
+        for ctok in code_sentinels:
+            assert ctok not in masked
+    else:
+        assert masked == doc
+
+
+@settings(max_examples=120, deadline=None, derandomize=True)
 @given(st.text(alphabet="a`~>\r\n -#|*<[]!()\t", max_size=160))
 def test_markdown_blocks_properties_length_and_roundtrip(text: str) -> None:
-    """Property: split_commonmark_lines round-trips byte-for-byte and mask_commonmark_code_blocks preserves exact length."""
-    reconstructed = "".join(body + ending for body, ending in split_commonmark_lines(text))
-    assert reconstructed == text
+    """Property: split_commonmark_lines round-trips byte-for-byte and mask_commonmark_code_blocks is length/EOL-preserving & idempotent."""
+    orig_pairs = split_commonmark_lines(text)
+    assert "".join(body + ending for body, ending in orig_pairs) == text
 
     masked = mask_commonmark_code_blocks(text)
     assert len(masked) == len(text)
+    assert [i for i, ch in enumerate(masked) if ch in "\r\n"] == [i for i, ch in enumerate(text) if ch in "\r\n"]
+    assert mask_commonmark_code_blocks(masked) == masked
 
     spans = iter_inline_code_spans(text)
     prev_end = 0
     for start, end in spans:
         assert prev_end <= start < end <= len(text)
+        # Span opens and closes with matching backtick run lengths
+        open_len = 0
+        while start + open_len < end and text[start + open_len] == "`":
+            open_len += 1
+        assert open_len >= 1
+        assert text[end - open_len : end] == "`" * open_len
         prev_end = end
+
+
+@st.composite
+def _cell_with_pipes_and_backticks(draw: st.DrawFn) -> tuple[str, list[str], list[str]]:
+    """Build a table cell from plain segments (some containing '|') and inline backtick code spans."""
+    n_parts = draw(st.integers(min_value=1, max_value=4))
+    parts: list[str] = []
+    code_spans: list[str] = []
+    expected_escaped_parts: list[str] = []
+    for _ in range(n_parts):
+        if draw(st.booleans()):
+            word_a = draw(_MD_WORD_ST)
+            word_b = draw(_MD_WORD_ST)
+            seg = f"{word_a} | {word_b}" if draw(st.booleans()) else word_a
+            parts.append(seg)
+            expected_escaped_parts.append(seg.replace("|", r"\|"))
+        else:
+            inner = f"{draw(_MD_WORD_ST)} | {draw(_MD_WORD_ST)}"
+            span = f"``{inner}``" if draw(st.booleans()) else f"`{inner}`"
+            parts.append(span)
+            code_spans.append(span)
+            expected_escaped_parts.append(span)
+    return " ".join(parts), code_spans, expected_escaped_parts
+
+
+@settings(max_examples=150, deadline=None, derandomize=True)
+@given(cells=st.lists(_cell_with_pipes_and_backticks(), min_size=1, max_size=5))
+def test_markdown_blocks_properties_pipe_escaping_and_table_split_roundtrip(
+    cells: list[tuple[str, list[str], list[str]]],
+) -> None:
+    """Property: escape_pipes_outside_backticks protects code spans and round-trips through split_markdown_table_cells."""
+    escaped_cells: list[str] = []
+    raw_cells: list[str] = []
+    for raw_cell, code_spans, expected_parts in cells:
+        raw_cells.append(raw_cell)
+        escaped = escape_pipes_outside_backticks(raw_cell)
+        assert escaped == " ".join(expected_parts)
+        for span in code_spans:
+            assert span in escaped
+        escaped_cells.append(escaped)
+
+    row = "| " + " | ".join(escaped_cells) + " |"
+    assert split_markdown_table_cells(row) == raw_cells
+
+
+@settings(max_examples=150, deadline=None, derandomize=True)
+@given(
+    words=st.lists(_MD_WORD_ST, min_size=2, max_size=4),
+    bq_depth=st.integers(min_value=0, max_value=2),
+    fence_char=st.sampled_from(("`", "~")),
+    eol=st.sampled_from(("\n", "\r\n")),
+)
+def test_markdown_blocks_properties_neutralize_inline_tilde_spans(
+    words: list[str],
+    bq_depth: int,
+    fence_char: str,
+    eol: str,
+) -> None:
+    """Property: neutralize_inline_tilde_spans is idempotent, escapes outside fences, preserves fenced content, and prevents phantom fences."""
+    bq_prefix = "> " * bq_depth
+    open_fence = fence_char * 4
+    doc = (
+        f"{bq_prefix}~~~{words[0]}~~~{eol}"
+        f"{bq_prefix}{open_fence}text{eol}"
+        f"{bq_prefix}~~~inside_{words[1]}~~~{eol}"
+        f"{bq_prefix}{open_fence}{eol}"
+        f"{bq_prefix}~~~{words[-1]}~~~{eol}"
+    )
+    neutralized = neutralize_inline_tilde_spans(doc)
+    # Idempotence
+    assert neutralize_inline_tilde_spans(neutralized) == neutralized
+    # Exact EOL preservation
+    assert [e for _b, e in split_commonmark_lines(neutralized)] == [e for _b, e in split_commonmark_lines(doc)]
+    # Leading inline tilde spans outside fences are escaped; inner fenced tilde lines remain untouched
+    assert f"{bq_prefix}\\~~~{words[0]}~~~" in neutralized
+    assert f"{bq_prefix}\\~~~{words[-1]}~~~" in neutralized
+    assert f"{bq_prefix}~~~inside_{words[1]}~~~" in neutralized
+    # Parsing neutralized text yields ONLY the 1 real fenced block (zero phantom unclosed tilde fences)
+    fences = list(iter_markdown_fence_blocks(neutralized, neutralize_inline_tildes=False))
+    assert len(fences) == 1
+    assert fences[0].closed is True
+    assert f"~~~inside_{words[1]}~~~" in fences[0].content
 
 
 def test_markdown_blocks_leaf_boundary_and_consumer_delegation() -> None:

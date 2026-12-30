@@ -84,9 +84,25 @@ class _ElementRefCollector(HTMLParser):
                 self.refs.append((tag, name, value))
 
 
-def test_portal_data_generation():
+def _create_minimal_cli_eidos_dir(base_dir: Path) -> Path:
+    """Create a minimal valid eidos/ directory for fast end-to-end CLI portal build tests."""
+    eidos_dir = base_dir / "eidos"
+    (eidos_dir / "architecture" / "containers").mkdir(parents=True, exist_ok=True)
+    (eidos_dir / "system.md").write_text(
+        "---\ntype: product/system\nid: SYS-CLI-MINI\ntitle: CLI Portal Mini\nstatus: active\n---\n# CLI Portal Mini\n",
+        encoding="utf-8",
+    )
+    (eidos_dir / "architecture" / "containers" / "app.md").write_text(
+        "---\ntype: tech/container\nid: CNT-MINI-APP\ntitle: Mini App\nstatus: active\n"
+        "container_type: service\nruntime: Python 3.12\nsource_path: src\n---\n# Mini App\n",
+        encoding="utf-8",
+    )
+    return eidos_dir
+
+
+def test_portal_data_generation(live_portal_data):
     """Verify portal data model synthesis across living specifications (INV-LIVING-PORTAL-VISUALIZATION, INV-PORTAL-ZERO-NODE-DEP, INV-W3C-DTCG-COMPLIANCE)."""
-    data = get_portal_data(Path("eidos"))
+    data = live_portal_data
 
     ov = data["overview"]
     assert ov["total_specs"] >= 30
@@ -152,12 +168,11 @@ def test_portal_data_generation():
     assert len(deltas["applied"]) >= 8
 
 
-def test_static_portal_builder(tmp_path: Path):
+def test_static_portal_builder(live_portal_build_chunked: Path, live_portal_build_single: Path):
     """Verify compiling the standalone static portal folder for GitHub/GitLab Pages (INV-PORTAL-INTERACTIVE-C4)."""
-    out_dir = tmp_path / "docs_site"
-    res_dir = build_static_portal(Path("eidos"), out_dir)
+    out_dir = live_portal_build_chunked
 
-    assert res_dir == out_dir
+    assert out_dir.is_dir()
     index_file = out_dir / "index.html"
     data_file = out_dir / "data.json"
 
@@ -180,8 +195,7 @@ def test_static_portal_builder(tmp_path: Path):
     assert "</script>\n</head>" in index_html
 
     # Verify opt-in --single-file mode preserves self-contained single-HTML output for file:// archives
-    single_dir = tmp_path / "single_file_site"
-    build_static_portal(Path("eidos"), single_dir, single_file=True)
+    single_dir = live_portal_build_single
     single_html = (single_dir / "index.html").read_text(encoding="utf-8")
     assert '<div id="root"></div>' in single_html
     assert "<script" in single_html
@@ -300,14 +314,15 @@ def test_portal_http_server(monkeypatch):
 
 def test_cli_build_site_command(tmp_path: Path):
     """Verify 'eidos portal build' CLI command generates static assets and 'eidos build-site' is removed."""
+    mini_eidos = _create_minimal_cli_eidos_dir(tmp_path / "cli_build_repo")
     target_out = tmp_path / "public"
-    res = runner.invoke(app, ["portal", "build", "--path", "eidos", "--out", str(target_out)])
+    res = runner.invoke(app, ["portal", "build", "--path", str(mini_eidos), "--out", str(target_out)])
     assert res.exit_code == 0
     assert "Successfully generated static portal" in res.stdout
     assert (target_out / "index.html").exists()
     assert (target_out / "data.json").exists()
 
-    res_removed = runner.invoke(app, ["build-site", "--path", "eidos", "--out", str(target_out)])
+    res_removed = runner.invoke(app, ["build-site", "--path", str(mini_eidos), "--out", str(target_out)])
     assert res_removed.exit_code != 0
 
 
@@ -320,8 +335,9 @@ def test_cli_portal_subapp_commands(tmp_path: Path):
     assert "build" in res_help.stdout
 
     # 2. portal build
+    mini_eidos = _create_minimal_cli_eidos_dir(tmp_path / "cli_subapp_repo")
     target_out = tmp_path / "portal_dist"
-    res_build = runner.invoke(app, ["portal", "build", "--path", "eidos", "--out", str(target_out)])
+    res_build = runner.invoke(app, ["portal", "build", "--path", str(mini_eidos), "--out", str(target_out)])
     assert res_build.exit_code == 0
     assert "Successfully generated static portal" in res_build.stdout
     assert (target_out / "index.html").exists()
@@ -347,9 +363,9 @@ def test_portal_reading_ergonomics():
     assert "spec-heading" in PORTAL_HTML_TEMPLATE
 
 
-def test_c4_level2_container_hierarchy_and_connections():
+def test_c4_level2_container_hierarchy_and_connections(live_portal_data):
     """Verify C4 Level 2 Container Diagram hierarchy, tiers, and inter-container connections (INV-PORTAL-C4-CONTAINER-HIERARCHY)."""
-    data = get_portal_data(Path("eidos"))
+    data = live_portal_data
     c4_containers = data["diagrams"]["c4_containers"]
 
     # 1. System Boundary and Tiers Hierarchy Verification
@@ -461,9 +477,9 @@ def test_portal_bundle_head_close_is_unique():
     assert "</head>\n<body" in PORTAL_HTML_TEMPLATE
 
 
-def test_portal_promoted_components_invariants_decisions_and_explorations(tmp_path: Path):
+def test_portal_promoted_components_invariants_decisions_and_explorations(tmp_path: Path, live_portal_data):
     """Verify promoted component resolution, container/component invariants, decisions, delta affects/blast_radius, and exploration normalization."""
-    data = get_portal_data(Path("eidos"))
+    data = live_portal_data
 
     # 1. Container responsibility/summary and internal components on CNT-EIDOS-CORE (no bare ref stubs)
     core_container = next(c for c in data["components"] if c["id"] == "CNT-EIDOS-CORE")
@@ -1748,7 +1764,12 @@ def test_deep_audit_group_d_d1_through_d7(tmp_path: Path):
     assert (out_dir / "index.html").is_file()
 
 
-def test_portal_static_scalability_and_deep_linking(tmp_path: Path):
+def test_portal_static_scalability_and_deep_linking(
+    tmp_path: Path,
+    live_repo_root: Path,
+    live_portal_data,
+    live_portal_build_chunked: Path,
+):
     """Verify INV-PORTAL-STATIC-SCALABILITY (DLT-2026-108-SCALABLE-STATIC):
     - get_portal_data exports pre-computed directed graph 'edges' and 'validation' diagnostics
     - build_static_portal deduplicates spec bodies in data.json and window.__EIDOS_DATA__ while keeping specs[].body intact
@@ -1760,11 +1781,10 @@ def test_portal_static_scalability_and_deep_linking(tmp_path: Path):
     import urllib.request
     from http.server import HTTPServer
 
-    from eidos.portal.builder import _deduplicate_portal_payload, build_static_portal
-    from eidos.portal.generator import get_portal_data
+    from eidos.portal.builder import _deduplicate_portal_payload
     from eidos.portal.server import EidosPortalHandler
 
-    raw_data = get_portal_data(Path("eidos"))
+    raw_data = live_portal_data
     assert "edges" in raw_data and isinstance(raw_data["edges"], list) and len(raw_data["edges"]) > 0
     assert all({"source", "target", "type"} <= set(e.keys()) for e in raw_data["edges"])
     assert "validation" in raw_data and isinstance(raw_data["validation"], dict)
@@ -1781,8 +1801,7 @@ def test_portal_static_scalability_and_deep_linking(tmp_path: Path):
     assert all(not c.get("body") for c in dedup_data["capabilities"])
     assert all(not d.get("body") for d in dedup_data["domains"])
 
-    out_dir = tmp_path / "scalable_static"
-    build_static_portal(Path("eidos"), out_dir)
+    out_dir = live_portal_build_chunked
     built_json = orjson.loads((out_dir / "data.json").read_bytes())
     assert "edges" in built_json and len(built_json["edges"]) > 0
     assert "validation" in built_json and "is_clean" in built_json["validation"]
@@ -1808,17 +1827,19 @@ def test_portal_static_scalability_and_deep_linking(tmp_path: Path):
     assert "\u2028" not in escaped_json and "\u2029" not in escaped_json
 
     # Verify CLI --single-file flag emits standalone single-HTML output
+    cli_mini_eidos = _create_minimal_cli_eidos_dir(tmp_path / "cli_single_repo")
     cli_single_out = tmp_path / "cli_single"
     res_single = runner.invoke(
         app,
-        ["portal", "build", "--path", "eidos", "--out", str(cli_single_out), "--single-file"],
+        ["portal", "build", "--path", str(cli_mini_eidos), "--out", str(cli_single_out), "--single-file"],
     )
     assert res_single.exit_code == 0, res_single.output
     assert "single-file" in res_single.stdout
     assert _external_asset_elements((cli_single_out / "index.html").read_text(encoding="utf-8")) == []
 
     # Verify live HTTP server /api/version and /api/drift endpoints
-    EidosPortalHandler.eidos_dir = Path("eidos")
+    prev_eidos_dir = EidosPortalHandler.eidos_dir
+    EidosPortalHandler.eidos_dir = live_repo_root / "eidos"
     EidosPortalHandler._cached_drift_key = None
     EidosPortalHandler._cached_drift_res = None
     httpd = HTTPServer(("127.0.0.1", 0), EidosPortalHandler)
@@ -1846,6 +1867,7 @@ def test_portal_static_scalability_and_deep_linking(tmp_path: Path):
     finally:
         httpd.shutdown()
         httpd.server_close()
+        EidosPortalHandler.eidos_dir = prev_eidos_dir
 
     # Verify compiled bundle contains DLT-2026-108 UI features & hash routing
     assert "hashchange" in PORTAL_HTML_TEMPLATE
@@ -2066,7 +2088,9 @@ def test_portal_xss_sanitization_path_containment_and_host_cors_isolation(tmp_pa
     assert dummy_handler._is_allowed_host("other.local:3000") is False
 
 
-def test_portal_live_drift_sse_c4_context_and_screen_hydration(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+def test_portal_live_drift_sse_c4_context_and_screen_hydration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, live_portal_data
+):
     """Verify INV-PORTAL-LIVE-DRIFT-SSE:
     - _compute_eidos_mtime_snapshot tracks governed src/ and tests/ trees alongside eidos/
     - _get_cached_drift fails closed (is_clean=False, drift_detected=True, error=...) on exceptions
@@ -2268,7 +2292,7 @@ def test_portal_live_drift_sse_c4_context_and_screen_hydration(tmp_path: Path, m
     assert "Sub-second drift push." in exp["exit_criteria"]
     assert "DLT-2026-001" in exp["recommendation"]
 
-    live_portal = get_portal_data(Path("eidos"))
+    live_portal = live_portal_data
     assert len(live_portal["screens"]) >= 6
     assert all(isinstance(s.get("body"), str) and len(s["body"]) > 20 for s in live_portal["screens"])
     assert any(e.get("exit_criteria") for e in live_portal["explorations"])
@@ -2576,7 +2600,7 @@ def test_portal_server_disconnect_resilience_gzip_lock_isolation_and_dotnet_snap
             gi._INDEX_INSTANCE = None
 
 
-def test_portal_human_readable_ui_and_slug_free_diagrams():
+def test_portal_human_readable_ui_and_slug_free_diagrams(live_portal_data):
     """Verify INV-PORTAL-HUMAN-READABLE-UI: slug-free, jargon-free portal UI bundle, humanized invariants, and human-readable Mermaid labels with stable component-ID-derived node IDs."""
     from eidos.portal.mermaid import (
         _extract_or_generate_flow_mermaid,
@@ -2688,7 +2712,7 @@ def test_portal_human_readable_ui_and_slug_free_diagrams():
     assert "Portal Home" in flow_jrn_fallback
 
     # 2. Live repository get_portal_data() verification
-    data = get_portal_data(Path("eidos"))
+    data = live_portal_data
     c4_context = data["diagrams"]["c4_context"]
     assert "SYS[" in c4_context
     assert "SYS-EIDOS" not in c4_context

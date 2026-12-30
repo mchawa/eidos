@@ -55,6 +55,11 @@ def _load_portal_validators() -> tuple[Validator, Validator]:
     return root_validator, chunk_validator
 
 
+# Parse portal-data.v1.schema.yaml and compile Draft 2020-12 validators once per worker
+# instead of recompiling inside every Hypothesis example.
+_ROOT_VALIDATOR, _CHUNK_VALIDATOR = _load_portal_validators()
+
+
 def _assert_schema_valid(
     validator: Validator,
     instance: dict[str, Any],
@@ -125,16 +130,19 @@ _EXPLORATION_STATUS_ST = st.one_of(
 _DELTA_STATUS_ST = st.sampled_from(["proposed", "in_review", "approved", "applied", "rejected"])
 
 
-def test_inv_portal_schema_contract(tmp_path: Path) -> None:
+def test_inv_portal_schema_contract(
+    live_portal_data: dict[str, Any],
+    live_portal_build_chunked: Path,
+    live_portal_build_single: Path,
+) -> None:
     """Verify INV-PORTAL-SCHEMA-CONTRACT against live eidos/, chunked and single-file builds, and C4 slug parity."""
     # 1. Schema file exists outside assets/schemas/v1/ (preserving 17 living spec schemas) and is valid Draft 2020-12
     assert PORTAL_SCHEMA_PATH.is_file()
     assert "v1" not in PORTAL_SCHEMA_PATH.parts
-    root_validator, chunk_validator = _load_portal_validators()
+    root_validator, chunk_validator = _ROOT_VALIDATOR, _CHUNK_VALIDATOR
 
     # 2. Live get_portal_data(Path("eidos")) conforms strictly to portal-data.v1.schema.yaml
-    live_eidos = REPO_ROOT / "eidos"
-    live_payload = get_portal_data(live_eidos)
+    live_payload = live_portal_data
     _assert_schema_valid(root_validator, live_payload, label="live get_portal_data(eidos/)")
 
     # Zero legacy AsciiDoc '= SpecDelta:' headings in live specs
@@ -142,7 +150,7 @@ def test_inv_portal_schema_contract(tmp_path: Path) -> None:
         assert not spec["body"].lstrip().startswith("= SpecDelta:"), f"Legacy AsciiDoc heading in {spec['id']}"
 
     # 3. Live chunked static build: data.json, portal-data-*.js, and every specs/*.json chunk conform
-    chunked_site = build_static_portal(live_eidos, tmp_path / "live_chunked", single_file=False)
+    chunked_site = live_portal_build_chunked
     chunked_data_json = json.loads((chunked_site / "data.json").read_text(encoding="utf-8"))
     _assert_schema_valid(root_validator, chunked_data_json, label="live chunked data.json")
 
@@ -164,7 +172,7 @@ def test_inv_portal_schema_contract(tmp_path: Path) -> None:
     assert retained_details_count > 0, "Expected chunked live deltas to retain full frontmatter.mutations[].details"
 
     # 4. Live single-file static build: data.json and embedded window.__EIDOS_DATA__ conform, no specs/ dir
-    single_site = build_static_portal(live_eidos, tmp_path / "live_single", single_file=True)
+    single_site = live_portal_build_single
     assert not (single_site / "specs").exists()
     single_data_json = json.loads((single_site / "data.json").read_text(encoding="utf-8"))
     _assert_schema_valid(root_validator, single_data_json, label="live single-file data.json")
@@ -240,7 +248,7 @@ def test_portal_schema_contract_hypothesis_adversarial_drafts(
     single_file: bool,
 ) -> None:
     """Property test: adversarial unquoted YAML scalars, archived/active deltas, and chunked/single-file builds conform to portal-data.v1.schema.yaml."""
-    root_validator, chunk_validator = _load_portal_validators()
+    root_validator, chunk_validator = _ROOT_VALIDATOR, _CHUNK_VALIDATOR
 
     with tempfile.TemporaryDirectory() as td:
         repo_dir = Path(td) / "demo_repo"
@@ -501,7 +509,7 @@ def test_c4_node_slug_parity_vectors() -> None:
 
 def test_portal_schema_rejects_scalar_leaks_and_asciidoc_regressions(tmp_path: Path) -> None:
     """Negative contract tests proving portal-data.v1.schema.yaml catches D1 scalar leaks and D5 AsciiDoc headings."""
-    root_validator, chunk_validator = _load_portal_validators()
+    root_validator, chunk_validator = _ROOT_VALIDATOR, _CHUNK_VALIDATOR
 
     repo_dir = tmp_path / "neg_repo"
     init_repository(repo_dir, title="Demo Negative Check", force=True)
