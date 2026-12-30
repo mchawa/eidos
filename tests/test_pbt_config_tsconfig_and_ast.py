@@ -1461,13 +1461,13 @@ def test_diff_symbol_maps_add_remove_duality_and_changed_symmetry(
 ) -> None:
     """Swapping old/new maps swaps ``added``/``removed`` (and boundary pairs), preserves ``changed``, and keeps buckets disjoint."""
     d_ab = diff_symbol_maps(map_a, map_b, old_boundary_map=bound_a, new_boundary_map=bound_b)
-    d_ba = diff_symbol_maps(map_b, map_a, old_boundary_map=bound_b, new_boundary_map=bound_a)
+    d_rev = diff_symbol_maps(map_b, map_a, old_boundary_map=bound_b, new_boundary_map=bound_a)
 
-    assert d_ab.added == d_ba.removed
-    assert d_ab.removed == d_ba.added
-    assert d_ab.changed == d_ba.changed
-    assert d_ab.boundary_added == d_ba.boundary_removed
-    assert d_ab.boundary_removed == d_ba.boundary_added
+    assert d_ab.added == d_rev.removed
+    assert d_ab.removed == d_rev.added
+    assert d_ab.changed == d_rev.changed
+    assert d_ab.boundary_added == d_rev.boundary_removed
+    assert d_ab.boundary_removed == d_rev.boundary_added
 
     # Sorted and pairwise disjoint buckets.
     assert d_ab.added == sorted(set(d_ab.added))
@@ -2191,10 +2191,10 @@ def test_is_excluded_by_config_disjunction_homomorphism_and_monotonicity(
     ex_a = is_excluded_by_config(rel_path, pats_a)
     ex_b = is_excluded_by_config(rel_path, pats_b)
     ex_ab = is_excluded_by_config(rel_path, [*pats_a, *pats_b])
-    ex_ba = is_excluded_by_config(rel_path, [*pats_b, *pats_a])
+    ex_rev = is_excluded_by_config(rel_path, [*pats_b, *pats_a])
 
     assert ex_ab == (ex_a or ex_b)
-    assert ex_ab == ex_ba
+    assert ex_ab == ex_rev
     if ex_a:
         assert ex_ab is True
 

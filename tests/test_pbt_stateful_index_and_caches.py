@@ -966,7 +966,7 @@ class StorageCachesStateMachine(RuleBasedStateMachine):
         self.seen_engine_vers: set[str] = {_ENGINE_VERS[0]}
 
         # Seed slot 0 with a non-empty cached spec so edit/mutate/hydrate/delete rules are eligible from step 1
-        self.spec_write_new_mtime(slot=0, tag="alph", make_empty=False)
+        self.spec_write_new_mtime(slot=0, tag="tag1", make_empty=False)
 
     def _build_fixed_width_spec(self, slot: int, rev_token: str, tag: str) -> tuple[bytes, str, str, list[str], str]:
         """Build a spec Markdown document whose byte length is invariant across 6-char ``rev_token`` swaps."""
@@ -997,7 +997,7 @@ class StorageCachesStateMachine(RuleBasedStateMachine):
 
     @rule(
         slot=st.integers(min_value=0, max_value=2),
-        tag=st.sampled_from(["alph", "beta", "gamm"]),
+        tag=st.sampled_from(["tag1", "tag2", "tag3"]),
         make_empty=st.booleans(),
     )
     def spec_write_new_mtime(self, slot: int, tag: str, make_empty: bool) -> None:
@@ -1092,7 +1092,7 @@ class StorageCachesStateMachine(RuleBasedStateMachine):
         rec = self.disk_specs[slot]
         old_mtime_ns = rec.mtime_ns
         old_size = rec.st_size
-        tag = rec.tags[0] if rec.tags else "alph"
+        tag = rec.tags[0] if rec.tags else "tag1"
         rev_tok = f"E{self._seq:05d}"
         new_raw, doc_id, new_title, new_tags, _body = self._build_fixed_width_spec(slot, rev_tok, tag)
         assert len(new_raw) == old_size
