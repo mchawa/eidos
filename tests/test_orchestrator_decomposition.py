@@ -37,7 +37,7 @@ def test_inv_orchestrator_typed_pipeline_stages(tmp_path: Path) -> None:
     acyclic stage modules, exact identity re-exports, and immutable DriftEvalContext snapshot/working-tree isolation."""
     repo_root = Path(__file__).resolve().parent.parent
 
-    # 1. All 13 modules across the 4 decomposed backend orchestrators stay strictly < 1,200 LOC.
+    # 1. All 14 modules across the 4 decomposed backend orchestrators stay strictly < 1,200 LOC.
     modules = (
         "eidos.core.index.context",
         "eidos.core.index.context.resolve",
@@ -47,6 +47,7 @@ def test_inv_orchestrator_typed_pipeline_stages(tmp_path: Path) -> None:
         "eidos.core.index.sync.write_phases",
         "eidos.vcs.drift",
         "eidos.vcs.drift_stages",
+        "eidos.vcs.drift_deltas",
         "eidos.vcs.snapshot",
         "eidos.vcs.structural",
         "eidos.core.spec.contracts.cli",
@@ -72,6 +73,19 @@ def test_inv_orchestrator_typed_pipeline_stages(tmp_path: Path) -> None:
 
     # 3. Exact facade re-export identity across all decomposed packages.
     assert DriftEvalContext is SnapshotDriftEvalContext
+    drift_stages_mod = importlib.import_module("eidos.vcs.drift_stages")
+    drift_deltas_mod = importlib.import_module("eidos.vcs.drift_deltas")
+    for sym in (
+        "_ActiveDeltaTargetsStageResult",
+        "_SEMVER_RE",
+        "_VER_FAIL_RE",
+        "_semver_key",
+        "_collect_active_delta_targets",
+        "_verify_newly_applied_deltas",
+        "_find_ready_to_apply_deltas",
+    ):
+        assert getattr(drift_stages_mod, sym) is getattr(drift_deltas_mod, sym)
+
     ctx_mod = importlib.import_module("eidos.core.index.context")
     ctx_resolve = importlib.import_module("eidos.core.index.context.resolve")
     ctx_expand = importlib.import_module("eidos.core.index.context.expand")
@@ -135,7 +149,7 @@ def test_inv_orchestrator_typed_pipeline_stages(tmp_path: Path) -> None:
 
     assert dataclasses.is_dataclass(snap_ctx)
     with pytest.raises(dataclasses.FrozenInstanceError):
-        snap_ctx.eval_root = repo  # type: ignore[misc]
+        snap_ctx.eval_root = repo  # type: ignore[misc]  # ty: ignore[invalid-assignment]
 
     assert snap_ctx.is_snapshot is True
     assert snap_ctx.snap_git_root == repo
