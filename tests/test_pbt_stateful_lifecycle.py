@@ -1558,12 +1558,16 @@ _SAFE_FILENAME_ST = st.builds(
 )
 
 
+_VIRTUAL_PORTAL_ROOT = Path(Path.cwd().anchor) / "virtual" / "eidos_portal_repo"
+_EXTERNAL_PORTAL_ROOT = Path(Path.cwd().anchor) / "external" / "specs"
+
+
 @st.composite
 def _adversarial_spec_documents_st(
     draw: st.DrawFn,
 ) -> tuple[list[SpecDocument], Path]:
     """Generate adversarial/malformed ``SpecDocument`` lists for ``assemble_portal_spec_items``."""
-    repo_root = Path("/virtual/eidos_portal_repo")
+    repo_root = _VIRTUAL_PORTAL_ROOT
     count = draw(st.integers(min_value=0, max_value=8))
     docs: list[SpecDocument] = []
 
@@ -1578,7 +1582,7 @@ def _adversarial_spec_documents_st(
         elif path_kind == "rel_dot":
             file_path = Path(".") / "eidos" / f"dir_{idx % 3}" / fname
         else:
-            file_path = Path("/external/specs") / fname
+            file_path = _EXTERNAL_PORTAL_ROOT / fname
 
         raw_id: Any = draw(_ADVERSARIAL_SCALAR_ST)
         raw_title: Any = draw(_ADVERSARIAL_SCALAR_ST)
@@ -1639,7 +1643,7 @@ def _adversarial_spec_documents_st(
 _ASSEMBLE_EDGE_CASE_BUNDLE: tuple[list[SpecDocument], Path] = (
     [
         SpecDocument(
-            file_path=Path("/virtual/eidos_portal_repo/eidos/deltas/d1.md"),
+            file_path=_VIRTUAL_PORTAL_ROOT / "eidos" / "deltas" / "d1.md",
             frontmatter={
                 "status": "APPLIED",
                 "intent": {"motivation": date(2026, 7, 4)},
@@ -1650,7 +1654,7 @@ _ASSEMBLE_EDGE_CASE_BUNDLE: tuple[list[SpecDocument], Path] = (
             title=cast(str | None, True),
         ),
         SpecDocument(
-            file_path=Path("/virtual/eidos_portal_repo/eidos/deltas/d2.md"),
+            file_path=_VIRTUAL_PORTAL_ROOT / "eidos" / "deltas" / "d2.md",
             frontmatter={
                 "status": "rejected",
                 "intent": cast(Any, ["not", "a", "dict"]),
@@ -1661,7 +1665,7 @@ _ASSEMBLE_EDGE_CASE_BUNDLE: tuple[list[SpecDocument], Path] = (
             title=cast(str | None, "   "),
         ),
         SpecDocument(
-            file_path=Path("/virtual/eidos_portal_repo/eidos/deltas/d3.md"),
+            file_path=_VIRTUAL_PORTAL_ROOT / "eidos" / "deltas" / "d3.md",
             frontmatter={
                 "status": "proposed",
                 "intent": {"motivation": "Keep active body"},
@@ -1680,7 +1684,7 @@ _ASSEMBLE_EDGE_CASE_BUNDLE: tuple[list[SpecDocument], Path] = (
             title=cast(str | None, None),
         ),
     ],
-    Path("/virtual/eidos_portal_repo"),
+    _VIRTUAL_PORTAL_ROOT,
 )
 
 
@@ -1709,6 +1713,13 @@ def test_pbt_assemble_portal_spec_items_coercion_and_non_mutation(
         assert isinstance(item["title"], str) and item["title"] == expected_title
         assert isinstance(item["path"], str) and "\\" not in item["path"]
         assert not item["path"].startswith("./")
+        if doc.file_path.is_absolute():
+            try:
+                expected_rel = doc.file_path.relative_to(repo_root).as_posix()
+            except ValueError:
+                expected_rel = None
+            if expected_rel is not None:
+                assert item["path"] == expected_rel
         assert item["filename"] == Path(doc.file_path).name
         assert isinstance(item["frontmatter"], dict)
 

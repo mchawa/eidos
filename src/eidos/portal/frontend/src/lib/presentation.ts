@@ -741,6 +741,28 @@ export function resolveEntityTitle(
       slashTarget.startsWith("../") ||
       slashTarget.split("/").includes("..");
 
+    if (isPathRef && slashTarget.startsWith("/")) {
+      const hasRootEscape = (rooted: string): boolean => {
+        let depth = 0;
+        for (const seg of rooted.split("/")) {
+          if (!seg || seg === ".") continue;
+          if (seg === "..") {
+            if (depth === 0) return true;
+            depth -= 1;
+          } else {
+            depth += 1;
+          }
+        }
+        return false;
+      };
+      const rawEidosIdx = slashTarget.lastIndexOf("/eidos/");
+      const escapesEidos =
+        rawEidosIdx >= 0 && hasRootEscape("/" + slashTarget.slice(rawEidosIdx + "/eidos/".length));
+      if (hasRootEscape(slashTarget) || escapesEidos) {
+        return humanizeToken(stem || decodedWithoutFragment) || fallback || "";
+      }
+    }
+
     if (isPathRef && hasSourcePath && !slashTarget.startsWith("/")) {
       const relTitle = lookupSourceRelativeTitle(index, withoutFragment, sourcePath!);
       if (relTitle) return relTitle;

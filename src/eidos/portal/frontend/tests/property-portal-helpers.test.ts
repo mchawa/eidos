@@ -1964,6 +1964,14 @@ describe("Tier 3 fast-check PBT: src/components/views/design/designHelpers.ts", 
           expect(
             formatDesignTokenValue({ hex: "#0f8", alpha: nonFiniteVal }, "#000000"),
           ).toBe("#0f8");
+
+          // Non-finite dimension values and arrays fall back cleanly without leaking NaN/Infinity or throwing on cycles
+          expect(formatDesignTokenValue({ value: nonFiniteVal, unit: "px" }, "#000000")).toBe("#000000");
+          expect(formatDesignTokenValue([nonFiniteVal], "#000000")).toBe("#000000");
+          expect(formatDesignTokenValue([nonFiniteVal, "12px"], "#000000")).toBe("12px");
+          const cyclic: Record<string, unknown> = {};
+          cyclic.self = cyclic;
+          expect(formatDesignTokenValue([cyclic], "#000000")).toBe("#000000");
         },
       ),
       opts(20260518),

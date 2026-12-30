@@ -250,7 +250,7 @@ def _add_ratchet_entries(
             r_src, r_dst = str(r_src_raw or "").strip(), str(r_dst_raw or "").strip()
             if r_src and r_dst:
                 is_map = isinstance(ceiling, Mapping)
-                max_imp = int(ceiling.get("max_imports", 0)) if is_map else int(ceiling)
+                max_imp = int(ceiling.get("max_imports") or 0) if is_map else int(ceiling or 0)
                 reason = str(ceiling.get("reason") or "") if is_map else ""
                 spec_p = str(ceiling.get("spec_path") or default_spec_path) if is_map else default_spec_path
                 ratchet_map[(r_src, r_dst)] = (max_imp, reason, spec_p)

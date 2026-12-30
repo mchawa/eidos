@@ -454,11 +454,30 @@ def test_pep440_substage_monotonicity_and_alias_equivalence(
             assert compare_semver(ref, cur) == 0
 
 
+_WHITESPACE_PREFIX_ST = st.text(alphabet=" \t\n", max_size=3)
+_NON_ASCII_DIGIT_ST = st.sampled_from(["\u0660", "\u0661", "\u06f2", "\u0966", "\u0967", "\uff10", "\uff19"])
+
+
 @_PBT_SETTINGS
-@given(raw=st.text(max_size=40))
+@given(
+    raw=st.one_of(
+        st.builds(
+            lambda lead, prefix, gap, core, trail: f"{lead}{prefix}{gap}{core}{trail}",
+            _WHITESPACE_PREFIX_ST,
+            st.sampled_from(["", "v", "V"]),
+            _WHITESPACE_PREFIX_ST,
+            st.one_of(
+                _semver_components_st().map(_format_semver),
+                _pep440_stage_chain_st().flatmap(lambda pair: st.sampled_from(pair[1])),
+            ),
+            _WHITESPACE_PREFIX_ST,
+        ),
+        st.text(max_size=40),
+    )
+)
 @example("v 0.0.0")
 def test_normalize_to_semver_arbitrary_text_idempotence_bug(raw: str) -> None:
-    """Arbitrary text that normalizes to non-None must be trimmed and idempotent."""
+    """Any input (including prefixed/whitespace-padded SemVer/PEP440 or noise) that normalizes must be trimmed and idempotent."""
     norm = normalize_to_semver(raw)
     if norm is not None:
         assert norm == norm.strip()
@@ -467,15 +486,34 @@ def test_normalize_to_semver_arbitrary_text_idempotence_bug(raw: str) -> None:
 
 @_PBT_SETTINGS
 @given(
-    v1=st.just("1.0.0-10"),
-    v2=st.just("1.0.0-1\u0660"),
+    major=st.integers(min_value=0, max_value=20),
+    minor=st.integers(min_value=0, max_value=20),
+    patch=st.integers(min_value=0, max_value=20),
+    ascii_digit=st.sampled_from(list("123456789")),
+    non_ascii_digit=_NON_ASCII_DIGIT_ST,
+    slot=st.sampled_from(["major", "minor", "patch", "prerelease"]),
 )
-def test_semver_non_ascii_digit_antisymmetry_bug(v1: str, v2: str) -> None:
-    """Any two strings accepted by ``is_valid_semver`` must satisfy antisymmetry in ``compare_semver``."""
-    assert is_valid_semver(v1)
-    assert not is_valid_semver(v2)
-    if is_valid_semver(v1) and is_valid_semver(v2):
-        assert compare_semver(v1, v2) == -compare_semver(v2, v1)
+@example(major=1, minor=0, patch=0, ascii_digit="1", non_ascii_digit="\u0660", slot="prerelease")
+def test_semver_non_ascii_digit_antisymmetry_bug(
+    major: int,
+    minor: int,
+    patch: int,
+    ascii_digit: str,
+    non_ascii_digit: str,
+    slot: str,
+) -> None:
+    """Non-ASCII Unicode decimal digits must be rejected by ``is_valid_semver`` across all SemVer segments."""
+    if slot == "major":
+        candidate = f"{non_ascii_digit}.{minor}.{patch}"
+    elif slot == "minor":
+        candidate = f"{major}.{non_ascii_digit}.{patch}"
+    elif slot == "patch":
+        candidate = f"{major}.{minor}.{non_ascii_digit}"
+    else:
+        candidate = f"{major}.{minor}.{patch}-{ascii_digit}{non_ascii_digit}"
+    assert not is_valid_semver(candidate)
+    assert parse_semver(candidate) is None
+    assert normalize_to_semver(candidate) is None
 
 
 # =============================================================================
@@ -988,9 +1026,7 @@ def test_split_identifier_and_fts_case_separator_invariance(words: list[str]) ->
     assert len(and_queries) == 1
 
 
-@_PBT_SETTINGS
-@given(text=st.sampled_from(["isOn", "inOr", "aB"]))
-@example("isOn")
+@pytest.mark.parametrize("text", ["isOn", "inOr", "aB"])
 def test_fts_recall_monotonicity_stopword_camelcase_bug(
     seeded_fts_conn: sqlite3.Connection,
     text: str,
@@ -1427,16 +1463,13 @@ def test_strip_spec_comments_idempotence_and_preservation(case: tuple[str, list[
         assert drop_tok not in stripped, f"Failed to strip comment token {drop_tok!r} in {stripped!r}"
 
 
-@_PBT_SETTINGS
-@given(
-    doc=st.sampled_from(
-        [
-            "---\na: 1\n\n# cmt\n---\nbody",
-            "---\n\n# yaml cmt",
-        ]
-    )
+@pytest.mark.parametrize(
+    "doc",
+    [
+        "---\na: 1\n\n# cmt\n---\nbody",
+        "---\n\n# yaml cmt",
+    ],
 )
-@example("---\na: 1\n\n# cmt\n---\nbody")
 def test_strip_spec_comments_trailing_blank_line_idempotence_bug(doc: str) -> None:
     """``_strip_spec_comments`` should be idempotent even when a comment follows a blank frontmatter line."""
     once = _strip_spec_comments(doc)

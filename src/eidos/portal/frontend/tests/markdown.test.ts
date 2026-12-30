@@ -541,8 +541,14 @@ print(orjson.dumps(out).decode("utf-8"))
 `;
 
 function loadMermaidSources(): Record<string, string> | null {
-  const candidates = [process.env.EIDOS_PYTHON, path.join(REPO_ROOT, ".venv/bin/python"), "python3"].filter(
-    (c): c is string => Boolean(c) && (c === "python3" || existsSync(c as string)),
+  const candidates = [
+    process.env.EIDOS_PYTHON,
+    path.join(REPO_ROOT, ".venv/bin/python"),
+    path.join(REPO_ROOT, ".venv/Scripts/python.exe"),
+    "python3",
+    "python",
+  ].filter(
+    (c): c is string => Boolean(c) && (c === "python3" || c === "python" || existsSync(c as string)),
   );
   for (const py of candidates) {
     try {

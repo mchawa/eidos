@@ -58,11 +58,18 @@ export function formatDesignTokenValue(raw: unknown, fallback = ""): string {
   if (typeof raw === "number") return Number.isFinite(raw) ? String(raw) : fallback;
   if (typeof raw === "boolean") return String(raw);
   if (Array.isArray(raw)) {
-    const joined = raw
-      .map((item) =>
-        typeof item === "string" || typeof item === "number" ? String(item) : JSON.stringify(item)
-      )
-      .join(", ");
+    const parts: string[] = [];
+    for (const item of raw) {
+      if (typeof item === "string") {
+        parts.push(item);
+      } else if (typeof item === "number") {
+        if (Number.isFinite(item)) parts.push(String(item));
+      } else {
+        const serialized = safeJsonStringify(item);
+        if (serialized !== undefined) parts.push(serialized);
+      }
+    }
+    const joined = parts.join(", ");
     return joined || fallback;
   }
   if (typeof raw === "object") {
@@ -113,8 +120,8 @@ export function formatDesignTokenValue(raw: unknown, fallback = ""): string {
     if (isColorObject) {
       return fallback;
     }
-    if (typeof obj.value === "number" && Number.isFinite(obj.value) && typeof obj.unit === "string") {
-      return `${obj.value}${obj.unit}`;
+    if (typeof obj.value === "number" && typeof obj.unit === "string") {
+      return Number.isFinite(obj.value) ? `${obj.value}${obj.unit}` : fallback;
     }
     try {
       return JSON.stringify(raw) || fallback;

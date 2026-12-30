@@ -2234,7 +2234,7 @@ def test_dir_pruning_soundness_implies_every_descendant_is_excluded(
         assert is_excluded_by_config(descendant, patterns) is True
 
     cfg = EidosConfig(workspace=WorkspaceConfig(exclude=tuple(patterns)))
-    flt = RepoFileFilter(repo_root=Path("/virtual_repo"), repo_config=cfg)
+    flt = RepoFileFilter(repo_root=Path(Path.cwd().anchor) / "virtual_repo", repo_config=cfg)
     assert flt.is_excluded(descendant) == is_excluded_by_config(descendant, patterns)
     if flt.is_dir_excluded(dir_path):
         assert flt.is_excluded(descendant) is True
@@ -2254,7 +2254,7 @@ def test_repo_file_filter_excluded_paths_monotonicity_and_prefix_identity(
     nested_dir: str,
 ) -> None:
     """``RepoFileFilter.excluded_paths`` is monotonic in exclude patterns and ``include_nested``; empty prefix is identity."""
-    root = Path("/virtual_repo")
+    root = Path(Path.cwd().anchor) / "virtual_repo"
     flt_base = RepoFileFilter(
         repo_root=root,
         repo_config=EidosConfig(workspace=WorkspaceConfig(exclude=tuple(base_excl))),

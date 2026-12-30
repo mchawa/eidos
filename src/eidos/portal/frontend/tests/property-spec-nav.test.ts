@@ -251,7 +251,7 @@ describe("INV-PORTAL-CANONICAL-SPEC-PATH-RESOLUTION: fast-check property tests f
           expect(bareResolved?.id).not.toBe("CAP-NESTED");
           expect(["CAP-ONE", "CAP-TWO"]).toContain(bareResolved?.id);
 
-          // Explicit escaping relative paths (plain, %2e%2e/, mid-path, backslash, and rooted) must fail closed and never fall back to suffix match
+          // Explicit escaping relative paths (plain, %2e%2e/, mid-path, backslash, rooted, and /eidos/ subtree escape) must fail closed and never fall back to suffix match
           expect(resolveSpecTarget(specs, `../../../../../../${sharedStem}${ext}`, specs[0].path)).toBeUndefined();
           expect(resolveSpecTarget(specs, `%2e%2e/%2e%2e/%2e%2e/%2e%2e/${sharedStem}${ext}`, specs[0].path)).toBeUndefined();
           expect(resolveSpecTarget(specs, `a/../../../../${sharedStem}${ext}`, specs[0].path)).toBeUndefined();
@@ -260,6 +260,9 @@ describe("INV-PORTAL-CANONICAL-SPEC-PATH-RESOLUTION: fast-check property tests f
           expect(resolveSpecTarget(specs, `a/%2e%2e/%2e%2e/%2e%2e/%2e%2e/${sharedStem}${ext}`, specs[0].path)).toBeUndefined();
           expect(resolveSpecTarget(specs, `a\\..\\..\\..\\..\\${sharedStem}${ext}`, specs[0].path)).toBeUndefined();
           expect(resolveSpecTarget(specs, `/a/../../../../${sharedStem}${ext}`, specs[0].path)).toBeUndefined();
+          expect(resolveSpecTarget(specs, `/work/repo/eidos/../../${uniqueStem}${ext}`, specs[0].path)).toBeUndefined();
+          expect(resolveSpecTarget(specs, `/a/eidos/../../domains/${f2}/${uniqueStem}${ext}`, specs[0].path)).toBeUndefined();
+          expect(resolveSpecTarget(specs, `/work/repo/eidos/../${uniqueStem}${ext}`, specs[0].path)).toBeUndefined();
 
           // Dangerous URI schemes, protocol-relative, and backslash-rooted paths fail closed to undefined
           for (const bad of [
@@ -296,9 +299,11 @@ describe("INV-PORTAL-CANONICAL-SPEC-PATH-RESOLUTION: fast-check property tests f
           const f1 = `a_${d1}`;
           const f2 = `b_${d2}`;
           const sub = `sub_${d3}`;
+          const uniqueStem = `uniq_${sharedStem}`;
           const alphaPath = `eidos/domains/${f1}/${sharedStem}.md`;
           const betaPath = `eidos/domains/${f2}/${sharedStem}.md`;
           const nestedPath = `eidos/domains/${f1}/${sub}/${sharedStem}.md`;
+          const uniquePath = `eidos/domains/${f2}/${uniqueStem}.md`;
           const srcAlpha = `eidos/domains/${f1}/index.md`;
           const srcBeta = `eidos/domains/${f2}/index.md`;
           const srcNested = `eidos/domains/${f1}/${sub}/index.md`;
@@ -308,6 +313,7 @@ describe("INV-PORTAL-CANONICAL-SPEC-PATH-RESOLUTION: fast-check property tests f
               { id: "CAP-ALPHA", type: "product/capability", title: "Alpha Capability", path: alphaPath },
               { id: "CAP-BETA", type: "product/capability", title: "Beta Capability", path: betaPath },
               { id: "CAP-NESTED", type: "product/capability", title: "Nested Capability", path: nestedPath },
+              { id: "CAP-UNIQUE", type: "product/capability", title: "Unique Capability", path: uniquePath },
             ],
           } as unknown as PortalData;
           const index = buildEntityLabelIndex(data);
@@ -332,10 +338,15 @@ describe("INV-PORTAL-CANONICAL-SPEC-PATH-RESOLUTION: fast-check property tests f
           expect(resolveEntityTitle(`${sharedStem}.md`, index)).not.toBe("Alpha Capability");
           expect(resolveEntityTitle(`${sharedStem}.md`, index)).not.toBe("Beta Capability");
 
-          // Escaping explicit & mid-path relative paths fail closed instead of matching a colliding spec
+          // Escaping explicit, mid-path, and rooted paths fail closed instead of matching a catalog spec (even unique basenames)
+          const expectedUniqueHumanized = humanizeToken(uniqueStem);
           expect(resolveEntityTitle(`../../../../../../${sharedStem}${ext}`, index, undefined, srcAlpha)).toBe(expectedHumanized);
           expect(resolveEntityTitle(`a/../../../../${sharedStem}${ext}`, index, undefined, srcAlpha)).toBe(expectedHumanized);
           expect(resolveEntityTitle(`a/../../../../../eidos/domains/${f1}/${sharedStem}${ext}`, index, undefined, srcAlpha)).toBe(expectedHumanized);
+          expect(resolveEntityTitle(`/../${uniqueStem}${ext}`, index, undefined, srcAlpha)).toBe(expectedUniqueHumanized);
+          expect(resolveEntityTitle(`/a/../../../../${uniqueStem}${ext}`, index, undefined, srcAlpha)).toBe(expectedUniqueHumanized);
+          expect(resolveEntityTitle(`/work/repo/eidos/../../${uniqueStem}${ext}`, index, undefined, srcAlpha)).toBe(expectedUniqueHumanized);
+          expect(resolveEntityTitle(`/a/eidos/../../domains/${f2}/${uniqueStem}${ext}`, index, undefined, srcAlpha)).toBe(expectedUniqueHumanized);
 
           // Unknown target and empty/N/A fallbacks
           const missingStem = `missing_${sharedStem}`;

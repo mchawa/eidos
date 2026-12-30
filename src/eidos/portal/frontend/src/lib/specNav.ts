@@ -175,18 +175,18 @@ export function specPathSegmentsMatchResolved(
   return equalSegments(specSegs.slice(1), resolvedSegs, caseInsensitive);
 }
 
-function hasRootedParentEscape(rootedPath: string): boolean {
-  let depth = 0;
+function normalizeRootedPathStrict(rootedPath: string): string | null {
+  const stack: string[] = [];
   for (const seg of rootedPath.split("/")) {
     if (!seg || seg === ".") continue;
     if (seg === "..") {
-      if (depth === 0) return true;
-      depth -= 1;
+      if (stack.length === 0) return null;
+      stack.pop();
     } else {
-      depth += 1;
+      stack.push(seg);
     }
   }
-  return false;
+  return "/" + stack.join("/");
 }
 
 /** Resolve a raw xref target to a spec of the catalog (by ID first, then source-relative path, then suffix). */
@@ -227,14 +227,21 @@ export function resolveSpecTarget<T extends SpecLike>(
   if (!decodedPath || decodedPath.startsWith("//")) return undefined;
 
   const isRootedTarget = decodedPath.startsWith("/");
-  if (isRootedTarget && hasRootedParentEscape(decodedPath)) return undefined;
-  const eidosIdx = isRootedTarget ? decodedPath.lastIndexOf("/eidos/") : -1;
-  const normalizedDocTarget =
-    eidosIdx >= 0
-      ? decodedPath.slice(eidosIdx + 1)
-      : isRootedTarget
-      ? decodedPath.replace(/^\/+/, "")
-      : decodedPath;
+  let normalizedDocTarget = decodedPath;
+  if (isRootedTarget) {
+    const normalizedRooted = normalizeRootedPathStrict(decodedPath);
+    if (normalizedRooted === null) return undefined;
+    const rawEidosIdx = decodedPath.lastIndexOf("/eidos/");
+    if (rawEidosIdx >= 0) {
+      const afterEidos = decodedPath.slice(rawEidosIdx + "/eidos/".length);
+      if (normalizeRootedPathStrict("/" + afterEidos) === null) return undefined;
+    }
+    const eidosIdx = normalizedRooted.lastIndexOf("/eidos/");
+    normalizedDocTarget =
+      eidosIdx >= 0
+        ? normalizedRooted.slice(eidosIdx + 1)
+        : normalizedRooted.replace(/^\/+/, "");
+  }
 
   const normSource = sourcePath ? normalizeSourcePath(sourcePath) : "";
   const hasParentTraversal = normalizedDocTarget.split("/").includes("..");

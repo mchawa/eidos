@@ -75,7 +75,7 @@ def _load_shared_slug_vectors() -> tuple[tuple[str, str], ...]:
 
 
 # Shared C4 node slug parity vectors loaded from tests/fixtures/mermaid_node_slug_vectors.json
-# (read identically by src/eidos/portal/frontend/tests/phase2-portal-contract.test.ts).
+# (read identically by src/eidos/portal/frontend/tests/c4-highlight.test.ts).
 C4_NODE_SLUG_PARITY_VECTORS: tuple[tuple[str, str], ...] = _load_shared_slug_vectors()
 
 
