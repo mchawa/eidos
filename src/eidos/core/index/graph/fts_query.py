@@ -13,14 +13,18 @@ import orjson
 
 from eidos.core.index.ast.iac import IAC_CONFIG_SYMBOL_KINDS
 from eidos.core.index.ast.indexer import CodeSymbol, get_ast_indexer
+from eidos.core.index.ast.lexers import blank_comments_outside_strings
 from eidos.core.index.graph.storage import (
-    NON_AST_SYMBOL_KINDS as _NON_AST_SYMBOL_KINDS,
-)
-from eidos.core.index.graph.storage import (
+    _INACTIVE_STATUS_SQL_LIST,
     escape_sql_like,
+    has_active_entity_views,
     iter_sqlite_chunks,
     parse_json_dict,
     provenance_to_confidence,
+    resolve_repo_root_from_conn,
+)
+from eidos.core.index.graph.storage import (
+    NON_AST_SYMBOL_KINDS as _NON_AST_SYMBOL_KINDS,
 )
 from eidos.core.index.graph.storage import (
     resolve_symbol_locations_in_db as resolve_symbol_locations_in_db,
@@ -241,28 +245,58 @@ def build_fts_match_query(text: str, operator: str = "OR", expand_synonyms: bool
         op_norm = "OR"
     raw_terms: dict[str, None] = {}
     filtered_terms: dict[str, None] = {}
+    has_filtered_part = False
     for tok in re.findall(r"\w+", text or ""):
         parts = split_identifier(tok)
         for part in parts:
             raw_terms.setdefault(part, None)
             if len(part) > 1 and part not in _FTS_STOP_WORDS:
                 filtered_terms.setdefault(part, None)
+                has_filtered_part = True
         if "_" not in tok and (op_norm == "OR" or len(parts) <= 1):
             lowered = tok.lower()
             raw_terms.setdefault(lowered, None)
             if len(lowered) > 1 and lowered not in _FTS_STOP_WORDS:
                 filtered_terms.setdefault(lowered, None)
+                if len(parts) <= 1:
+                    has_filtered_part = True
     if expand_synonyms and op_norm == "OR":
         for syn in expand_architectural_synonyms(text).split():
             if len(syn) > 1 and syn not in _FTS_STOP_WORDS:
                 filtered_terms.setdefault(syn, None)
                 raw_terms.setdefault(syn, None)
-    active_terms = filtered_terms if filtered_terms else raw_terms
+    active_terms = filtered_terms if has_filtered_part else raw_terms
     joiner = f" {op_norm} "
     return joiner.join(f'"{term}"*' for term in active_terms)
 
 
-_INACTIVE_STATUS_SQL = "('deprecated', 'retired', 'archived', 'superseded', 'rejected')"
+def _active_entities_join_and_clause(
+    conn: sqlite3.Connection,
+    *,
+    alias: str = "e",
+) -> tuple[str, str]:
+    """Return ``(entity_table_name, extra_where_clause)`` enforcing active entities and active invariant parents.
+
+    Uses the canonical SQLite ``active_entities`` / ``active_invariants`` views when present, falling back to an
+    identical ``TRIM(...)`` + ``json_valid(...)`` + parent ``file_path`` predicate on minimal/legacy schemas.
+    """
+    if has_active_entity_views(conn):
+        return (
+            "active_entities",
+            f"({alias}.type != 'invariant' OR EXISTS (SELECT 1 FROM active_invariants _ai WHERE _ai.id = {alias}.id))",
+        )
+    return (
+        "entities",
+        f"LOWER(TRIM(COALESCE({alias}.status, 'active'))) NOT IN ({_INACTIVE_STATUS_SQL_LIST}) "
+        f"AND ({alias}.type != 'invariant' OR NOT EXISTS ("
+        "SELECT 1 FROM entities _p "
+        "WHERE _p.type != 'invariant' "
+        f"AND LOWER(TRIM(COALESCE(_p.status, 'active'))) IN ({_INACTIVE_STATUS_SQL_LIST}) "
+        "AND ("
+        f"({alias}.file_path != '' AND _p.file_path = {alias}.file_path) "
+        f"OR (json_valid({alias}.data_json) AND _p.id = json_extract({alias}.data_json, '$.source_id'))"
+        ")))",
+    )
 
 
 def execute_fts_query(
@@ -302,14 +336,10 @@ def execute_fts_query(
     if exclude:
         type_clauses.append(f"e.type NOT IN ({','.join('?' for _ in exclude)})")
         type_params.extend(exclude)
+    entity_table = "entities"
     if active_only:
-        type_clauses.append(
-            f"LOWER(COALESCE(e.status, 'active')) NOT IN {_INACTIVE_STATUS_SQL} "
-            "AND (e.type != 'invariant' OR NOT EXISTS ("
-            "SELECT 1 FROM entities _p "
-            "WHERE _p.id = json_extract(e.data_json, '$.source_id') "
-            f"AND LOWER(COALESCE(_p.status, 'active')) IN {_INACTIVE_STATUS_SQL}))"
-        )
+        entity_table, active_clause = _active_entities_join_and_clause(conn, alias="e")
+        type_clauses.append(active_clause)
     type_sql = "".join(f" AND {clause}" for clause in type_clauses)
     weights_sql = ", ".join(repr(float(w)) for w in FTS_COLUMN_WEIGHTS)
 
@@ -351,7 +381,7 @@ def execute_fts_query(
                 f"""
                 SELECT e.id
                 FROM specs_fts f
-                JOIN entities e ON e.id = f.entity_id
+                JOIN {entity_table} e ON e.id = f.entity_id
                 WHERE specs_fts MATCH ?{type_sql};
                 """,
                 (and_query, *type_params),
@@ -372,7 +402,7 @@ def execute_fts_query(
                     e.id, e.type, e.title, e.domain, e.file_path, e.data_json,
                     {id_boost_sql}{and_boost_sql}bm25(specs_fts, {weights_sql}) as rank
                 FROM specs_fts f
-                JOIN entities e ON e.id = f.entity_id
+                JOIN {entity_table} e ON e.id = f.entity_id
                 WHERE specs_fts MATCH ?{type_sql}
                 ORDER BY rank, e.id
                 LIMIT ?;
@@ -591,6 +621,200 @@ def find_symbol_in_db(
     return results[:limit]
 
 
+def _filter_qualified_reference_rows(
+    conn: sqlite3.Connection,
+    rows: list[sqlite3.Row],
+    *,
+    clean: str,
+    parent: str,
+    leaf: str,
+    include_tests: bool,
+    limit: int,
+) -> list[sqlite3.Row]:
+    """Filter candidate ``symbol_references`` rows for a qualified ``Parent.method`` / ``Parent::method`` query."""
+    if not rows:
+        return []
+    parent_leaf = parent.rsplit("::", 1)[-1].rsplit(".", 1)[-1].rsplit("\\", 1)[-1].strip()
+    php_suffixes: list[str] = []
+    if "\\" in parent:
+        parts = [p.strip() for p in parent.split("\\") if p.strip()]
+        php_suffixes = ["\\".join(parts[i:]) for i in range(len(parts))]
+    parent_names = list(dict.fromkeys(p for p in (parent, *php_suffixes, parent_leaf) if p))
+    parent_lower_set = {p.lower() for p in parent_names}
+    alt_qual = f"{parent}::{leaf}" if "." in clean and "::" not in clean else f"{parent}.{leaf}"
+    direct_qual_lower = {
+        clean.lower(),
+        alt_qual.lower(),
+        *(f"{suf}::{leaf}".lower() for suf in php_suffixes),
+    }
+
+    candidate_files = sorted({str(r["source_file"] or "") for r in rows if r["source_file"]})
+    test_filter = "" if include_tests else " AND is_test = 0"
+
+    parent_ref_files: set[str] = set()
+    parent_ref_callers: set[tuple[str, str]] = set()
+    parent_ref_lines: set[tuple[str, int]] = set()
+    if parent_names and candidate_files:
+        p_ph = ",".join("?" for _ in parent_names)
+        for file_chunk in iter_sqlite_chunks(candidate_files):
+            f_ph = ",".join("?" for _ in file_chunk)
+            try:
+                for pr in conn.execute(
+                    f"""
+                    SELECT source_file, caller_symbol, line_num
+                    FROM symbol_references
+                    WHERE source_file IN ({f_ph})
+                      AND referenced_symbol COLLATE NOCASE IN ({p_ph}){test_filter};
+                    """,
+                    (*file_chunk, *parent_names),
+                ).fetchall():
+                    pf = str(pr["source_file"] or "")
+                    pc = str(pr["caller_symbol"] or "").strip()
+                    pl = int(pr["line_num"] or 0)
+                    if pf:
+                        parent_ref_files.add(pf)
+                        if pc:
+                            parent_ref_callers.add((pf, pc))
+                        if pl:
+                            parent_ref_lines.add((pf, pl))
+            except sqlite3.OperationalError:
+                break
+
+    parent_import_files: set[str] = set()
+    same_file_other_class_leaf: dict[str, set[str]] = {}
+    same_file_parent_def_files: set[str] = set()
+    if candidate_files:
+        p_ph = ",".join("?" for _ in parent_names) if parent_names else "?"
+        for file_chunk in iter_sqlite_chunks(candidate_files):
+            f_ph = ",".join("?" for _ in file_chunk)
+            try:
+                for ir in conn.execute(
+                    f"""
+                    SELECT file_path, symbol
+                    FROM code_symbols
+                    WHERE file_path IN ({f_ph})
+                      AND kind = 'import'{test_filter};
+                    """,
+                    file_chunk,
+                ).fetchall():
+                    ifp = str(ir["file_path"] or "")
+                    isym = str(ir["symbol"] or "").strip()
+                    if not ifp or not isym:
+                        continue
+                    ileaf = isym.rsplit(".", 1)[-1].rsplit("::", 1)[-1].rsplit("\\", 1)[-1].rsplit("/", 1)[-1].strip()
+                    if isym.lower() in parent_lower_set or ileaf.lower() in parent_lower_set:
+                        parent_import_files.add(ifp)
+                for cr in conn.execute(
+                    f"""
+                    SELECT file_path, parent_symbol
+                    FROM code_symbols
+                    WHERE file_path IN ({f_ph})
+                      AND parent_symbol != ''
+                      AND symbol COLLATE NOCASE = ?{test_filter};
+                    """,
+                    (*file_chunk, leaf),
+                ).fetchall():
+                    cfp = str(cr["file_path"] or "")
+                    cps = str(cr["parent_symbol"] or "").strip().lower()
+                    if cfp and cps:
+                        same_file_other_class_leaf.setdefault(cfp, set()).add(cps)
+                if parent_names:
+                    for dr in conn.execute(
+                        f"""
+                        SELECT DISTINCT file_path
+                        FROM code_symbols
+                        WHERE file_path IN ({f_ph})
+                          AND kind NOT IN ('import', 'namespace', 'http_endpoint', 'http_request')
+                          AND (symbol COLLATE NOCASE IN ({p_ph}) OR parent_symbol COLLATE NOCASE IN ({p_ph})){test_filter};
+                        """,
+                        (*file_chunk, *parent_names, *parent_names),
+                    ).fetchall():
+                        dfp = str(dr["file_path"] or "")
+                        if dfp:
+                            same_file_parent_def_files.add(dfp)
+            except sqlite3.OperationalError:
+                break
+
+    repo_root = resolve_repo_root_from_conn(conn)
+    cleaned_source_cache: dict[str, str | None] = {}
+    cleaned_lines_cache: dict[str, list[str] | None] = {}
+
+    def _file_mentions_parent(src_file: str, line_num: int | None = None) -> bool:
+        if not parent_leaf or repo_root is None:
+            return False
+        if src_file not in cleaned_source_cache:
+            target = repo_root / src_file
+            try:
+                raw_txt = target.read_text(encoding="utf-8", errors="replace") if target.is_file() else None
+            except OSError:
+                raw_txt = None
+            if raw_txt is not None:
+                cleaned = blank_comments_outside_strings(raw_txt, Path(src_file).suffix.lower())
+                cleaned_source_cache[src_file] = cleaned
+                cleaned_lines_cache[src_file] = cleaned.splitlines()
+            else:
+                cleaned_source_cache[src_file] = None
+                cleaned_lines_cache[src_file] = None
+        cleaned_txt = cleaned_source_cache[src_file]
+        if cleaned_txt is None:
+            return False
+        re_flags = re.IGNORECASE if src_file.lower().endswith(".php") else 0
+        pat = rf"(?<![A-Za-z0-9_]){re.escape(parent_leaf)}(?![A-Za-z0-9_])"
+        if line_num is not None and line_num > 0:
+            lines = cleaned_lines_cache[src_file] or []
+            if 1 <= line_num <= len(lines):
+                return bool(re.search(pat, lines[line_num - 1], flags=re_flags))
+            return False
+        return bool(re.search(pat, cleaned_txt, flags=re_flags))
+
+    filtered: list[sqlite3.Row] = []
+    for row in rows:
+        rsym_low = str(row["referenced_symbol"] or "").lower()
+        src_file = str(row["source_file"] or "")
+        caller_sym = str(row["caller_symbol"] or "").strip()
+        line_num = int(row["line_num"] or 0)
+
+        if rsym_low in direct_qual_lower:
+            filtered.append(row)
+        else:
+            if "::" in caller_sym:
+                caller_parent = caller_sym.rsplit("::", 1)[0].strip()
+            elif "." in caller_sym:
+                caller_parent = caller_sym.rsplit(".", 1)[0].strip()
+            else:
+                caller_parent = ""
+            caller_parent_low = caller_parent.lower()
+            caller_parent_leaf_low = (
+                caller_parent.rsplit("::", 1)[-1].rsplit(".", 1)[-1].rsplit("\\", 1)[-1].lower()
+                if caller_parent
+                else ""
+            )
+            if (
+                caller_parent_low in parent_lower_set
+                or caller_parent_leaf_low in parent_lower_set
+                or caller_sym.lower() in parent_lower_set
+            ):
+                filtered.append(row)
+            elif caller_parent_low and caller_parent_low in same_file_other_class_leaf.get(src_file, ()):
+                if (
+                    (src_file, caller_sym) in parent_ref_callers
+                    or (src_file, line_num) in parent_ref_lines
+                    or _file_mentions_parent(src_file, line_num=line_num)
+                ):
+                    filtered.append(row)
+            elif (
+                src_file in parent_ref_files
+                or src_file in parent_import_files
+                or _file_mentions_parent(src_file)
+                or (repo_root is None and src_file in same_file_parent_def_files)
+            ):
+                filtered.append(row)
+
+        if len(filtered) >= limit:
+            break
+    return filtered
+
+
 def find_references_in_db(
     conn: sqlite3.Connection,
     symbol: str,
@@ -602,38 +826,95 @@ def find_references_in_db(
     if not clean:
         return []
     limit = max(1, int(limit))
-    leaf = clean.rsplit("::", 1)[-1].rsplit(".", 1)[-1].rsplit("\\", 1)[-1].strip()
+    if "::" in clean:
+        parent, leaf = clean.rsplit("::", 1)
+    elif "." in clean:
+        parent, leaf = clean.rsplit(".", 1)
+    else:
+        parent, leaf = "", clean.rsplit("\\", 1)[-1]
+    parent = parent.strip()
+    leaf = leaf.strip()
     if not leaf:
         return []
     test_filter = "" if include_tests else " AND sr.is_test = 0"
     try:
-        rows = conn.execute(
-            f"""
-            SELECT
-                sr.source_file,
-                sr.entity_id,
-                sr.caller_symbol,
-                sr.referenced_symbol,
-                sr.ref_kind,
-                sr.line_num,
-                sr.is_test,
-                e.title AS entity_title,
-                e.type AS entity_type,
-                e.file_path AS spec_path
-            FROM symbol_references sr
-            LEFT JOIN entities e ON e.id = sr.entity_id
-            WHERE sr.referenced_symbol COLLATE NOCASE = ?{test_filter}
-            ORDER BY
-                CASE WHEN sr.referenced_symbol = ? THEN 0 ELSE 1 END,
-                sr.is_test ASC,
-                sr.source_file ASC,
-                sr.line_num ASC,
-                sr.caller_symbol ASC,
-                sr.ref_kind ASC
-            LIMIT ?;
-            """,
-            (leaf, leaf, limit),
-        ).fetchall()
+        if parent:
+            alt_qual = f"{parent}::{leaf}" if "." in clean and "::" not in clean else f"{parent}.{leaf}"
+            lookup_syms = [leaf, clean, alt_qual]
+            if "\\" in parent:
+                parts = [p.strip() for p in parent.split("\\") if p.strip()]
+                bs = "\\"
+                lookup_syms.extend(f"{bs.join(parts[i:])}::{leaf}" for i in range(len(parts)))
+            lookup_syms = list(dict.fromkeys(s for s in lookup_syms if s))
+            sym_ph = ",".join("?" for _ in lookup_syms)
+            raw_rows = conn.execute(
+                f"""
+                SELECT
+                    sr.source_file,
+                    sr.entity_id,
+                    sr.caller_symbol,
+                    sr.referenced_symbol,
+                    sr.ref_kind,
+                    sr.line_num,
+                    sr.is_test,
+                    e.title AS entity_title,
+                    e.type AS entity_type,
+                    e.file_path AS spec_path
+                FROM symbol_references sr
+                LEFT JOIN entities e ON e.id = sr.entity_id
+                WHERE sr.referenced_symbol COLLATE NOCASE IN ({sym_ph}){test_filter}
+                ORDER BY
+                    CASE
+                        WHEN sr.referenced_symbol = ? THEN 0
+                        WHEN LOWER(sr.referenced_symbol) != LOWER(?) THEN 1
+                        WHEN sr.referenced_symbol = ? THEN 2
+                        ELSE 3
+                    END,
+                    sr.is_test ASC,
+                    sr.source_file ASC,
+                    sr.line_num ASC,
+                    sr.caller_symbol ASC,
+                    sr.ref_kind ASC;
+                """,
+                (*lookup_syms, clean, leaf, leaf),
+            ).fetchall()
+            rows = _filter_qualified_reference_rows(
+                conn,
+                raw_rows,
+                clean=clean,
+                parent=parent,
+                leaf=leaf,
+                include_tests=include_tests,
+                limit=limit,
+            )
+        else:
+            rows = conn.execute(
+                f"""
+                SELECT
+                    sr.source_file,
+                    sr.entity_id,
+                    sr.caller_symbol,
+                    sr.referenced_symbol,
+                    sr.ref_kind,
+                    sr.line_num,
+                    sr.is_test,
+                    e.title AS entity_title,
+                    e.type AS entity_type,
+                    e.file_path AS spec_path
+                FROM symbol_references sr
+                LEFT JOIN entities e ON e.id = sr.entity_id
+                WHERE sr.referenced_symbol COLLATE NOCASE = ?{test_filter}
+                ORDER BY
+                    CASE WHEN sr.referenced_symbol = ? THEN 0 ELSE 1 END,
+                    sr.is_test ASC,
+                    sr.source_file ASC,
+                    sr.line_num ASC,
+                    sr.caller_symbol ASC,
+                    sr.ref_kind ASC
+                LIMIT ?;
+                """,
+                (leaf, leaf, limit),
+            ).fetchall()
     except sqlite3.OperationalError:
         return []
 

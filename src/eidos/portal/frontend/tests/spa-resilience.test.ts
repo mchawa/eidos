@@ -1,106 +1,91 @@
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 import * as React from "react";
-import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { App, parseRouteHash } from "@/App";
 import { MarkdownRenderer } from "@/components/ui/MarkdownRenderer";
 import { BusinessView } from "@/components/views/BusinessView";
+import { capabilityMatchesQuery, domainMatchesQuery } from "@/components/views/business/businessHelpers";
 import { CatalogView } from "@/components/views/CatalogView";
+import { DeltasView } from "@/components/views/DeltasView";
+import { ExplorationsView } from "@/components/views/ExplorationsView";
 import { MemoryView } from "@/components/views/MemoryView";
 import { renderMarkdown } from "@/lib/markdown";
-import { sanitizeMermaidCode } from "@/lib/mermaid";
 import { EntityLabelProvider } from "@/lib/presentation";
 import { registerSpecChunks } from "@/lib/specChunks";
 import { safeDecodeURIComponent } from "@/lib/utils";
 import type { PortalData } from "@/types";
+import {
+  flushUi,
+  makePortalData,
+  makeSpecItem,
+  mountElement,
+  setInputValue,
+  unmountAllMounted,
+} from "./helpers";
 
-let mountedContainer: HTMLDivElement | null = null;
-let mountedRoot: Root | null = null;
-
-async function mountElement(node: React.ReactElement): Promise<HTMLDivElement> {
-  mountedContainer = document.createElement("div");
-  document.body.appendChild(mountedContainer);
-  mountedRoot = createRoot(mountedContainer);
-  await React.act(async () => {
-    mountedRoot!.render(node);
-  });
-  return mountedContainer;
-}
+vi.mock("@/lib/mermaid", async () => {
+  const { createMermaidMockModule } = await import("./helpers");
+  return createMermaidMockModule();
+});
 
 afterEach(async () => {
-  if (mountedRoot) {
-    await React.act(async () => {
-      mountedRoot!.unmount();
-    });
-    mountedRoot = null;
-  }
-  if (mountedContainer) {
-    mountedContainer.remove();
-    mountedContainer = null;
-  }
+  await unmountAllMounted();
   delete (window as { __EIDOS_DATA__?: PortalData }).__EIDOS_DATA__;
   window.history.replaceState(null, "", "#/");
+  registerSpecChunks([]);
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 
 function makePortalFixture(): PortalData {
   const invPfx = "INV";
   const sampleInvId = `${invPfx}-SAMPLE-RULE`;
-  return {
+  return makePortalData({
     overview: {
       system_id: "SYS-DEMO",
       system_title: "Demo Commerce Platform",
       total_specs: 4,
       valid_specs: 4,
-      is_clean: true,
       domains_count: 1,
       capabilities_count: 1,
       policies_count: 1,
-      personas_count: 0,
       components_count: 1,
-      contracts_count: 0,
       deltas_count: 1,
       invariants_count: 1,
-      decisions_count: 0,
     },
     specs: [
-      {
+      makeSpecItem({
         id: "CMP-BILLING",
         title: "Billing Engine",
         type: "tech/component",
         path: "specs/architecture/components/billing.md",
-        is_valid: true,
         frontmatter: { id: "CMP-BILLING", title: "Billing Engine", container: "CNT-API" },
         body: "# Billing Engine\n\nSee [DOM-BILLING](#DOM-BILLING) for domain context.\n",
-      },
-      {
+      }),
+      makeSpecItem({
         id: "DOM-BILLING",
         title: "Billing Domain",
         type: "product/domain",
         path: "specs/domains/billing/domain.md",
-        is_valid: true,
         frontmatter: { id: "DOM-BILLING", title: "Billing Domain" },
         body: "",
         body_chunk: "specs/DOM-BILLING.json",
-      },
-      {
+      }),
+      makeSpecItem({
         id: "DLT-2026-001",
         title: "Add Invoice Retry",
         type: "delta/mutation",
         path: "specs/deltas/dlt-2026-001.md",
-        is_valid: true,
         frontmatter: { id: "DLT-2026-001", status: "approved" },
         body: "# Add Invoice Retry\n\nRetry transient gateway failures.\n",
-      },
-      {
+      }),
+      makeSpecItem({
         id: "POL-SEC",
         title: "Security Baseline",
         type: "product/policy",
         path: "specs/policies/security.md",
-        is_valid: true,
         frontmatter: { id: "POL-SEC", title: "Security Baseline", category: "security" },
         body: "# Security Baseline\n\nEnforce TLS everywhere.\n",
-      },
+      }),
     ],
     components: [
       {
@@ -119,9 +104,10 @@ function makePortalFixture(): PortalData {
             source_path: "src/api/billing.py",
           },
         ],
+        dependencies: {},
+        contracts: {},
       },
     ],
-    contracts: [],
     domains: [
       {
         id: "DOM-BILLING",
@@ -141,12 +127,12 @@ function makePortalFixture(): PortalData {
         invariants: [],
       },
     ],
-    personas: [],
     policies: [
       {
         id: "POL-SEC",
         title: undefined as unknown as string,
         category: undefined as unknown as string,
+        severity: undefined as unknown as string,
         invariants: [
           {
             id: sampleInvId,
@@ -161,13 +147,11 @@ function makePortalFixture(): PortalData {
         title: "Sample Rule",
         rule: undefined as unknown as string,
         category: "security",
+        source_type: "policy",
         test_binding: "tests/test_sample.py::test_rule",
       },
     ],
-    decisions: [],
     deltas: {
-      proposed: [],
-      in_review: [],
       approved: [
         {
           id: "DLT-2026-001",
@@ -179,15 +163,13 @@ function makePortalFixture(): PortalData {
           body: "# Add Invoice Retry\n",
         },
       ],
-      applied: [],
     },
-    memories: [],
     diagrams: {
       c4_context: "graph TD\n  USER --> SYS",
       c4_containers: "graph TD\n  CNT_API[Commerce API]",
       c4_components: {},
     },
-  };
+  });
 }
 
 describe("Portal SPA URI decoding, CatalogView filtering, and chunk selection resilience", () => {
@@ -209,16 +191,6 @@ describe("Portal SPA URI decoding, CatalogView filtering, and chunk selection re
       tab: "business",
       entityId: "DOM-BILLING",
     });
-
-    const cleanedMermaid = sanitizeMermaidCode(
-      'graph TD\n  A --> B; click A "javascript:foo();bar()"\n  click X "data:text/html;base64,PHNjcmlwdD4="; B --> C\n  click C "#spec/CNT-API" "Inspect"',
-    );
-    expect(cleanedMermaid).not.toContain("javascript:");
-    expect(cleanedMermaid).not.toContain("base64");
-    expect(cleanedMermaid).not.toContain("; B --> C");
-    expect(cleanedMermaid).toContain("A --> B");
-    expect(cleanedMermaid).toContain("B --> C");
-    expect(cleanedMermaid).toContain('click C "#spec/CNT-API"');
   });
 
   test("Markdown fragment links containing raw '%' or malformed percent sequences render and click cleanly without URIError", async () => {
@@ -233,16 +205,14 @@ describe("Portal SPA URI decoding, CatalogView filtering, and chunk selection re
     const rendered = await renderMarkdown(doc);
     expect(rendered.html).toMatch(/href="#100%(?:25)?"/);
 
-    const container = await mountElement(
+    const { container } = await mountElement(
       React.createElement(
         EntityLabelProvider,
         { data: makePortalFixture() },
         React.createElement(MarkdownRenderer, { content: doc }),
       ),
     );
-    await React.act(async () => {
-      await new Promise((r) => setTimeout(r, 25));
-    });
+    await flushUi();
 
     const pctAnchor = container.querySelector<HTMLAnchorElement>('a[href^="#100%"]');
     expect(pctAnchor).not.toBeNull();
@@ -258,7 +228,7 @@ describe("Portal SPA URI decoding, CatalogView filtering, and chunk selection re
 
   test("CatalogView resets selectedType to lowercase 'all' on cross-type focus navigation without wiping specs", async () => {
     const fixture = makePortalFixture();
-    const container = await mountElement(
+    const { container, rerender } = await mountElement(
       React.createElement(
         EntityLabelProvider,
         { data: fixture },
@@ -284,19 +254,17 @@ describe("Portal SPA URI decoding, CatalogView filtering, and chunk selection re
     expect(container.querySelector("#catalogSearchMatchPill")?.textContent).toContain("1 document");
 
     // Cross-type focus onto DOM-BILLING (product/domain) must reset filter to lowercase "all" (4 documents, never 0!)
-    await React.act(async () => {
-      mountedRoot!.render(
-        React.createElement(
-          EntityLabelProvider,
-          { data: fixture },
-          React.createElement(CatalogView, {
-            data: fixture,
-            focusSpecId: "DOM-BILLING",
-            focusNonce: 1,
-          }),
-        ),
-      );
-    });
+    await rerender(
+      React.createElement(
+        EntityLabelProvider,
+        { data: fixture },
+        React.createElement(CatalogView, {
+          data: fixture,
+          focusSpecId: "DOM-BILLING",
+          focusNonce: 1,
+        }),
+      ),
+    );
     expect(selectEl.value).toBe("all");
     expect(container.querySelector("#catalogSearchMatchPill")?.textContent).toContain("4 documents");
   });
@@ -330,15 +298,15 @@ describe("Portal SPA URI decoding, CatalogView filtering, and chunk selection re
     await React.act(async () => {
       window.history.replaceState(null, "", "#/business/DOM-BILLING");
       window.dispatchEvent(new HashChangeEvent("hashchange"));
-      await new Promise((r) => setTimeout(r, 25));
     });
+    await flushUi();
 
     expect(fetchedUrls.some((u) => u.includes("specs/DOM-BILLING.json"))).toBe(true);
   });
 
   test("BusinessView search tolerates draft policies/invariants with undefined fields and MemoryView shows --title flag", async () => {
     const fixture = makePortalFixture();
-    const bizContainer = await mountElement(
+    const { container: bizContainer, rerender } = await mountElement(
       React.createElement(
         EntityLabelProvider,
         { data: fixture },
@@ -357,17 +325,221 @@ describe("Portal SPA URI decoding, CatalogView filtering, and chunk selection re
     expect(bizContainer.textContent).toContain("Sample Rule");
 
     // Unmount and verify MemoryView empty state quickstart command uses --title
-    await React.act(async () => {
-      mountedRoot!.render(
-        React.createElement(
-          EntityLabelProvider,
-          { data: fixture },
-          React.createElement(MemoryView, { data: fixture }),
-        ),
-      );
-    });
+    await rerender(
+      React.createElement(
+        EntityLabelProvider,
+        { data: fixture },
+        React.createElement(MemoryView, { data: fixture }),
+      ),
+    );
     const emptyState = bizContainer.querySelector("#memoryEmptyState");
     expect(emptyState).not.toBeNull();
     expect(emptyState?.textContent).toContain('eidos memory add --title "Use real temporary databases');
   });
+
+  test("D-3: App mounts cleanly when localStorage throws SecurityError", async () => {
+    vi.stubGlobal("localStorage", {
+      getItem: vi.fn(() => {
+        throw new DOMException("Storage disabled", "SecurityError");
+      }),
+      setItem: vi.fn(() => {
+        throw new DOMException("Storage disabled", "SecurityError");
+      }),
+      removeItem: vi.fn(),
+      clear: vi.fn(),
+      key: vi.fn(),
+      length: 0,
+    });
+    window.__EIDOS_DATA__ = makePortalFixture();
+
+    const { container } = await mountElement(React.createElement(App));
+    expect(container.textContent).toContain("Demo Commerce Platform");
+  });
+
+  test("D1: non-string YAML scalars do not white-screen <App /> or crash Business/Deltas/Explorations search", async () => {
+    const invPfx = "INV";
+    const hostileData = makePortalData({
+      overview: {
+        system_id: "SYS-DEMO",
+        system_title: 12345 as unknown as string,
+      },
+      decisions: [
+        {
+          id: "DEC-1",
+          title: 400 as unknown as string,
+          decision: 500 as unknown as string,
+          rationale: true as unknown as string,
+          source_id: "CNT-CORE",
+        },
+      ],
+      domains: [
+        {
+          id: "DOM-1",
+          title: 101 as unknown as string,
+          mission: 102 as unknown as string,
+          classification: true as unknown as string,
+          boundaries: { responsibilities: [123 as unknown as string, false as unknown as string] },
+        },
+      ],
+      capabilities: [
+        {
+          id: "CAP-1",
+          title: 202 as unknown as string,
+          domain: "DOM-1",
+          summary: 203 as unknown as string,
+          status: false as unknown as string,
+          business: { jtbd: 204 as unknown as string },
+        },
+      ],
+      personas: [
+        {
+          id: "PER-1",
+          title: 999 as unknown as string,
+          role: 888 as unknown as string,
+          archetype: false as unknown as string,
+          goals: [123 as unknown as string, true as unknown as string],
+        },
+      ],
+      policies: [
+        {
+          id: "POL-1",
+          title: 777 as unknown as string,
+          category: 666 as unknown as string,
+          severity: false as unknown as string,
+          invariants: [{ id: `${invPfx}-1`, rule: 555 as unknown as string }],
+        },
+      ],
+      deltas: {
+        proposed: [
+          {
+            id: "DLT-2026-001",
+            title: 333 as unknown as string,
+            status: false as unknown as string,
+            kind: 444 as unknown as string,
+            motivation: 555 as unknown as string,
+            vcs: { branch: 666 as unknown as string },
+            mutations: [{ operation: "modify", target: 777 as unknown as string }],
+          },
+        ],
+      },
+      explorations: [
+        {
+          id: "EXP-2026-001",
+          title: 111 as unknown as string,
+          status: false as unknown as string,
+          hypothesis: 222 as unknown as string,
+          findings: 333 as unknown as string,
+          recommendation: 444 as unknown as string,
+          resulting_deltas: [555 as unknown as string],
+          decision: { outcome: 666 as unknown as string },
+        },
+      ],
+    });
+
+    expect(domainMatchesQuery(hostileData.domains[0], "true")).toBe(true);
+    expect(domainMatchesQuery(hostileData.domains[0], "123")).toBe(true);
+    expect(capabilityMatchesQuery(hostileData.capabilities[0], "false")).toBe(true);
+    expect(capabilityMatchesQuery(hostileData.capabilities[0], "204")).toBe(true);
+
+    window.__EIDOS_DATA__ = hostileData;
+    const { container, rerender } = await mountElement(React.createElement(App));
+    expect(container.textContent).toContain("12345");
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+
+    await rerender(
+      React.createElement(EntityLabelProvider, { data: hostileData }, React.createElement(BusinessView, { data: hostileData })),
+    );
+    const bizInput = container.querySelector<HTMLInputElement>("#businessSearchInput")!;
+    await React.act(async () => {
+      setInputValue(bizInput, "999");
+    });
+    expect(container.textContent).toContain("999");
+
+    await rerender(
+      React.createElement(EntityLabelProvider, { data: hostileData }, React.createElement(DeltasView, { data: hostileData })),
+    );
+    const deltaInput = container.querySelector<HTMLInputElement>("input[type='text']")!;
+    await React.act(async () => {
+      setInputValue(deltaInput, "666");
+    });
+    expect(container.textContent).toContain("333");
+
+    await rerender(
+      React.createElement(EntityLabelProvider, { data: hostileData }, React.createElement(ExplorationsView, { data: hostileData })),
+    );
+    const expInput = container.querySelector<HTMLInputElement>("input[type='text']")!;
+    await React.act(async () => {
+      setInputValue(expInput, "222");
+    });
+    expect(container.textContent).toContain("111");
+  });
+
+  test("PORTAL-5: BusinessView and BusinessInspectorDrawer render cleanly when policies/personas/boundaries/invariants are non-arrays", async () => {
+    const malformedData = makePortalData({
+      domains: [
+        {
+          id: "DOM-BAD",
+          title: "Malformed Domain",
+          mission: "Domain with non-array boundaries",
+          boundaries: {
+            responsibilities: "not-an-array" as unknown as string[],
+            out_of_scope: 123 as unknown as string[],
+          },
+        },
+      ],
+      capabilities: [
+        {
+          id: "CAP-BAD",
+          title: "Malformed Capability",
+          domain: "DOM-BAD",
+          summary: "Draft capability with scalar policies/personas",
+          business: {
+            jtbd: { nested: 1 } as unknown as string,
+            policies: "POL-001" as unknown as string[],
+            personas: "PER-001" as unknown as string[],
+          },
+          technical: "bad-tech" as unknown as NonNullable<PortalData["capabilities"][number]["technical"]>,
+          invariants: "not-an-array" as unknown as PortalData["invariants"],
+        },
+      ],
+      policies: [
+        {
+          id: "POL-001",
+          title: "Strict Policy",
+          category: "governance",
+          severity: "blocking",
+          invariants: null as unknown as PortalData["invariants"],
+        },
+      ],
+      personas: [
+        {
+          id: "PER-001",
+          title: "Draft Persona",
+          role: "Reviewer",
+          archetype: "human",
+          goals: "not-an-array" as unknown as string[],
+          pain_points: 42 as unknown as string[],
+          interaction_modes: {} as unknown as string[],
+        },
+      ],
+    });
+
+    const { container } = await mountElement(
+      React.createElement(EntityLabelProvider, { data: malformedData }, React.createElement(BusinessView, { data: malformedData })),
+    );
+    expect(container.textContent).toContain("Malformed Domain");
+    expect(container.textContent).toContain("Strict Policy");
+
+    for (const label of ["Strict Policy", "Malformed Domain", "Malformed Capability", "Draft Persona"]) {
+      const btn = Array.from(container.querySelectorAll("button")).find((b) =>
+        b.textContent?.includes(label),
+      );
+      expect(btn).toBeTruthy();
+      await React.act(async () => {
+        btn!.click();
+      });
+      expect(document.body.textContent).toContain(label);
+    }
+  });
 });
+

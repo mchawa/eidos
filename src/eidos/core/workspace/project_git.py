@@ -182,10 +182,10 @@ def resolve_git_dirs(repo_root: Path) -> tuple[Path, Path] | None:
     if git_root is None:
         return None
     dot_git = git_root / ".git"
-    if dot_git.is_dir():
-        resolved_dg = dot_git.resolve()
-        return resolved_dg, resolved_dg
-    if not dot_git.is_file():
+    if _safe_is_dir(dot_git):
+        resolved_dg = _safe_resolve_or_none(dot_git)
+        return (resolved_dg, resolved_dg) if resolved_dg is not None else None
+    if not _safe_is_file(dot_git):
         return None
     try:
         raw = dot_git.read_text(encoding="utf-8", errors="ignore").strip()
@@ -194,20 +194,29 @@ def resolve_git_dirs(repo_root: Path) -> tuple[Path, Path] | None:
     if not raw.startswith("gitdir:"):
         return None
     raw_dir = raw.split(":", 1)[1].strip()
-    if not raw_dir:
+    if not raw_dir or "\x00" in raw_dir:
         return None
     cand_git = Path(raw_dir)
-    git_dir = cand_git.resolve() if cand_git.is_absolute() else (git_root / cand_git).resolve()
+    git_dir = _safe_resolve_or_none(cand_git if cand_git.is_absolute() else (git_root / cand_git))
+    if git_dir is None:
+        return None
     common_dir = git_dir
     commondir_file = git_dir / "commondir"
-    if commondir_file.is_file():
+    if _safe_is_file(commondir_file):
         try:
             common_raw = commondir_file.read_text(encoding="utf-8", errors="ignore").strip()
         except OSError:
             common_raw = ""
         if common_raw:
+            if "\x00" in common_raw:
+                return None
             cand_common = Path(common_raw)
-            common_dir = cand_common.resolve() if cand_common.is_absolute() else (git_dir / cand_common).resolve()
+            resolved_common = _safe_resolve_or_none(
+                cand_common if cand_common.is_absolute() else (git_dir / cand_common)
+            )
+            if resolved_common is None:
+                return None
+            common_dir = resolved_common
     return git_dir, common_dir
 
 

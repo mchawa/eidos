@@ -68,11 +68,22 @@ def get_language_adapter(path_or_ext: str | Path) -> LanguageAdapterSpec | None:
     return _ADAPTERS_BY_EXT.get(ext)
 
 
-def summarize_language_capabilities(rel_paths: Iterable[str | Path]) -> dict[str, Any]:
+def summarize_language_capabilities(
+    rel_paths: Iterable[str | Path],
+    *,
+    unanalyzed_paths: Iterable[str | Path] | None = None,
+) -> dict[str, Any]:
     """Summarize detected language ecosystems, capability tiers, and unmapped extensions deterministically.
 
     Designed for direct embedding into drift and index-health ``analysis_coverage`` telemetry.
+    Files in ``unanalyzed_paths`` (such as non-opted-in YAML files) are excluded from ``covered_files``
+    so capability telemetry never contradicts ``unanalyzed_owned_files``.
     """
+    unanalyzed_set: set[str] = (
+        {norm for raw in unanalyzed_paths if (norm := str(raw).strip().replace("\\", "/"))}
+        if unanalyzed_paths is not None
+        else set()
+    )
     unique_paths: list[str] = []
     seen_paths: set[str] = set()
     for raw_path in rel_paths:
@@ -94,7 +105,7 @@ def summarize_language_capabilities(rel_paths: Iterable[str | Path]) -> dict[str
 
     for norm_path in unique_paths:
         ext = normalize_extension(norm_path, allow_bare_ext=False)
-        adapter = _ADAPTERS_BY_EXT.get(ext) if ext else None
+        adapter = None if norm_path in unanalyzed_set else (_ADAPTERS_BY_EXT.get(ext) if ext else None)
         if adapter is None:
             unmapped_file_count += 1
             bucket = ext if ext else "<none>"
@@ -112,7 +123,7 @@ def summarize_language_capabilities(rel_paths: Iterable[str | Path]) -> dict[str
             "tier": _ADAPTERS_BY_NAME[name].tier.value,
             "file_count": counts_by_name[name],
             "extensions": sorted(exts_by_name[name]),
-            "capabilities": _ADAPTERS_BY_NAME[name].capabilities.to_dict(),
+            "capabilities": _ADAPTERS_BY_NAME[name].effective_capabilities(exts_by_name[name]).to_dict(),
         }
         for name in sorted(counts_by_name)
     ]

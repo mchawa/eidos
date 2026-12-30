@@ -71,6 +71,8 @@ def _strip_spec_comments(raw_text: str) -> str:
     raw_yaml, body = split_frontmatter_and_body(raw_text)
     if raw_yaml is not None:
         fm_lines = [ln for ln in raw_yaml.splitlines() if not ln.strip().startswith("#")]
+        while fm_lines and fm_lines[-1] == "":
+            fm_lines.pop()
         fm_out = ["---", *fm_lines, "---"]
         body_clean = strip_markdown_comments(body)
         if body_clean:
@@ -79,9 +81,11 @@ def _strip_spec_comments(raw_text: str) -> str:
     cleaned_no_bom = raw_text.lstrip("\ufeff")
     lines = cleaned_no_bom.splitlines()
     if lines and lines[0].strip() == "---":
-        fm_unclosed = [lines[0], *[ln for ln in lines[1:] if not ln.strip().startswith("#")]]
-        return "\n".join(fm_unclosed)
-    return strip_markdown_comments(raw_text)
+        fm_body = [ln for ln in lines[1:] if not ln.strip().startswith("#")]
+        while fm_body and fm_body[-1] == "":
+            fm_body.pop()
+        return "\n".join([lines[0], *fm_body])
+    return strip_markdown_comments(cleaned_no_bom)
 
 
 def _normalize_expect_spec(
@@ -282,13 +286,27 @@ def _evaluate_frontmatter_expectations(
             continue
 
         list_val, group_items = list_groups[ref]
+        dict_elements = [elem for elem in list_val if isinstance(elem, dict)]
         if len(group_items) < 2:
-            full_k, _, exp_v = group_items[0]
+            full_k, sub_path, exp_v = group_items[0]
+            if exp_v is None and dict_elements:
+                for elem in dict_elements:
+                    elem_diag: list[str] = []
+                    if not _evaluate_frontmatter_expectations(elem, {sub_path: None}, diagnostics=elem_diag):
+                        if diagnostics is not None:
+                            for msg in elem_diag:
+                                prefix_tok = f"frontmatter.{sub_path}"
+                                diagnostics.append(
+                                    msg.replace(prefix_tok, f"frontmatter.{full_k}", 1)
+                                    if msg.startswith(prefix_tok)
+                                    else msg
+                                )
+                        return False
+                continue
             if not _match_single_frontmatter_expectation(target_dict, full_k, exp_v, diagnostics=diagnostics):
                 return False
             continue
 
-        dict_elements = [elem for elem in list_val if isinstance(elem, dict)]
         if not dict_elements:
             for full_k, _, exp_v in group_items:
                 if not _match_single_frontmatter_expectation(target_dict, full_k, exp_v, diagnostics=diagnostics):
@@ -296,15 +314,39 @@ def _evaluate_frontmatter_expectations(
             continue
 
         sub_expectations = {sub_path: exp_v for _, sub_path, exp_v in group_items}
-        if not any(
-            _evaluate_frontmatter_expectations(elem, sub_expectations, diagnostics=None) for elem in dict_elements
-        ):
-            if diagnostics is not None:
-                joined_keys = ", ".join(f"frontmatter.{full_k}" for full_k, _, _ in group_items)
-                diagnostics.append(
-                    f"no single item in frontmatter.{ref} satisfies all correlated expectations ({joined_keys})"
-                )
-            return False
+        if any(_evaluate_frontmatter_expectations(elem, sub_expectations, diagnostics=None) for elem in dict_elements):
+            continue
+
+        # Support correlated multi-value scalar-list selectors (e.g. decisions.id: [DEC-001, DEC-002]
+        # + decisions.status: accepted) where each required scalar value must match an element
+        # satisfying all sibling correlated constraints, while never relaxing list-valued fields (e.g. tags).
+        scalar_list_keys = [
+            (full_k, sub_path, exp_v)
+            for full_k, sub_path, exp_v in group_items
+            if isinstance(exp_v, list)
+            and len(exp_v) > 0
+            and not any(isinstance(_resolve_frontmatter_path(elem, sub_path)[1], list) for elem in dict_elements)
+        ]
+        if len(scalar_list_keys) == 1:
+            _sl_full_k, sl_sub_path, sl_values = scalar_list_keys[0]
+            all_items_matched = True
+            for req_val in sl_values:
+                per_val_expectations = {**sub_expectations, sl_sub_path: req_val}
+                if not any(
+                    _evaluate_frontmatter_expectations(elem, per_val_expectations, diagnostics=None)
+                    for elem in dict_elements
+                ):
+                    all_items_matched = False
+                    break
+            if all_items_matched:
+                continue
+
+        if diagnostics is not None:
+            joined_keys = ", ".join(f"frontmatter.{full_k}" for full_k, _, _ in group_items)
+            diagnostics.append(
+                f"no single item in frontmatter.{ref} satisfies all correlated expectations ({joined_keys})"
+            )
+        return False
 
     return True
 

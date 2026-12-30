@@ -16,6 +16,16 @@ decisions:
     rejected_alternatives:
       - option: "Embedded LLM Orchestrator / Agent Daemon"
         reason_rejected: "Couples the specification engine to proprietary model providers, introduces non-deterministic runtime failures, and violates POL-ZERO-AI-CALL-DEPENDENCY."
+  - id: DEC-SYS-PROPORTIONAL-SECURITY-ENVELOPE
+    title: "Enforce Proportional Git-Repo Security Boundaries Without Kernel-Grade TOCTOU or Custom Parser WAFs"
+    decision: "Bound Eidos's security engineering to its real trust boundaries—untrusted fork-PR read-only CI execution (Git ref argument safety, safe YAML parsing via fastyaml-rs safe_load_yaml, simple repo-root path containment, crash/ReDoS resilience), browser-to-localhost portal isolation (Host/Origin/Sec-Fetch-Site and CORP/framing headers), standard static-portal XSS hygiene (markdown-it html: false, DOMPurify, and Mermaid securityLevel 'strict' + native secure keys/dompurifyConfig), and Eidos's own CI/release/DevContainer supply chain—while explicitly excluding local concurrent same-user TOCTOU attackers, adversarial $PWD shell-state smuggling, custom dual-language Mermaid/CSS parser WAFs, and multi-tenant host isolation from Eidos's threat model (pre-existing legacy hardening invariants remain in force until explicitly simplified or retired via dedicated follow-up SpecDeltas)."
+    rationale: "Eidos lives inside developer-controlled Git repositories where code execution already exists at the repo boundary during local development, builds, and tests. Defending against concurrent same-user OS attackers or re-implementing upstream Mermaid/CSS parsers in custom WAFs adds thousands of lines of brittle code and platform-specific edge cases without meaningfully reducing real-world risk, whereas container/orchestrator isolation (e.g. eidos-factory sandboxes) belongs in the host runner."
+    rejected_alternatives:
+      - option: "Treat Eidos as a multi-tenant network service / setuid binary requiring local TOCTOU elimination and custom Mermaid/CSS tokenizers"
+        reason_rejected: "Inflates workspace and portal modules by thousands of lines, breaks legitimate OS mount/symlink and Mermaid workflows, and generates recurring audit churn outside Eidos's deployment envelope."
+      - option: "Drop all security boundaries on the assumption that every repository input is always fully trusted"
+        reason_rejected: "Leaves real, low-cost boundaries exposed—specifically unreviewed fork PRs in lint-only CI workflows (Git argument injection and symlink host-file exfiltration), browser-to-localhost DNS rebinding on eidos portal serve, and shared-origin XSS on published static portals."
+    graduated_from: DLT-2026-248-CODIFY-PROPORTIONAL-FF31
 ---
 # Eidos System Definition
 
@@ -38,6 +48,27 @@ decisions:
 - **Deployment & Trust Boundary**: Local single-developer workstations, Dev Containers, and CI runners operating on developer-controlled Git repositories (not a multi-tenant network service; the Living Web Portal serves local/static read-only bundles).
 - **Scale & Runtime Bounds**: Offline CPU-only execution (`POL-ZERO-AI-CALL-DEPENDENCY`), Python 3.11+ across Linux/macOS/Windows, and local SQLite FTS5 indexing scaled for repository-local corpora (tens to low thousands of specs and source files).
 - **Explicit Non-Goals**: Inbound/runtime LLM API calls or autonomous agent daemons (`DEC-SYS-ZERO-AI-SUBSTRATE`), standalone ADRs, backward-compatibility shims for retired specs/CLIs, and distributed remote multi-writer database state.
+
+### In-Scope Security Trust Boundaries (`DEC-SYS-PROPORTIONAL-SECURITY-ENVELOPE`)
+
+Security controls in Eidos MUST stay proportional to the following concrete, reachable boundaries:
+
+- **Untrusted Fork PRs in Read-Only / Lint CI**: Prevent Git argument injection (`--end-of-options`, reject leading `-` refs), use safe YAML loading (`safe_load_yaml` via `fastyaml-rs` / `fast_yaml.safe_load`), avoid catastrophic regex backtracking (ReDoS), and enforce simple repository-root containment (`resolved.is_relative_to(repo_root.resolve())`) so a PR-committed symlink cannot exfiltrate host files into CI logs/portal bundles or write outside the repository.
+- **Browser-to-Localhost Isolation (`eidos portal serve`)**: Enforce `Host`, `Origin`, and `Sec-Fetch-Site` validation alongside `Cross-Origin-Resource-Policy: same-origin`, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, and zero wildcard CORS so untrusted browser tabs cannot scrape proprietary architecture specs via DNS rebinding or cross-origin fetches.
+- **Published Static Portal XSS Hygiene (`eidos portal build`)**: Rely on standard upstream defenses—`markdown-it` with `html: false`, `DOMPurify` (`SANITIZE_DOM: true`), and Mermaid `securityLevel: "strict"` with native `secure` keys and `dompurifyConfig`—plus safe JSON script-delimiter escaping (`\u003c!--`, `<\/`) for portals hosted on shared origins (e.g., GitHub Pages or internal corporate docs hosts).
+- **Eidos Distribution Supply Chain**: Keep Eidos's own GitHub Actions release/Dependabot workflows and OCI Dev Container Feature (`devcontainer-features/src/eidos/install.sh`) pinned and free of unverified remote script execution.
+
+### Explicit Security Non-Goals
+
+Adversarial reviews, bug hunts, and SpecDeltas MUST treat the following threat classes as **out of scope** for Eidos (do not add complexity or file blockers for them):
+
+- **Local Concurrent Same-User TOCTOU Attackers**: Defending against a malicious local process running as the same OS user racing `safe_rmtree` (`dir_fd`/`O_NOFOLLOW`/`samestat`/`st_dev` choreography) or swapping `eidos/.cache/index.db` / `-wal` / `-shm` / `.lock` inodes mid-process. Once an attacker has same-user local code execution, racing a developer CLI yields no new privilege.
+- **Adversarial Shell-State / `$PWD` Smuggling**: Detecting `cd -L` into symlinked subdirectories via `$PWD` environment heuristics or policing host symlinks outside the repository root (simple repo-root containment automatically tolerates OS mount symlinks like `/var -> /private/var` and Dev Container mounts without ambient-stop tables).
+- **Custom Dual-Language Parser/Tokenizer WAFs**: Re-implementing Mermaid diagram grammars, Mermaid `@{...}` YAML shape scanners, entity-sentinel decoders, or CSS tokenizers/selector validators on top of Mermaid `securityLevel: "strict"` and `DOMPurify`. If stronger untrusted-diagram isolation is ever required on a shared web origin, prefer browser-native CSP or iframe sandboxing over custom parser WAFs.
+- **Multi-Tenant Host or Autonomous Agent Sandboxing**: Isolating untrusted AI coding agents, multi-tenant API callers, or cross-repository host environments belongs to the outer orchestrator/container runtime (such as container sandboxes, read-only mounts, and environment stripping in `eidos-factory`), not inside the local Eidos CLI.
+
+> [!NOTE]
+> **Proportional Hardening Status**: Legacy out-of-envelope controls—including custom dual-language Mermaid/YAML/CSS parser WAFs, `safe_rmtree` same-user `dir_fd`/inode TOCTOU choreography, SQLite sidecar symlink checks, and `$PWD`/outermost-`.git` ambient-stop heuristics—have been simplified or retired via `DLT-2026-250-SIMPLIFY-PROPORTIONAL-5761`. Apply `DEC-SYS-PROPORTIONAL-SECURITY-ENVELOPE` to bound all new work, adversarial reviews, and future SpecDeltas to the in-scope trust boundaries above.
 
 ## Executive Summary
 

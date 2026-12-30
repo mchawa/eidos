@@ -1253,6 +1253,8 @@ mutations:
 def test_core_and_cli_modules_import_without_cycles():
     """DLT-2026-038: modules import cleanly in a fresh interpreter, in any order, with an acyclic module-level graph."""
     import ast
+    import concurrent.futures
+    import os
     import subprocess
     import sys
 
@@ -1284,16 +1286,22 @@ def test_core_and_cli_modules_import_without_cycles():
 
     # 1. Fresh-interpreter import of every module on its own, and all modules in reverse order.
     env_code = "import importlib, sys\nfor n in sys.argv[1:]:\n    importlib.import_module(n)\n"
-    pythonpath = str(src_root)
+    sub_env = {**os.environ, "PYTHONPATH": str(src_root)}
     names = sorted(modules)
-    for order in [[n] for n in names] + [list(reversed(names))]:
+    orders = [[n] for n in names] + [list(reversed(names))]
+
+    def _run_import_check(order: list[str]) -> tuple[list[str], subprocess.CompletedProcess[str]]:
         proc = subprocess.run(
             [sys.executable, "-c", env_code, *order],
             capture_output=True,
             text=True,
-            env={**__import__("os").environ, "PYTHONPATH": pythonpath},
+            env=sub_env,
         )
-        assert proc.returncode == 0, f"import of {order[:2]}... failed:\n{proc.stderr}"
+        return order, proc
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 4)) as executor:
+        for order, proc in executor.map(_run_import_check, orders):
+            assert proc.returncode == 0, f"import of {order[:2]}... failed:\n{proc.stderr}"
 
     # 2. Module-level (not function-local) imports among these modules form a DAG.
     graph: dict[str, set[str]] = {}

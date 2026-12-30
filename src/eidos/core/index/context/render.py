@@ -28,9 +28,49 @@ _QUERY_ECHO_COMPACT_LIMITS: dict[str, tuple[int, int, int, int]] = {
     "guardrails": (2, 120, 100, 80),
     "deep": (4, 240, 160, 120),
 }
+_SOURCE_PATH_COMPACT_LIMITS: dict[str, tuple[int, int]] = {
+    "anchor": (2, 120),
+    "guardrails": (4, 240),
+    "deep": (8, 480),
+}
+_SOURCE_PATH_MINIMAL_LIMITS: dict[str, tuple[int, int]] = {
+    "anchor": (1, 72),
+    "guardrails": (2, 120),
+    "deep": (3, 180),
+}
 
 _STRUCTURAL_STRIP_TABLE = str.maketrans("", "", "{}[]:,\"'`|")
 _EXPANDED_REASON_PREFIXES = ("DOM-", "DS-", "PER-", "CLT-", "UIC-", "SCR-", "FLOW-")
+
+
+def project_source_path(raw_sp: Any, *, tier: str = "guardrails", compact_level: int = 0) -> Any:
+    """Bound long component ``source_path`` lists/strings under token budget pressure (unchanged at level 0)."""
+    if compact_level <= 0 or not raw_sp:
+        return raw_sp
+    limits_map = _SOURCE_PATH_MINIMAL_LIMITS if compact_level >= 2 else _SOURCE_PATH_COMPACT_LIMITS
+    max_items, max_chars = limits_map.get(tier, limits_map["guardrails"])
+    if isinstance(raw_sp, list):
+        entries = [str(x) for x in raw_sp if str(x)]
+        if not entries:
+            return []
+        kept: list[str] = []
+        used_chars = 0
+        for item in entries:
+            if len(kept) >= max_items:
+                break
+            if kept and used_chars + len(item) + 2 > max_chars:
+                break
+            if not kept and len(item) > max_chars:
+                kept.append(_clip_text(item, max_chars))
+                break
+            kept.append(item)
+            used_chars += len(item) + (2 if len(kept) > 1 else 0)
+        remaining = len(entries) - len(kept)
+        if remaining > 0:
+            kept.append(f"... (+{remaining} more)")
+        return kept
+    sp_str = str(raw_sp)
+    return _clip_text(sp_str, max_chars) if len(sp_str) > max_chars else raw_sp
 
 
 def collect_component_decisions(comp: dict[str, Any]) -> list[dict[str, Any]]:
@@ -255,6 +295,7 @@ def render_slice_markdown(slice_obj: Any) -> str:
     compact_metadata = bool(getattr(slice_obj, "_compact_metadata", False))
     drop_anchor_decisions = bool(getattr(slice_obj, "_drop_anchor_decisions", False))
     compact_memories = bool(getattr(slice_obj, "_compact_memories", False))
+    compact_source_paths = int(getattr(slice_obj, "_compact_source_paths", 0))
     lines = [
         f"# 🧭 Eidos Architectural Context Slice ({slice_obj.tier.upper()} Tier)",
         "",
@@ -288,7 +329,11 @@ def render_slice_markdown(slice_obj: Any) -> str:
         title = comp.get("title", cid)
         ctype = comp.get("container_type", "service")
         runtime = comp.get("runtime", "N/A")
-        raw_sp = comp.get("source_path", "")
+        raw_sp = project_source_path(
+            comp.get("source_path", ""),
+            tier=slice_obj.tier,
+            compact_level=compact_source_paths,
+        )
         pkg = ", ".join(str(x) for x in raw_sp) if isinstance(raw_sp, list) else str(raw_sp or "")
         is_comp = comp.get("type") == "tech/component" or cid.startswith("CMP-")
         is_secondary = slice_obj._is_secondary_dependency(cid)
@@ -595,6 +640,16 @@ def enforce_token_budget(
 
     original_memories = list(slice_obj.memories)
 
+    def _compact_source_paths_step(target_level: int) -> None:
+        if slice_obj._exceeds_budget(budget) and slice_obj._compact_source_paths < target_level:
+            has_long_sp = any(
+                (isinstance(sp := c.get("source_path"), list) and len(sp) > 1) or (isinstance(sp, str) and len(sp) > 72)
+                for c in slice_obj.components
+            )
+            if has_long_sp:
+                slice_obj._compact_source_paths = target_level
+                slice_obj._invalidate_budget_cache()
+
     def _prune_memories_first() -> None:
         # Stage 0: Secondary team memories always yield before any architectural entity or invariant.
         if not slice_obj.memories or not slice_obj._exceeds_budget(budget):
@@ -678,9 +733,11 @@ def enforce_token_budget(
             slice_obj._compact_decisions = True
             slice_obj._prune_matched_reasons()
             slice_obj._invalidate_budget_cache()
+        _compact_source_paths_step(1)
         if slice_obj._exceeds_budget(budget) and not slice_obj._drop_anchor_decisions:
             slice_obj._drop_anchor_decisions = True
             slice_obj._invalidate_budget_cache()
+        _compact_source_paths_step(2)
         slice_obj._prune_matched_reasons()
         slice_obj._invalidate_budget_cache()
         _backfill_memories_into_headroom()
@@ -813,6 +870,8 @@ def enforce_token_budget(
         slice_obj._pop_item(slice_obj.contracts)
     while len(slice_obj.components) > 1 and slice_obj._exceeds_budget(budget):
         slice_obj._pop_item(slice_obj.components)
+    _compact_source_paths_step(1)
+    _compact_source_paths_step(2)
 
     slice_obj._prune_matched_reasons()
     slice_obj._invalidate_budget_cache()

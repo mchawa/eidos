@@ -1,7 +1,10 @@
 """Installation and workspace health diagnostics (`eidos doctor`)."""
 
+import contextlib
+import os
 import shutil
 import sqlite3
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -33,7 +36,7 @@ from eidos.core.lifecycle.memory import _has_memory_targets, list_memories
 from eidos.core.spec.validator import SpecValidator
 from eidos.core.workspace.config import CONFIG_FILENAME
 from eidos.core.workspace.project import _has_symlink_loop, find_git_root
-from eidos.plugin.managed_block import is_managed_block_opted_out, read_managed_block
+from eidos.plugin.managed_block import _find_unclosed_eof_fence, is_managed_block_opted_out, read_managed_block
 from eidos.plugin.version import (
     check_cli_update_status,
     check_plugin_version_status,
@@ -77,9 +80,24 @@ def _check_onboarding_governance(plugin_root: Path) -> dict[str, Any]:
             )
         else:
             if block is None or not block.inner.strip():
-                agents_md_ok = False
-                agents_md_status = "missing_block"
-                detail = f"Missing or wiped Eidos managed block in {agents_path}; run 'eidos init --force' to restore"
+                unclosed_fence = None
+                if block is None:
+                    with contextlib.suppress(OSError, UnicodeDecodeError):
+                        unclosed_fence = _find_unclosed_eof_fence(agents_path.read_text(encoding="utf-8-sig"))
+                if unclosed_fence is not None:
+                    fence_char, fence_len, fence_line = unclosed_fence
+                    agents_md_ok = False
+                    agents_md_status = "malformed"
+                    detail = (
+                        f"Unclosed fenced code block ({fence_char * fence_len} at line {fence_line}) in {agents_path} "
+                        "extends to EOF; close the fence and re-run 'eidos init'"
+                    )
+                else:
+                    agents_md_ok = False
+                    agents_md_status = "missing_block"
+                    detail = (
+                        f"Missing or wiped Eidos managed block in {agents_path}; run 'eidos init --force' to restore"
+                    )
             else:
                 agents_md_ok = True
                 agents_md_status = "valid"
@@ -93,6 +111,26 @@ def _check_onboarding_governance(plugin_root: Path) -> dict[str, Any]:
         "agents_md_ok": agents_md_ok,
         "detail": detail,
     }
+
+
+def _detect_eidos_dir_access_issue(eidos_dir: Path) -> str | None:
+    """Return an error diagnostic when ``eidos_dir`` exists as a non-directory or is unreadable/unsearchable."""
+    try:
+        st = eidos_dir.stat()
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        return f"Specifications directory '{eidos_dir}' is unreadable ({exc})"
+    if not stat.S_ISDIR(st.st_mode):
+        return f"Specifications path '{eidos_dir}' exists but is not a directory"
+    try:
+        with os.scandir(eidos_dir) as it:
+            next(it, None)
+        with contextlib.suppress(FileNotFoundError):
+            (eidos_dir / "system.md").stat()
+    except OSError as exc:
+        return f"Specifications directory '{eidos_dir}' is unreadable ({exc})"
+    return None
 
 
 def _check_open_deltas(
@@ -336,18 +374,26 @@ def doctor_cmd(
     cli_on_path = bool(path_bin)
     cli_ok = bool(eidos_bin)
 
-    git_ok = False
+    git_probe_dirs: list[Path] = [repo_root]
+    probe_extra = explicit_raw if explicit_raw is not None else Path.cwd()
+    if ".git" in probe_extra.parts and _safe_resolve(probe_extra) != _safe_resolve(repo_root):
+        git_probe_dirs.append(probe_extra)
+
+    git_ok = True
     try:
-        res = subprocess.run(
-            ["git", "rev-parse", "--is-inside-work-tree"],
-            cwd=str(repo_root),
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            check=False,
-        )
-        git_ok = res.returncode == 0
+        for probe_dir in git_probe_dirs:
+            res = subprocess.run(
+                ["git", "rev-parse", "--is-inside-work-tree"],
+                cwd=str(probe_dir),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                check=False,
+            )
+            if res.returncode != 0 or res.stdout.strip() != "true":
+                git_ok = False
+                break
     except OSError:
         git_ok = False
 
@@ -376,9 +422,13 @@ def doctor_cmd(
     }
 
     with cli_error_boundary(json_output=json_output):
-        specs_exist = (
-            (not has_eidos_symlink_issue) and (not _has_symlink_loop(raw_eidos)) and has_eidos_markers(eidos_dir)
+        eidos_dir_access_issue = (
+            None
+            if (has_eidos_symlink_issue or _has_symlink_loop(raw_eidos))
+            else _detect_eidos_dir_access_issue(eidos_dir)
         )
+        has_eidos_dir_issue = has_eidos_symlink_issue or (eidos_dir_access_issue is not None)
+        specs_exist = (not has_eidos_dir_issue) and (not _has_symlink_loop(raw_eidos)) and has_eidos_markers(eidos_dir)
         safe_specs_exist = specs_exist
         specs_valid = False
         total_specs = 0
@@ -409,6 +459,8 @@ def doctor_cmd(
 
         if has_eidos_symlink_issue and ws.symlink_error is not None:
             living_specs_detail = ws.symlink_error
+        elif eidos_dir_access_issue is not None:
+            living_specs_detail = eidos_dir_access_issue
         elif not specs_exist:
             living_specs_detail = "Run 'eidos init' to initialize"
         elif specs_valid:
@@ -515,7 +567,7 @@ def doctor_cmd(
         cli_ok
         and git_ok
         and checks["repo_config"]["ok"]
-        and not has_eidos_symlink_issue
+        and not has_eidos_dir_issue
         and (not specs_exist or (specs_valid and index_ok))
         and checks["agent_plugin"]["ok"]
         and checks["agents_md"]["ok"]
@@ -568,7 +620,7 @@ def doctor_cmd(
     table.add_row(
         "Living Specifications",
         "[bold red]FAIL[/bold red]"
-        if has_eidos_symlink_issue
+        if has_eidos_dir_issue
         else (
             "[bold green]PASS[/bold green]"
             if (specs_exist and specs_valid)

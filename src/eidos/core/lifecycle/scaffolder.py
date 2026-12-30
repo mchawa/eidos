@@ -86,12 +86,12 @@ from eidos.core.lifecycle.spec_schema_info import (
 from eidos.core.spec.parser import _parse_spec_content, parse_spec_file
 from eidos.core.spec.validator import SpecValidator
 from eidos.core.workspace.assets import render_spec_template
-from eidos.core.workspace.config import _ambient_stop_ancestors, _is_root_mount_exemption
+from eidos.core.workspace.config import _find_nearest_git_root
 from eidos.core.workspace.project import (
     _safe_resolve_or_none,
 )
 from eidos.core.workspace.safe_fs import safe_mkdir, safe_unlink, safe_write_text
-from eidos.core.workspace.workspace_context import validate_contained_path
+from eidos.core.workspace.workspace_context import find_symlink_ancestor, validate_contained_path
 
 
 def _validate_scaffold_entity_id(raw_id: str, doc_id: str) -> None:
@@ -185,13 +185,11 @@ def create_spec(
     body: str
 
     eidos_abs = Path(os.path.normpath(str(eidos_dir if eidos_dir.is_absolute() else (Path.cwd() / eidos_dir))))
-    stop_ancestors = _ambient_stop_ancestors()
-    git_stop: Path | None = None
-    for anc in reversed(eidos_abs.parents):
-        if anc in stop_ancestors or _is_root_mount_exemption(anc):
-            git_stop = None
-        elif git_stop is None and not anc.is_symlink() and (anc / ".git").exists():
-            git_stop = anc
+    git_stop = _find_nearest_git_root(eidos_abs)
+    if (sym_anc := find_symlink_ancestor(eidos_dir / "system.md", repo_root=git_stop)) is not None:
+        raise ValueError(
+            f"Parent directory '{sym_anc}' of '{eidos_dir}' is a symlink; refusing to write through symlink."
+        )
     eidos_resolved = validate_contained_path(eidos_dir, root=None, stop_at=git_stop, error_cls=ValueError)
 
     specs_by_id = _scan_live_specs_by_id(eidos_dir)

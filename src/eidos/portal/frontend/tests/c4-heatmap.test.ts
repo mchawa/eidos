@@ -1,7 +1,5 @@
 // @vitest-environment jsdom
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 import * as React from "react";
-import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { ArchitectureView } from "@/components/views/ArchitectureView";
 import { HomeView } from "@/components/views/HomeView";
@@ -15,6 +13,13 @@ import {
 } from "@/lib/c4Highlight";
 import { EntityLabelProvider } from "@/lib/presentation";
 import type { PortalData } from "@/types";
+import {
+  RAW_ENTITY_ID_RE,
+  flushUi,
+  makePortalData,
+  mountElement,
+  unmountAllMounted,
+} from "./helpers";
 
 const LEVEL2_MERMAID = `graph TD
   CNT_BILLING_SVC["Billing Service"] --> CNT_LEDGER_DB["Ledger Store"]
@@ -24,75 +29,52 @@ const LEVEL3_MERMAID = `graph TD
   mod_CMP_INVOICE_ENGINE["Invoice Engine"] --> mod_CMP_TAX_CALC["Tax Calculator"]
   mod_CMP_INVOICE_ENGINE --> peer_CNT_LEDGER_DB["Ledger Store"]`;
 
-vi.mock("@/lib/mermaid", () => ({
-  getConfiguredMermaid: async () => ({
-    render: async () => ({ svg: "<svg></svg>" }),
-  }),
-  renderMermaidSvg: async (_id: string, rawCode: string) => {
-    if (rawCode.includes("mod_CMP_INVOICE_ENGINE")) {
-      return {
-        svg: `<svg viewBox="0 0 600 300">
+vi.mock("@/lib/mermaid", async () => {
+  const { createMermaidMockModule } = await import("./helpers");
+  return createMermaidMockModule({
+    configuredSvg: "<svg></svg>",
+    renderSvg: (_id, rawCode) => {
+      if (rawCode.includes("mod_CMP_INVOICE_ENGINE")) {
+        return {
+          svg: `<svg viewBox="0 0 600 300">
           <g class="node" id="flowchart-mod_CMP_INVOICE_ENGINE-1" data-id="mod_CMP_INVOICE_ENGINE"><rect width="120" height="40"/></g>
           <g class="node" id="flowchart-mod_CMP_TAX_CALC-2" data-id="mod_CMP_TAX_CALC"><rect width="120" height="40"/></g>
           <g class="node" id="flowchart-peer_CNT_LEDGER_DB-3" data-id="peer_CNT_LEDGER_DB"><rect width="120" height="40"/></g>
         </svg>`,
-      };
-    }
-    if (rawCode.includes("CNT_BILLING_SVC")) {
-      return {
-        svg: `<svg viewBox="0 0 600 300">
+        };
+      }
+      if (rawCode.includes("CNT_BILLING_SVC")) {
+        return {
+          svg: `<svg viewBox="0 0 600 300">
           <g class="node" id="flowchart-CNT_BILLING_SVC-1" data-id="CNT_BILLING_SVC"><rect width="120" height="40"/></g>
           <g class="node" id="flowchart-CNT_IDENTITY_SVC-2" data-id="CNT_IDENTITY_SVC"><rect width="120" height="40"/></g>
           <g class="node" id="flowchart-CNT_LEDGER_DB-3" data-id="CNT_LEDGER_DB"><rect width="120" height="40"/></g>
           <path class="flowchart-link" data-edge="true" data-id="L_CNT_BILLING_SVC_CNT_LEDGER_DB_0" d="M0,0 L10,10"/>
           <path class="flowchart-link" data-edge="true" data-id="L_CNT_IDENTITY_SVC_CNT_LEDGER_DB_1" d="M0,0 L10,10"/>
         </svg>`,
+        };
+      }
+      return {
+        svg: `<svg viewBox="0 0 400 200"><g class="node" id="flowchart-SYS_ACME-0" data-id="SYS_ACME"><rect width="100" height="40"/></g></svg>`,
       };
-    }
-    return {
-      svg: `<svg viewBox="0 0 400 200"><g class="node" id="flowchart-SYS_ACME-0" data-id="SYS_ACME"><rect width="100" height="40"/></g></svg>`,
-    };
-  },
-  sanitizeMermaidCode: (src: string) => src,
-}));
-
-const RAW_ENTITY_ID_RE =
-  /\b(?:SYS|DOM|CAP|POL|PER|INV|DEC|CNT|CMP|CTR|DS|CLT|SCR|UIC|FLOW|DLT|EXP)-[A-Z0-9_-]+\b/i;
+    },
+  });
+});
 
 function buildHeatmapPortalFixture(): PortalData {
-  return {
+  return makePortalData({
     overview: {
       system_id: "SYS-ACME",
       system_title: "Acme Finance Platform",
       total_specs: 6,
       valid_specs: 6,
-      is_clean: true,
       domains_count: 1,
       capabilities_count: 1,
-      policies_count: 0,
-      personas_count: 0,
       components_count: 3,
-      contracts_count: 0,
-      deltas_count: 0,
-      invariants_count: 0,
-      decisions_count: 0,
     },
-    validation: {
-      is_clean: true,
-      total_docs: 6,
-      valid_docs: 6,
-      schema_errors: {},
-      broken_references: [],
-      warnings: [],
-      warning_count: 0,
-    },
+    validation: { total_docs: 6, valid_docs: 6 },
     governance_health: {
-      source_ownership: {
-        total_code_files: 12,
-        owned_code_files: 12,
-        coverage_pct: 100,
-        unowned_files: [],
-      },
+      source_ownership: { total_code_files: 12, owned_code_files: 12, coverage_pct: 100 },
       public_surface: {
         total_components: 3,
         documented_components: 3,
@@ -102,7 +84,6 @@ function buildHeatmapPortalFixture(): PortalData {
         documented_entities: 6,
         coverage_pct: 100,
       },
-      contracts: { total_active: 0, verified_with_spec_file: 0, coverage_pct: 100 },
       capabilities: {
         total_active: 1,
         with_bound_invariants: 1,
@@ -110,8 +91,6 @@ function buildHeatmapPortalFixture(): PortalData {
         bound_invariants: 2,
         coverage_pct: 100,
       },
-      validation: { is_clean: true, error_count: 0, warning_count: 0 },
-      ratchet_debt: { entry_count: 0, total_max_imports: 0 },
       hotspots: [
         {
           entity_id: "CMP-INVOICE-ENGINE",
@@ -202,6 +181,8 @@ function buildHeatmapPortalFixture(): PortalData {
           { id: "CMP-INVOICE-ENGINE", title: "Invoice Engine", responsibility: "Generates invoices." },
           { id: "CMP-TAX-CALC", title: "Tax Calculator", responsibility: "Applies tax rules." },
         ],
+        dependencies: {},
+        contracts: {},
       },
       {
         id: "CNT-IDENTITY-SVC",
@@ -216,6 +197,8 @@ function buildHeatmapPortalFixture(): PortalData {
         internal_components: [
           { id: "CMP-TOKEN-SIGNER", title: "Token Signer", responsibility: "Issues tokens." },
         ],
+        dependencies: {},
+        contracts: {},
       },
       {
         id: "CNT-LEDGER-DB",
@@ -228,21 +211,10 @@ function buildHeatmapPortalFixture(): PortalData {
         tier: "tier_persistence",
         tier_name: "Persistence Layer",
         internal_components: [],
+        dependencies: {},
+        contracts: {},
       },
     ],
-    contracts: [],
-    domains: [],
-    capabilities: [],
-    personas: [],
-    policies: [],
-    invariants: [],
-    deltas: { proposed: [], in_review: [], approved: [], applied: [] },
-    design_systems: [],
-    ui_components: [],
-    clients: [],
-    flows: [],
-    screens: [],
-    explorations: [],
     diagrams: {
       c4_context: `graph TD\nSYS_ACME["Acme Finance Platform"]`,
       c4_containers: LEVEL2_MERMAID,
@@ -250,25 +222,10 @@ function buildHeatmapPortalFixture(): PortalData {
         "CNT-BILLING-SVC": LEVEL3_MERMAID,
       },
     },
-    specs: [],
-  };
+  });
 }
 
-let mountedRoot: Root | null = null;
-let mountedContainer: HTMLElement | null = null;
-
-afterEach(async () => {
-  if (mountedRoot) {
-    await React.act(async () => {
-      mountedRoot!.unmount();
-    });
-    mountedRoot = null;
-  }
-  if (mountedContainer && mountedContainer.parentNode) {
-    mountedContainer.parentNode.removeChild(mountedContainer);
-  }
-  mountedContainer = null;
-});
+afterEach(unmountAllMounted);
 
 describe("C4 governance risk heatmap overlay", () => {
   test("aggregates max(component.risk_score) onto containers and keeps restoreC4SvgStyles orthogonal", () => {
@@ -332,22 +289,15 @@ describe("C4 governance risk heatmap overlay", () => {
     const data = buildHeatmapPortalFixture();
     // Blank container_a_title to verify EntityLabelProvider labelIndex fallback without raw IDs
     data.governance_health!.shadow_boundary_violations![0].container_a_title = "";
-    mountedContainer = document.createElement("div");
-    document.body.appendChild(mountedContainer);
-    mountedRoot = createRoot(mountedContainer);
 
-    await React.act(async () => {
-      mountedRoot!.render(
-        React.createElement(
-          EntityLabelProvider,
-          { data },
-          React.createElement(ArchitectureView, { data })
-        )
-      );
-    });
-    await React.act(async () => {
-      await new Promise((r) => setTimeout(r, 30));
-    });
+    await mountElement(
+      React.createElement(
+        EntityLabelProvider,
+        { data },
+        React.createElement(ArchitectureView, { data })
+      )
+    );
+    await flushUi();
 
     // Level 1: heatmap toggle is hidden
     expect(document.getElementById("c4HeatmapToggle")).toBeNull();
@@ -356,9 +306,7 @@ describe("C4 governance risk heatmap overlay", () => {
     await React.act(async () => {
       document.getElementById("btnC4Level2")!.click();
     });
-    await React.act(async () => {
-      await new Promise((r) => setTimeout(r, 30));
-    });
+    await flushUi();
 
     const toggle = document.getElementById("c4HeatmapToggle") as HTMLButtonElement;
     expect(toggle).not.toBeNull();
@@ -387,9 +335,7 @@ describe("C4 governance risk heatmap overlay", () => {
     await React.act(async () => {
       document.getElementById("btnC4Level3")!.click();
     });
-    await React.act(async () => {
-      await new Promise((r) => setTimeout(r, 30));
-    });
+    await flushUi();
     const l3Invoice = document.querySelector('#c4ActiveDiagram [data-id="mod_CMP_INVOICE_ENGINE"]')!;
     const l3Tax = document.querySelector('#c4ActiveDiagram [data-id="mod_CMP_TAX_CALC"]')!;
     const l3Peer = document.querySelector('#c4ActiveDiagram [data-id="peer_CNT_LEDGER_DB"]')!;
@@ -404,23 +350,18 @@ describe("C4 governance risk heatmap overlay", () => {
     data.governance_health!.hotspots![0].container_title = "";
     data.governance_health!.hotspots![0].commit_count = 1;
     data.governance_health!.hotspots![0].title = "CMP-INVOICE-ENGINE";
-    mountedContainer = document.createElement("div");
-    document.body.appendChild(mountedContainer);
-    mountedRoot = createRoot(mountedContainer);
 
-    await React.act(async () => {
-      mountedRoot!.render(
-        React.createElement(
-          EntityLabelProvider,
-          { data },
-          React.createElement(HomeView, {
-            data,
-            onNavigateTab: () => {},
-            onInspectSpec: () => {},
-          })
-        )
-      );
-    });
+    await mountElement(
+      React.createElement(
+        EntityLabelProvider,
+        { data },
+        React.createElement(HomeView, {
+          data,
+          onNavigateTab: () => {},
+          onInspectSpec: () => {},
+        })
+      )
+    );
 
     const card = document.getElementById("governanceHealthCard")!;
     expect(card).not.toBeNull();

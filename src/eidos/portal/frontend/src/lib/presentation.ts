@@ -67,30 +67,62 @@ export function looksLikeRawEntityId(value?: string | null): boolean {
   return Boolean(trimmed) && RAW_ENTITY_ID_RE.test(trimmed);
 }
 
+const MIXED_CASE_ACRONYMS = Object.values(ACRONYMS)
+  .filter((val) => /[a-z]/.test(val) && /[A-Z]/.test(val) && !/^[A-Z][a-z]+$/.test(val))
+  .sort((a, b) => b.length - a.length);
+
+const MIXED_CASE_ACRONYM_RE =
+  MIXED_CASE_ACRONYMS.length > 0
+    ? new RegExp(
+        `(${MIXED_CASE_ACRONYMS.map((v) => v.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})(?=$|[A-Z0-9])`
+      )
+    : null;
+
+function formatHumanizedWord(word: string): string {
+  const low = word.toLowerCase();
+  if (Object.hasOwn(ACRONYMS, low)) return ACRONYMS[low];
+  if (/^[0-9]+$/.test(word)) return word;
+  return word.charAt(0).toUpperCase() + word.slice(1).toLowerCase();
+}
+
 /** Convert snake_case, kebab-case, dotted tokens, CamelCase, or prefixed slugs into clean Title Case. */
 export function humanizeToken(raw?: string | null): string {
   const input = String(raw || "").trim();
   if (!input) return "";
 
-  const withoutPrefix = input.replace(ENTITY_PREFIX_RE, "");
-  const spaced = withoutPrefix
-    .replace(/\.md$/i, "")
-    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
-    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")
-    .replace(/[_./-]+/g, " ")
-    .trim();
+  const withoutPrefix = input.replace(ENTITY_PREFIX_RE, "").replace(/\.md$/i, "");
+  const segments = withoutPrefix.split(/[_./\-\s]+/).filter(Boolean);
+  if (segments.length === 0) return "";
 
-  if (!spaced) return "";
+  const words: string[] = [];
+  for (const seg of segments) {
+    const segLow = seg.toLowerCase();
+    if (Object.hasOwn(ACRONYMS, segLow)) {
+      words.push(ACRONYMS[segLow]);
+      continue;
+    }
 
-  return spaced
-    .split(/\s+/)
-    .map((word) => {
-      const low = word.toLowerCase();
-      if (ACRONYMS[low]) return ACRONYMS[low];
-      if (/^[0-9]+$/.test(word)) return word;
-      return word.charAt(0).toUpperCase() + word.slice(1).toLowerCase();
-    })
-    .join(" ");
+    const pieces = MIXED_CASE_ACRONYM_RE
+      ? seg.split(MIXED_CASE_ACRONYM_RE).filter(Boolean)
+      : [seg];
+    for (const piece of pieces) {
+      const pieceLow = piece.toLowerCase();
+      if (Object.hasOwn(ACRONYMS, pieceLow)) {
+        words.push(ACRONYMS[pieceLow]);
+        continue;
+      }
+      const splitWords = piece
+        .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+        .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")
+        .split(/\s+/)
+        .filter(Boolean);
+      for (const word of splitWords) {
+        words.push(formatHumanizedWord(word));
+      }
+    }
+  }
+
+  return words.join(" ");
 }
 
 /** Normalize a display title (humanizing single-word CamelCase identifiers or raw slugs). */
@@ -705,7 +737,31 @@ export function resolveEntityTitle(
       rawNormPath.includes("/") || /\.md$/i.test(decodedWithoutFragment);
     const hasSourcePath = Boolean(sourcePath && sourcePath.trim());
     const isExplicitRelative =
-      slashTarget.startsWith("./") || slashTarget.startsWith("../");
+      slashTarget.startsWith("./") ||
+      slashTarget.startsWith("../") ||
+      slashTarget.split("/").includes("..");
+
+    if (isPathRef && slashTarget.startsWith("/")) {
+      const hasRootEscape = (rooted: string): boolean => {
+        let depth = 0;
+        for (const seg of rooted.split("/")) {
+          if (!seg || seg === ".") continue;
+          if (seg === "..") {
+            if (depth === 0) return true;
+            depth -= 1;
+          } else {
+            depth += 1;
+          }
+        }
+        return false;
+      };
+      const rawEidosIdx = slashTarget.lastIndexOf("/eidos/");
+      const escapesEidos =
+        rawEidosIdx >= 0 && hasRootEscape("/" + slashTarget.slice(rawEidosIdx + "/eidos/".length));
+      if (hasRootEscape(slashTarget) || escapesEidos) {
+        return humanizeToken(stem || decodedWithoutFragment) || fallback || "";
+      }
+    }
 
     if (isPathRef && hasSourcePath && !slashTarget.startsWith("/")) {
       const relTitle = lookupSourceRelativeTitle(index, withoutFragment, sourcePath!);
@@ -794,10 +850,42 @@ export function isArchivedSpecItem(
 
 /** Extract Markdown ATX heading lines (`# ...`) from a specification body for full-text search indexing. */
 export function extractHeadingSearchText(body?: string | null): string {
-  return String(body || "")
-    .split("\n")
-    .filter((line) => /^#{1,6}\s/.test(line))
-    .join(" ");
+  const lines = String(body || "").replace(/\r\n?/g, "\n").split("\n");
+  const headings: string[] = [];
+  let activeFenceChar: "`" | "~" | null = null;
+  let activeFenceLen = 0;
+
+  for (const line of lines) {
+    if (activeFenceChar !== null) {
+      const closeMatch = /^[ ]{0,3}(`{3,}|~{3,})[ \t]*$/.exec(line);
+      if (
+        closeMatch &&
+        closeMatch[1][0] === activeFenceChar &&
+        closeMatch[1].length >= activeFenceLen
+      ) {
+        activeFenceChar = null;
+        activeFenceLen = 0;
+      }
+      continue;
+    }
+
+    const openMatch = /^[ ]{0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (openMatch) {
+      const fenceChar = openMatch[1][0] as "`" | "~";
+      const info = openMatch[2];
+      if (fenceChar === "~" || !info.includes("`")) {
+        activeFenceChar = fenceChar;
+        activeFenceLen = openMatch[1].length;
+        continue;
+      }
+    }
+
+    if (/^#{1,6}\s/.test(line)) {
+      headings.push(line);
+    }
+  }
+
+  return headings.join(" ");
 }
 
 /** Prefer a pre-resolved human title when distinct from its raw entity ID, otherwise resolve via `index`. */

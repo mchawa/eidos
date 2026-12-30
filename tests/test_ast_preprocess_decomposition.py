@@ -271,9 +271,150 @@ def test_inv_ast_preprocess_decomposed_facade() -> None:
         assert out.count("\n") == sample.count("\n")
 
 
-@settings(max_examples=30, deadline=None)
+_SAFE_TOK_ST = st.from_regex(r"[a-z][a-z0-9_]{2,10}", fullmatch=True)
+_ALL_BLANK_EXTS = (*_ALL_17_SAMPLE_EXTS, ".proto", ".sql", ".sh", "")
+
+
+@st.composite
+def _code_with_comments_and_strings(draw: st.DrawFn) -> tuple[str, str, str, str, bool]:
+    """Generate language-appropriate code with string-literal comment decoys and real comments."""
+    ext = draw(st.sampled_from(_ALL_BLANK_EXTS))
+    keep_token = f"KEEP_{draw(_SAFE_TOK_ST)}"
+    drop_token = f"DROP_{draw(_SAFE_TOK_ST)}"
+    # Inject at least one real comment in ~90% of runs; ~10% have only string decoys to verify zero false blanking.
+    has_real_comment = draw(st.integers(min_value=0, max_value=9)) != 9
+    multiline_block = draw(st.booleans())
+    n_stmts = draw(st.integers(min_value=1, max_value=3))
+
+    def _c_comment(idx: int) -> str:
+        style = draw(st.sampled_from(("line", "block")))
+        if style == "line":
+            return f"// {drop_token}_{idx}"
+        if multiline_block:
+            return f"/* {drop_token}_{idx}\n   {drop_token}_l2_{idx} */"
+        return f"/* {drop_token}_{idx} */"
+
+    lines: list[str] = []
+    if ext in (".py", ".rb"):
+        for idx in range(n_stmts):
+            lines.append(f'v_{idx} = "# {keep_token} // {keep_token}"')
+            if has_real_comment:
+                lines.append(f"# {drop_token}_{idx}")
+    elif ext == ".sh":
+        for idx in range(n_stmts):
+            lines.append(f'echo "# {keep_token}"')
+            if has_real_comment:
+                lines.append(f"# {drop_token}_{idx}")
+    elif ext == ".sql":
+        # blank_comments_outside_strings uses C-style generic fallback for .sql (/* ... */ and //).
+        for idx in range(n_stmts):
+            lines.append(f"SELECT '/* {keep_token} */ -- {keep_token}';")
+            if has_real_comment:
+                if multiline_block:
+                    lines.append(f"/* {drop_token}_{idx}\n   {drop_token}_l2_{idx} */")
+                else:
+                    lines.append(f"/* {drop_token}_{idx} */")
+    elif ext == ".php":
+        lines.append("<?php")
+        for idx in range(n_stmts):
+            lines.append(f'$v_{idx} = "// {keep_token} /* {keep_token} */ # {keep_token}";')
+            if has_real_comment:
+                if draw(st.booleans()):
+                    lines.append(f"# {drop_token}_{idx}")
+                else:
+                    lines.append(_c_comment(idx))
+    elif ext in (".vue", ".svelte"):
+        if draw(st.booleans()):
+            lines.append(f"<template><!-- tpl_{keep_token} --></template>")
+        lines.append('<script lang="ts">')
+        for idx in range(n_stmts):
+            lines.append(f'const v_{idx} = "// {keep_token} /* {keep_token} */";')
+            if has_real_comment:
+                lines.append(_c_comment(idx))
+        lines.append("</script>")
+    elif ext == ".proto":
+        for idx in range(n_stmts):
+            lines.append(f'message M{idx} {{ string s = "// {keep_token} /* {keep_token} */"; }}')
+            if has_real_comment:
+                lines.append(_c_comment(idx))
+    elif ext == ".go":
+        lines.append("package p")
+        for idx in range(n_stmts):
+            lines.append(f'func f{idx}() {{ _ = "// {keep_token} /* {keep_token} */" }}')
+            if has_real_comment:
+                lines.append(_c_comment(idx))
+    elif ext == ".rs":
+        for idx in range(n_stmts):
+            lines.append(f'fn f{idx}() {{ let _s = "// {keep_token} /* {keep_token} */"; }}')
+            if has_real_comment:
+                lines.append(_c_comment(idx))
+    elif ext == ".java":
+        lines.append("class C {")
+        for idx in range(n_stmts):
+            lines.append(f'  void f{idx}() {{ String s = "// {keep_token} /* {keep_token} */"; }}')
+            if has_real_comment:
+                lines.append(f"  {_c_comment(idx)}")
+        lines.append("}")
+    elif ext == ".kt":
+        for idx in range(n_stmts):
+            lines.append(f'fun f{idx}() {{ val s = "// {keep_token} /* {keep_token} */" }}')
+            if has_real_comment:
+                lines.append(_c_comment(idx))
+    elif ext in (".c", ".cpp"):
+        for idx in range(n_stmts):
+            lines.append(f'void f{idx}(void) {{ const char *s = "// {keep_token} /* {keep_token} */"; }}')
+            if has_real_comment:
+                lines.append(_c_comment(idx))
+    elif ext == ".cs":
+        lines.append("class C {")
+        for idx in range(n_stmts):
+            lines.append(f'  void F{idx}() {{ var s = "// {keep_token} /* {keep_token} */"; }}')
+            if has_real_comment:
+                lines.append(f"  {_c_comment(idx)}")
+        lines.append("}")
+    elif ext == ".swift":
+        for idx in range(n_stmts):
+            lines.append(f'func f{idx}() {{ let s = "// {keep_token} /* {keep_token} */" }}')
+            if has_real_comment:
+                lines.append(_c_comment(idx))
+    else:
+        for idx in range(n_stmts):
+            lines.append(f'const v_{idx} = "// {keep_token} /* {keep_token} */";')
+            if has_real_comment:
+                lines.append(_c_comment(idx))
+
+    return ext, "\n".join(lines) + "\n", keep_token, drop_token, has_real_comment
+
+
+@settings(max_examples=200, deadline=None, derandomize=True)
+@given(sample=_code_with_comments_and_strings())
+def test_property_blank_comments_preserves_newlines_and_length_across_all_languages(
+    sample: tuple[str, str, str, str, bool],
+) -> None:
+    """Property: blank_comments_outside_strings erases real comments, preserves string decoys, offsets, and is idempotent."""
+    ext, text, keep_token, drop_token, has_real_comment = sample
+    blanked = blank_comments_outside_strings(text, ext)
+
+    # Exact byte/char length and newline positions preserved
+    assert len(blanked) == len(text)
+    assert [i for i, ch in enumerate(blanked) if ch == "\n"] == [i for i, ch in enumerate(text) if ch == "\n"]
+
+    # Idempotence: blanking an already-blanked buffer is a no-op
+    assert blank_comments_outside_strings(blanked, ext) == blanked
+
+    # String literal contents containing comment-like markers always survive intact
+    assert keep_token in blanked
+
+    if has_real_comment:
+        assert blanked != text
+        assert drop_token not in blanked
+    else:
+        assert blanked == text
+
+
+@settings(max_examples=100, deadline=None, derandomize=True)
 @given(
-    ext=st.sampled_from((*_ALL_17_SAMPLE_EXTS, ".proto", ".sql", ".sh", "")),
+    ext=st.sampled_from(_ALL_BLANK_EXTS),
     lines=st.lists(
         st.text(
             alphabet=st.characters(whitelist_categories=("L", "N", "P", "Zs"), blacklist_characters="\r\n"),
@@ -284,12 +425,13 @@ def test_inv_ast_preprocess_decomposed_facade() -> None:
         max_size=8,
     ),
 )
-def test_property_blank_comments_preserves_newlines_and_length_across_all_languages(
+def test_property_blank_comments_arbitrary_text_preserves_offsets_and_determinism(
     ext: str,
     lines: list[str],
 ) -> None:
-    """Property: blank_comments_outside_strings never crashes and preserves exact length and newline count."""
+    """Property: arbitrary Unicode never crashes blank_comments_outside_strings and preserves length, newline positions, and determinism."""
     text = "\n".join(lines) + "\n"
     blanked = blank_comments_outside_strings(text, ext)
+    assert blanked == blank_comments_outside_strings(text, ext)
     assert len(blanked) == len(text)
-    assert blanked.count("\n") == text.count("\n")
+    assert [i for i, ch in enumerate(blanked) if ch == "\n"] == [i for i, ch in enumerate(text) if ch == "\n"]

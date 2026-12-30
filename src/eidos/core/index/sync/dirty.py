@@ -18,7 +18,7 @@ from eidos.core.index.graph.storage import (
     _resolve_conn_db_path,
     json_dumps,
 )
-from eidos.core.index.sync.cochange import is_cochange_dirty
+from eidos.core.index.sync.cochange import _get_index_cochange_git_source, is_cochange_dirty
 from eidos.core.index.sync.code_graph import (
     _BINARY_OR_ARCHIVE_EXTS,
     _CODE_EXTS,
@@ -501,6 +501,7 @@ def reconcile_code_ownership(
         r["rel_path"]
         for r in conn.execute("SELECT rel_path FROM indexed_files WHERE doc_type = 'code/test';").fetchall()
     ]
+    existing_tests_set = set(existing_tests)
     for rel_test in existing_tests:
         if rel_test in processed:
             continue
@@ -561,15 +562,16 @@ def reconcile_code_ownership(
             package_paths=pkg_dirs,
             repo_config=cfg,
         ):
-            if rel_code in manifest:
-                _record_owner(manifest[rel_code])
-                for (prev_eid,) in conn.execute(
-                    "SELECT DISTINCT entity_id FROM code_symbols WHERE file_path = ? AND is_test = 0;",
-                    (rel_code,),
-                ).fetchall():
-                    _record_owner(prev_eid)
-                store_code_symbols(conn, rel_code, [], [])
-                conn.execute("DELETE FROM symbol_mappings WHERE symbol = ? AND kind = 'source_path';", (rel_code,))
+            if rel_code in manifest or (is_explicit_tb and rel_code not in existing_tests_set):
+                if rel_code in manifest:
+                    _record_owner(manifest[rel_code])
+                    for (prev_eid,) in conn.execute(
+                        "SELECT DISTINCT entity_id FROM code_symbols WHERE file_path = ? AND is_test = 0;",
+                        (rel_code,),
+                    ).fetchall():
+                        _record_owner(prev_eid)
+                    store_code_symbols(conn, rel_code, [], [])
+                    conn.execute("DELETE FROM symbol_mappings WHERE symbol = ? AND kind = 'source_path';", (rel_code,))
                 loaded_t = _read_file_stat_bytes(p_file)
                 if loaded_t is None:
                     continue
@@ -720,11 +722,11 @@ def check_index_dirty(index: Any) -> tuple[bool, list[Path], list[Path]]:
         except ValueError:
             return full_str.replace("\\", "/")
 
-    def _check_file_str(full_str: str, rel_key: str, st_mtime: float) -> None:
+    def _check_file_str(full_str: str, rel_key: str, st_mtime: float, *, is_symlink: bool = False) -> None:
         cached = db_files.get(rel_key)
         if not cached:
             to_update.append(Path(full_str))
-        elif abs(st_mtime - cached[0]) > 1e-7:
+        elif is_symlink or abs(st_mtime - cached[0]) > 1e-7:
             try:
                 with open(full_str, "rb") as f:
                     digest = hashlib.sha256(f.read()).hexdigest()
@@ -732,7 +734,7 @@ def check_index_dirty(index: Any) -> tuple[bool, list[Path], list[Path]]:
                 return
             if digest != cached[1]:
                 to_update.append(Path(full_str))
-            else:
+            elif abs(st_mtime - cached[0]) > 1e-7:
                 mtime_refreshes.append((st_mtime, rel_key))
                 db_files[rel_key] = (st_mtime, cached[1])
 
@@ -742,7 +744,7 @@ def check_index_dirty(index: Any) -> tuple[bool, list[Path], list[Path]]:
         rel_p = _rel_path(full_path)
         disk_files.add(rel_p)
         spec_disk_files.add(rel_p)
-        _check_file_str(full_path, rel_p, st_mtime)
+        _check_file_str(full_path, rel_p, st_mtime, is_symlink=os.path.islink(full_path))
 
     # 2. Tracked code, test, and governed text files
     excluded_dirs = STANDARD_EXCLUDED_DIRS
@@ -873,20 +875,33 @@ def check_index_dirty(index: Any) -> tuple[bool, list[Path], list[Path]]:
     def _dir_prefix(p_str: str) -> str:
         return p_str if p_str.endswith(("/", "\\")) else p_str + os.sep
 
-    # Deduplicate child directories whose parent directory is already in tracked_code_dirs
-    top_code_dirs: list[str] = []
-    for d in sorted(tracked_code_dirs, key=os.path.normcase):
-        d_cmp = os.path.normcase(d)
-        if not any(
-            d_cmp == (p_cmp := os.path.normcase(parent)) or d_cmp.startswith(_dir_prefix(p_cmp))
-            for parent in top_code_dirs
-        ):
-            top_code_dirs.append(d)
+    def _dedupe_dirs(dirs: set[str], *, skip_under: tuple[str, ...] | list[str] = ()) -> list[str]:
+        out: list[str] = []
+        for d in sorted(dirs, key=os.path.normcase):
+            d_cmp = os.path.normcase(d)
+            if any(d_cmp == (p := os.path.normcase(par)) or d_cmp.startswith(_dir_prefix(p)) for par in skip_under):
+                continue
+            if not any(d_cmp == (p := os.path.normcase(par)) or d_cmp.startswith(_dir_prefix(p)) for par in out):
+                out.append(d)
+        return out
 
+    # Deduplicate child directories whose parent directory is already in tracked_code_dirs
+    top_code_dirs = _dedupe_dirs(tracked_code_dirs)
     rel_pkg_dirs = {_rel_path(d) for d in tracked_code_dirs if _rel_path(d) not in ("", ".")}
     top_code_prefixes = tuple(
         (pref, os.path.normcase(pref)) for d in top_code_dirs if os.path.isdir(d) for pref in (_dir_prefix(d),)
     )
+
+    def _is_test_rel(rel_p: str, *, skip_fs_resolve: bool) -> bool:
+        return is_polyglot_test_file(
+            rel_p,
+            repo_root=index.root,
+            eidos_dir=index.eidos_dir,
+            package_paths=rel_pkg_dirs,
+            repo_config=cfg,
+            _resolved_root=root_res,
+            _skip_fs_resolve=skip_fs_resolve,
+        )
 
     def _is_covered_by_top_code_dirs(abs_path: str) -> bool:
         if not _is_governed_source_file(abs_path):
@@ -956,15 +971,7 @@ def check_index_dirty(index: Any) -> tuple[bool, list[Path], list[Path]]:
                         continue
                     if ws_exclude and is_excluded_by_config(rel_code, ws_exclude):
                         continue
-                    if test_only and not is_polyglot_test_file(
-                        rel_code,
-                        repo_root=index.root,
-                        eidos_dir=index.eidos_dir,
-                        package_paths=rel_pkg_dirs,
-                        repo_config=cfg,
-                        _resolved_root=root_res,
-                        _skip_fs_resolve=not is_sym,
-                    ):
+                    if test_only and not _is_test_rel(rel_code, skip_fs_resolve=not is_sym):
                         continue
                     if rel_code in disk_files:
                         continue
@@ -973,7 +980,7 @@ def check_index_dirty(index: Any) -> tuple[bool, list[Path], list[Path]]:
                     except OSError:
                         continue
                     disk_files.add(rel_code)
-                    _check_file_str(full_file, rel_code, st.st_mtime)
+                    _check_file_str(full_file, rel_code, st.st_mtime, is_symlink=is_sym)
         except OSError:
             return
 
@@ -981,20 +988,7 @@ def check_index_dirty(index: Any) -> tuple[bool, list[Path], list[Path]]:
         if os.path.isdir(code_dir):
             _scan_code_dir(code_dir)
 
-    top_test_only_dirs: list[str] = []
-    for t_dir in sorted(test_only_dirs, key=os.path.normcase):
-        t_cmp = os.path.normcase(t_dir)
-        if any(
-            t_cmp == (p_cmp := os.path.normcase(parent)) or t_cmp.startswith(_dir_prefix(p_cmp))
-            for parent in top_code_dirs
-        ):
-            continue
-        if not any(
-            t_cmp == (p_cmp := os.path.normcase(parent)) or t_cmp.startswith(_dir_prefix(p_cmp))
-            for parent in top_test_only_dirs
-        ):
-            top_test_only_dirs.append(t_dir)
-    for t_dir in top_test_only_dirs:
+    for t_dir in _dedupe_dirs(test_only_dirs, skip_under=top_code_dirs):
         if os.path.isdir(t_dir):
             _scan_code_dir(t_dir, test_only=True)
 
@@ -1074,7 +1068,7 @@ def check_index_dirty(index: Any) -> tuple[bool, list[Path], list[Path]]:
             except OSError:
                 continue
             disk_files.add(rel_code)
-            _check_file_str(norm_full, rel_code, stat.st_mtime)
+            _check_file_str(norm_full, rel_code, stat.st_mtime, is_symlink=use_sym)
 
     for rel_tracked in db_files:
         if nested_prefixes and rel_tracked.startswith(nested_prefixes):
@@ -1091,11 +1085,12 @@ def check_index_dirty(index: Any) -> tuple[bool, list[Path], list[Path]]:
             ):
                 continue
             orig_tracked_p = root_res / rel_tracked
+            is_tracked_sym = orig_tracked_p.is_symlink()
             # Only retain non-src db_files still matched by an active root-level glob pattern, tracked symlink,
             # or test_binding; moved/removed non-src package_path files are pruned to match sync(force=True).
             if db_doc_types.get(rel_tracked) == "code/source" and not (
                 rel_tracked.startswith("src/")
-                or orig_tracked_p.is_symlink()
+                or is_tracked_sym
                 or any(match_path_pattern(rel_tracked, pat) for pat in root_glob_patterns)
             ):
                 continue
@@ -1115,7 +1110,7 @@ def check_index_dirty(index: Any) -> tuple[bool, list[Path], list[Path]]:
                 except OSError:
                     continue
                 disk_files.add(rel_tracked)
-                _check_file_str(orig_tracked, rel_tracked, stat.st_mtime)
+                _check_file_str(orig_tracked, rel_tracked, stat.st_mtime, is_symlink=is_tracked_sym)
 
     if mtime_refreshes:
         lock_db = _resolve_conn_db_path(conn, getattr(index, "db_path", None))
@@ -1172,6 +1167,7 @@ def check_index_dirty(index: Any) -> tuple[bool, list[Path], list[Path]]:
         nested_dir_strs=nested_dir_strs,
     )
     cc_cfg = cfg.context.cochange
+    cc_git_root, cc_head_ref = _get_index_cochange_git_source(index)
     cochange_dirty = is_cochange_dirty(
         conn,
         index.root,
@@ -1179,6 +1175,8 @@ def check_index_dirty(index: Any) -> tuple[bool, list[Path], list[Path]]:
         window_commits=cc_cfg.window_commits,
         max_files_per_commit=cc_cfg.max_files_per_commit,
         half_life_days=cc_cfg.half_life_days,
+        git_repo_root=cc_git_root,
+        head_ref=cc_head_ref,
     )
     is_dirty = (
         len(to_update) > 0

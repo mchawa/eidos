@@ -26,6 +26,7 @@ from eidos.core.index.ast.indexer import (
 from eidos.core.index.ast.preprocess import matches_bound_test_symbol
 from eidos.core.index.graph.storage import (
     get_cached_spec_document,
+    is_active_entity_status,
     load_spec_validation_cache,
     load_test_binding_cache,
     parse_json_dict,
@@ -699,7 +700,12 @@ def extract_invariants_and_verify(
     return invariants
 
 
-def get_living_specs_catalog(eidos_dir: Path, repo_root: Path | None = None) -> dict[str, list[dict]]:
+def get_living_specs_catalog(
+    eidos_dir: Path,
+    repo_root: Path | None = None,
+    *,
+    include_inactive: bool = False,
+) -> dict[str, list[dict]]:
     """Generate a clean, token-efficient catalog of living capabilities, components, and policies for agents."""
     catalog: dict[str, list[dict]] = {
         "capabilities": [],
@@ -722,6 +728,8 @@ def get_living_specs_catalog(eidos_dir: Path, repo_root: Path | None = None) -> 
 
     idx = get_architectural_index(repo_root=effective_root, eidos_dir=resolved_eidos)
     entities = idx.get_entities()
+    if not include_inactive:
+        entities = [e for e in entities if is_active_entity_status(e.get("status"))]
 
     for ent in entities:
         dtype = ent.get("type", "")
@@ -790,7 +798,7 @@ def recommend_invariants_for_unbound_tests(
 ) -> dict[str, list[dict[str, Any]]]:
     """Recommend candidate ``INV-*`` bindings for unbound test functions using de-compounded BM25 + optional Hybrid RRF."""
     from eidos.core.index.ast.indexer import INVARIANT_PATTERN
-    from eidos.core.index.graph.fts_query import split_identifier
+    from eidos.core.index.graph.fts_query import execute_fts_query, split_identifier
     from eidos.core.index.graph.graph_index import ArchitecturalIndex, get_architectural_index
 
     if isinstance(index_or_repo_root, ArchitecturalIndex):
@@ -877,6 +885,8 @@ def recommend_invariants_for_unbound_tests(
 
     recommendations: dict[str, list[dict[str, Any]]] = {}
     noise_tokens = {"test", "tests", "verify", "check", "assert", "should", "must", "py", "ts", "js"}
+    if test_targets:
+        idx._ensure_synced()
     for ref, tpath, fname, extra in test_targets:
         stem = Path(tpath).stem if tpath else ""
         sub_tokens = [
@@ -889,11 +899,14 @@ def recommend_invariants_for_unbound_tests(
             recommendations[ref] = []
             continue
 
-        hits = idx.query_fts(
+        hits = execute_fts_query(
+            idx._get_connection(),
             query_text,
             limit=max(top_k * 4, 12),
             include_types=("invariant",),
             use_semantic=use_semantic,
+            eidos_dir=idx.eidos_dir,
+            active_only=True,
         )
         scored: list[tuple[float, dict[str, Any]]] = []
         for rank_idx, hit in enumerate(hits):

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import sqlite3
-import subprocess
 from pathlib import Path
 
 from typer.testing import CliRunner
@@ -15,31 +14,15 @@ from eidos.core.index.eval_harness import (
     normalize_eval_query,
 )
 from eidos.core.index.graph.graph_index import get_architectural_index
+from tests._helpers import commit_all, inv_id, write_text
+from tests._helpers import init_git_repo as _init_git_repo
+from tests._helpers import run_git as _git
 
 runner = CliRunner()
 
 
-def _git(cwd: Path, *args: str) -> None:
-    res = subprocess.run(
-        ["git", *args],
-        cwd=cwd,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert res.returncode == 0, f"git {args} failed: {res.stderr}"
-
-
-def _init_git_repo(root: Path) -> None:
-    _git(root, "init", "-b", "main")
-    _git(root, "config", "user.email", "eval-test@example.com")
-    _git(root, "config", "user.name", "Eval Tester")
-
-
 def _commit_file(root: Path, rel_path: str, content: str, message: str) -> None:
-    target = root / rel_path
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(content, encoding="utf-8")
+    write_text(root / rel_path, content)
     _git(root, "add", rel_path)
     _git(root, "commit", "-m", message)
 
@@ -218,9 +201,7 @@ def test_git_replay_retrieval_eval_metrics_blind_spots_and_fallbacks(tmp_path: P
     probe_conn = sqlite3.connect(str(db_path))
     before_dv = probe_conn.execute("PRAGMA data_version;").fetchone()[0]
     before_wal = (wal_path.stat().st_size, wal_path.stat().st_mtime_ns) if wal_path.exists() else None
-    before_status = subprocess.run(
-        ["git", "status", "--porcelain"], cwd=mono_root, capture_output=True, text=True, check=True
-    ).stdout
+    before_status = _git(mono_root, "status", "--porcelain").stdout
 
     try:
         report = evaluate_retrieval_from_git_history(
@@ -238,9 +219,7 @@ def test_git_replay_retrieval_eval_metrics_blind_spots_and_fallbacks(tmp_path: P
         probe_conn.close()
 
     after_wal = (wal_path.stat().st_size, wal_path.stat().st_mtime_ns) if wal_path.exists() else None
-    after_status = subprocess.run(
-        ["git", "status", "--porcelain"], cwd=mono_root, capture_output=True, text=True, check=True
-    ).stdout
+    after_status = _git(mono_root, "status", "--porcelain").stdout
     assert after_dv == before_dv
     assert after_wal == before_wal
     assert after_status == before_status
@@ -380,7 +359,7 @@ def test_eval_harness_edge_cases_and_rich_semantic_comparison(tmp_path: Path, mo
         "version: '1.0.0'\nprotocol: other\ncustom_protocol: custom\ncontainer: CNT-SVC\n---\n# API\n",
         encoding="utf-8",
     )
-    inv_token = "INV" + "-EDGE-ONE"
+    inv_token = inv_id("EDGE-ONE")
     (eidos_dir / "domains" / "core" / "capabilities" / "cap.md").write_text(
         "---\ntype: product/capability\nid: CAP-EDGE\ntitle: Edge Capability\ndomain: DOM-CORE\n"
         "status: active\nversion: '1.0.0'\ntechnical:\n  containers:\n    - CNT-SVC\n"
@@ -390,8 +369,7 @@ def test_eval_harness_edge_cases_and_rich_semantic_comparison(tmp_path: Path, mo
     (repo / "src").mkdir()
     (repo / "src" / "only_cnt.py").write_text("def run():\n    return 1\n", encoding="utf-8")
     (repo / "README.md").write_text("# Edge\n", encoding="utf-8")
-    _git(repo, "add", ".")
-    _git(repo, "commit", "-m", "initial commit")
+    commit_all(repo, "initial commit")
 
     # 5 docs-only commits -> reaches >=5 history floor but yields no_evaluative_commits
     for i in range(5):

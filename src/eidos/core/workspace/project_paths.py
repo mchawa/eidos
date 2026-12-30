@@ -113,6 +113,8 @@ def _has_symlink_loop(path: Path) -> bool:
         path.stat()
     except OSError as exc:
         return exc.errno == errno.ELOOP or getattr(exc, "winerror", None) == 1921
+    except ValueError:
+        return False
     return False
 
 
@@ -149,6 +151,50 @@ def _safe_rel_parts(path: Path, resolved_root: Path) -> tuple[str, ...] | None:
 def _is_glob_magic_segment_for_dotdot(seg: str) -> bool:
     """Return True if ``seg`` is a wildcard, brace, or character-class glob segment (never literal ``[id]``/``[...slug]``)."""
     return "*" in seg or "?" in seg or "{" in seg or "}" in seg or is_char_class_bracket_segment(seg)
+
+
+def _collapse_dotdot_segments(segs: Iterable[str]) -> tuple[list[str], bool]:
+    """Collapse ``..`` segments lexically, returning ``(stack, escaped)`` and rejecting ``<glob>/..``."""
+    stack: list[str] = []
+    escaped = False
+    brace_depth = 0
+    for seg in segs:
+        if seg == "..":
+            if brace_depth > 0 or not stack or _is_glob_magic_segment_for_dotdot(stack[-1]):
+                escaped = True
+            else:
+                stack.pop()
+        else:
+            stack.append(seg)
+        brace_depth = max(0, brace_depth + seg.count("{") - seg.count("}"))
+    return stack, escaped
+
+
+def _walk_contained_segments(
+    start: Path,
+    segs: Iterable[str],
+    root_res: Path,
+    *,
+    require_immediately: bool,
+) -> Path | None:
+    """Walk path segments resolving each step and returning None on symlink loop or post-entry escape."""
+    cur = start
+    entered = require_immediately
+    for seg in segs:
+        if seg in ("", "."):
+            continue
+        cur = cur.parent if seg == ".." else (cur / seg)
+        if _has_symlink_loop(cur):
+            return None
+        step_res = _safe_resolve_or_none(cur)
+        if step_res is None:
+            return None
+        if step_res == root_res or step_res.is_relative_to(root_res):
+            entered = True
+        elif entered:
+            return None
+        cur = step_res
+    return cur
 
 
 def normalize_repo_rel_path(
@@ -193,38 +239,24 @@ def normalize_repo_rel_path(
         p_obj = Path(raw_str) if os.name == "nt" else Path(posix_raw)
         if not p_obj.is_absolute() or _has_symlink_loop(p_obj) or root_res is None:
             return collapsed, True
-        abs_stack: list[str] = []
-        abs_brace_depth = 0
-        for part in p_obj.parts[1 if p_obj.anchor else 0 :]:
-            if part == "..":
-                if abs_brace_depth > 0 or not abs_stack or _is_glob_magic_segment_for_dotdot(abs_stack[-1]):
-                    return collapsed, True
-                abs_stack.pop()
-            else:
-                abs_stack.append(part)
-            abs_brace_depth = max(0, abs_brace_depth + part.count("{") - part.count("}"))
+        _abs_stack, abs_escaped = _collapse_dotdot_segments(p_obj.parts[1 if p_obj.anchor else 0 :])
+        if abs_escaped:
+            return collapsed, True
         p_res = _safe_resolve_or_none(p_obj)
         if p_res is not None and (p_res == root_res or p_res.is_relative_to(root_res)):
             rel = "" if p_res == root_res else p_res.relative_to(root_res).as_posix()
             if reject_escaping_symlinks:
-                # Reject escape-and-reenter traversals via in-repo symlinks (with or without '..')
                 anchor = p_obj.anchor
-                scan_cur = Path(anchor) if anchor else Path(".")
-                entered_root = False
-                for part in p_obj.parts[1 if anchor else 0 :]:
-                    if part in ("", "."):
-                        continue
-                    scan_cur = scan_cur.parent if part == ".." else scan_cur / part
-                    if _has_symlink_loop(scan_cur):
-                        return collapsed, True
-                    step_res = _safe_resolve_or_none(scan_cur)
-                    if step_res is None:
-                        return collapsed, True
-                    if step_res == root_res or step_res.is_relative_to(root_res):
-                        entered_root = True
-                    elif entered_root:
-                        return collapsed, True
-                    scan_cur = step_res
+                if (
+                    _walk_contained_segments(
+                        Path(anchor) if anchor else Path("."),
+                        p_obj.parts[1 if anchor else 0 :],
+                        root_res,
+                        require_immediately=False,
+                    )
+                    is None
+                ):
+                    return collapsed, True
             if preserve_contained_symlinks:
                 norm_p = Path(os.path.normpath(str(p_obj)))
                 for base in (norm_root, root_res):
@@ -246,19 +278,7 @@ def normalize_repo_rel_path(
 
     # Relative path: collapse repeated slashes, strip './', and lexically resolve '..' (refusing `<glob>/..`)
     raw_segs = [seg for seg in collapsed.split("/") if seg and seg != "."]
-    stack: list[str] = []
-    escaped_lex = False
-    brace_depth = 0
-    for seg in raw_segs:
-        if seg == "..":
-            if brace_depth > 0 or not stack or _is_glob_magic_segment_for_dotdot(stack[-1]):
-                escaped_lex = True
-            else:
-                stack.pop()
-        else:
-            stack.append(seg)
-        brace_depth = max(0, brace_depth + seg.count("{") - seg.count("}"))
-
+    stack, escaped_lex = _collapse_dotdot_segments(raw_segs)
     if escaped_lex:
         lex_escaped = collapsed
         while lex_escaped.startswith("./"):
@@ -273,34 +293,14 @@ def normalize_repo_rel_path(
         root_res = _safe_resolve_or_none(root_abs)
         if root_res is None:
             return lex_rel or collapsed, True
-        # Walk uncollapsed segments first when '..' is present so symlink_escape/../repo/file cannot slip through.
-        if ".." in raw_segs:
-            u_cur = root_res
-            for seg in raw_segs:
-                u_cur = u_cur.parent if seg == ".." else (u_cur / seg)
-                if _has_symlink_loop(u_cur):
-                    return lex_rel or collapsed, True
-                step_res = _safe_resolve_or_none(u_cur)
-                if step_res is None or (step_res != root_res and not step_res.is_relative_to(root_res)):
-                    return lex_rel or collapsed, True
-                u_cur = step_res
-            rel_out = "" if u_cur == root_res else u_cur.relative_to(root_res).as_posix()
-            if preserve_contained_symlinks and lex_rel and _safe_resolve_or_none(root_res / lex_rel) == u_cur:
-                return lex_rel, False
-            return rel_out, False
-
-        cur = root_res
-        for seg in stack:
-            cur = cur / seg
-            if _has_symlink_loop(cur):
-                return lex_rel, True
-            step_res = _safe_resolve_or_none(cur)
-            if step_res is None or (step_res != root_res and not step_res.is_relative_to(root_res)):
-                return lex_rel, True
-            cur = step_res
-        if preserve_contained_symlinks:
+        final_cur = _walk_contained_segments(root_res, raw_segs, root_res, require_immediately=True)
+        if final_cur is None:
+            return lex_rel or collapsed, True
+        if preserve_contained_symlinks and (
+            ".." not in raw_segs or (lex_rel and _safe_resolve_or_none(root_res / lex_rel) == final_cur)
+        ):
             return lex_rel, False
-        rel_out = "" if cur == root_res else cur.relative_to(root_res).as_posix()
+        rel_out = "" if final_cur == root_res else final_cur.relative_to(root_res).as_posix()
         return rel_out, False
 
     return lex_rel, False
@@ -430,16 +430,9 @@ def is_polyglot_test_file(
         except ValueError:
             if not p.is_absolute():
                 return False
-            lex_norm = Path(os.path.normpath(str(p)))
-            raw_root_norm = (
-                Path(os.path.normpath(str(repo_root))) if repo_root is not None and repo_root.is_absolute() else None
-            )
-            if lex_norm.is_relative_to(effective_root) or (
-                raw_root_norm is not None and lex_norm.is_relative_to(raw_root_norm)
-            ):
+            if Path(os.path.normpath(str(p))).is_relative_to(effective_root):
                 return False
-            # Reject any absolute path that entered effective_root (via benign mount symlink or before '..')
-            # and subsequently escaped outside effective_root via an in-repo symlink or '..'.
+            # Reject any absolute path that entered effective_root (via mount symlink or before '..') then escaped.
             anchor = p.anchor
             scan_cur = Path(anchor) if anchor else Path(".")
             for part in p.parts[1 if anchor else 0 :]:
@@ -450,9 +443,6 @@ def is_polyglot_test_file(
                 scan_cur = scan_cur / part
                 res_anc = _safe_resolve_or_none(scan_cur)
                 if res_anc is not None and (res_anc == effective_root or res_anc.is_relative_to(effective_root)):
-                    return False
-            with contextlib.suppress(OSError, RuntimeError):
-                if p.is_symlink() and p.parent.resolve().is_relative_to(effective_root):
                     return False
             rel_path = p
     elif p.is_absolute():
@@ -613,13 +603,13 @@ def parse_test_binding(raw_binding: Any, *, allow_bare_file: bool = False) -> tu
         or raw_sym_stripped.upper() in _PLACEHOLDER_PATHS
     ):
         return None
+    if raw_sym_stripped.startswith(":") or not raw_sym_stripped.strip(": \t\r\n"):
+        return None
     if any(ch.isspace() for ch in raw_sym_stripped):
-        if raw_sym_stripped.startswith(":") or not raw_sym_stripped.strip(": \t\r\n"):
-            return None
         sym = raw_sym_stripped
     else:
         sym_parts = raw_sym_stripped.split("::")
-        if any(not pt.strip() for pt in sym_parts):
+        if ":::" in raw_sym_stripped or any(not pt.strip() for pt in sym_parts):
             return None
         sym = "::".join(pt.strip() for pt in sym_parts)
     if not sym or sym.upper() in _PLACEHOLDER_PATHS:
@@ -682,13 +672,13 @@ def _is_under_nested_subproject_on_disk(
     *,
     active_eidos_res: Path | None = None,
 ) -> bool:
-    """Return True if any proper ancestor dir of ``rel_path`` under ``root_res`` is a nested Eidos subproject."""
+    """Return True if ``rel_path`` or any ancestor dir of ``rel_path`` under ``root_res`` is a nested Eidos subproject."""
     parts = [seg for seg in rel_path.split("/") if seg and seg != "."]
-    if len(parts) < 2:
+    if not parts:
         return False
     cur = root_res
     rel_parts_so_far: list[str] = []
-    for seg in parts[:-1]:
+    for seg in parts:
         if seg in _NESTED_SUBPROJECT_SKIP_DIRS or seg.startswith("."):
             return False
         cur = cur / seg
@@ -1037,19 +1027,47 @@ class RepoFileFilter:
             has_git_root=actual_git is not None,
         )
 
+    def _normalize_input_path(self, raw_path: str | Path) -> str:
+        """Normalize a repo-relative or ``repo_root``-contained absolute path to clean POSIX form."""
+        raw_str = str(raw_path or "").strip()
+        if not raw_str or "\x00" in raw_str:
+            return ""
+        raw_p = Path(raw_path)
+        if raw_p.is_absolute():
+            pairs = (
+                (_safe_resolve_or_none(raw_p), _safe_resolve_or_none(self.repo_root)),
+                (Path(os.path.normpath(str(raw_p))), Path(os.path.normpath(str(self.repo_root)))),
+            )
+            for cand_p, cand_r in pairs:
+                if cand_p is not None and cand_r is not None and cand_p.is_relative_to(cand_r):
+                    return "" if cand_p == cand_r else normalize_rel_path(cand_p.relative_to(cand_r).as_posix())
+            if isinstance(raw_path, Path):
+                return ""
+        return normalize_rel_path(raw_str)
+
     @staticmethod
     def prefix_pathspec(pathspec: str, sub_prefix: str) -> str:
         """Prefix a subproject-relative Git pathspec with ``sub_prefix`` relative to the enclosing Git root."""
         clean_prefix = sub_prefix.strip("/")
         if not clean_prefix:
             return pathspec
-        if pathspec.startswith(":(literal)"):
-            return f":(literal){clean_prefix}/{pathspec[len(':(literal)') :]}"
-        if pathspec.startswith(":(glob)"):
-            esc = re.sub(r"([*?\[\]])", r"[\1]", clean_prefix)
-            return f":(glob){esc}/{pathspec[len(':(glob)') :]}"
+        esc_prefix = re.sub(r"([*?\[\]])", r"[\1]", clean_prefix)
+        if m := re.match(r"^:\(([^)]*)\)(.*)$", pathspec):
+            body, rest = m.group(1), m.group(2)
+            eff = clean_prefix if "literal" in {t.strip().lower() for t in body.split(",") if t.strip()} else esc_prefix
+            return f":({body}){eff}/{rest}" if rest else f":({body}){eff}"
+        if m := re.match(r"^:([!^/]+)(?::)?(.*)$", pathspec):
+            sig, rest = m.group(1), m.group(2)
+            tail = f"{esc_prefix}/{rest}" if rest else esc_prefix
+            if clean_prefix.startswith(":"):
+                kw = ",".join(k for cond, k in (("/" in sig, "top"), ("!" in sig or "^" in sig, "exclude")) if cond)
+                return f":({kw}){tail}"
+            return f":{sig}{tail}"
+        if _has_glob_magic(pathspec):
+            joined_glob = f"{esc_prefix}/{pathspec}"
+            return f":(glob){joined_glob}" if clean_prefix.startswith(":") else joined_glob
         joined = f"{clean_prefix}/{pathspec}"
-        return f":(literal){joined}" if (_has_glob_magic(joined) or joined.startswith(":")) else joined
+        return f":(literal){joined}" if (_has_glob_magic(clean_prefix) or clean_prefix.startswith(":")) else joined
 
     def prefix_git_pathspec(self, pathspec: str) -> str:
         """Prefix ``pathspec`` with this filter's resolved ``repo_rel_prefix``."""
@@ -1060,10 +1078,11 @@ class RepoFileFilter:
         ws_excl = self.repo_config.workspace.exclude
         return bool(ws_excl) and is_excluded_by_config(rel_path, ws_excl, repo_root=self.repo_root)
 
-    def is_dir_excluded(self, rel_dir: str) -> bool:
+    def is_dir_excluded(self, rel_dir: str | Path) -> bool:
         """Return True if ``rel_dir`` and all descendants are excluded by ``workspace.exclude``."""
         ws_excl = self.repo_config.workspace.exclude
-        return bool(ws_excl) and _is_dir_excluded_by_patterns(rel_dir, ws_excl)
+        norm_dir = self._normalize_input_path(rel_dir)
+        return bool(ws_excl and norm_dir) and _is_dir_excluded_by_patterns(norm_dir, ws_excl)
 
     def is_submodule_dir(self, dir_path: Path) -> bool:
         """Return True if ``dir_path`` is a nested Git repository or submodule (``.git`` file or dir)."""
@@ -1072,7 +1091,7 @@ class RepoFileFilter:
 
     def is_under_submodule(self, rel_path: str | Path) -> bool:
         """Return True if any proper ancestor directory of ``rel_path`` under ``repo_root`` is a Git submodule."""
-        parts = [seg for seg in normalize_rel_path(str(rel_path)).split("/") if seg and seg != "."]
+        parts = [seg for seg in self._normalize_input_path(rel_path).split("/") if seg and seg != "."]
         cur = self.repo_root
         for seg in parts[:-1]:
             cur = cur / seg
@@ -1082,54 +1101,53 @@ class RepoFileFilter:
 
     def is_under_nested_subproject(self, rel_path: str | Path) -> bool:
         """Return True if ``rel_path`` falls inside a nested Eidos subproject under ``repo_root``."""
-        norm = normalize_rel_path(str(rel_path))
+        norm = self._normalize_input_path(rel_path)
         if not norm:
             return False
         if self.nested_prefixes is not None:
             return bool(self.nested_prefixes) and (
                 norm.startswith(self.nested_prefixes) or f"{norm}/".startswith(self.nested_prefixes)
             )
-        ed_res: Path | None = None
-        if self.eidos_dir is not None:
-            ed_p = Path(self.eidos_dir)
-            ed_res = _safe_resolve_or_none(ed_p if ed_p.is_absolute() else (self.repo_root / ed_p))
+        ed_p = Path(self.eidos_dir) if self.eidos_dir is not None else None
+        ed_res = _safe_resolve_or_none(ed_p if ed_p.is_absolute() else (self.repo_root / ed_p)) if ed_p else None
         return _is_under_nested_subproject_on_disk(
             norm, self.repo_root, self.repo_config.workspace.subprojects_exclude, active_eidos_res=ed_res
         )
 
-    def generated_or_vendored(self, rel_paths: Iterable[str] | str | Path) -> set[str]:
+    def generated_or_vendored(self, rel_paths: Iterable[str | Path] | str | Path) -> set[str]:
         """Return normalized subset of ``rel_paths`` marked ``linguist-generated`` or ``linguist-vendored``."""
-        paths_list = [str(rel_paths)] if isinstance(rel_paths, (str, Path)) else [str(p) for p in rel_paths]
+        paths_list = [rel_paths] if isinstance(rel_paths, (str, Path)) else list(rel_paths)
         if not paths_list or not self.has_git_root or self.git_cwd is None:
             return set()
-        if self.source_ref is not None and (
-            not self.source_ref
-            or self.source_ref.startswith("-")
-            or any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in self.source_ref)
+        ref = self.source_ref
+        if ref is not None and (
+            not ref or ref.startswith("-") or any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in ref)
         ):
             return set()
         sub_prefix = self.repo_rel_prefix.strip("/")
         git_to_caller: dict[str, list[str]] = {}
         for raw_p in paths_list:
-            if "\x00" in raw_p or not (norm_p := normalize_rel_path(raw_p)):
-                continue
-            git_to_caller.setdefault(f"{sub_prefix}/{norm_p}" if sub_prefix else norm_p, []).append(norm_p)
+            if norm_p := self._normalize_input_path(raw_p):
+                git_to_caller.setdefault(f"{sub_prefix}/{norm_p}" if sub_prefix else norm_p, []).append(norm_p)
         if not git_to_caller:
             return set()
         input_data = "\0".join(git_to_caller)
         base_tail = ["--stdin", "-z", "linguist-generated", "linguist-vendored"]
-        cmd = ["git", "-c", "core.quotePath=false", "check-attr"]
-        if self.source_ref is not None:
-            cmd.append(f"--source={self.source_ref}")
-        cmd.extend(base_tail)
+        cmd = [
+            "git",
+            "-c",
+            "core.quotePath=false",
+            "check-attr",
+            *([f"--source={ref}"] if ref is not None else []),
+            *base_tail,
+        ]
         skipped: set[str] = set()
         with contextlib.suppress(OSError):
             res = _run_git_cmd(cmd, self.git_cwd, input_data=input_data)
-            if self.source_ref is not None and res.returncode != 0:
+            if ref is not None and res.returncode != 0:
                 err_low = (res.stderr or "").lower()
                 if res.returncode == 129 or "unknown option" in err_low or "usage:" in err_low:
-                    fb = _check_attr_from_tree_fallback(self.git_cwd, self.source_ref, base_tail, input_data)
-                    if fb is None:
+                    if (fb := _check_attr_from_tree_fallback(self.git_cwd, ref, base_tail, input_data)) is None:
                         return skipped
                     res = fb
             if res.returncode == 0 and res.stdout:
@@ -1141,15 +1159,15 @@ class RepoFileFilter:
 
     def excluded_paths(
         self,
-        rel_paths: Iterable[str] | str | Path,
+        rel_paths: Iterable[str | Path] | str | Path,
         *,
         include_generated: bool = True,
         include_submodules: bool = False,
         include_nested: bool = False,
     ) -> set[str]:
         """Return normalized paths excluded by config, nested/submodule checks, or ``.gitattributes``."""
-        raw_items = [str(rel_paths)] if isinstance(rel_paths, (str, Path)) else [str(p) for p in rel_paths]
-        norm_items = [n for p in raw_items if "\x00" not in p and (n := normalize_rel_path(p))]
+        raw_items = [rel_paths] if isinstance(rel_paths, (str, Path)) else list(rel_paths)
+        norm_items = [n for p in raw_items if (n := self._normalize_input_path(p))]
         if not norm_items:
             return set()
         excluded: set[str] = set()

@@ -47,12 +47,7 @@ from eidos.core.spec.mermaid_validator import (
 )
 from eidos.core.spec.parser import extract_frontmatter, parse_spec_file
 from eidos.core.spec.validator import SpecValidator
-
-
-def _write(path: Path, text: str) -> Path:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text, encoding="utf-8")
-    return path
+from tests._helpers import write_text as _write
 
 
 def test_catalog_exact_doc_id_beats_stem_and_reference_scan_hardening(tmp_path: Path) -> None:

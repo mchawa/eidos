@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import contextlib
 import http.client
 import os
 import re
+import stat
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -35,7 +37,8 @@ _DEFAULT_URLOPEN = urllib.request.urlopen
 SEMVER_PATTERN = re.compile(
     r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)"
     r"(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?"
-    r"(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?$"
+    r"(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?$",
+    re.ASCII,
 )
 
 
@@ -66,7 +69,7 @@ def compare_semver(v1: str, v2: str) -> int:
     for part1, part2 in zip(parts1, parts2, strict=False):
         if part1 == part2:
             continue
-        n1, n2 = part1.isdigit(), part2.isdigit()
+        n1, n2 = part1.isascii() and part1.isdigit(), part2.isascii() and part2.isdigit()
         if n1 and n2:
             return -1 if int(part1) < int(part2) else 1
         if n1 != n2:
@@ -75,21 +78,21 @@ def compare_semver(v1: str, v2: str) -> int:
     return (len(parts1) > len(parts2)) - (len(parts1) < len(parts2))
 
 
-_PEP440_BASE_SEMVER_PATTERN = re.compile(r"^[vV]?(\d+)\.(\d+)\.(\d+)")
+_PEP440_BASE_SEMVER_PATTERN = re.compile(r"^[vV]?(\d+)\.(\d+)\.(\d+)", re.ASCII)
 _PEP440_PRERELEASE_PATTERN = re.compile(
     r"^v?(?P<maj>\d+)\.(?P<min>\d+)\.(?P<pat>\d+)"
     r"(?:"
     r"[._-]?(?P<pre_kind>alpha|beta|preview|pre|rc|a|b|c)(?:[._-]?(?P<pre_num>\d+))?(?P<has_pre_dev>[._-]?dev(?:[._-]?(?P<pre_dev>\d+))?)?"
     r"|[._-]?dev(?:[._-]?(?P<dev_only>\d+))?"
     r")$",
-    re.IGNORECASE,
+    re.IGNORECASE | re.ASCII,
 )
 _PEP440_REST_SUFFIX_PATTERN = re.compile(
     r"^(?:[._-]?(?:alpha|beta|preview|pre|rc|a|b|c)(?:[._-]?\d+)?)?"
     r"(?:-\d+|[._-]?(?:post|rev|r)(?:[._-]?\d+)?)?"
     r"(?:[._-]?dev(?:[._-]?\d+)?)?"
     r"(?:\+[0-9a-zA-Z._-]+)?$",
-    re.IGNORECASE,
+    re.IGNORECASE | re.ASCII,
 )
 _PEP440_STAGE_MAP: dict[str, tuple[str, str, str]] = {
     "a": ("pre-alpha", "pre-0a", "a"),
@@ -106,14 +109,14 @@ _PEP440_COMPARABLE_PATTERN = re.compile(
     r"(?:(?P<pre_sep>[._-]?)(?P<pre_kind>alpha|beta|preview|pre|rc|a|b|c)(?:[._-]?(?P<pre_num>\d+))?)?"
     r"(?:(?P<post_sep>[._-]?)(?P<post_kind>post|rev|r)(?:[._-]?(?P<post_num>\d+))?)?"
     r"(?:[._-]?(?P<dev_kind>dev)(?:[._-]?(?P<dev_num>\d+))?)?$",
-    re.IGNORECASE,
+    re.IGNORECASE | re.ASCII,
 )
-_LOCAL_META_PATTERN = re.compile(r"^[0-9a-zA-Z._-]+$")
+_LOCAL_META_PATTERN = re.compile(r"^[0-9a-zA-Z._-]+$", re.ASCII)
 _PEP440_POST_TAG_DEV_PATTERN = re.compile(
     r"^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.([1-9]\d*)\.dev\d+(?:\+[0-9a-zA-Z._-]+)?$",
-    re.IGNORECASE,
+    re.IGNORECASE | re.ASCII,
 )
-_PEP440_DEV_SUFFIX_PATTERN = re.compile(r"\.dev\d*(?:\+[0-9a-zA-Z._-]+)?$", re.IGNORECASE)
+_PEP440_DEV_SUFFIX_PATTERN = re.compile(r"\.dev\d*(?:\+[0-9a-zA-Z._-]+)?$", re.IGNORECASE | re.ASCII)
 
 
 def normalize_to_semver(version: str) -> str | None:
@@ -123,10 +126,12 @@ def normalize_to_semver(version: str) -> str | None:
     cleaned = version.strip()
     if is_valid_semver(cleaned):
         return cleaned
-    if cleaned.startswith(("v", "V")) and is_valid_semver(cleaned[1:]):
-        return cleaned[1:]
+    if cleaned.startswith(("v", "V")):
+        unprefixed = cleaned[1:].strip()
+        if is_valid_semver(unprefixed):
+            return unprefixed
     base_check = cleaned.split("+", 1)[0].lstrip("vV")
-    m_plain = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)", base_check)
+    m_plain = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)", base_check, re.ASCII)
     if m_plain and any(len(g) > 1 and g.startswith("0") for g in m_plain.groups()):
         return None
     m = _PEP440_BASE_SEMVER_PATTERN.match(cleaned)
@@ -205,7 +210,7 @@ def _to_comparable_semver(version: str) -> str | None:
         cand = f"{maj}.{minor}.{pat}-dev.{int(m_pep.group('dev_num') or '0')}"
         return cand if is_valid_semver(cand) else None
 
-    semver_cand = cleaned[1:] if cleaned.startswith(("v", "V")) else cleaned
+    semver_cand = cleaned[1:].strip() if cleaned.startswith(("v", "V")) else cleaned
     parsed = parse_semver(semver_cand)
     if parsed is not None:
         maj, minor, pat, prerelease, _ = parsed
@@ -270,7 +275,8 @@ def resolve_plugin_root(project_dir: Path | None = None) -> Path:
     """Resolve the enclosing Git root for plugin operations in monorepos."""
     from eidos.core.workspace.project import _has_eidos_markers, find_git_root, find_repo_root
 
-    base_dir = (project_dir or Path.cwd()).resolve()
+    raw_base = project_dir or Path.cwd()
+    base_dir = _safe_resolve_or_none(raw_base) or raw_base
     git_root = find_git_root(base_dir)
     if project_dir is None:
         return git_root or base_dir
@@ -284,8 +290,41 @@ def resolve_plugin_root(project_dir: Path | None = None) -> Path:
 _resolve_plugin_root = resolve_plugin_root
 
 
+def _is_symlink_or_inaccessible(path: Path) -> bool:
+    """Return True when ``path`` is a symlink/junction or cannot be lstat'd (fail-closed across Python 3.11-3.15)."""
+    try:
+        st = os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except (OSError, ValueError):
+        return True
+    if stat.S_ISLNK(st.st_mode):
+        return True
+    is_junc = getattr(path, "is_junction", None)
+    if callable(is_junc):
+        try:
+            return bool(is_junc())
+        except (OSError, ValueError):
+            return True
+    return False
+
+
+def _safe_is_dir(path: Path) -> bool:
+    """Return ``path.is_dir()`` while suppressing ``OSError`` and ``ValueError``."""
+    with contextlib.suppress(OSError, ValueError):
+        return path.is_dir()
+    return False
+
+
+def _safe_is_file(path: Path) -> bool:
+    """Return ``path.is_file()`` while suppressing ``OSError`` and ``ValueError``."""
+    with contextlib.suppress(OSError, ValueError):
+        return path.is_file()
+    return False
+
+
 def _has_symlink_segment(root: Path, rel_path: str | Path) -> bool:
-    """Return True if any segment from ``root`` through ``rel_path`` is a symlink or escapes ``root``."""
+    """Return True if any segment from ``root`` through ``rel_path`` is a symlink, unreadable, or escapes ``root``."""
     rel = Path(str(rel_path).replace("\\", "/"))
     if rel.is_absolute():
         return True
@@ -296,17 +335,17 @@ def _has_symlink_segment(root: Path, rel_path: str | Path) -> bool:
         if part == "..":
             return True
         cur = cur / part
-        if cur.is_symlink():
+        if _is_symlink_or_inaccessible(cur):
             return True
     return False
 
 
 def has_eidos_skills_lock_entry(root: Path, *, skill_name: str | None = None) -> bool:
     """Return True strictly when non-symlink root ``skills-lock.json`` records an Eidos skill (or ``skill_name``)."""
-    if root.is_symlink():
+    if _is_symlink_or_inaccessible(root):
         return False
     lock_path = root / SKILLS_LOCK_FILENAME
-    if lock_path.is_symlink() or not lock_path.is_file():
+    if _is_symlink_or_inaccessible(lock_path) or not _safe_is_file(lock_path):
         return False
     root_res, lock_res = _safe_resolve_or_none(root), _safe_resolve_or_none(lock_path)
     if root_res is not None and (lock_res is None or not lock_res.is_relative_to(root_res)):
@@ -332,7 +371,7 @@ def _discover_installed_eidos_skills(root: Path) -> list[Path]:
     skill_roots: list[Path] = []
     if not _has_symlink_segment(root, ".agents/skills"):
         canonical_skills_dir = root / ".agents" / "skills"
-        if canonical_skills_dir.is_dir():
+        if _safe_is_dir(canonical_skills_dir):
             skill_roots.append(canonical_skills_dir)
 
     try:
@@ -345,12 +384,12 @@ def _discover_installed_eidos_skills(root: Path) -> list[Path]:
             not name.startswith(".")
             or name == ".agents"
             or name in _EXCLUDED_SKILL_ROOT_DIRS
-            or entry.is_symlink()
-            or not entry.is_dir()
+            or _is_symlink_or_inaccessible(entry)
+            or not _safe_is_dir(entry)
         ):
             continue
         skills_dir = entry / "skills"
-        if skills_dir.is_symlink() or not skills_dir.is_dir():
+        if _is_symlink_or_inaccessible(skills_dir) or not _safe_is_dir(skills_dir):
             continue
         skill_roots.append(skills_dir)
 
@@ -359,10 +398,10 @@ def _discover_installed_eidos_skills(root: Path) -> list[Path]:
     for skill_name in EIDOS_SKILL_NAMES:
         for skills_root in skill_roots:
             skill_dir = skills_root / skill_name
-            if skill_dir.is_symlink() or not skill_dir.is_dir():
+            if _is_symlink_or_inaccessible(skill_dir) or not _safe_is_dir(skill_dir):
                 continue
             skill_md = skill_dir / "SKILL.md"
-            if skill_md.is_symlink() or not skill_md.is_file():
+            if _is_symlink_or_inaccessible(skill_md) or not _safe_is_file(skill_md):
                 continue
             md_res = _safe_resolve_or_none(skill_md)
             if md_res is None or not md_res.is_relative_to(root_res) or md_res in seen_resolved:
@@ -374,9 +413,14 @@ def _discover_installed_eidos_skills(root: Path) -> list[Path]:
 
 def find_installed_eidos_skill(project_dir: Path | None = None, *, resolve_git_root: bool = True) -> Path | None:
     """Locate installed ``eidos/SKILL.md`` (or companion ``EIDOS_SKILL_NAMES``) in ``.agents/skills/`` or ``.<client>/skills/``."""
-    if project_dir is not None and project_dir.is_symlink():
+    if project_dir is not None and _is_symlink_or_inaccessible(project_dir):
         return None
-    root = _resolve_plugin_root(project_dir=project_dir) if resolve_git_root else (project_dir or Path.cwd()).resolve()
+    raw_dir = project_dir or Path.cwd()
+    root = (
+        _resolve_plugin_root(project_dir=project_dir)
+        if resolve_git_root
+        else (_safe_resolve_or_none(raw_dir) or raw_dir)
+    )
     installed = _discover_installed_eidos_skills(root)
     return installed[0] if installed else None
 

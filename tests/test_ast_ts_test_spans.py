@@ -15,13 +15,14 @@ from eidos.core.index.ast.test_spans import (
     _unquote_ts_literal_node,
     scan_and_strip_ts_calls,
 )
+from tests._helpers import inv_id
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
 def _inv(suffix: str) -> str:
     """Build synthetic invariant IDs without triggering orphan invariant scans."""
-    return "INV" + f"-TS-SPAN-{suffix}"
+    return inv_id(f"TS-SPAN-{suffix}")
 
 
 def test_inv_ast_ts_test_spans_sgroot() -> None:
@@ -181,35 +182,110 @@ def test_ts_test_spans_sgroot_error_fallback(monkeypatch) -> None:
     assert _parse_ts_sg_root("const x = <number>y; test.skip('a', () => {});") is not None
 
 
-@settings(max_examples=50, deadline=None)
+_TS_NOISE_ST = st.text(alphabet="abcdefghijklmnopqrstuvwxyz0123456789 _/'\"`()[]{};:\né🚀<>", max_size=40)
+_TS_NAME_ST = st.text(alphabet="abcdefghijklmnopqrstuvwxyz0123456789 _-", min_size=1, max_size=20)
+_TS_HINT_TOKENS = (
+    'describe("s", () => { ',
+    'xdescribe("xs", () => { ',
+    'it.skip("sk", () => {}); ',
+    'it.todo("td"); ',
+    'test.skip("tsk", () => {}); ',
+    'test.each([1])("ea", () => {}); ',
+    'Deno.test({ name: "dn", ignore: true }, () => {}); ',
+    'it("ok", () => {}); ',
+    'test("act", () => {}); ',
+    'test("opt", { skip: true }, () => {}); ',
+)
+
+
+@st.composite
+def _ts_fuzz_snippet(draw: st.DrawFn) -> str:
+    """Generate TS/JS snippets biased toward real test-call hints so Tree-sitter parses >85% of runs."""
+    use_hints = draw(st.sampled_from((True, True, True, True, True, True, True, True, True, False)))
+    if not use_hints:
+        return draw(_TS_NOISE_ST)
+    # Include at least one _TS_SCAN_HINT_RE-triggering token so Tree-sitter actually parses the snippet.
+    trigger = draw(
+        st.sampled_from(
+            (
+                'describe("s", () => { ',
+                'xdescribe("xs", () => { ',
+                'it.skip("sk", () => {}); ',
+                'it.todo("td"); ',
+                'test.skip("tsk", () => {}); ',
+                'Deno.test({ name: "dn", ignore: true }, () => {}); ',
+                'test("opt", { skip: true }, () => {}); ',
+            )
+        )
+    )
+    extra_parts = draw(st.lists(st.one_of(st.sampled_from(_TS_HINT_TOKENS), _TS_NOISE_ST), min_size=0, max_size=4))
+    head = draw(_TS_NOISE_ST)
+    return head + trigger + "".join(extra_parts)
+
+
+@settings(max_examples=120, deadline=None, derandomize=True)
 @given(
-    prefix=st.text(alphabet="abcdefghijklmnopqrstuvwxyz0123456789 _/'\"`()[]{};:\né🚀<>", max_size=80),
-    active_name=st.text(alphabet="abcdefghijklmnopqrstuvwxyz0123456789 _-", min_size=1, max_size=20),
-    skip_name=st.text(alphabet="abcdefghijklmnopqrstuvwxyz0123456789 _-", min_size=1, max_size=20),
+    prefix=_ts_fuzz_snippet(),
+    active_name=_TS_NAME_ST,
+    skip_name=_TS_NAME_ST,
+    disabled_kind=st.sampled_from(("test.skip", "it.todo", "xdescribe", "deno_ignore", "test.skip.each")),
+    active_kind=st.sampled_from(("test", "it", "deno_active", "test.each")),
 )
 def test_property_scan_and_strip_ts_calls_never_crashes_and_isolates_disabled_spans(
-    prefix: str, active_name: str, skip_name: str
+    prefix: str,
+    active_name: str,
+    skip_name: str,
+    disabled_kind: str,
+    active_kind: str,
 ) -> None:
-    """Hypothesis property: arbitrary JS/TS snippets never crash scan_and_strip_ts_calls, and valid disabled blocks never leak into active_titles."""
-    # Arbitrary text crash-freedom
+    """Hypothesis property: hint-biased TS snippets exercise Tree-sitter safely, and valid disabled blocks never leak."""
+    # 1. Hint-biased arbitrary fuzzing: crash-free, deterministic, and sound title/strip relationship
     s_raw, a_raw, all_raw = scan_and_strip_ts_calls(prefix)
-    assert isinstance(s_raw, str)
-    assert a_raw <= all_raw or not all_raw
+    assert (s_raw, a_raw, all_raw) == scan_and_strip_ts_calls(prefix)
+    assert len(s_raw) <= len(prefix)
+    if all_raw:
+        assert a_raw <= all_raw
+    else:
+        assert s_raw == prefix
 
-    # Structured valid TS file: active test always kept, skipped test always stripped
+    # 2. Structured valid TS file across it.todo, xdescribe, Deno.test, and .each:
+    # active test always kept, disabled test always stripped, and stripping is idempotent.
     if active_name == skip_name:
         skip_name = skip_name + "_skip"
     inv_keep = _inv("PROP-KEEP")
     inv_drop = _inv("PROP-DROP")
-    src = (
-        f'describe("suite {inv_drop}", () => {{\n'
-        f'  test.skip("{skip_name}", () => {{ /* {inv_drop} */ }});\n'
-        f'  test("{active_name}", () => {{ /* {inv_keep} */ }});\n'
-        "});\n"
-    )
+
+    if disabled_kind == "test.skip":
+        disabled_stmt = f'  test.skip("{skip_name}", () => {{ /* {inv_drop} */ }});'
+    elif disabled_kind == "it.todo":
+        disabled_stmt = f'  // {inv_drop}\n  it.todo("{skip_name}");'
+    elif disabled_kind == "xdescribe":
+        disabled_stmt = (
+            f'  xdescribe("xsuite {inv_drop}", () => {{\n    it("{skip_name}", () => {{ /* {inv_drop} */ }});\n  }});'
+        )
+    elif disabled_kind == "deno_ignore":
+        disabled_stmt = f'  Deno.test({{ name: "{skip_name}", ignore: true }}, () => {{ /* {inv_drop} */ }});'
+    else:
+        disabled_stmt = f'  test.skip.each([1, 2])("{skip_name}", () => {{ /* {inv_drop} */ }});'
+
+    if active_kind == "test":
+        active_stmt = f'  test("{active_name}", () => {{ /* {inv_keep} */ }});'
+    elif active_kind == "it":
+        active_stmt = f'  it("{active_name}", () => {{ /* {inv_keep} */ }});'
+    elif active_kind == "deno_active":
+        active_stmt = f'  Deno.test({{ name: "{active_name}" }}, () => {{ /* {inv_keep} */ }});'
+    else:
+        active_stmt = f'  test.each([1, 2])("{active_name}", () => {{ /* {inv_keep} */ }});'
+
+    src = f'describe("suite {inv_drop}", () => {{\n{disabled_stmt}\n{active_stmt}\n}});\n'
     stripped, active_titles, all_titles = scan_and_strip_ts_calls(src)
     assert inv_keep in stripped
     assert inv_drop not in stripped
     assert active_name in active_titles
     assert skip_name not in active_titles
     assert skip_name in all_titles
+    assert active_titles <= all_titles
+
+    # Strip idempotence: scanning already-stripped output preserves code byte-for-byte
+    stripped_again, _active_again, _all_again = scan_and_strip_ts_calls(stripped)
+    assert stripped_again == stripped

@@ -15,7 +15,7 @@ from eidos.core.index.languages.base import (
 IAC_HCL_EXTENSIONS: frozenset[str] = frozenset({".tf", ".tofu", ".hcl"})
 IAC_YAML_EXTENSIONS: frozenset[str] = frozenset({".yaml", ".yml"})
 IAC_SQL_EXTENSIONS: frozenset[str] = frozenset({".sql"})
-IAC_EXTENSIONS: frozenset[str] = IAC_HCL_EXTENSIONS | IAC_YAML_EXTENSIONS | IAC_SQL_EXTENSIONS
+IAC_EXTENSIONS: frozenset[str] = IAC_HCL_EXTENSIONS | IAC_YAML_EXTENSIONS
 
 _IAC_EXTERNAL_PREFIXES: tuple[str, ...] = (
     "git::",
@@ -64,7 +64,7 @@ ADAPTER = LanguageAdapterSpec(
     capabilities=LanguageCapabilities(
         ast_symbols=True,
         visibility=False,
-        structural_members=True,
+        structural_members=False,
         import_resolution=False,
         barrel_consumers=False,
         same_package_consumers=False,

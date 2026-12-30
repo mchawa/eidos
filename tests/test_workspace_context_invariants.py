@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-import ast
 import os
-import subprocess
 from pathlib import Path
 
 import pytest
@@ -21,29 +19,22 @@ from eidos.core.workspace.project import (
     validate_contained_path,
 )
 from eidos.vcs.drift import detect_drift
+from tests._helpers import collect_eidos_imports, commit_all, init_git_repo
 
 
 def _init_git_repo(repo: Path) -> None:
-    subprocess.run(["git", "init", "-b", "main"], cwd=str(repo), check=True, capture_output=True)
-    subprocess.run(["git", "config", "user.email", "ci@example.com"], cwd=str(repo), check=True, capture_output=True)
-    subprocess.run(["git", "config", "user.name", "CI"], cwd=str(repo), check=True, capture_output=True)
+    init_git_repo(repo)
     init_repository(repo)
-    subprocess.run(["git", "add", "."], cwd=str(repo), check=True, capture_output=True)
-    subprocess.run(["git", "commit", "-m", "init"], cwd=str(repo), check=True, capture_output=True)
+    commit_all(repo, "init")
 
 
 def test_inv_workspace_context_single_choke_point(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Verify INV-WORKSPACE-CONTEXT-BOUNDARY: WorkspaceContext construction, containment, nested_prefixes, and threading."""
     # 1. Acyclicity: workspace_context.py must live in CNT-EIDOS-CORE with zero eidos.vcs.* imports.
     ws_file = Path(ws_mod.__file__)
-    ws_tree = ast.parse(ws_file.read_text(encoding="utf-8"))
-    for node in ast.walk(ws_tree):
-        if isinstance(node, ast.ImportFrom) and node.module:
-            assert not node.module.startswith("eidos.vcs"), f"Forbidden eidos.vcs import: {node.module}"
-            assert node.module != "eidos.core.workspace.project", "Submodule must not import back from project facade"
-        elif isinstance(node, ast.Import):
-            for alias in node.names:
-                assert not alias.name.startswith("eidos.vcs"), f"Forbidden eidos.vcs import: {alias.name}"
+    for mod in collect_eidos_imports(ws_file):
+        assert not mod.startswith("eidos.vcs"), f"Forbidden eidos.vcs import: {mod}"
+        assert mod != "eidos.core.workspace.project", "Submodule must not import back from project facade"
 
     # Exact identity re-exports on project facade
     assert project_mod.WorkspaceContext is WorkspaceContext

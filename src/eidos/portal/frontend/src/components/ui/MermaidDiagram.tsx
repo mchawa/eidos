@@ -1,7 +1,7 @@
 import * as React from "react";
 import { ZoomIn, ZoomOut, RotateCcw, Maximize2, Maximize, Move, Expand, Shrink } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { renderMermaidSvg, sanitizeMermaidCode } from "@/lib/mermaid";
+import { renderMermaidSvg } from "@/lib/mermaid";
 import { useDiagramPanZoom } from "@/lib/mermaidStage";
 import { useDarkMode } from "@/lib/theme";
 import { FullscreenDialog } from "@/components/ui/FullscreenDialog";
@@ -99,8 +99,8 @@ export function MermaidDiagram({
     let isCancelled = false;
     userInteractedRef.current = false;
 
-    const safeCode = sanitizeMermaidCode(code);
-    if (!safeCode) {
+    const trimmedCode = (code || "").trim();
+    if (!trimmedCode) {
       if (emptyBehavior === "error") {
         diagramRef.current?.replaceChildren();
         const message = "Unable to render diagram.";
@@ -108,15 +108,13 @@ export function MermaidDiagram({
         onRenderErrorRef.current?.(message);
         return;
       }
-      if (!code || !code.trim()) {
-        diagramRef.current?.replaceChildren();
-        setError(null);
-        onRenderErrorRef.current?.(null);
-        return;
-      }
+      diagramRef.current?.replaceChildren();
+      setError(null);
+      onRenderErrorRef.current?.(null);
+      return;
     }
 
-    const sourceToRender = safeCode || FALLBACK_DIAGRAM_SOURCE;
+    const sourceToRender = trimmedCode || FALLBACK_DIAGRAM_SOURCE;
 
     const renderCode = async () => {
       try {

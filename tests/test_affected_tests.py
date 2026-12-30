@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-import ast
 import json
 import sqlite3
-import subprocess
 from pathlib import Path
 
 import pytest
@@ -23,30 +21,14 @@ from eidos.core.index.graph.affected_tests import (
 from eidos.core.index.graph.graph_index import get_architectural_index
 from eidos.vcs.drift import detect_drift
 from eidos.vcs.report import generate_remediation_prompt
+from tests._helpers import (
+    collect_eidos_imports,
+    inv_id,
+)
+from tests._helpers import commit_all as _commit_all
+from tests._helpers import init_git_repo as _init_git_repo
 
 runner = CliRunner()
-
-
-def _git(repo: Path, *args: str) -> str:
-    res = subprocess.run(
-        ["git", *args],
-        cwd=repo,
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    return res.stdout.strip()
-
-
-def _init_git_repo(repo: Path) -> None:
-    _git(repo, "init", "-b", "main")
-    _git(repo, "config", "user.name", "Eidos Test")
-    _git(repo, "config", "user.email", "test@eidos.local")
-
-
-def _commit_all(repo: Path, msg: str) -> None:
-    _git(repo, "add", "-A")
-    _git(repo, "commit", "-m", msg, "--quiet")
 
 
 def _build_affected_tests_repo(repo: Path) -> Path:
@@ -63,9 +45,9 @@ def _build_affected_tests_repo(repo: Path) -> Path:
     for src_sub in ("src/core", "src/consumer", "src/sibling", "tests"):
         (repo / src_sub).mkdir(parents=True, exist_ok=True)
 
-    inv_direct = "INV" + "-AFF-DIRECT"
-    inv_down = "INV" + "-AFF-DOWNSTREAM"
-    inv_sib = "INV" + "-AFF-SIBLING"
+    inv_direct = inv_id("AFF-DIRECT")
+    inv_down = inv_id("AFF-DOWNSTREAM")
+    inv_sib = inv_id("AFF-SIBLING")
 
     (eidos_dir / "personas" / "eng.md").write_text(
         "---\ntype: product/persona\nid: PER-ENG\ntitle: Engineer\nstatus: active\nrole_type: human\n---\n# Engineer\n",
@@ -253,14 +235,9 @@ def test_affected_test_selection_tiers_formatting_and_drift_advisory(tmp_path: P
     aff_src = (
         Path(__file__).resolve().parent.parent / "src" / "eidos" / "core" / "index" / "graph" / "affected_tests.py"
     )
-    tree = ast.parse(aff_src.read_text(encoding="utf-8"))
     forbidden_prefixes = ("eidos.vcs", "eidos.cli", "eidos.portal", "eidos.plugin")
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            for alias in node.names:
-                assert not alias.name.startswith(forbidden_prefixes), f"Forbidden import: {alias.name}"
-        elif isinstance(node, ast.ImportFrom) and node.module:
-            assert not node.module.startswith(forbidden_prefixes), f"Forbidden import: {node.module}"
+    for mod in collect_eidos_imports(aff_src):
+        assert not mod.startswith(forbidden_prefixes), f"Forbidden import: {mod}"
 
     # 1. Build 4-tier Git fixture
     repo = tmp_path / "aff_repo"

@@ -11,6 +11,8 @@ from typing import TYPE_CHECKING, Any
 from eidos.core.spec.boundary_validator import format_evidence_preview
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from eidos.core.spec.validator import ValidationReport
     from eidos.vcs.diff import ChangedFilesClassification
     from eidos.vcs.invariants import InvariantTrace
@@ -315,3 +317,51 @@ def generate_remediation_prompt(report: Any) -> str:
                 tier_suffix = f" [{tier}]" if tier else ""
                 lines.append(f"- `{target}`{tier_suffix}")
     return "\n".join(lines)
+
+
+def _record_historical_replay_delta_warning(
+    validation_report: ValidationReport,
+    df_rel: str,
+    delta_id: str,
+    apply_sha: str,
+    head_unres: list[tuple[int, Any, str]],
+    *,
+    remap_path: Callable[[str], str],
+) -> str:
+    """Append a squash-safety advisory warning when an applied SpecDelta only passed via commit replay."""
+    clean_df = remap_path(df_rel)
+    short_sha = apply_sha[:12]
+    items = [
+        f"[{fm_item.action} {fm_item.target}] ({remap_path(reason)})" for _m_idx, fm_item, reason in head_unres[:3]
+    ]
+    extra = f" (+{len(head_unres) - 3} more)" if len(head_unres) > 3 else ""
+    msg = (
+        f"{clean_df}: Applied SpecDelta '{delta_id}' passed only via historical commit replay at {short_sha} "
+        f"(not satisfied at HEAD: {'; '.join(items)}{extra}). Squash-merging this branch will collapse commits "
+        "and fail post-merge drift verification; keep expected assertions satisfied at HEAD, consolidate stacked "
+        "deltas, or merge without squashing."
+    )
+    if msg not in validation_report.warnings:
+        validation_report.warnings.append(msg)
+    return msg
+
+
+def _record_unfulfilled_delta_errors(
+    validation_report: ValidationReport,
+    df_rel: str,
+    ver_rep: Any,
+    unres: list[tuple[int, Any, str]] | None,
+    ver_msg: str,
+    *,
+    remap_path: Callable[[str], str],
+) -> None:
+    """Append schema errors for an applied SpecDelta that failed verification."""
+    err_bucket = validation_report.schema_errors.setdefault(df_rel, [])
+    if ver_rep is not None and unres:
+        for _m_idx, fm_item, reason in unres:
+            err_bucket.append(
+                f"Unfulfilled SpecDelta mutation [{fm_item.action} {fm_item.target}] in '{ver_rep.delta_id}': "
+                f"{remap_path(reason)}"
+            )
+    else:
+        err_bucket.append(remap_path(ver_msg))

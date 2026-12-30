@@ -151,16 +151,13 @@ def test_spike_c_c4_mermaid_kanban_react(repo_root):
     assert "handleKeyDown" in cmd_code
 
 
-def test_spike_d_runtime_zero_node_invariant(repo_root, tmp_path):
+def test_spike_d_runtime_zero_node_invariant(repo_root, live_portal_build_chunked):
     """Spike D: Verify that eidos serve and build-site run with ZERO Node.js runtime dependencies."""
-    from eidos.portal.builder import build_static_portal
     from eidos.portal.server import EidosPortalHandler, PortalThreadingHTTPServer
 
-    # 1. Test build_static_portal runs pure Python without Node.js
-    tmp_out = tmp_path / "test_portal_out"
-    build_static_portal(repo_root / "eidos", tmp_out)
-    assert (tmp_out / "index.html").exists()
-    assert (tmp_out / "data.json").exists()
+    # 1. Verify build_static_portal pure-Python output (built once per session without Node.js)
+    assert (live_portal_build_chunked / "index.html").exists()
+    assert (live_portal_build_chunked / "data.json").exists()
 
     # 2. Test cold-boot delivery latency < 50ms (Exit Criteria)
     prev_eidos_dir = EidosPortalHandler.eidos_dir

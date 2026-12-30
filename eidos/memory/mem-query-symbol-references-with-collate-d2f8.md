@@ -11,11 +11,11 @@ targets:
     - CMP-GRAPH-TRAVERSAL-ENGINE
     - CMP-TIERED-CONTEXT-COMPRESSOR
   paths:
-    - src/eidos/core/index/graph/storage.py
+    - src/eidos/core/index/graph/storage_schema.py
     - src/eidos/core/index/graph/traversal.py
     - src/eidos/core/index/context/__init__.py
-verified_at: "2026-12-06"
-verified_commit: 222f623888f6144a938c68df1d060616c0ee8072
+verified_at: "2026-12-30"
+verified_commit: bad67bdecd03acd8d46c63ef78486fdf74620b84
 ---
 # Memory: Query symbol_references with COLLATE NOCASE to hit idx_symrefs_symbol_test
 

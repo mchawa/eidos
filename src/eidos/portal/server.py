@@ -626,7 +626,9 @@ class EidosPortalHandler(BaseHTTPRequestHandler):
             raw_me = str(max_events_raw).strip()
             if raw_me.isascii() and raw_me.isdigit() and len(raw_me) <= 6:
                 with contextlib.suppress(ValueError):
-                    max_events = int(raw_me)
+                    parsed_max_events = int(raw_me)
+                    if parsed_max_events > 0:
+                        max_events = min(max_events, parsed_max_events) if once else parsed_max_events
 
         try:
             self.send_response(HTTPStatus.OK)

@@ -5,15 +5,12 @@ Covers:
    and bounded filename lengths preventing ENAMETOOLONG on long spec IDs.
 2. server.EidosPortalHandler: graceful HTTP 400 Bad Request on malformed IPv6 URLs in do_GET/do_POST
    (with security headers) and HTTP 403 Forbidden on duplicate Host headers.
-3. mermaid_sanitize & mermaid: shared _sanitize_mermaid_node_id across C4 Level 1-3 generators,
-   classDiagram/sequenceDiagram link/links sanitization in parity with tests/fixtures/mermaid_click_vectors.json,
-   and in_pipe/bracket_depth reset across ';' statement splits.
+3. mermaid: shared _sanitize_mermaid_node_id across C4 Level 1-3 generators.
 4. Compiled portal asset parity (assets/portal/bundle.html.gz freshness & <= 5 MiB air-gapped budget).
 """
 
 from __future__ import annotations
 
-import json
 import socket
 import threading
 from pathlib import Path
@@ -25,12 +22,7 @@ from eidos.portal.mermaid import (
     _generate_c4_component_mermaid,
     _generate_c4_containers_mermaid,
     _generate_c4_context_mermaid,
-)
-from eidos.portal.mermaid_sanitize import (
-    _is_unsafe_mermaid_click_statement,
-    _sanitize_mermaid_block,
     _sanitize_mermaid_node_id,
-    _split_mermaid_statements,
 )
 from eidos.portal.server import EidosPortalHandler, PortalThreadingHTTPServer
 
@@ -130,7 +122,7 @@ def test_portal_server_handles_malformed_ipv6_url_and_duplicate_host_header(tmp_
 
 
 def test_mermaid_node_id_sanitization_and_link_directive_parity() -> None:
-    """Shared _sanitize_mermaid_node_id secures C4 Level 1-3 IDs and mermaid_sanitize matches shared click/link vectors."""
+    """Shared _sanitize_mermaid_node_id secures C4 Level 1-3 IDs."""
     assert _sanitize_mermaid_node_id("CNT-BILLING-CORE") == "CNT_BILLING_CORE"
     assert _sanitize_mermaid_node_id("CMP BAD [evil]") == "CMP_BAD_evil"
     assert _sanitize_mermaid_node_id("123-svc") == "n_123_svc"
@@ -170,35 +162,10 @@ def test_mermaid_node_id_sanitization_and_link_directive_parity() -> None:
     assert "peer_CNT_PEER_2[" in l3
     assert "ctr_CTR_API[" in l3
 
-    # Shared click/link vector corpus parity
-    vectors_path = Path(__file__).parent / "fixtures" / "mermaid_click_vectors.json"
-    vectors = json.loads(vectors_path.read_text(encoding="utf-8"))
-    for stmt in vectors["unsafe"]:
-        assert _is_unsafe_mermaid_click_statement(stmt), f"Expected unsafe: {stmt}"
-    for stmt in vectors["safe"]:
-        assert not _is_unsafe_mermaid_click_statement(stmt), f"Expected safe: {stmt}"
-
-    # Unclosed pipe / bracket / escaped-quote smuggling cannot protect chained directives, while benign entities remain intact
-    parts = _split_mermaid_statements('A -->|unclosed; click A "javascript:alert(1)"')
-    assert len(parts) == 2
-    cleaned = _sanitize_mermaid_block(
-        "\n".join(
-            [
-                "flowchart LR",
-                '  A -->|unclosed; click A "javascript:alert(1)"',
-                '  B["foo\\" ; click B \\"javascript:alert(2)\\""] --> C',
-                '  D -->|unclosed&amp; click D "javascript:alert(3)"',
-                "  E[Save &amp; click next] --> F",
-            ]
-        )
-    )
-    assert "javascript:" not in cleaned.lower()
-    assert "E[Save &amp; click next] --> F" in cleaned
-
 
 @pytest.mark.invariant("INV-PORTAL-SYNC-ISOLATION-AND-MERMAID-HARDENING")
 def test_inv_portal_sync_isolation_and_mermaid_hardening(tmp_path: Path) -> None:
-    """INV-PORTAL-SYNC-ISOLATION-AND-MERMAID-HARDENING: verify chunk naming, server URL/Host guards, and Mermaid sanitization."""
+    """INV-PORTAL-SYNC-ISOLATION-AND-MERMAID-HARDENING: verify chunk naming, server URL/Host guards, and Mermaid node ID sanitization."""
     test_spec_chunk_filename_collision_loop_and_length_cap(tmp_path / "chunks")
     test_portal_server_handles_malformed_ipv6_url_and_duplicate_host_header(tmp_path / "server")
     test_mermaid_node_id_sanitization_and_link_directive_parity()

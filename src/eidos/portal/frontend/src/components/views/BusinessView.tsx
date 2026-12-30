@@ -253,7 +253,7 @@ export function BusinessView({
   }, [personas, query]);
 
   const filteredInvariants = React.useMemo(() => {
-    const list = invariants || [];
+    const list = Array.isArray(invariants) ? invariants : [];
     if (!query) return list;
     return list.filter(
       (inv) =>
@@ -324,7 +324,10 @@ export function BusinessView({
             </span>
             <span className="text-border">•</span>
             <span>
-              <strong className="text-foreground">{(invariants || []).length}</strong> Rules
+              <strong className="text-foreground">
+                {Array.isArray(invariants) ? invariants.length : 0}
+              </strong>{" "}
+              Rules
             </span>
           </div>
         </div>
@@ -444,8 +447,11 @@ export function BusinessView({
                   {domCaps.length > 0 && (
                     <div className="pl-4 border-l-2 border-border/60 divide-y divide-border/50">
                       {domCaps.map((cap) => {
-                        const capInvariants =
-                          cap.invariants || cap.technical?.invariants || [];
+                        const capInvariants = Array.isArray(cap.invariants)
+                          ? cap.invariants
+                          : Array.isArray(cap.technical?.invariants)
+                          ? cap.technical.invariants
+                          : [];
                         return (
                           <button
                             key={cap.id}
@@ -510,7 +516,11 @@ export function BusinessView({
                 </div>
                 <div className="pl-4 border-l-2 border-border/60 divide-y divide-border/50">
                   {orphanCapabilities.map((cap) => {
-                    const capInvariants = cap.invariants || cap.technical?.invariants || [];
+                    const capInvariants = Array.isArray(cap.invariants)
+                      ? cap.invariants
+                      : Array.isArray(cap.technical?.invariants)
+                      ? cap.technical.invariants
+                      : [];
                     return (
                       <button
                         key={cap.id}
@@ -568,10 +578,13 @@ export function BusinessView({
 
           <div className="divide-y divide-border/70 border-y border-border/70">
             {filteredPolicies.map((pol) => {
-              const boundCapabilities = capabilities.filter((c) =>
-                c.business?.policies?.some((pRef) => matchesEntityRef(pRef, pol))
+              const boundCapabilities = capabilities.filter(
+                (c) =>
+                  Array.isArray(c.business?.policies) &&
+                  c.business.policies.some((pRef) => matchesEntityRef(pRef, pol))
               );
-              const ruleCount = pol.invariants?.length || 0;
+              const polInvariants = Array.isArray(pol.invariants) ? pol.invariants : [];
+              const ruleCount = polInvariants.length;
 
               return (
                 <button
@@ -598,9 +611,9 @@ export function BusinessView({
                         </span>
                       )}
                     </div>
-                    {pol.invariants && pol.invariants.length > 0 && (
+                    {polInvariants.length > 0 && (
                       <p className="text-xs text-muted-foreground leading-relaxed line-clamp-2">
-                        {pol.invariants[0].rule}
+                        {polInvariants[0].rule}
                       </p>
                     )}
                   </div>

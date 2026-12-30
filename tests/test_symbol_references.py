@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import sqlite3
-import subprocess
 from pathlib import Path
 
 from typer.testing import CliRunner
@@ -20,13 +19,9 @@ from eidos.core.index.graph.storage import (
     provenance_to_confidence,
 )
 from eidos.vcs.drift import detect_drift
+from tests._helpers import commit_all, init_git_repo
 
 runner = CliRunner()
-
-
-def _git(cwd: Path, *args: str) -> None:
-    res = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, check=False)
-    assert res.returncode == 0, f"git {args} failed: {res.stderr}"
 
 
 def test_polyglot_ast_reference_extraction_filters_and_vue_offsets() -> None:
@@ -221,10 +216,7 @@ def test_symbol_reference_extraction_cli_consumer_precision_and_repo_map(tmp_pat
 
     # 2. Build a Git repository with real callers, comment-only mentions, constants, callbacks, and tests
     repo = tmp_path / "ref_repo"
-    repo.mkdir()
-    _git(repo, "init", "-b", "main")
-    _git(repo, "config", "user.email", "ref-test@example.com")
-    _git(repo, "config", "user.name", "Ref Tester")
+    init_git_repo(repo)
 
     eidos_dir = repo / "eidos"
     (eidos_dir / "architecture" / "containers").mkdir(parents=True)
@@ -296,8 +288,7 @@ def test_symbol_reference_extraction_cli_consumer_precision_and_repo_map(tmp_pat
         encoding="utf-8",
     )
 
-    _git(repo, "add", ".")
-    _git(repo, "commit", "-m", "chore: initial reference graph fixture")
+    commit_all(repo, "chore: initial reference graph fixture")
 
     idx = get_architectural_index(repo_root=repo, eidos_dir=eidos_dir)
     idx.sync(force=True)

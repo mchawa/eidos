@@ -5,7 +5,6 @@ from __future__ import annotations
 import ast
 import json
 import os
-import subprocess
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -17,6 +16,8 @@ from typer.testing import CliRunner
 import eidos.cli._shared as cli_shared
 import eidos.cli._workspace as cli_workspace
 from eidos.cli.main import app
+from tests._helpers import commit_all, run_git, write_text
+from tests._helpers import init_git_repo as _init_git_repo
 
 runner = CliRunner()
 
@@ -207,11 +208,10 @@ def _build_workspace_command_args(
 
 
 def _write_minimal_specs(eidos_dir: Path, *, system_id: str = "SYS-DEMO") -> None:
-    eidos_dir.mkdir(parents=True, exist_ok=True)
-    (eidos_dir / "system.md").write_text(
+    write_text(
+        eidos_dir / "system.md",
         f"---\ntype: product/system\nid: {system_id}\ntitle: Demo System\nstatus: active\n"
         "archetypes:\n  - library\n---\n# System: Demo\n\nBody.\n",
-        encoding="utf-8",
     )
 
 
@@ -225,27 +225,49 @@ def _snapshot_tree(root: Path) -> dict[str, bytes]:
     return snap
 
 
-def _init_git_repo(repo_root: Path) -> None:
-    repo_root.mkdir(parents=True, exist_ok=True)
-    subprocess.run(["git", "init", "-q"], cwd=str(repo_root), check=True)
-    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=str(repo_root), check=True)
-    subprocess.run(["git", "config", "user.name", "Test User"], cwd=str(repo_root), check=True)
-
-
 def test_inv_cli_workspace_chokepoint_ast_guardrail() -> None:
     """INV-CLI-WORKSPACE-CHOKEPOINT-ENFORCEMENT: All CLI command modules route workspace/config resolution through _workspace.py."""
     cli_files = sorted(CLI_DIR.glob("*.py"))
     command_files = [p for p in cli_files if p.name not in ("__init__.py", "_shared.py", "_workspace.py", "main.py")]
-    assert len(command_files) == 10, f"Expected 10 CLI command modules, found {[p.name for p in command_files]}"
+    assert len(command_files) == 13, f"Expected 13 CLI command modules, found {[p.name for p in command_files]}"
+
+    index_delegating_modules = frozenset(
+        {
+            "index_commands.py",
+            "index_query_commands.py",
+            "index_analytics_commands.py",
+        }
+    )
 
     violations: list[str] = []
+    index_helper_delegates_to_chokepoint = False
     for mod_path in [*command_files, CLI_DIR / "main.py"]:
         source = mod_path.read_text(encoding="utf-8")
         tree = ast.parse(source, filename=str(mod_path))
         calls_chokepoint = False
+        imports_index_workspace_helper = False
+        calls_index_workspace_helper = False
+
+        if mod_path.name == "index_helpers.py":
+            for stmt in tree.body:
+                if isinstance(stmt, ast.FunctionDef) and stmt.name == "_resolve_index_workspace":
+                    for sub in ast.walk(stmt):
+                        if isinstance(sub, ast.Call):
+                            sub_fn = sub.func
+                            sub_name = (
+                                sub_fn.id
+                                if isinstance(sub_fn, ast.Name)
+                                else (sub_fn.attr if isinstance(sub_fn, ast.Attribute) else "")
+                            )
+                            if sub_name == "resolve_cli_workspace":
+                                index_helper_delegates_to_chokepoint = True
 
         for node in ast.walk(tree):
             if isinstance(node, ast.ImportFrom):
+                if node.module == "eidos.cli.index_helpers" and any(
+                    a.name == "_resolve_index_workspace" for a in node.names
+                ):
+                    imports_index_workspace_helper = True
                 for alias in node.names:
                     if alias.name == "*":
                         violations.append(f"{mod_path.name}:{node.lineno} uses wildcard import from {node.module}")
@@ -260,9 +282,30 @@ def test_inv_cli_workspace_chokepoint_ast_guardrail() -> None:
                     violations.append(f"{mod_path.name}:{node.lineno} calls forbidden helper '{name}()'")
                 if name in ("resolve_cli_workspace", "route_git_diff_workspaces"):
                     calls_chokepoint = True
+                if name == "_resolve_index_workspace" or (
+                    isinstance(func, ast.Call)
+                    and isinstance(func.func, ast.Name)
+                    and func.func.id == "_resolve_facade"
+                    and len(func.args) >= 2
+                    and isinstance(func.args[0], ast.Constant)
+                    and func.args[0].value == "_resolve_index_workspace"
+                    and isinstance(func.args[1], ast.Name)
+                    and func.args[1].id == "_resolve_index_workspace"
+                ):
+                    calls_index_workspace_helper = True
 
-        if mod_path.name != "main.py" and not calls_chokepoint:
-            violations.append(f"{mod_path.name} never calls resolve_cli_workspace() or route_git_diff_workspaces()")
+        if mod_path.name != "main.py":
+            if mod_path.name in index_delegating_modules:
+                if not (calls_chokepoint or (imports_index_workspace_helper and calls_index_workspace_helper)):
+                    violations.append(
+                        f"{mod_path.name} must route through index_helpers._resolve_index_workspace() "
+                        "or call resolve_cli_workspace()/route_git_diff_workspaces()"
+                    )
+            elif not calls_chokepoint:
+                violations.append(f"{mod_path.name} never calls resolve_cli_workspace() or route_git_diff_workspaces()")
+
+    if not index_helper_delegates_to_chokepoint:
+        violations.append("index_helpers.py::_resolve_index_workspace must call resolve_cli_workspace() directly")
 
     assert not violations, "CLI workspace chokepoint AST guardrail violations:\n" + "\n".join(violations)
 
@@ -486,8 +529,7 @@ def test_inv_cli_hostile_workspace_matrix(tmp_path: Path, monkeypatch: pytest.Mo
         git_service = real_mount / "git_service"
         _init_git_repo(git_service)
         _write_minimal_specs(git_service / "eidos", system_id="SYS-MNTGIT")
-        subprocess.run(["git", "add", "."], cwd=str(git_service), check=True)
-        subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=str(git_service), check=True)
+        commit_all(git_service, "init")
         res_drift = runner.invoke(app, ["drift", "-p", str(mnt_link / "git_service" / "eidos"), "-u", "--json"])
         assert res_drift.exit_code == 0, f"Drift failed on benign mount git repo:\n{res_drift.output}"
         assert json.loads(res_drift.stdout)["is_clean"] is True
@@ -568,8 +610,7 @@ def test_workspace_chokepoint_modes_and_routing_edges(tmp_path: Path, monkeypatc
     _init_git_repo(mono)
     _write_minimal_specs(mono / "svc_a" / "eidos", system_id="SYS-SVCA")
     _write_minimal_specs(mono / "svc_b" / "eidos", system_id="SYS-SVCB")
-    subprocess.run(["git", "add", "."], cwd=str(mono), check=True)
-    subprocess.run(["git", "commit", "-q", "-m", "init mono"], cwd=str(mono), check=True)
+    commit_all(mono, "init mono")
     monkeypatch.chdir(mono)
     multi_ws, discovered_dirs = cli_workspace.route_git_diff_workspaces(
         None,
@@ -593,8 +634,7 @@ def test_workspace_chokepoint_modes_and_routing_edges(tmp_path: Path, monkeypatc
 
     # Monorepo with BOTH root eidos/ and nested svc_a/eidos: clean working tree defaults to root eidos/
     _write_minimal_specs(mono / "eidos", system_id="SYS-MONOROOT")
-    subprocess.run(["git", "add", "."], cwd=str(mono), check=True)
-    subprocess.run(["git", "commit", "-q", "-m", "add root eidos"], cwd=str(mono), check=True)
+    commit_all(mono, "add root eidos")
     clean_root_ws, _ = cli_workspace.route_git_diff_workspaces(
         None,
         uncommitted=True,
@@ -608,7 +648,7 @@ def test_workspace_chokepoint_modes_and_routing_edges(tmp_path: Path, monkeypatc
     (mono / "svc_b" / "eidos" / ".cache").mkdir(parents=True, exist_ok=True)
     (mono / "svc_b" / "eidos" / ".cache" / "ignored.tmp").write_text("x", encoding="utf-8")
     assert cli_workspace.resolve_uncommitted_workspace_eidos_dirs(mono) == []
-    subprocess.run(["git", "mv", "svc_a/README.md", "svc_a/README_MOVED.md"], cwd=str(mono), check=True)
+    run_git(mono, "mv", "svc_a/README.md", "svc_a/README_MOVED.md")
     renamed_dirs = cli_workspace.resolve_uncommitted_workspace_eidos_dirs(mono)
     assert [d.resolve() for d in renamed_dirs] == [(mono / "svc_a" / "eidos").resolve()]
 

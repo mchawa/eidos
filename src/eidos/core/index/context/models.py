@@ -48,6 +48,9 @@ from eidos.core.index.context.render import (
     project_query as project_query,
 )
 from eidos.core.index.context.render import (
+    project_source_path as project_source_path,
+)
+from eidos.core.index.context.render import (
     project_tiered_slice_dict as project_tiered_slice_dict,
 )
 from eidos.core.index.context.render import (
@@ -150,6 +153,7 @@ class TieredContextSlice(ArchitecturalContextSlice):
     _compact_memories: bool = False
     _compact_query: bool = False
     _compact_reasons: bool = False
+    _compact_source_paths: int = 0
 
     _STRUCTURAL_STRIP_TABLE = _STRUCTURAL_STRIP_TABLE
     _EXPANDED_REASON_PREFIXES = _EXPANDED_REASON_PREFIXES
@@ -312,7 +316,11 @@ class TieredContextSlice(ArchitecturalContextSlice):
             )
         for base_key in base_keys:
             if comp.get(base_key):
-                out[base_key] = comp[base_key]
+                out[base_key] = (
+                    project_source_path(comp[base_key], tier=self.tier, compact_level=self._compact_source_paths)
+                    if base_key == "source_path"
+                    else comp[base_key]
+                )
 
         compact_comp = self._compact_decisions and index_in_slice > 0
         if self.tier in ("guardrails", "deep") and not compact_comp and not (is_secondary and len(self.components) > 3):
@@ -563,6 +571,7 @@ class TieredContextSlice(ArchitecturalContextSlice):
             self._compact_memories,
             self._compact_query,
             self._compact_reasons,
+            self._compact_source_paths,
             len(self.components),
             len(self.contracts),
             len(self.capabilities),
@@ -650,7 +659,11 @@ class TieredContextSlice(ArchitecturalContextSlice):
                     invs_len += len(str(inv.get("id", "") or "")) + irule_len + 24
         proj = self._project_component(item, norm_idx)
         json_ub = self._json_array_item_bytes_ub(proj)
-        raw_sp = item.get("source_path", "")
+        raw_sp = project_source_path(
+            item.get("source_path", ""),
+            tier=self.tier,
+            compact_level=self._compact_source_paths,
+        )
         pkg_len = sum(len(str(x)) + 2 for x in raw_sp) if isinstance(raw_sp, list) else len(str(raw_sp or ""))
         title_len = len(str(item.get("title", "") or cid))
         fp_len = len(str(item.get("file_path") or ""))

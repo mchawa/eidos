@@ -581,7 +581,7 @@ def delta_status_cmd(
     eidos_dir = ws.eidos_dir
     if delta_id is not None and ws.normalized_target is not None:
         delta_id = ws.normalized_target
-    if delta_id and new_status:
+    if delta_id is not None and new_status is not None:
         with cli_error_boundary(json_output=json_output):
             ok, msg, file_path, old_status = set_delta_status(eidos_dir, delta_id, new_status)
         requested_status = new_status.strip().lower()
@@ -605,7 +605,7 @@ def delta_status_cmd(
         console.print(f"[bold green]✓[/bold green] {escape(msg)}")
         return
 
-    if delta_id:
+    if delta_id is not None:
         file_path, doc = _resolve_delta_doc_or_fail(
             eidos_dir,
             delta_id,
@@ -807,6 +807,16 @@ def delta_delete_cmd(
     console.print(f"[bold green]✓[/bold green] {escape(msg)}")
 
 
+def _parse_changelog_output(raw: str | Path) -> Path:
+    """Parse --output ensuring empty, whitespace-only, or null-byte paths fail closed via fail_cli."""
+    raw_str = str(raw) if isinstance(raw, Path) else raw
+    if "\x00" in raw_str:
+        fail_cli("Invalid --output: path must not contain null bytes.")
+    if not raw_str.strip():
+        fail_cli("Invalid --output: must be a non-empty file path.")
+    return raw if isinstance(raw, Path) else Path(raw)
+
+
 @delta_app.command("changelog")
 def delta_changelog_cmd(
     output: Path | None = typer.Option(
@@ -814,6 +824,7 @@ def delta_changelog_cmd(
         "--output",
         "-o",
         help="Target changelog file path (defaults to ./CHANGELOG.md).",
+        parser=_parse_changelog_output,
     ),
     unreleased: bool = typer.Option(
         True,

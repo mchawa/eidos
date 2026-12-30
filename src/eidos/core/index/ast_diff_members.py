@@ -476,7 +476,7 @@ def classify_design_changes(
         old_t = _extract_style_tokens(old_content, suffix=suffix)
         new_t = _extract_style_tokens(new_content, suffix=suffix)
         if old_t != new_t:
-            changed = sorted(t.split("=", 1)[0] for t in (old_t ^ new_t))
+            changed = sorted({t.split("=", 1)[0] for t in (old_t ^ new_t)})
             return "token", [f"design token declarations changed: {', '.join(changed[:5])}"]
         return "body_only", []
 
@@ -498,7 +498,7 @@ def classify_design_changes(
         ("framework_props", "framework component props"),
     ):
         if old_c[key] != new_c[key]:
-            diff = sorted(x.split(":", 1)[0] for x in (old_c[key] ^ new_c[key]))
+            diff = sorted({x.split(":", 1)[0] for x in (old_c[key] ^ new_c[key])})
             reasons.append(f"{label} changed: {', '.join(diff[:5])}")
     if reasons:
         return "ui_contract", reasons

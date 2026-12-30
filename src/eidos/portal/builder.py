@@ -56,11 +56,15 @@ def _deduplicate_portal_payload(data: dict[str, Any]) -> dict[str, Any]:
     and `data.json` payload size by ~40-50%.
     """
     out = dict(data)
-    spec_bodies: dict[str, str] = {
-        str(s.get("id")): str(s.get("body") or "")
-        for s in (data.get("specs") or [])
-        if isinstance(s, dict) and s.get("id")
-    }
+    spec_bodies: dict[str, str] = {}
+    for s in data.get("specs") or []:
+        if not isinstance(s, dict) or not s.get("id"):
+            continue
+        sid = str(s.get("id"))
+        if s.get("body_chunk") and not s.get("body"):
+            spec_bodies.pop(sid, None)
+        else:
+            spec_bodies[sid] = str(s.get("body") or "")
 
     def _strip_field(items: list[dict[str, Any]], field: str) -> list[dict[str, Any]]:
         result: list[dict[str, Any]] = []
@@ -94,8 +98,10 @@ def _deduplicate_portal_payload(data: dict[str, Any]) -> dict[str, Any]:
             sa.pop("body", None)
         out["system_architecture"] = sa
 
-    out["components"] = _strip_field(out.get("components") or [], "description")
-    out["contracts"] = _strip_field(out.get("contracts") or [], "description")
+    if isinstance(out.get("components"), list):
+        out["components"] = _strip_field(out["components"], "description")
+    if isinstance(out.get("contracts"), list):
+        out["contracts"] = _strip_field(out["contracts"], "description")
     for coll in (
         "domains",
         "capabilities",
@@ -141,7 +147,7 @@ _WINDOWS_RESERVED_STEMS = frozenset(
 def _spec_chunk_filename(spec_id: str, used_lower: set[str]) -> str:
     """Build a deterministic, collision-free, length-bounded URL-safe JSON chunk filename for a specification ID."""
     raw_base = re.sub(r"[^A-Za-z0-9._-]+", "_", spec_id.strip()).strip("._") or "spec"
-    if raw_base.upper() in _WINDOWS_RESERVED_STEMS:
+    if raw_base.split(".", 1)[0].upper() in _WINDOWS_RESERVED_STEMS:
         raw_base = f"spec_{raw_base}"
     digest = hashlib.sha256(spec_id.encode("utf-8")).hexdigest()[:8]
     stem = raw_base[:_MAX_SPEC_CHUNK_BASE_LEN].rstrip("._") or "spec"
@@ -240,23 +246,20 @@ def _normalize_chunk_frontmatter(raw_fm: dict[str, Any]) -> dict[str, Any]:
     return fm
 
 
-def _build_chunked_bootstrap_payload(
-    data: dict[str, Any],
-    specs_dir: Path,
-    *,
-    pending_writes: list[tuple[Path, bytes, Path]] | None = None,
-) -> dict[str, Any]:
-    """Write per-spec JSON body chunks under specs/ and return a compact bootstrap payload for index.html."""
-    validate_contained_path(specs_dir, root=specs_dir.parent, error_cls=ValueError)
-    if specs_dir.exists() and not specs_dir.is_dir():
-        raise ValueError(f"Output directory path '{specs_dir}' exists and is not a directory.")
-    if pending_writes is None:
-        safe_mkdir(specs_dir, root=specs_dir.parent, error_cls=ValueError)
-    bootstrap = dict(data)
+def compact_portal_payload(data: dict[str, Any]) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
+    """Split a portal payload into a compact bootstrap dict and per-spec chunk map purely in memory.
+
+    Does not mutate ``data`` or touch disk. Returns ``(bootstrap_data, chunks_by_rel_path)`` where
+    each key in ``chunks_by_rel_path`` equals the corresponding bootstrap spec's ``body_chunk``
+    relative path (``"specs/<chunk_name>.json"``) and maps to a ``SpecChunk`` object
+    ``{"id", "body", "frontmatter"}``.
+    """
+    bootstrap = _deduplicate_portal_payload(data)
     used_names: set[str] = set()
     slim_specs: list[dict[str, Any]] = []
+    chunks_by_rel_path: dict[str, dict[str, Any]] = {}
 
-    for idx, raw_spec in enumerate(data.get("specs") or []):
+    for idx, raw_spec in enumerate(bootstrap.get("specs") or []):
         if not isinstance(raw_spec, dict):
             continue
         spec_id = str(raw_spec.get("id") or f"spec-{idx + 1}")
@@ -274,17 +277,11 @@ def _build_chunked_bootstrap_payload(
         spec_copy = dict(raw_spec)
         spec_copy["body"] = ""
         if raw_body:
-            chunk_payload = {
+            chunks_by_rel_path[chunk_rel] = {
                 "id": spec_id,
                 "body": raw_body,
                 "frontmatter": full_fm,
             }
-            _queue_or_write_portal_bytes(
-                specs_dir / chunk_name,
-                orjson.dumps(chunk_payload, default=str, option=orjson.OPT_NON_STR_KEYS),
-                root=specs_dir,
-                pending_writes=pending_writes,
-            )
             spec_copy["body_chunk"] = chunk_rel
             spec_copy["frontmatter"] = slim_fm
         else:
@@ -294,9 +291,9 @@ def _build_chunked_bootstrap_payload(
     bootstrap["specs"] = slim_specs
 
     # Compact historical applied/rejected/archived delta mutation details in inline bootstrap
-    if isinstance(data.get("deltas"), dict):
+    if isinstance(bootstrap.get("deltas"), dict):
         slim_deltas: dict[str, list[dict[str, Any]]] = {}
-        for status_key, d_list in data["deltas"].items():
+        for status_key, d_list in bootstrap["deltas"].items():
             if not isinstance(d_list, list):
                 slim_deltas[status_key] = []
                 continue
@@ -320,6 +317,30 @@ def _build_chunked_bootstrap_payload(
             slim_deltas[status_key] = new_d_list
         bootstrap["deltas"] = slim_deltas
 
+    return bootstrap, chunks_by_rel_path
+
+
+def _build_chunked_bootstrap_payload(
+    data: dict[str, Any],
+    specs_dir: Path,
+    *,
+    pending_writes: list[tuple[Path, bytes, Path]] | None = None,
+) -> dict[str, Any]:
+    """Write per-spec JSON body chunks under specs/ and return a compact bootstrap payload for index.html."""
+    validate_contained_path(specs_dir, root=specs_dir.parent, error_cls=ValueError)
+    if specs_dir.exists() and not specs_dir.is_dir():
+        raise ValueError(f"Output directory path '{specs_dir}' exists and is not a directory.")
+    if pending_writes is None:
+        safe_mkdir(specs_dir, root=specs_dir.parent, error_cls=ValueError)
+    bootstrap, chunks_by_rel_path = compact_portal_payload(data)
+    for chunk_rel, chunk_payload in chunks_by_rel_path.items():
+        chunk_name = chunk_rel.removeprefix("specs/")
+        _queue_or_write_portal_bytes(
+            specs_dir / chunk_name,
+            orjson.dumps(chunk_payload, default=str, option=orjson.OPT_NON_STR_KEYS),
+            root=specs_dir,
+            pending_writes=pending_writes,
+        )
     return bootstrap
 
 

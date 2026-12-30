@@ -3,9 +3,7 @@
 from __future__ import annotations
 
 import contextlib
-import os
 import re
-import tempfile
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -18,7 +16,7 @@ from eidos.core.spec.models import (
     resolve_entity_prefix_meta,
 )
 from eidos.core.spec.parser import resolve_local_schema_ref
-from eidos.core.workspace.config import CONFIG_FILENAME
+from eidos.core.workspace.config import CONFIG_FILENAME, _find_nearest_git_root
 from eidos.core.workspace.project import (
     _has_symlink_loop,
     _safe_resolve_or_none,
@@ -113,23 +111,8 @@ def schema_error_key(doc_path: Path, root_dir: Path | None = None, repo_root: Pa
 
 
 def _find_enclosing_git_root(path: Path) -> Path | None:
-    """Return the nearest enclosing ``.git`` ancestor of ``path`` within ambient/root-mount stop bounds."""
-    ambient_stops: set[Path] = set()
-    for base in (Path(tempfile.gettempdir()), Path.cwd(), Path.home()):
-        ambient_stops.add(base)
-        ambient_stops.add(Path(os.path.normpath(str(base))))
-        res_base = _safe_resolve_or_none(base)
-        if res_base is not None:
-            ambient_stops.add(res_base)
-    for anc in path.parents:
-        if anc.is_absolute() and anc.parent == Path(anc.anchor) and anc.name in ("tmp", "var", "etc"):
-            break
-        with contextlib.suppress(OSError):
-            if (anc / ".git").exists():
-                return anc
-        if anc in ambient_stops:
-            break
-    return None
+    """Return the nearest non-symlink enclosing ``.git`` ancestor of ``path``, or ``None``."""
+    return _find_nearest_git_root(path)
 
 
 def resolve_raw_config_roots(

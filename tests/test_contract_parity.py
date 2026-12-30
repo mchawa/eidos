@@ -7,12 +7,11 @@ from eidos.core.index.graph.graph_index import ArchitecturalIndex
 from eidos.core.index.http.ast_http import extract_http_endpoints_with_metadata
 from eidos.core.index.http.linker import _derive_http_request_edges, _extract_contract_http_routes
 from eidos.core.spec.validator import SpecValidator
+from tests._helpers import write_text
 
 
 def _write(path: Path, text: str) -> Path:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text.lstrip("\n"), encoding="utf-8")
-    return path
+    return write_text(path, text.lstrip("\n"))
 
 
 def _scaffold_minimal_repo(tmp_path: Path, *, contract_body: str, protocol: str, spec_file: str) -> Path:

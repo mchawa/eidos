@@ -39,6 +39,53 @@ _SKIP_KINDS: frozenset[ImportKind] = frozenset(
 _JVM_TLDS: frozenset[str] = frozenset({"com", "org", "net", "io", "dev", "app", "edu", "gov", "me", "co"}) | frozenset(
     {"uk", "de", "fr", "jp", "au", "ca", "ch", "nl", "se", "ai"}
 )
+_JVM_SHARED_UMBRELLA_ROOTS: frozenset[str] = frozenset(
+    {
+        "org.apache",
+        "com.google",
+        "io.github",
+        "io.gitlab",
+        "com.github",
+        "org.springframework",
+        "org.eclipse",
+        "org.jetbrains",
+        "io.netty",
+        "io.grpc",
+        "com.fasterxml",
+        "org.junit",
+        "org.slf4j",
+        "com.amazonaws",
+        "software.amazon",
+        "com.microsoft",
+        "com.azure",
+        "org.codehaus",
+        "net.sf",
+        "org.jboss",
+        "org.hibernate",
+        "io.quarkus",
+        "io.micronaut",
+        "org.gradle",
+    }
+)
+_JVM_HOSTING_UMBRELLA_ROOTS: frozenset[str] = frozenset({"io.github", "io.gitlab", "com.github"})
+_DOTNET_SHARED_UMBRELLA_ROOTS: frozenset[str] = frozenset(
+    {
+        "microsoft",
+        "azure",
+        "google",
+        "amazon",
+        "aws",
+        "system",
+        "apache",
+        "newtonsoft",
+        "serilog",
+        "nunit",
+        "xunit",
+        "moq",
+        "grpc",
+        "opentelemetry",
+    }
+)
 
 
 def empty_analysis_coverage() -> dict[str, Any]:
@@ -287,7 +334,13 @@ def _check_python(
             base = "/".join(parts[: len(parts) - (lvl - 1)])
             cand = f"{base}/{rem.replace('.', '/')}".strip("/") if rem else base
             probes = (f"{cand}.py", f"{cand}.pyi", f"{cand}/__init__.py") if cand else ("__init__.py",)
-            if any(_exists_file(root, c) for c in probes):
+            if (
+                any(_exists_file(root, c) for c in probes)
+                or _exists_dir_ext(root, cand, ".py")
+                or _exists_dir_ext(root, cand, ".pyi")
+            ):
+                return None
+            if cand and any(kf.startswith(f"{cand}/") and kf.endswith((".py", ".pyi")) for kf in ctx.known_files):
                 return None
         return dots
     if "." in imp and (par := imp.rsplit(".", 1)[0]) in file_imps and _resolve_target(ctx, root, src, par):
@@ -319,7 +372,7 @@ def _check_rust(
     if rseg == "crate":
         bdir, rsegs = croot, segs[1:]
     elif rseg == "self":
-        bdir, rsegs, allow_syms = (sdir if is_root else posixpath.splitext(src)[0]), segs[1:], is_root
+        bdir, rsegs = (sdir if is_root else posixpath.splitext(src)[0]), segs[1:]
     elif rseg == "super":
         nsup = next((i for i, s in enumerate(segs) if s != "super"), len(segs))
         ups = nsup if is_root else (nsup - 1)
@@ -363,12 +416,20 @@ def _check_php(
     decls: dict[str, set[str]] = pctx.get("declarations") or {}
     if clean.lower() in decls or any(d.startswith(f"{clean.lower()}\\") for d in decls):
         return None
-    if matched := [m for m in (pctx.get("mappings") or []) if m[0] and clean.startswith(m[0])]:
+    if matched := [m for m in (pctx.get("mappings") or []) if clean.startswith(m[0])]:
         for pref, bpath, std, mdir in matched:
             tail = clean[len(pref) :] if std == "psr-4" else clean
             if not tail:
                 return None
-            rdir = tail.replace("\\", "/")
+            if std == "psr-0":
+                ns_part, sep, cls_part = tail.rpartition("\\")
+                rdir = (
+                    f"{ns_part.replace(chr(92), '/')}/{cls_part.replace('_', '/')}"
+                    if sep
+                    else cls_part.replace("_", "/")
+                )
+            else:
+                rdir = tail.replace("\\", "/")
             cands = (
                 posixpath.join(bpath, f"{rdir}.php") if bpath else f"{rdir}.php",
                 posixpath.join(bpath, rdir) if bpath else rdir,
@@ -377,7 +438,8 @@ def _check_php(
                 rc = _proj._safe_resolve_or_none(mdir / cand)
                 if root is not None and rc is not None and rc.is_relative_to(root) and (rc.is_file() or rc.is_dir()):
                     return None
-        return matched[0][0]
+        if non_empty := [m for m in matched if m[0]]:
+            return non_empty[0][0]
     first = clean.split("\\", 1)[0]
     return f"{first}\\" if first.lower() in php_roots else None
 
@@ -398,13 +460,65 @@ def _check_ns(
         return None
     if any(ns.startswith(f"{probe}.") for ns in ctx.ns_to_files):
         return None
-    if not is_wc and "." in probe:
+    if "." in probe:
         parts = probe.split(".")
         for i in range(len(parts) - 1, 0, -1):
             cns = ".".join(parts[:i])
-            if cns in ctx.ns_to_files and any(parts[i] in defined.get(fp, ()) for fp in ctx.ns_to_files[cns]):
+            if cns in ctx.ns_to_files and any(
+                parts[i] in defined.get(fp, ()) or posixpath.splitext(posixpath.basename(fp))[0] == parts[i]
+                for fp in ctx.ns_to_files[cns]
+            ):
                 return None
     return None if _resolve_target(ctx, ctx.repo_root, src, probe) else f"{mpref}."
+
+
+def _derive_local_ns_prefixes(
+    ns_to_files: Mapping[str, set[str]],
+    lang: str,
+    exts: tuple[str, ...],
+) -> frozenset[str]:
+    """Derive local namespace prefixes via longest common prefix per root bucket without colliding with shared umbrellas."""
+    buckets: dict[tuple[str, ...], list[list[str]]] = {}
+    for ns, files in ns_to_files.items():
+        if not any(f.endswith(exts) for f in files):
+            continue
+        segs = [s for s in ns.split(".") if s]
+        if not segs:
+            continue
+        if lang == "jvm":
+            if len(segs) >= 2 and segs[0].lower() in _JVM_TLDS:
+                root2 = f"{segs[0].lower()}.{segs[1].lower()}"
+                if root2 in _JVM_SHARED_UMBRELLA_ROOTS:
+                    if len(segs) < 3:
+                        continue
+                    depth = 4 if (root2 in _JVM_HOSTING_UMBRELLA_ROOTS and len(segs) >= 4) else 3
+                    bkey = tuple(s.lower() for s in segs[:depth])
+                else:
+                    bkey = (segs[0].lower(), segs[1].lower())
+            else:
+                bkey = (segs[0].lower(),)
+        else:
+            if segs[0].lower() in _DOTNET_SHARED_UMBRELLA_ROOTS:
+                if len(segs) < 2:
+                    continue
+                bkey = (segs[0].lower(), segs[1].lower())
+            else:
+                bkey = (segs[0].lower(),)
+        buckets.setdefault(bkey, []).append(segs)
+
+    prefixes: set[str] = set()
+    for group in buckets.values():
+        lcp = list(group[0])
+        for segs in group[1:]:
+            common = 0
+            for a, b in zip(lcp, segs, strict=False):
+                if a != b:
+                    break
+                common += 1
+            lcp = lcp[:common]
+        if lcp:
+            prefixes.add(".".join(lcp))
+    return frozenset(prefixes)
 
 
 def _check_non_js_import(
@@ -486,7 +600,8 @@ def _collect_unresolved_by_lang(
             by_file.setdefault(fp, set()).add(sym)
 
     out: dict[str, dict[str, Any]] = {}
-    if "js_ts" in by_lang:
+    js_ad = get_language_adapter_by_name("js_ts")
+    if "js_ts" in by_lang and js_ad is not None and js_ad.capabilities.unresolved_import_diagnostics:
         js = _poly.collect_unresolved_js_ts_imports(
             root, conn=conn, eidos_dir=eidos, repo_config=cfg, poly_ctx=ctx, max_samples=cap
         )
@@ -503,17 +618,13 @@ def _collect_unresolved_by_lang(
     py_roots = frozenset(m.split(".", 1)[0] for m, f in ctx.module_to_file.items() if f.endswith(".py"))
     php_roots = frozenset(d.split("\\", 1)[0].lower() for d in ((ctx.php_context or {}).get("declarations") or {}) if d)
     ns_pfxs = {
-        lang: frozenset(
-            f"{segs[0]}.{segs[1]}" if (lang == "jvm" and len(segs) >= 2 and segs[0].lower() in _JVM_TLDS) else segs[0]
-            for ns, files in ctx.ns_to_files.items()
-            if any(f.endswith(exts) for f in files) and (segs := [s for s in ns.split(".") if s])
-        )
-        for lang, exts in (("dotnet", (".cs", ".csx")), ("jvm", (".java", ".kt", ".kts")))
+        lang: _derive_local_ns_prefixes(ctx.ns_to_files, lang, exts)
+        for lang, exts in (("dotnet", (".cs",)), ("jvm", (".java", ".kt", ".kts")))
     }
     roots_bundle = (py_roots, php_roots, ns_pfxs, by_file)
 
     for lang in sorted(k for k in by_lang if k != "js_ts"):
-        if (ad := get_language_adapter_by_name(lang)) is None:
+        if (ad := get_language_adapter_by_name(lang)) is None or not ad.capabilities.unresolved_import_diagnostics:
             continue
         unres, pcounts, locs, seen_locs = 0, Counter(), [], set()
         for src, imp, ln in by_lang[lang]:
@@ -569,20 +680,28 @@ def collect_analysis_coverage(
         root, eidos_dir=ed, git_repo_root=git_repo_root, source_ref=source_ref, repo_config=cfg
     )
     need_disc = owned_files is None or unanalyzed_files is None
-    pats = _extract_owned_patterns(eff_conn) if need_disc else []
+    pats = _extract_owned_patterns(eff_conn) if owned_files is None else []
     owned_code, disc_unana, idx_set = (
-        _discover_owned_files(eff_conn, root, pats, ed_parts, rf, owned_files is None, unanalyzed_files is None)
+        _discover_owned_files(
+            eff_conn,
+            root,
+            pats,
+            ed_parts,
+            rf,
+            owned_files is None,
+            owned_files is None and unanalyzed_files is None,
+        )
         if need_disc
         else ([], [], set())
     )
     if unanalyzed_files is not None:
         unana = sorted({_norm(str(f)) for f in unanalyzed_files if f and _norm(str(f))})
-    elif pats:
-        unana = disc_unana
     elif owned_files is not None:
         unana = sorted(
             {np for f in owned_files if (np := _norm(str(f))) and _is_unanalyzed_file(np, ed_parts, rf, idx_set)}
         )
+    elif pats:
+        unana = disc_unana
     else:
         unana = []
     owned = (
@@ -592,7 +711,7 @@ def collect_analysis_coverage(
     )
     by_ext = dict(sorted(Counter(Path(fp).suffix.lower() or "<none>" for fp in unana).items()))
     return {
-        "language_capability_tiers": summarize_language_capabilities(owned),
+        "language_capability_tiers": summarize_language_capabilities(owned, unanalyzed_paths=unana),
         "unanalyzed_owned_files": {"count": len(unana), "by_extension": by_ext, "sample_files": unana[:cap]},
         "unresolved_local_imports_by_lang": _collect_unresolved_by_lang(root, eff_conn, ed, cfg, cap),
     }

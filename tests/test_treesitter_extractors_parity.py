@@ -33,28 +33,10 @@ from eidos.core.spec.contracts.source_parity import (
     verify_code_interface_contract,
     verify_websocket_contract,
 )
-from eidos.core.spec.models import SpecDocument, ValidationReport
+from eidos.core.spec.models import ValidationReport
+from tests._helpers import make_contract_doc as _make_contract_doc
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-
-
-def _make_contract_doc(tmp_path: Path, cid: str, protocol: str, spec_file: str, body: str) -> SpecDocument:
-    p = tmp_path / f"{cid.lower()}.md"
-    p.write_text(body, encoding="utf-8")
-    return SpecDocument(
-        file_path=p,
-        doc_type="tech/contract",
-        doc_id=cid,
-        frontmatter={
-            "type": "tech/contract",
-            "id": cid,
-            "title": cid,
-            "status": "active",
-            "protocol": protocol,
-            "specification_file": spec_file,
-        },
-        body=body,
-    )
 
 
 def test_inv_treesitter_http_and_contract_extractors(tmp_path: Path) -> None:

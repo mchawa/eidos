@@ -2,36 +2,20 @@
 
 from __future__ import annotations
 
-import ast
-import subprocess
 from pathlib import Path
 
 from eidos.core.lifecycle import delta_engine, delta_verifier
 from eidos.core.lifecycle.delta_engine import apply_delta, resolve_delta_target_path, set_delta_status
 from eidos.core.lifecycle.delta_verifier import _evaluate_declarative_postcondition
-
-
-def _git(cwd: Path, *args: str) -> None:
-    subprocess.run(
-        ["git", *args],
-        cwd=cwd,
-        check=True,
-        capture_output=True,
-        text=True,
-    )
+from tests._helpers import collect_eidos_imports, init_git_repo
 
 
 def test_inv_delta_empty_list_and_state_guard(tmp_path: Path) -> None:
     """INV-DELTA-EMPTY-LIST-AND-STATE-GUARD: non-vacuous empty-list expect, rejected->applied guard, and target resolver."""
     # 1. Exact facade identity & CNT-EIDOS-CORE import boundary (zero eidos.vcs.* imports)
     assert delta_engine.resolve_delta_target_path is delta_verifier.resolve_delta_target_path
-    dv_tree = ast.parse(Path(delta_verifier.__file__).read_text(encoding="utf-8"))
-    for node in ast.walk(dv_tree):
-        if isinstance(node, ast.Import):
-            for alias in node.names:
-                assert not alias.name.startswith("eidos.vcs"), alias.name
-        elif isinstance(node, ast.ImportFrom) and node.module:
-            assert not node.module.startswith("eidos.vcs"), node.module
+    for mod in collect_eidos_imports(Path(delta_verifier.__file__)):
+        assert not mod.startswith("eidos.vcs"), mod
 
     # 2. Canonical resolve_delta_target_path coverage
     assert (
@@ -104,11 +88,7 @@ def test_inv_delta_empty_list_and_state_guard(tmp_path: Path) -> None:
         "status: active\ndepends_on:\n  - CNT-LEGACY\n---\n# Container: App\n",
         encoding="utf-8",
     )
-    _git(repo, "init")
-    _git(repo, "config", "user.email", "test@example.com")
-    _git(repo, "config", "user.name", "Test")
-    _git(repo, "add", "-A")
-    _git(repo, "commit", "-m", "initial")
+    init_git_repo(repo, commit_msg="initial")
 
     # Modify container so delta mutations would verify if not rejected
     cnt_path.write_text(

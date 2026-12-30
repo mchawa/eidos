@@ -1,6 +1,6 @@
 import * as React from "react";
 import { useBodyScrollLock } from "@/hooks/useBodyScrollLock";
-import { renderMermaidSvg, sanitizeMermaidCode } from "@/lib/mermaid";
+import { renderMermaidSvg } from "@/lib/mermaid";
 import { applySvgNaturalSizing, useDiagramPanZoom } from "@/lib/mermaidStage";
 import { requestSpecNavigation } from "@/lib/specNav";
 import {
@@ -549,10 +549,10 @@ export function ArchitectureView({
       if (!diagramRef.current) return;
       try {
         setDiagramError(null);
-        const safeSource = sanitizeMermaidCode(currentDiagramSource);
+        const trimmedSource = (currentDiagramSource || "").trim();
         const { svg } = await renderMermaidSvg(
           "c4",
-          safeSource || "graph TD\nSYS[System]",
+          trimmedSource || "graph TD\nSYS[System]",
           darkMode
         );
         if (!isCancelled && diagramRef.current) {

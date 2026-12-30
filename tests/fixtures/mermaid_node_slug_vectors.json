@@ -1,5 +1,5 @@
 {
-  "description": "Canonical shared C4 Mermaid node slug parity vectors verified identically by Python (_sanitize_mermaid_node_id in mermaid_sanitize.py) and TypeScript (sanitizeNodeSlug in c4Highlight.ts and c4NodeResolver.ts).",
+  "description": "Canonical shared C4 Mermaid node slug parity vectors verified identically by Python (_sanitize_mermaid_node_id in mermaid.py) and TypeScript (sanitizeNodeSlug in c4Highlight.ts and c4NodeResolver.ts).",
   "vectors": [
     { "raw_id": "CNT-100%", "expected_slug": "CNT_100" },
     { "raw_id": "123-API", "expected_slug": "n_123_API" },

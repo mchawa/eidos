@@ -62,7 +62,7 @@ technical:
       test_binding: "tests/test_graph_index.py::test_spike_b_zero_drift_on_mutation"
     - id: INV-SYMBOL-LOCATION-FIDELITY
       rule: "Indexed AST symbols must keep accurate source file and line coordinates, invalidated on edit, deletion, or ownership change, and served to find-symbol and repo-map without re-parsing source."
-      test_binding: "tests/test_graph_index.py::test_code_symbols_invalidated_on_edit_and_delete"
+      test_binding: "tests/test_graph_index_traversal_and_code.py::test_code_symbols_invalidated_on_edit_and_delete"
     - id: INV-AGENT-TASK-RETRIEVAL-COVERAGE
       rule: "Task-prompt retrieval must index every entity (including child INV-* invariants, policy rules, and delta motivation in specs_fts.jtbd_or_rule and Markdown body prose including component Responsibility in specs_fts.body_text while stripping Markdown attribute headers) in FTS5, filter English stop-word and single-character noise tokens in build_fts_match_query (with fallback when all tokens are stop words), boost exact entity ID matches (including SYS-*, ARCH-*, PER-*, underscore IDs, and CMP-*/DEC-* exact-ID matches), de-compound camelCase/snake_case identifiers on both index and query sides, apply BM25 column weights positionally (UNINDEXED entity_id placeholder first), rank only sliceable entity types for context slices so historical SpecDeltas never consume top-k slots, resolve matched domains, design systems, personas (product/persona), and design entities (design/client, design/ui-component, design/screen, design/flow) to their member containers, components, capabilities, and invariants while prioritizing direct container matches ahead of 1-hop expansions, and purge stale invariant FTS rows on incremental sync."
       test_binding: "tests/test_graph_index.py::test_task_retrieval_indexes_invariants_and_filters_types"
@@ -98,10 +98,10 @@ technical:
       test_binding: "tests/test_monorepo_subprojects.py::test_monorepo_root_cli_routing_drift_validate_and_hooks"
     - id: INV-PLUGIN-INSTALLER-AND-SEMVER-HARDENING
       rule: "CMP-AGENT-ONBOARDING managed-block and version helpers must handle malformed CLAUDE.md/AGENTS.md managed blocks without unhandled ValueError while ignoring fenced @AGENTS.md examples during eidos init projection, enforce strict symlink containment during skill discovery, and order PEP 440 dev/alpha/beta/rc and compound pre-release versions accurately in _to_comparable_semver."
-      test_binding: "tests/test_bug_hunt_wave1_spec_lifecycle.py::test_inv_plugin_installer_and_semver_hardening"
+      test_binding: "tests/test_spec_lifecycle_invariants.py::test_inv_plugin_installer_and_semver_hardening"
     - id: INV-CLI-UNIFIED-ERROR-AND-WORKSPACE-ROUTING
       rule: "CNT-EIDOS-CLI commands must emit structured JSON responses and --json errors exclusively via echo_json/fail_cli, escape Rich markup brackets (such as [id] route segments and character-class globs) in human-readable CLI error output, parse affected-tests --file arguments with split_brace_aware_csv so {a,b} globs never fracture, resolve archived SpecDeltas in 'eidos delta status' consistently with 'eidos delta show', and resolve custom spec-directory repo roots uniformly via resolve_cli_repo_root."
-      test_binding: "tests/test_dedup_wave3_cli.py::test_inv_cli_unified_error_and_workspace_routing"
+      test_binding: "tests/test_cli_invariants.py::test_inv_cli_unified_error_and_workspace_routing"
     - id: INV-SYMBOL-REF-CONTEXT-AND-BLAST-RADIUS
       rule: "Symbol-scoped execute_k_hop_traversal (CMP-GRAPH-TRAVERSAL-ENGINE) must project direct non-test symbol_references caller components as depth-1 provenance='ast_reference' (confidence='derived', via_rel_type='references_symbol') neighbors with caller evidence when min_confidence <= 'derived' (and omit them under min_confidence='observed'), while task-only context slicing (CMP-TIERED-CONTEXT-COMPRESSOR) must boost non-defining caller components strictly for unambiguous defined symbols whose distinct caller component fanout is within 1..4 (ICF cap), ranked below definitions and never displacing explicit entity IDs, FTS rank #1, or tier token/invariant guardrails."
       test_binding: "tests/test_symbol_ref_context_blast.py::test_symbol_references_blast_radius_and_icf_gated_task_context"

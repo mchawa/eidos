@@ -397,21 +397,39 @@ def verify_delta_mutations(
         elif op == "add":
             found = lookup_target in specs_by_id or target_path_exists
             if found:
-                decl_ok = _evaluate_declarative_postcondition(
-                    m,
-                    lookup_target,
-                    specs_by_id,
-                    invariant_map,
-                    target_file=target_path_resolved,
-                    diagnostics=diag,
-                )
-                if decl_ok is False:
+                add_parse_err: str | None = None
+                if target_path_exists and target_path_resolved is not None and target_path_resolved.is_file():
+                    if target_path_resolved.suffix.lower() == ".md":
+                        _add_fm, add_errors = _load_target_fm_and_errors(lookup_target, target_path_resolved)
+                        if add_errors:
+                            add_parse_err = f"Target '{lookup_target}' could not be parsed: {'; '.join(add_errors)}"
+                    else:
+                        try:
+                            target_path_resolved.read_bytes().decode("utf-8")
+                        except (OSError, UnicodeDecodeError) as exc:
+                            add_parse_err = (
+                                f"Target '{lookup_target}' at '{target_path_resolved.name}' could not be read ({exc})."
+                            )
+                if add_parse_err is not None:
                     verified = False
                     status = "UNMODIFIED"
-                    failure_reason = "; ".join(diag) if diag else "Declarative expect post-condition failed."
+                    failure_reason = add_parse_err
                 else:
-                    verified = True
-                    status = "FOUND"
+                    decl_ok = _evaluate_declarative_postcondition(
+                        m,
+                        lookup_target,
+                        specs_by_id,
+                        invariant_map,
+                        target_file=target_path_resolved,
+                        diagnostics=diag,
+                    )
+                    if decl_ok is False:
+                        verified = False
+                        status = "UNMODIFIED"
+                        failure_reason = "; ".join(diag) if diag else "Declarative expect post-condition failed."
+                    else:
+                        verified = True
+                        status = "FOUND"
             else:
                 verified = False
                 status = "MISSING"
