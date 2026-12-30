@@ -8,7 +8,6 @@ import { BusinessView } from "@/components/views/BusinessView";
 import { CatalogView } from "@/components/views/CatalogView";
 import { MemoryView } from "@/components/views/MemoryView";
 import { renderMarkdown } from "@/lib/markdown";
-import { sanitizeMermaidCode } from "@/lib/mermaid";
 import { EntityLabelProvider } from "@/lib/presentation";
 import { registerSpecChunks } from "@/lib/specChunks";
 import { safeDecodeURIComponent } from "@/lib/utils";
@@ -209,16 +208,6 @@ describe("Portal SPA URI decoding, CatalogView filtering, and chunk selection re
       tab: "business",
       entityId: "DOM-BILLING",
     });
-
-    const cleanedMermaid = sanitizeMermaidCode(
-      'graph TD\n  A --> B; click A "javascript:foo();bar()"\n  click X "data:text/html;base64,PHNjcmlwdD4="; B --> C\n  click C "#spec/CNT-API" "Inspect"',
-    );
-    expect(cleanedMermaid).not.toContain("javascript:");
-    expect(cleanedMermaid).not.toContain("base64");
-    expect(cleanedMermaid).not.toContain("; B --> C");
-    expect(cleanedMermaid).toContain("A --> B");
-    expect(cleanedMermaid).toContain("B --> C");
-    expect(cleanedMermaid).toContain('click C "#spec/CNT-API"');
   });
 
   test("Markdown fragment links containing raw '%' or malformed percent sequences render and click cleanly without URIError", async () => {

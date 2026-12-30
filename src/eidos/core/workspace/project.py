@@ -276,9 +276,6 @@ from eidos.core.workspace.workspace_context import (
     WorkspaceContext as WorkspaceContext,
 )
 from eidos.core.workspace.workspace_context import (
-    _infer_ambient_mount_repo_root as _infer_ambient_mount_repo_root,
-)
-from eidos.core.workspace.workspace_context import (
     _is_repo_named_eidos_path as _is_repo_named_eidos_path,
 )
 from eidos.core.workspace.workspace_context import (

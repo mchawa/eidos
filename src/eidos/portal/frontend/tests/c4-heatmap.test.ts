@@ -53,7 +53,6 @@ vi.mock("@/lib/mermaid", () => ({
       svg: `<svg viewBox="0 0 400 200"><g class="node" id="flowchart-SYS_ACME-0" data-id="SYS_ACME"><rect width="100" height="40"/></g></svg>`,
     };
   },
-  sanitizeMermaidCode: (src: string) => src,
 }));
 
 const RAW_ENTITY_ID_RE =

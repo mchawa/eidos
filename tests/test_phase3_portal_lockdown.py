@@ -1,9 +1,8 @@
-"""Phase 3.2 Portal Lockdown tests: #148 backend coercion fixes, shared C4 slug fixture, and Option A allowlist checks."""
+"""Phase 3.2 Portal Lockdown tests: #148 backend coercion fixes and shared C4 slug fixture."""
 
 from __future__ import annotations
 
 import json
-import re
 from pathlib import Path
 from typing import Any
 
@@ -23,16 +22,15 @@ from eidos.portal.generator import (
     _coerce_optional_portal_str,
     get_portal_data,
 )
-from eidos.portal.mermaid import _generate_c4_containers_mermaid
-from eidos.portal.mermaid_sanitize import (
+from eidos.portal.mermaid import (
     _FLOWCHART_MERMAID_RESERVED_IDS,
+    _generate_c4_containers_mermaid,
     _sanitize_mermaid_node_id,
 )
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 PORTAL_SCHEMA_PATH = REPO_ROOT / "assets" / "schemas" / "portal" / "portal-data.v1.schema.yaml"
 SLUG_VECTORS_PATH = REPO_ROOT / "tests" / "fixtures" / "mermaid_node_slug_vectors.json"
-MERMAID_TS_PATH = REPO_ROOT / "src" / "eidos" / "portal" / "frontend" / "src" / "lib" / "mermaid.ts"
 
 
 def _close_cached_index(eidos_dir: Path) -> None:
@@ -385,37 +383,3 @@ def test_p3_shared_mermaid_node_slug_fixture_completeness_and_c4_parity() -> Non
     diagram = _generate_c4_containers_mermaid(comps, system_id="SYS-DEMO", system_title="Demo System")
     for entry in sample:
         assert f"      {entry['expected_slug']}[" in diagram
-
-
-def test_p3_mermaid_ts_enforces_option_a_allowlist_without_css_blocklist() -> None:
-    """Source-level guardrail confirming mermaid.ts replaced FORBIDDEN_CSS_PROPS with strict Option A allowlists."""
-    source = MERMAID_TS_PATH.read_text(encoding="utf-8")
-    assert "FORBIDDEN_CSS_PROPS" not in source, "Legacy CSS blocklist must be replaced by strict allowlist"
-    assert "FOREIGN_OBJECT_FORBIDDEN_TAGS" not in source, "Legacy tag blocklist must be replaced by strict allowlist"
-    assert "FOREIGN_OBJECT_ALLOWED_TAGS" in source
-    assert "FOREIGN_OBJECT_ALLOWED_CLASSES" in source
-    assert "FOREIGN_OBJECT_CSS_VALIDATORS" in source
-    assert "SVG_ALLOWED_CSS_PROPS" in source
-    assert re.search(r"\bhtmlLabels\s*:\s*true\b", source) is not None
-    # Verify required tiny HTML tag allowlist members are explicitly present
-    for required_tag in (
-        "div",
-        "span",
-        "p",
-        "br",
-        "b",
-        "strong",
-        "i",
-        "em",
-        "code",
-        "small",
-        "sub",
-        "sup",
-        "ul",
-        "ol",
-        "li",
-    ):
-        assert f'"{required_tag}"' in source
-    # Verify A11 Mermaid 12.4.1 sentinel decoding remains intact
-    assert r"\uFB02\u00B0\u00B0" in source
-    assert r"\u00B6\u00DF" in source

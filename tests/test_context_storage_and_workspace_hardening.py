@@ -497,31 +497,77 @@ def test_w4_match_path_pattern_preserves_literal_route_brackets() -> None:
 
 
 def test_w5_safe_rmtree_recovers_0o000_dir_via_dir_fd(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """W5: safe_rmtree recovers 0o000 directories using dir_fd-anchored os.chmod when supported."""
+    """W5: safe_rmtree recovers 0o000/read-only dirs via shutil.rmtree + contained chmod without traversing symlinks."""
+    import stat
+
+    del monkeypatch
     root = tmp_path / "root"
     locked = root / "locked"
     (locked / "sub").mkdir(parents=True)
     (locked / "sub" / "file.txt").write_text("data", encoding="utf-8")
+    outside = tmp_path / "outside_w5"
+    outside.mkdir()
+    outside_keep = outside / "keep.txt"
+    outside_keep.write_text("precious", encoding="utf-8")
+    if os.name != "nt":
+        (locked / "sub" / "ext_link").symlink_to(outside)
+    os.chmod(locked / "sub" / "file.txt", stat.S_IRUSR)
     locked.chmod(0o000)
 
-    chmod_dir_fds: list[int | None] = []
-    real_chmod = os.chmod
-
-    def _spy_chmod(path, mode, *args, **kwargs):
-        chmod_dir_fds.append(kwargs.get("dir_fd"))
-        return real_chmod(path, mode, *args, **kwargs)
-
-    monkeypatch.setattr(os, "chmod", _spy_chmod)
     try:
-        removed = safe_rmtree(locked, root=root)
-        assert removed is True
+        assert safe_rmtree(locked, root=root) is True
         assert not locked.exists()
-        is_root = hasattr(os, "geteuid") and os.geteuid() == 0
-        if real_chmod in os.supports_dir_fd and not is_root:
-            assert any(fd is not None for fd in chmod_dir_fds)
+        assert outside_keep.read_text(encoding="utf-8") == "precious"
     finally:
         if locked.exists():
-            real_chmod(locked, 0o700)
+            os.chmod(locked, 0o700)
+
+    # Edge cases: missing_ok, invalid path, root self-delete, regular file, and symlinked leaf
+    assert safe_rmtree(root / "absent", root=root, missing_ok=True) is False
+    with pytest.raises(FileNotFoundError):
+        safe_rmtree(root / "absent", root=root, missing_ok=False)
+    with pytest.raises(ValueError, match="invalid directory path"):
+        safe_rmtree(Path("."), root=root)
+    with pytest.raises(ValueError, match="containment root"):
+        safe_rmtree(root, root=root)
+    plain_f = root / "plain.txt"
+    plain_f.write_text("x", encoding="utf-8")
+    with pytest.raises(ValueError, match="not a directory"):
+        safe_rmtree(plain_f, root=root)
+
+    # Long filename exercises _build_temp_filename hash-truncation path; missing path is a no-op for _make_writable_contained
+    from eidos.core.workspace.safe_fs import _make_writable_contained, safe_write_text
+
+    long_f = root / ("a" * 240 + ".txt")
+    assert safe_write_text(long_f, "ok", root=root).read_text(encoding="utf-8") == "ok"
+    _make_writable_contained(root / "no_such_file_w5")
+
+    # safe_mkdir: benign mount symlink above non-git root succeeds; symlink-to-file, broken symlink, and in-repo symlink fail
+    if os.name != "nt":
+        from eidos.core.workspace.safe_fs import safe_mkdir
+
+        real_mnt = tmp_path / "real_mnt_w5"
+        real_mnt.mkdir()
+        sym_mnt = tmp_path / "sym_mnt_w5"
+        sym_mnt.symlink_to(real_mnt)
+        created = safe_mkdir(sym_mnt / "new_proj" / "sub", root=sym_mnt / "new_proj")
+        assert created == (real_mnt / "new_proj" / "sub").resolve()
+
+        sym_file = tmp_path / "sym_file_w5"
+        sym_file.symlink_to(plain_f)
+        with pytest.raises(ValueError, match=r"not a directory|symlink"):
+            safe_mkdir(sym_file / "child", root=sym_file / "child")
+
+        broken_mnt = tmp_path / "broken_mnt_w5"
+        broken_mnt.symlink_to(tmp_path / "no_such_target_w5")
+        with pytest.raises(ValueError, match="symlink"):
+            safe_mkdir(broken_mnt / "child", root=broken_mnt / "child")
+
+        git_repo = tmp_path / "git_repo_w5"
+        (git_repo / ".git").mkdir(parents=True)
+        (git_repo / "evil").symlink_to(real_mnt)
+        with pytest.raises(ValueError, match="symlink"):
+            safe_mkdir(git_repo / "evil" / "sub", root=git_repo / "evil" / "sub")
 
 
 def test_w6_w7_w8_devcontainer_and_docs_parity() -> None:

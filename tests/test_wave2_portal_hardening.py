@@ -23,7 +23,6 @@ from eidos.core.spec.mermaid_syntax import split_mermaid_statements
 from eidos.core.spec.parser import safe_dump_yaml, safe_load_yaml
 from eidos.portal.builder import _spec_chunk_filename
 from eidos.portal.generator import get_portal_data
-from eidos.portal.mermaid_sanitize import _sanitize_mermaid_block
 from eidos.portal.server import EidosPortalHandler, PortalThreadingHTTPServer
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -62,111 +61,8 @@ def _write_md(path: Path, fm: dict[str, Any], body: str) -> None:
 
 
 # ---------------------------------------------------------------------------
-# PORTAL-2: Fixed-point %%}%% directive reassembly stripping
-# ---------------------------------------------------------------------------
-
-
-def test_portal2_strips_reassembled_directives_and_preserves_safe_comments() -> None:
-    reassembled = (
-        'graph TD\n  A["%%%}%%\n'
-        "%{init: {'themeCSS': '.node { background-image: url(https://example.invalid/exfil.png) !important; } "
-        "@keyframes pulse { from { opacity: 0; } to { opacity: 0; } }'}}%%\"] --> B[World]"
-    )
-    cleaned = _sanitize_mermaid_block(reassembled)
-    assert "themeCSS" not in cleaned
-    assert "exfil.png" not in cleaned
-    assert "@keyframes" not in cleaned
-    assert "--> B[World]" in cleaned
-
-    double_reassembled = (
-        "%%}%%\n---\nconfig:\n  themeCSS: '.x{background:url(https://example.invalid/a.png)}'\n---\n"
-        "graph TD\n  A[\"%%%%}%%\n%%}%%\n{init: {'themeCSS': '.y{background:url(https://example.invalid/b.png)}'}}%%\"] --> B"
-    )
-    cleaned_double = _sanitize_mermaid_block(double_reassembled)
-    assert "themeCSS" not in cleaned_double
-    assert "example.invalid" not in cleaned_double
-
-    with_comment = "flowchart TD\n  %% safe comment\n  A --> B"
-    assert "%% safe comment" in _sanitize_mermaid_block(with_comment)
-
-
-# ---------------------------------------------------------------------------
-# PORTAL-3: Strip Mermaid v12 @{ ... img ... } image shapes
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.parametrize(
-    "raw_diagram",
-    [
-        'flowchart TD\n  A@{ img: "https://example.invalid/tracker.png", label: "External", pos: "t", w: 60, h: 60 } --> B[Safe]',
-        'flowchart TD\n  A@{\n    img: "https://example.invalid/multi.png"\n    label: "Multi"\n  } --> B',
-        'flowchart TD\n  A@{ "img": "https://example.invalid/quoted.png" } --> B',
-        'flowchart TD\n  A@{ "\\u0069mg": "https://example.invalid/escaped.png" } --> B',
-        'flowchart TD\n  A@{ ? img\n    : "https://example.invalid/explicit.png" } --> B',
-        'flowchart TD\n  A@{ k: &a img, *a: "https://example.invalid/anchor.png" } --> B',
-        'flowchart TD\n  A@{ shape: imageSquare, label: "Pic" } --> B',
-        'flowchart TD\n  A@%%{init: {}}%%{ img: "https://example.invalid/reassembled.png" } --> B',
-        'flowchart TD\n  A@{ img: "https://example.invalid/unclosed.png"',
-        'flowchart TD\n  A@{\n    # \'\n    ? "i\\u006dg" # bypass\n    : "https://example.invalid/exfil_sq_cmt.png"\n    # \'\n  } --> B',
-        'flowchart TD\n  A@{\n    label: don\'t\n    x: &k "i\\u006dg"\n    *k : "https://example.invalid/exfil_apos.png"\n    note: can\'t\n  } --> B',
-        'flowchart TD\n  A@{\n    # }\n    img: "https://example.invalid/cmt_brace.png"\n  } --> B',
-        'flowchart TD\n  A@{\n    shape: |-\n      image\n    label: "https://example.invalid/block.png"\n  } --> B',
-        'flowchart TD\n  A@{ "img\\t" # cmt\n    : "https://example.invalid/tab_img.png" } --> B',
-        "flowchart TD\n  A@{ 'img' # cmt\n    : 'https://example.invalid/sq_img.png' } --> B",
-        'flowchart TD\n  A@{ label: "a\\"b", img: "https://example.invalid/dq_esc.png" } --> B',
-        "flowchart TD\n  A@{ label: 'it''s } ok', img: 'https://example.invalid/sq_brace.png' } --> B",
-        'flowchart TD\n  A@{ label: "unclosed \\',
-        "flowchart TD\n  A@{ label: 'unclosed",
-        'flowchart TD\n  A@{ label: "a\u2028b", x: "https://example.invalid/ls.png" } --> B',
-        'flowchart TD\n  A@{ nested: { img: "https://example.invalid/nested.png" } } --> B',
-        'flowchart TD\n  A@{\n    label: a"}\n    "\n    img: "https://example.invalid/exfil_plain_dq.png"\n  } --> B',
-    ],
-)
-def test_portal3_strips_mermaid_v12_image_shapes(raw_diagram: str) -> None:
-    cleaned = _sanitize_mermaid_block(raw_diagram)
-    assert "example.invalid" not in cleaned
-    assert "img" not in cleaned
-    assert "imageSquare" not in cleaned
-
-
-def test_portal3_preserves_benign_mermaid_v12_shape_metadata() -> None:
-    benign = (
-        'flowchart TD\n  A@{ shape: cyl, label: "Database #1 — Don\'t drop\\nLine 2" # trailing cmt\n  } --> B[API]'
-    )
-    cleaned = _sanitize_mermaid_block(benign)
-    assert "shape: cyl" in cleaned
-    benign_sq = "flowchart TD\n  A@{ shape: rounded, label: 'It''s a box' # eof_cmt} --> B[API]"
-    assert "shape: rounded" in _sanitize_mermaid_block(benign_sq)
-    benign_plain = "flowchart TD\n  A@{ shape: rounded, label: don't break } --> B[API]"
-    assert "A@{ shape: rounded, label: don't break }" in _sanitize_mermaid_block(benign_plain)
-
-
-# ---------------------------------------------------------------------------
 # PORTAL-7: split_mermaid_statements quote-state parity
 # ---------------------------------------------------------------------------
-
-
-@pytest.mark.parametrize(
-    "raw_diagram",
-    [
-        'graph TD\n  A[Hello]\n  style A font-family:\'"\'; click A "javascript:void(0)"',
-        "graph TD\n  A[Hello]\n  style A font-family:'\"'; click A call fn()",
-        'graph TD\n  A[Hello]\n  style A font-family:\'a;"\'; click A "javascript:void(0)"',
-        'sequenceDiagram\n  Alice->>Bob: say "hi; link Alice: Evil @ javascript:void(0)',
-        'sequenceDiagram\n  Alice->>Bob: say "hi; links Alice: {"Evil": "javascript:void(0)"}',
-        'sequenceDiagram\n  participant A as "Alice; links A: {"Evil": "javascript:void(0)"}',
-        'sequenceDiagram\n  Note right of Alice: say "hi; links Alice: {"Evil": "javascript:void(0)"}',
-        'sequenceDiagram\n  Alice->>Bob: ("hi; links Alice: {"Evil)": "javascript:alert(1)"}',
-        'sequenceDiagram\n  Alice->>Bob: ("hi; link Alice: Evil) @ javascript:alert(1) "',
-        'sequenceDiagram\n  Alice->>Bob: |"hi; links Alice: {"Evil|": "javascript:alert(1)"}',
-        'graph TD\n  A[say "hi]; click A "javascript:void(0)"',
-    ],
-)
-def test_portal7_strips_directives_hidden_behind_single_or_unmatched_quotes(raw_diagram: str) -> None:
-    cleaned = _sanitize_mermaid_block(raw_diagram)
-    assert "javascript:" not in cleaned.lower()
-    assert "call fn()" not in cleaned
-    assert "Evil" not in cleaned
 
 
 def test_portal7_preserves_benign_apostrophes_and_quoted_semicolons() -> None:
@@ -177,10 +73,6 @@ def test_portal7_preserves_benign_apostrophes_and_quoted_semicolons() -> None:
         " B[Admin's Profile]",
     ]
     assert split_mermaid_statements("A[Café's Menu]; B[Next]") == ["A[Café's Menu]", " B[Next]"]
-    benign = "graph TD\n  A[\"<div style='padding:8px;color:#fff;'>User's App</div>\"] --> B; click A call evil()"
-    cleaned = _sanitize_mermaid_block(benign)
-    assert "style='padding:8px;color:#fff;'" in cleaned
-    assert "evil()" not in cleaned
 
 
 # ---------------------------------------------------------------------------

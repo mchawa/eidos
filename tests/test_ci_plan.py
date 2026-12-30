@@ -163,10 +163,6 @@ ALL_TRUE = _flags(
         ),
         # Vitest-consumed Mermaid vector fixtures -> also runs frontend Vitest
         (
-            ["tests/fixtures/mermaid_click_vectors.json"],
-            _flags(validate=True, fe_tests=True, val_py=True, test=True),
-        ),
-        (
             ["tests/fixtures/mermaid_node_slug_vectors.json"],
             _flags(validate=True, fe_tests=True, val_py=True, test=True),
         ),

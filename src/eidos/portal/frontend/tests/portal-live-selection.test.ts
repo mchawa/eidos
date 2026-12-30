@@ -295,28 +295,6 @@ describe("INV-PORTAL-LIVE-SELECTION-AND-MERMAID-CLICK-PARITY: live selection hoo
     expect(onClear).toHaveBeenCalled();
   });
 
-  test("matches backend Mermaid click sanitizer across the shared JSON test-vector corpus", async () => {
-    const fs = await import("node:fs");
-    const path = await import("node:path");
-    const { isUnsafeMermaidClickStatement } = await import("../src/lib/mermaid");
-    const vectorsPath = path.resolve(
-      process.cwd(),
-      "../../../../tests/fixtures/mermaid_click_vectors.json",
-    );
-    const vectors = JSON.parse(fs.readFileSync(vectorsPath, "utf-8")) as {
-      safe: string[];
-      unsafe: string[];
-    };
-    expect(vectors.safe.length).toBeGreaterThan(5);
-    expect(vectors.unsafe.length).toBeGreaterThan(10);
-    for (const stmt of vectors.safe) {
-      expect(isUnsafeMermaidClickStatement(stmt), `safe vector flagged unsafe: ${stmt}`).toBe(false);
-    }
-    for (const stmt of vectors.unsafe) {
-      expect(isUnsafeMermaidClickStatement(stmt), `unsafe vector bypassed sanitizer: ${stmt}`).toBe(true);
-    }
-  });
-
   test("clears MemoryView selection and invokes onClearSelected on SSE deletion", async () => {
     const { MemoryView } = await import("../src/components/views/MemoryView");
     const onClear = vi.fn();

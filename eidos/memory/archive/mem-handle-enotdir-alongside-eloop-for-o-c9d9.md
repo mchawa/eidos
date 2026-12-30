@@ -3,7 +3,7 @@ type: agent/memory
 id: MEM-HANDLE-ENOTDIR-ALONGSIDE-ELOOP-FOR-O-C9D9
 title: Handle ENOTDIR alongside ELOOP for O_DIRECTORY|O_NOFOLLOW and check junctions pre-normpath
 category: feedback
-status: active
+status: archived
 summary: "On Linux, os.open with O_DIRECTORY | O_NOFOLLOW on a symlink raises NotADirectoryError (ENOTDIR), not ELOOP; check both errnos and inspect Windows junctions before os.path.normpath."
 targets:
   entities:
@@ -22,3 +22,7 @@ When opening directories with O_DIRECTORY | O_NOFOLLOW via dir_fd, catch both er
 ## Why
 
 Caught during Stage 2 adversarial review and Linux testing of safe_rmtree in DLT-2026-223-ADD-SAFE-39FD.
+
+## Archive Note
+
+Retired POSIX O_DIRECTORY|O_NOFOLLOW dir_fd safe_rmtree implementation under DLT-2026-250-SIMPLIFY-PROPORTIONAL-5761; Windows junction pre-normpath checks remain enforced by validate_contained_path and INV-WINDOWS-NATIVE-HARDENING.

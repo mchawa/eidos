@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import re
 import tempfile
 import warnings
 from pathlib import Path
@@ -18,7 +17,6 @@ from eidos.core.workspace.project_globs import (
 )
 from eidos.core.workspace.project_paths import normalize_repo_rel_path
 from eidos.core.workspace.workspace_context import validate_contained_path
-from eidos.portal.mermaid import _sanitize_mermaid_block
 
 _HYP_SETTINGS = settings(max_examples=40, derandomize=True, deadline=None)
 
@@ -159,77 +157,6 @@ def _fuzz_containment_oracle() -> None:
         _check()
 
 
-def _fuzz_mermaid_xss_and_entity_invariance() -> None:
-    js_scheme = "jav" + "ascript:"
-    vb_scheme = "vb" + "script:"
-    unsafe_snippets = st.sampled_from(
-        [
-            f'click A "{js_scheme}alert(1)"',
-            f'click A "{js_scheme}&#x61;lert(1)"',
-            'click A "&#106;av&#97;script:alert(1)"',
-            'click A "data:text/html,<svg onload=alert(1)>"',
-            f'click A "{vb_scheme}msgbox(1)"',
-            "click A call evilCallback()",
-            "click A callbackFn",
-            "%%{init: {'securityLevel': 'loose'}}%%",
-            "---\nconfig:\n  securityLevel: loose\n---",
-        ]
-    )
-    safe_snippets = st.sampled_from(
-        [
-            'A["B&amp;C; &lt;ok&gt;"] --> B["#35;tag &amp; item"]',
-            'A[Safe Node] -->|"label; B&C;"| B[Target]',
-            'click A "https://example.com/callback?call=1" "View call logs"',
-            'click B href "https://docs.example.com/api/call" _blank',
-        ]
-    )
-    noise_text = st.text(
-        alphabet=st.sampled_from(list("ABCabc0123 [](){};'\"&#x/:-_\n\t%")),
-        min_size=0,
-        max_size=40,
-    )
-
-    @_HYP_SETTINGS
-    @given(
-        prefix_ws=st.sampled_from(["", "  ", "\ufeff", "\n\t"]),
-        bad_parts=st.lists(unsafe_snippets, min_size=0, max_size=3),
-        good_parts=st.lists(safe_snippets, min_size=1, max_size=3),
-        sep=st.sampled_from(["\n", "; "]),
-        noise=noise_text,
-    )
-    def _check(
-        prefix_ws: str,
-        bad_parts: list[str],
-        good_parts: list[str],
-        sep: str,
-        noise: str,
-    ) -> None:
-        raw = prefix_ws + sep.join(bad_parts) + "\nflowchart TD\n" + sep.join(good_parts) + "\n" + noise
-        once = _sanitize_mermaid_block(raw)
-        twice = _sanitize_mermaid_block(once)
-
-        # Idempotent and crash-free
-        assert twice == once
-
-        # Zero surviving directive blocks, YAML securityLevel overrides, or dangerous click schemes/callbacks
-        assert "%%{" not in once
-        assert not re.search(r"(?im)^\s*click\s+\S+\s+call\b", once)
-        assert not re.search(r"(?im)^\s*click\s+\S+\s+callbackFn\b", once)
-        assert js_scheme not in once.lower()
-        assert vb_scheme not in once.lower()
-        assert "data:text/html" not in once.lower()
-        assert "&#106;av&#97;script" not in once.lower()
-        assert "securitylevel" not in once.lower()
-
-        # Safe https:// click URLs and safe HTML entities survive sanitization
-        if 'click A "https://example.com/callback?call=1" "View call logs"' in good_parts and sep == "\n":
-            assert "https://example.com/callback?call=1" in once
-        if 'A["B&amp;C; &lt;ok&gt;"] --> B["#35;tag &amp; item"]' in good_parts and sep == "\n":
-            assert "&amp;" in once and "&lt;ok&gt;" in once and "#35;tag" in once
-
-    _check()
-
-
 def _fuzz_path_and_glob_invariance() -> None:
     seg_strategy = st.sampled_from(
         [
@@ -333,5 +260,4 @@ def _fuzz_path_and_glob_invariance() -> None:
 def test_inv_boundary_parser_property_fuzzing() -> None:
     """INV-BOUNDARY-PARSER-PROPERTY-FUZZING: Run all deterministic Hypothesis boundary parser and containment fuzz suites."""
     _fuzz_containment_oracle()
-    _fuzz_mermaid_xss_and_entity_invariance()
     _fuzz_path_and_glob_invariance()

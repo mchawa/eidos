@@ -9,7 +9,6 @@ import { CatalogView } from "@/components/views/CatalogView";
 import { DesignView } from "@/components/views/DesignView";
 import { HomeView } from "@/components/views/HomeView";
 import { parseMermaidEdges } from "@/lib/c4Highlight";
-import { sanitizeMermaidCode } from "@/lib/mermaid";
 import { EntityLabelProvider } from "@/lib/presentation";
 import { registerSpecChunks, useResolvedSpecBody } from "@/lib/specChunks";
 import { looksLikeSpecId } from "@/lib/specNav";
@@ -207,22 +206,6 @@ function makeDemoPortalData(): PortalData {
 }
 
 describe("v0.40 Portal Frontend Regression Suite", () => {
-  test("Bug 7.2: sanitizeMermaidCode strips YAML frontmatter and nested decoy directives", () => {
-    const nested =
-      '%%%%{x}%%{init: {"themeCSS": "body { background: url(https://evil.example/x); }"}}%%\ngraph TD\nA --> B';
-    const cleanNested = sanitizeMermaidCode(nested);
-    expect(cleanNested).not.toContain("themeCSS");
-    expect(cleanNested).not.toContain("evil.example");
-    expect(cleanNested).toContain("A --> B");
-
-    const yamlFm =
-      "%%{decoy}%%\n---\nconfig:\n  themeCSS: 'body { background: url(https://evil.example/y); }'\n---\ngraph TD\nA --> B";
-    const cleanYaml = sanitizeMermaidCode(yamlFm);
-    expect(cleanYaml).not.toContain("themeCSS");
-    expect(cleanYaml).not.toContain("evil.example");
-    expect(cleanYaml).toContain("A --> B");
-  });
-
   test("Bug 7.3: CommandDialog handles items with missing/undefined id without crashing", async () => {
     const items = [
       { id: undefined as unknown as string, title: "Draft Domain Without ID", category: "Domains" },

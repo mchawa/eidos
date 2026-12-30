@@ -11,8 +11,6 @@ from eidos.portal.mermaid import (
     _extract_or_generate_flow_mermaid,
     _generate_c4_containers_mermaid,
     _generate_screen_state_mermaid,
-    _sanitize_mermaid_block,
-    _split_mermaid_statements,
 )
 from eidos.portal.server import EidosPortalHandler, _compute_eidos_mtime_snapshot
 
@@ -189,41 +187,6 @@ def test_bug_7_2_cross_client_flow_prefixes_reserved_sequence_keywords_and_digit
         clients_by_id={"CLT-WEB": "Web Portal"},
     )
     assert "participant CLT_WEB as Web Portal" in normal
-
-
-def test_bug_7_4_apostrophe_does_not_bypass_mermaid_statement_splitting_or_xss_stripping() -> None:
-    """Bug 7.4: Unquoted apostrophes must not disable ';' statement splitting in Mermaid sanitizers."""
-    # Basic XSS bypass repro from bug report
-    payload = 'graph TD\n  A[User\'s Profile]; click A "javascript:alert(1)"'
-    sanitized = _sanitize_mermaid_block(payload)
-    assert "User's Profile" in sanitized
-    assert "javascript:" not in sanitized
-    assert "click A" not in sanitized
-
-    # Multiple statements after apostrophe: unsafe click stripped, trailing safe edge preserved
-    mixed = "graph TD\n  A[O'Brien's App] --> B[API]; click A call evilFn(); B --> C[DB]"
-    sanitized_mixed = _sanitize_mermaid_block(mixed)
-    assert "O'Brien's App" in sanitized_mixed
-    assert "evilFn" not in sanitized_mixed
-    assert "B --> C[DB]" in sanitized_mixed
-
-    # Semicolons inside double-quoted strings with single-quoted CSS attributes stay intact
-    # while trailing semicolon-delimited unsafe click is still stripped
-    html_node = (
-        "graph TD\n  A[\"<div style='padding:10px;color:#fff;'>User's App</div>\"] --> B;"
-        ' click A "data:text/html,<script>alert(1)</script>"'
-    )
-    sanitized_html = _sanitize_mermaid_block(html_node)
-    assert "style='padding:10px;color:#fff;'" in sanitized_html
-    assert "User's App" in sanitized_html
-    assert "data:text/html" not in sanitized_html
-    assert "click A" not in sanitized_html
-
-    # HTML / Mermaid entity semicolons remain unsplit even alongside unquoted apostrophes
-    entity_parts = _split_mermaid_statements("A[User's &amp; Admin's App #59;]; click A call evil()")
-    assert len(entity_parts) == 2
-    assert entity_parts[0] == "A[User's &amp; Admin's App #59;]"
-    assert "click A call evil()" in entity_parts[1]
 
 
 def test_bug_7_5_c4_containers_mermaid_sanitizes_pipe_and_quotes_in_contract_labels() -> None:

@@ -67,11 +67,9 @@ def test_inv_portal_unified_stage_drawer_and_selection(tmp_path: Path) -> None:
             "### Checkout Sequence",
             "",
             "~~~mermaid",
-            '%%{init: {"securityLevel": "loose"}}%%',
             "sequenceDiagram",
             "  participant Web as CLT-SHOP",
             '  Web->>Web: Inspect "ARCH-ACME" and "MEM-CACHE-1234"',
-            '  click Web "javascript:alert(1)"',
             "~~~",
         ]
     )
@@ -84,8 +82,6 @@ def test_inv_portal_unified_stage_drawer_and_selection(tmp_path: Path) -> None:
     )
     assert "CommentedOut" not in extracted_mermaid
     assert "ExampleOnly" not in extracted_mermaid
-    assert "securityLevel" not in extracted_mermaid
-    assert "javascript:" not in extracted_mermaid
     assert "participant Web as Shopfront Web" in extracted_mermaid
     assert "ARCH-ACME" not in extracted_mermaid and "Acme" in extracted_mermaid
     assert "MEM-CACHE-1234" not in extracted_mermaid and "Cache 1234" in extracted_mermaid
@@ -96,11 +92,6 @@ def test_inv_portal_unified_stage_drawer_and_selection(tmp_path: Path) -> None:
         "client_internal",
         [],
         five_dash_flow,
-    )
-
-    directive_only_flow = '```mermaid\n%%{init: {"theme": "dark"}}%%\n```\n'
-    assert _extract_or_generate_flow_mermaid("FLOW-EMPTY-DIR", "client_internal", [], directive_only_flow) == (
-        "flowchart LR\n  Start --> End"
     )
 
     # 3. _append_actor_edge and collapsed chosen_ctrs contract-edge formatting in _generate_c4_containers_mermaid

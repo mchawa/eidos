@@ -9,7 +9,6 @@ import { MarkdownRenderer } from "@/components/ui/MarkdownRenderer";
 import { ArchitectureView } from "@/components/views/ArchitectureView";
 import { DeltasView } from "@/components/views/DeltasView";
 import { ExplorationsView } from "@/components/views/ExplorationsView";
-import { sanitizeMermaidCode } from "@/lib/mermaid";
 import {
   buildEntityLabelIndex,
   formatHumanProse,
@@ -284,25 +283,6 @@ describe("Scope D — Portal Frontend final 4-scope audit regressions (D-1 throu
     expect(formatted).toContain("data-flow-fullscreen");
     expect(formatted).toContain("Billing Administrator");
     expect(formatted).toContain("Tenant Authentication");
-  });
-
-  test("D-5 & D-6: sanitizeMermaidCode splits trailing-backslash labels and preserves benign click identifiers", () => {
-    const jsProto = "jav" + "ascript";
-    const malicious = `graph TD\n  A["C:\\"]; click A "${jsProto}:alert(1)"\n  A --> B[Safe]`;
-    const cleanedMalicious = sanitizeMermaidCode(malicious);
-    expect(cleanedMalicious).toContain('A["C:\\"]');
-    expect(cleanedMalicious).toContain("A --> B[Safe]");
-    expect(cleanedMalicious).not.toContain(jsProto);
-    expect(cleanedMalicious).not.toContain("alert(1)");
-
-    const benignFlow = "graph TD\n  click[Click Handler] --> call[Call Service]\n  call --> done[Done]";
-    const cleanedFlow = sanitizeMermaidCode(benignFlow);
-    expect(cleanedFlow).toContain("click[Click Handler] --> call[Call Service]");
-
-    const benignSeq = "sequenceDiagram\n  participant click\n  click->>API: call auth";
-    const cleanedSeq = sanitizeMermaidCode(benignSeq);
-    expect(cleanedSeq).toContain("participant click");
-    expect(cleanedSeq).toContain("click->>API: call auth");
   });
 
   test("D-3: App mounts cleanly when localStorage throws SecurityError", async () => {
@@ -812,48 +792,6 @@ describe("Scope D — Portal Frontend final 4-scope audit regressions (D-1 throu
     });
     expect(dataCallCount).toBe(2);
     expect(container.textContent).toContain("Acme Ledger Suite");
-  });
-
-  test("RD-2, RD-3 & RD-4: sanitizeMermaidCode closes Gantt/callback/entity/split bypasses while preserving spaced edges", () => {
-    const js = "jav" + "ascript";
-    // RD-2: Gantt href + call, callback-without-call, control chars & entity-obfuscated schemes
-    const gantt = `gantt\n  title Release\n  a1 :a1, 2024-01-01, 1d\n  click a1 href "https://example.com" call evilCallback()`;
-    expect(sanitizeMermaidCode(gantt)).not.toContain("evilCallback");
-
-    const noCallKw = `graph TD\n  A[Start]\n  click A evilCallback\n  click A evilCallback2 "tip"`;
-    const cleanedNoCall = sanitizeMermaidCode(noCallKw);
-    expect(cleanedNoCall).not.toContain("evilCallback");
-    expect(cleanedNoCall).not.toContain("evilCallback2");
-
-    const obfuscated = [
-      "graph TD",
-      "  A[Start]",
-      `  click A "${"jav"}\t${"ascript"}:alert(1)"`,
-      `  click A "${"java"}#115;${"cr" + "ipt"}:alert(1)"`,
-      `  click A "${js}#58;alert(1)"`,
-      `  click A "${"java"}&#x73;${"cr" + "ipt"}:alert(1)"`,
-      `  click A "${js}&colon;alert(1)"`,
-    ].join("\n");
-    expect(sanitizeMermaidCode(obfuscated)).not.toContain("alert(1)");
-
-    // Safe click link with tooltip mentioning "Call" stays intact
-    const safeClick = 'graph TD\n  A[Start]\n  click A "https://example.com" "Call support"';
-    expect(sanitizeMermaidCode(safeClick)).toContain('click A "https://example.com" "Call support"');
-
-    // RD-3: `&a;` node ID must NOT suppress semicolon statement splitting
-    const entitySplit = `graph TD\n  A[Start] --> B&a; click A "${js}:alert(1)"`;
-    const cleanedSplit = sanitizeMermaidCode(entitySplit);
-    expect(cleanedSplit).toContain("A[Start] --> B&a");
-    expect(cleanedSplit).not.toContain("alert(1)");
-
-    // RD-4: Benign spaced sequenceDiagram and erDiagram edges involving `click` survive
-    const spacedSeq = "sequenceDiagram\n  participant click\n  participant call\n  click ->> call: ping\n  click ->> API: data: response";
-    const cleanedSeq = sanitizeMermaidCode(spacedSeq);
-    expect(cleanedSeq).toContain("click ->> call: ping");
-    expect(cleanedSeq).toContain("click ->> API: data: response");
-
-    const spacedEr = "erDiagram\n  click ||--o{ call : triggers";
-    expect(sanitizeMermaidCode(spacedEr)).toContain("click ||--o{ call : triggers");
   });
 
   test("RD-5: ArchitectureView closes container inspector cleanly if container is removed on live reload", async () => {

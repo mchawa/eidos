@@ -153,6 +153,50 @@ def _is_glob_magic_segment_for_dotdot(seg: str) -> bool:
     return "*" in seg or "?" in seg or "{" in seg or "}" in seg or is_char_class_bracket_segment(seg)
 
 
+def _collapse_dotdot_segments(segs: Iterable[str]) -> tuple[list[str], bool]:
+    """Collapse ``..`` segments lexically, returning ``(stack, escaped)`` and rejecting ``<glob>/..``."""
+    stack: list[str] = []
+    escaped = False
+    brace_depth = 0
+    for seg in segs:
+        if seg == "..":
+            if brace_depth > 0 or not stack or _is_glob_magic_segment_for_dotdot(stack[-1]):
+                escaped = True
+            else:
+                stack.pop()
+        else:
+            stack.append(seg)
+        brace_depth = max(0, brace_depth + seg.count("{") - seg.count("}"))
+    return stack, escaped
+
+
+def _walk_contained_segments(
+    start: Path,
+    segs: Iterable[str],
+    root_res: Path,
+    *,
+    require_immediately: bool,
+) -> Path | None:
+    """Walk path segments resolving each step and returning None on symlink loop or post-entry escape."""
+    cur = start
+    entered = require_immediately
+    for seg in segs:
+        if seg in ("", "."):
+            continue
+        cur = cur.parent if seg == ".." else (cur / seg)
+        if _has_symlink_loop(cur):
+            return None
+        step_res = _safe_resolve_or_none(cur)
+        if step_res is None:
+            return None
+        if step_res == root_res or step_res.is_relative_to(root_res):
+            entered = True
+        elif entered:
+            return None
+        cur = step_res
+    return cur
+
+
 def normalize_repo_rel_path(
     raw_path: str | Path,
     *,
@@ -195,38 +239,24 @@ def normalize_repo_rel_path(
         p_obj = Path(raw_str) if os.name == "nt" else Path(posix_raw)
         if not p_obj.is_absolute() or _has_symlink_loop(p_obj) or root_res is None:
             return collapsed, True
-        abs_stack: list[str] = []
-        abs_brace_depth = 0
-        for part in p_obj.parts[1 if p_obj.anchor else 0 :]:
-            if part == "..":
-                if abs_brace_depth > 0 or not abs_stack or _is_glob_magic_segment_for_dotdot(abs_stack[-1]):
-                    return collapsed, True
-                abs_stack.pop()
-            else:
-                abs_stack.append(part)
-            abs_brace_depth = max(0, abs_brace_depth + part.count("{") - part.count("}"))
+        _abs_stack, abs_escaped = _collapse_dotdot_segments(p_obj.parts[1 if p_obj.anchor else 0 :])
+        if abs_escaped:
+            return collapsed, True
         p_res = _safe_resolve_or_none(p_obj)
         if p_res is not None and (p_res == root_res or p_res.is_relative_to(root_res)):
             rel = "" if p_res == root_res else p_res.relative_to(root_res).as_posix()
             if reject_escaping_symlinks:
-                # Reject escape-and-reenter traversals via in-repo symlinks (with or without '..')
                 anchor = p_obj.anchor
-                scan_cur = Path(anchor) if anchor else Path(".")
-                entered_root = False
-                for part in p_obj.parts[1 if anchor else 0 :]:
-                    if part in ("", "."):
-                        continue
-                    scan_cur = scan_cur.parent if part == ".." else scan_cur / part
-                    if _has_symlink_loop(scan_cur):
-                        return collapsed, True
-                    step_res = _safe_resolve_or_none(scan_cur)
-                    if step_res is None:
-                        return collapsed, True
-                    if step_res == root_res or step_res.is_relative_to(root_res):
-                        entered_root = True
-                    elif entered_root:
-                        return collapsed, True
-                    scan_cur = step_res
+                if (
+                    _walk_contained_segments(
+                        Path(anchor) if anchor else Path("."),
+                        p_obj.parts[1 if anchor else 0 :],
+                        root_res,
+                        require_immediately=False,
+                    )
+                    is None
+                ):
+                    return collapsed, True
             if preserve_contained_symlinks:
                 norm_p = Path(os.path.normpath(str(p_obj)))
                 for base in (norm_root, root_res):
@@ -248,19 +278,7 @@ def normalize_repo_rel_path(
 
     # Relative path: collapse repeated slashes, strip './', and lexically resolve '..' (refusing `<glob>/..`)
     raw_segs = [seg for seg in collapsed.split("/") if seg and seg != "."]
-    stack: list[str] = []
-    escaped_lex = False
-    brace_depth = 0
-    for seg in raw_segs:
-        if seg == "..":
-            if brace_depth > 0 or not stack or _is_glob_magic_segment_for_dotdot(stack[-1]):
-                escaped_lex = True
-            else:
-                stack.pop()
-        else:
-            stack.append(seg)
-        brace_depth = max(0, brace_depth + seg.count("{") - seg.count("}"))
-
+    stack, escaped_lex = _collapse_dotdot_segments(raw_segs)
     if escaped_lex:
         lex_escaped = collapsed
         while lex_escaped.startswith("./"):
@@ -275,34 +293,14 @@ def normalize_repo_rel_path(
         root_res = _safe_resolve_or_none(root_abs)
         if root_res is None:
             return lex_rel or collapsed, True
-        # Walk uncollapsed segments first when '..' is present so symlink_escape/../repo/file cannot slip through.
-        if ".." in raw_segs:
-            u_cur = root_res
-            for seg in raw_segs:
-                u_cur = u_cur.parent if seg == ".." else (u_cur / seg)
-                if _has_symlink_loop(u_cur):
-                    return lex_rel or collapsed, True
-                step_res = _safe_resolve_or_none(u_cur)
-                if step_res is None or (step_res != root_res and not step_res.is_relative_to(root_res)):
-                    return lex_rel or collapsed, True
-                u_cur = step_res
-            rel_out = "" if u_cur == root_res else u_cur.relative_to(root_res).as_posix()
-            if preserve_contained_symlinks and lex_rel and _safe_resolve_or_none(root_res / lex_rel) == u_cur:
-                return lex_rel, False
-            return rel_out, False
-
-        cur = root_res
-        for seg in stack:
-            cur = cur / seg
-            if _has_symlink_loop(cur):
-                return lex_rel, True
-            step_res = _safe_resolve_or_none(cur)
-            if step_res is None or (step_res != root_res and not step_res.is_relative_to(root_res)):
-                return lex_rel, True
-            cur = step_res
-        if preserve_contained_symlinks:
+        final_cur = _walk_contained_segments(root_res, raw_segs, root_res, require_immediately=True)
+        if final_cur is None:
+            return lex_rel or collapsed, True
+        if preserve_contained_symlinks and (
+            ".." not in raw_segs or (lex_rel and _safe_resolve_or_none(root_res / lex_rel) == final_cur)
+        ):
             return lex_rel, False
-        rel_out = "" if cur == root_res else cur.relative_to(root_res).as_posix()
+        rel_out = "" if final_cur == root_res else final_cur.relative_to(root_res).as_posix()
         return rel_out, False
 
     return lex_rel, False
@@ -432,16 +430,9 @@ def is_polyglot_test_file(
         except ValueError:
             if not p.is_absolute():
                 return False
-            lex_norm = Path(os.path.normpath(str(p)))
-            raw_root_norm = (
-                Path(os.path.normpath(str(repo_root))) if repo_root is not None and repo_root.is_absolute() else None
-            )
-            if lex_norm.is_relative_to(effective_root) or (
-                raw_root_norm is not None and lex_norm.is_relative_to(raw_root_norm)
-            ):
+            if Path(os.path.normpath(str(p))).is_relative_to(effective_root):
                 return False
-            # Reject any absolute path that entered effective_root (via benign mount symlink or before '..')
-            # and subsequently escaped outside effective_root via an in-repo symlink or '..'.
+            # Reject any absolute path that entered effective_root (via mount symlink or before '..') then escaped.
             anchor = p.anchor
             scan_cur = Path(anchor) if anchor else Path(".")
             for part in p.parts[1 if anchor else 0 :]:
@@ -452,9 +443,6 @@ def is_polyglot_test_file(
                 scan_cur = scan_cur / part
                 res_anc = _safe_resolve_or_none(scan_cur)
                 if res_anc is not None and (res_anc == effective_root or res_anc.is_relative_to(effective_root)):
-                    return False
-            with contextlib.suppress(OSError, RuntimeError):
-                if p.is_symlink() and p.parent.resolve().is_relative_to(effective_root):
                     return False
             rel_path = p
     elif p.is_absolute():

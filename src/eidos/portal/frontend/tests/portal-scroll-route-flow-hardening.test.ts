@@ -6,7 +6,6 @@ vi.mock("@/lib/mermaid", () => ({
   renderMermaidSvg: vi.fn(async () => ({
     svg: '<svg viewBox="0 0 200 100"><g class="node" id="flowchart-CNT_ALPHA-0"><text>Alpha</text></g></svg>',
   })),
-  sanitizeMermaidCode: (src: string) => src,
 }));
 
 import { CommandDialog, type CommandItem } from "@/components/ui/command";

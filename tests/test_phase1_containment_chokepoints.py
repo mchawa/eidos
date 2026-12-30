@@ -113,10 +113,8 @@ def test_contained_path_capability_and_workspace_context(tmp_path: Path, monkeyp
 
 
 @_POSIX_ONLY
-def test_contained_path_symlinks_dangling_tainted_pwd_and_benign_mount(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Verify dangling symlinks, symlink loops, tainted $PWD fail with ValueError while benign host mounts work."""
+def test_contained_path_symlinks_dangling_tainted_pwd_and_benign_mount(tmp_path: Path) -> None:
+    """Verify dangling symlinks and symlink loops fail with ValueError while benign host mounts work."""
     repo = tmp_path / "repo"
     outside = tmp_path / "outside"
     _init_git_repo(repo)
@@ -137,16 +135,6 @@ def test_contained_path_symlinks_dangling_tainted_pwd_and_benign_mount(
     loop_b.symlink_to(loop_a)
     with pytest.raises(ValueError, match="symlink"):
         resolve_contained_path(loop_a / "child", root=repo, allow_missing=True)
-
-    # Tainted $PWD inside git repo rejected
-    sub_link = repo / "sub_link"
-    sub_link.symlink_to(outside, target_is_directory=True)
-    (outside / "target.txt").write_text("hi\n", encoding="utf-8")
-    with monkeypatch.context() as mp:
-        mp.chdir(outside)
-        mp.setenv("PWD", str(sub_link))
-        with pytest.raises(ValueError, match="symlink"):
-            resolve_contained_path(Path("target.txt"), root=None)
 
     # Benign host mount symlink above repo remains permitted
     real_mount = tmp_path / "real_mount"
@@ -256,7 +244,7 @@ def test_validated_cache_db_and_open_chokepoint_modes(tmp_path: Path, monkeypatc
     finally:
         idx.close()
 
-    # 6. Non-Git ancestor symlinks fail closed when containment_root=None while benign host mounts remain allowed
+    # 6. Direct eidos/ symlink and repo-root escapes fail closed while benign host mounts remain allowed
     if os.name != "nt":
         outside = tmp_path / "outside_non_git"
         (outside / "eidos" / ".cache").mkdir(parents=True)
@@ -269,10 +257,10 @@ def test_validated_cache_db_and_open_chokepoint_modes(tmp_path: Path, monkeypatc
             open_validated_cache_connection(proj / "eidos" / ".cache" / "index.db")
 
         (proj / "sub").symlink_to(outside, target_is_directory=True)
-        with pytest.raises(ValueError, match="symlink"):
-            validate_cache_db(proj / "sub" / "eidos" / ".cache" / "index.db")
-        with pytest.raises(ValueError, match="symlink"):
-            ArchitecturalIndex(eidos_dir=proj / "sub" / "eidos")
+        with pytest.raises(ValueError, match=r"escapes|symlink"):
+            validate_cache_db(proj / "sub" / "eidos" / ".cache" / "index.db", containment_root=proj)
+        with pytest.raises(ValueError, match=r"escapes|symlink"):
+            ArchitecturalIndex(repo_root=proj, eidos_dir=proj / "sub" / "eidos")
 
         real_mount = tmp_path / "real_mount_ng"
         (real_mount / "svc" / "eidos" / ".cache").mkdir(parents=True)

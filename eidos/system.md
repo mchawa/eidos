@@ -68,7 +68,7 @@ Adversarial reviews, bug hunts, and SpecDeltas MUST treat the following threat c
 - **Multi-Tenant Host or Autonomous Agent Sandboxing**: Isolating untrusted AI coding agents, multi-tenant API callers, or cross-repository host environments belongs to the outer orchestrator/container runtime (such as container sandboxes, read-only mounts, and environment stripping in `eidos-factory`), not inside the local Eidos CLI.
 
 > [!NOTE]
-> **Transition Rule for Legacy Hardening**: Pre-existing hardening controls and active test-bound invariants (`INV-WORKSPACE-OUTERMOST-GIT-CONTAINMENT`, `INV-LEXICAL-FIRST-SYMLINK-CONTAINMENT`, `INV-PORTAL-LIVE-SELECTION-AND-MERMAID-CLICK-PARITY`, `INV-PORTAL-SYNC-ISOLATION-AND-MERMAID-HARDENING`, and `CTR-EIDOS-PORTAL`/`CMP-PORTAL-ASSETS` Option A Mermaid/CSS sanitization) remain in force until explicitly simplified or retired via dedicated follow-up SpecDeltas. Do not silently break active component invariants during unrelated Direct Mode edits; apply `DEC-SYS-PROPORTIONAL-SECURITY-ENVELOPE` to bound all new work, adversarial reviews, and planned simplification deltas.
+> **Proportional Hardening Status**: Legacy out-of-envelope controls—including custom dual-language Mermaid/YAML/CSS parser WAFs, `safe_rmtree` same-user `dir_fd`/inode TOCTOU choreography, SQLite sidecar symlink checks, and `$PWD`/outermost-`.git` ambient-stop heuristics—have been simplified or retired via `DLT-2026-250-SIMPLIFY-PROPORTIONAL-5761`. Apply `DEC-SYS-PROPORTIONAL-SECURITY-ENVELOPE` to bound all new work, adversarial reviews, and future SpecDeltas to the in-scope trust boundaries above.
 
 ## Executive Summary
 

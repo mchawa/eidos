@@ -11,12 +11,8 @@ from typing import TYPE_CHECKING
 
 from eidos.core.spec.parser import is_root_system_spec_file
 from eidos.core.workspace.config import (
-    _ambient_stop_ancestors,
-    _find_enclosing_git_root_for_path,
-    _find_symlink_below_git_root,
+    _find_nearest_git_root,
     _find_symlink_parent_for_config,
-    _find_tainted_pwd_symlink_for_path,
-    _is_root_mount_exemption,
     _safe_has_git_marker,
 )
 from eidos.core.workspace.project_git import (
@@ -40,12 +36,134 @@ if TYPE_CHECKING:
 
 
 def find_symlink_ancestor(raw_path: Path, *, repo_root: Path | None = None) -> Path | None:
-    """Return the first symlinked ancestor directory of ``raw_path`` under ``repo_root`` (or ambient/git bounds).
-
-    Checks both the uncollapsed lexical path (after absolutizing relative paths against ``Path.cwd()``)
-    and the ``os.path.normpath``-collapsed path so ``sub/symlink/../target`` traversals cannot bypass detection.
-    """
+    """Return the first symlinked ancestor directory of ``raw_path`` strictly below ``repo_root`` (or cwd / nearest ``.git``)."""
     return _find_symlink_parent_for_config(raw_path, repo_root=repo_root)
+
+
+def _has_in_repo_or_direct_symlink(raw_path: Path, *, allow_toplevel_git_repo: bool = False) -> Path | None:
+    """Return ``raw_path`` if it is a symlink/junction, or any symlink/junction strictly below its nearest ``.git`` root."""
+    uncollapsed = raw_path if raw_path.is_absolute() else (Path.cwd() / raw_path)
+    norm = Path(os.path.normpath(str(uncollapsed)))
+    git_root = _find_nearest_git_root(norm)
+    if git_root is not None:
+        sym_below = _find_symlink_parent_for_config(uncollapsed / "_probe", repo_root=git_root)
+        if sym_below is not None:
+            return sym_below
+    for cand in (raw_path, uncollapsed, norm):
+        if _is_symlink_or_junction(cand):
+            if (
+                allow_toplevel_git_repo
+                and git_root is None
+                and _safe_has_git_marker(cand)
+                and cand.name not in ("eidos", ".spec", "specs", "spec")
+            ):
+                return None
+            return cand
+    return None
+
+
+def _has_upward_symlink_ancestor(path: Path) -> Path | None:
+    """Return the first upward/self-ancestor symlink above ``path`` (e.g. ``repo/evil_sym -> repo``), or ``None``."""
+    for anc in path.parents:
+        if _is_symlink_or_junction(anc):
+            anc_res = _safe_resolve_or_none(anc)
+            anc_par_res = _safe_resolve_or_none(anc.parent)
+            if anc_res is None or (
+                anc_par_res is not None and (anc_par_res == anc_res or anc_par_res.is_relative_to(anc_res))
+            ):
+                return anc
+    return None
+
+
+def _step_contained_segments(
+    start: Path,
+    rel_parts: tuple[str, ...],
+    *,
+    orig_path: Path,
+    root: Path | None,
+    require_contained: bool,
+    error_cls: type[Exception],
+) -> None:
+    """Walk lexical segments strictly below ``start``, rejecting symlinks/junctions and post-entry ``..`` escapes."""
+    cur = start
+    depth = 0
+    for seg in rel_parts:
+        if seg in ("", "."):
+            continue
+        if seg == "..":
+            if depth == 0:
+                if root is not None and require_contained:
+                    raise error_cls(f"Path '{orig_path}' escapes repository root '{root}' via '..' traversal.")
+                break
+            depth -= 1
+            cur = cur.parent
+            continue
+        cur = cur / seg
+        depth += 1
+        if _is_symlink_or_junction(cur):
+            raise error_cls(
+                f"Parent directory '{cur}' of '{orig_path}' is a symlink or junction; refusing to operate through symlink."
+            )
+
+
+def _find_bound_entry(
+    uncollapsed: Path,
+    b_anchored: Path,
+    b_norm: Path,
+    b_res: Path | None,
+    *,
+    orig_path: Path,
+    error_cls: type[Exception],
+) -> tuple[Path, tuple[str, ...]] | None:
+    """Return ``(entry_prefix, remaining_parts)`` where ``uncollapsed`` enters the containment boundary, or ``None``."""
+    for cand in dict.fromkeys(p for p in (b_anchored, b_norm, b_res) if p is not None):
+        if uncollapsed.parts[: len(cand.parts)] == cand.parts:
+            return cand, uncollapsed.parts[len(cand.parts) :]
+    anchor = uncollapsed.anchor
+    cur = Path(anchor) if anchor else Path(".")
+    for idx in range(1 if anchor else 0, len(uncollapsed.parts)):
+        part = uncollapsed.parts[idx]
+        if part in ("", "."):
+            continue
+        if part == "..":
+            cur = cur.parent
+            continue
+        cur = cur / part
+        if cur == b_norm or (
+            b_res is not None and not _is_symlink_or_junction(cur) and _safe_resolve_or_none(cur) == b_res
+        ):
+            if cur != b_norm and (bad_anc := _has_upward_symlink_ancestor(cur)) is not None:
+                raise error_cls(
+                    f"Parent directory '{bad_anc}' of '{orig_path}' is a symlink or junction; "
+                    "refusing to operate through symlink."
+                )
+            return cur, uncollapsed.parts[idx + 1 :]
+    return None
+
+
+def _reject_dotdot_popped_symlinks(
+    uncollapsed: Path,
+    *,
+    orig_label: Path | str,
+    error_cls: type[Exception],
+) -> None:
+    """Reject any symlink/junction segment erased by a following ``..`` segment."""
+    if ".." not in uncollapsed.parts:
+        return
+    anchor = uncollapsed.anchor
+    cur = Path(anchor) if anchor else Path(".")
+    for part in uncollapsed.parts[1 if anchor else 0 :]:
+        if part in ("", "."):
+            continue
+        if part == "..":
+            if _is_symlink_or_junction(cur):
+                raise error_cls(
+                    f"Parent directory '{cur}' of '{orig_label}' is a symlink or junction; "
+                    "refusing to operate through symlink."
+                )
+            cur = cur.parent
+            continue
+        cur = cur / part
 
 
 def validate_contained_path(
@@ -56,11 +174,7 @@ def validate_contained_path(
     require_contained: bool = True,
     error_cls: type[Exception] = ValueError,
 ) -> Path:
-    """Validate that ``path`` has no symlinks (uncollapsed or normalized) and stays contained within ``root``.
-
-    Raises ``error_cls`` on any symlink target, symlink ancestor inside ``root``/``stop_at``, symlink loop,
-    or containment escape when ``root`` is supplied and ``require_contained=True``.
-    """
+    """Validate that ``path`` has no symlinks/junctions below ``root``/``stop_at`` and stays contained within ``root``."""
     if "\x00" in str(path):
         raise error_cls(f"Destination path '{path}' contains an embedded NUL byte.")
     raw_p = Path(path)
@@ -69,25 +183,12 @@ def validate_contained_path(
 
     for cand in (raw_p, uncollapsed, norm_path):
         if _is_symlink_or_junction(cand):
-            raise error_cls(f"Destination path '{path}' is a symlink; refusing to operate through symlink.")
-
+            raise error_cls(f"Destination path '{path}' is a symlink or junction; refusing to operate through symlink.")
     if _has_symlink_loop(uncollapsed):
         raise error_cls(f"Destination path '{path}' contains a symlink loop; refusing to operate through symlink.")
+    _reject_dotdot_popped_symlinks(uncollapsed, orig_label=path, error_cls=error_cls)
 
-    tainted_pwd = _find_tainted_pwd_symlink_for_path(raw_p, norm_path)
-    if tainted_pwd is not None:
-        raise error_cls(
-            f"Parent directory '{tainted_pwd}' of '{path}' is a symlink; refusing to operate through symlink."
-        )
-
-    tainted_git = _find_symlink_below_git_root(uncollapsed)
-    if tainted_git is not None:
-        raise error_cls(
-            f"Destination path '{path}' traverses a symlink ('{tainted_git}'); refusing to operate through symlink."
-        )
-
-    stop_raw: set[Path] = set()
-    stop_resolved: set[Path] = set()
+    resolved_bounds: dict[str, tuple[Path, Path, Path | None]] = {}
     for bound, label in ((root, "root"), (stop_at, "boundary")):
         if bound is not None:
             if "\x00" in str(bound):
@@ -97,194 +198,88 @@ def validate_contained_path(
             norm_b = Path(os.path.normpath(str(anchored_b)))
             for b_cand in (raw_b, anchored_b, norm_b):
                 if _is_symlink_or_junction(b_cand):
-                    raise error_cls(f"Destination {label} '{bound}' is a symlink; refusing to operate through symlink.")
-            tainted_bound = _find_symlink_below_git_root(anchored_b) or _find_tainted_pwd_symlink_for_path(
-                raw_b, norm_b
-            )
-            if tainted_bound is not None:
-                raise error_cls(
-                    f"Destination {label} '{bound}' traverses a symlink ('{tainted_bound}'); "
-                    "refusing to operate through symlink."
-                )
+                    raise error_cls(
+                        f"Destination {label} '{bound}' is a symlink or junction; refusing to operate through symlink."
+                    )
             if _has_symlink_loop(anchored_b):
                 raise error_cls(
                     f"Destination {label} '{bound}' contains a symlink loop; refusing to operate through symlink."
                 )
-            stop_raw.add(raw_b)
-            stop_raw.add(anchored_b)
-            stop_raw.add(norm_b)
-            res_b = _safe_resolve_or_none(anchored_b)
-            if res_b is not None:
-                stop_resolved.add(res_b)
-
-    has_dotdot = ".." in uncollapsed.parts
-    all_stop_bases = stop_raw | stop_resolved
-    stop_raw_prefixes = tuple(
-        os.path.normcase(s if s.endswith(("/", "\\")) else f"{s}{os.sep}") for b in stop_raw if (s := str(b))
-    )
-    norm_under_stop_raw = bool(stop_raw_prefixes and os.path.normcase(str(norm_path)).startswith(stop_raw_prefixes))
-    stop_ancestors: set[Path] = set()
-    for b_path in stop_raw:
-        stop_ancestors.update(b_path.parents)
-    cached_ambient_stops: set[Path] | None = None
-
-    def _is_strictly_below_stop(cand: Path) -> bool:
-        if any(cand != base and cand.is_relative_to(base) for base in all_stop_bases):
-            return True
-        return any(anc in all_stop_bases or (_safe_resolve_or_none(anc) in stop_resolved) for anc in cand.parents)
-
-    def _is_clean_stop_match(cand: Path, cand_res: Path | None) -> bool:
-        nonlocal cached_ambient_stops
-        if cand_res is None or cand_res not in stop_resolved or _is_symlink_or_junction(cand):
-            return False
-        if cached_ambient_stops is None:
-            cached_ambient_stops = _ambient_stop_ancestors()
-        for anc in cand.parents:
-            if anc in stop_raw or anc in stop_ancestors or anc in cached_ambient_stops or _is_root_mount_exemption(anc):
-                break
-            if _is_symlink_or_junction(anc):
-                anc_res = _safe_resolve_or_none(anc)
-                anc_par_res = _safe_resolve_or_none(anc.parent)
-                if anc_res is None:
-                    return False
-                if anc_par_res is not None and (anc_par_res == anc_res or anc_par_res.is_relative_to(anc_res)):
-                    return False
-                for sup in anc.parents:
-                    if sup in cached_ambient_stops or _is_root_mount_exemption(sup):
-                        break
-                    if _safe_has_git_marker(sup) or _has_eidos_markers(sup / "eidos"):
-                        return False
-        return True
-
-    resolved_path: Path | None = None
-    resolved_computed = False
-    at_boundary = False
-    if not has_dotdot and (stop_raw or stop_resolved):
-        if raw_p in stop_raw or uncollapsed in stop_raw or norm_path in stop_raw:
-            at_boundary = True
-        elif not norm_under_stop_raw:
-            resolved_path = _safe_resolve_or_none(uncollapsed)
-            resolved_computed = True
-            if _is_clean_stop_match(norm_path, resolved_path) and not _is_strictly_below_stop(norm_path):
-                at_boundary = True
-
-    if not at_boundary:
-        has_explicit_stop = bool(stop_raw or stop_resolved)
-        ambient_stops = set() if has_explicit_stop else _ambient_stop_ancestors()
-        enclosing_git = (
-            None
-            if has_explicit_stop
-            else _find_enclosing_git_root_for_path(uncollapsed, include_self=False, stop_at_hostile_symlink=True)
-        )
-        git_stop = enclosing_git if (enclosing_git is not None and norm_path.is_relative_to(enclosing_git)) else None
-        # 1. Check uncollapsed lexical segments when path contains '..' so sub/symlink/../file cannot hide a symlink.
-        if has_dotdot:
-            root_res_bound: Path | None = None
-            if root is not None and require_contained:
-                raw_rb = Path(root)
-                anchored_rb = raw_rb if raw_rb.is_absolute() else (Path.cwd() / raw_rb)
-                root_res_bound = _safe_resolve_or_none(anchored_rb)
-            anchor = uncollapsed.anchor
-            cur = Path(anchor) if anchor else Path(".")
-            start_idx = 1 if anchor else 0
-            # Start checking strictly below the deepest explicit/ambient boundary to respect benign mount parents.
-            bound_prefix_idx = start_idx - 1
-            entered_root_bound = False
-            found_git_prefix = False
-            scan_cur = cur
-            for idx in range(start_idx, len(uncollapsed.parts)):
-                part = uncollapsed.parts[idx]
-                if part == "..":
-                    break
-                if part in ("", "."):
-                    continue
-                scan_cur = scan_cur / part
-                if has_explicit_stop:
-                    scan_res = _safe_resolve_or_none(scan_cur)
-                    if root_res_bound is not None and scan_res == root_res_bound:
-                        entered_root_bound = True
-                    if scan_cur in stop_raw or (
-                        not _is_strictly_below_stop(scan_cur) and _is_clean_stop_match(scan_cur, scan_res)
-                    ):
-                        bound_prefix_idx = idx
-                        cur = scan_cur
-                elif not found_git_prefix and (scan_cur in ambient_stops or _is_root_mount_exemption(scan_cur)):
-                    bound_prefix_idx = idx
-                    cur = scan_cur
-                elif not found_git_prefix and git_stop is not None and scan_cur == git_stop:
-                    bound_prefix_idx = idx
-                    cur = scan_cur
-                    found_git_prefix = True
-            for idx in range(bound_prefix_idx + 1, len(uncollapsed.parts)):
-                part = uncollapsed.parts[idx]
-                if part in ("", "."):
-                    continue
-                if part == "..":
-                    cur = cur.parent
-                    if entered_root_bound and root_res_bound is not None:
-                        cur_res = _safe_resolve_or_none(cur)
-                        if cur_res is None or (
-                            cur_res != root_res_bound and not cur_res.is_relative_to(root_res_bound)
-                        ):
-                            raise error_cls(f"Path '{path}' escapes repository root '{root}' via '..' traversal.")
-                    continue
-                cur = cur / part
-                if cur in stop_ancestors or cur in stop_raw:
-                    if root_res_bound is not None and _safe_resolve_or_none(cur) == root_res_bound:
-                        entered_root_bound = True
-                    continue
-                if (
-                    not has_explicit_stop
-                    and not found_git_prefix
-                    and (cur in ambient_stops or _is_root_mount_exemption(cur))
-                ):
-                    continue
-                if _is_symlink_or_junction(cur):
+            _reject_dotdot_popped_symlinks(anchored_b, orig_label=bound, error_cls=error_cls)
+            b_git = _find_nearest_git_root(norm_b)
+            if b_git is not None and norm_b != b_git:
+                sym_b = _find_symlink_parent_for_config(anchored_b / "_probe", repo_root=b_git)
+                if sym_b is not None:
                     raise error_cls(
-                        f"Parent directory '{cur}' of '{path}' is a symlink; refusing to operate through symlink."
+                        f"Destination {label} '{bound}' traverses a symlink or junction ('{sym_b}'); "
+                        "refusing to operate through symlink."
                     )
-                if root_res_bound is not None and not entered_root_bound:
-                    cur_res = _safe_resolve_or_none(cur)
-                    if cur_res is not None and (cur_res == root_res_bound or cur_res.is_relative_to(root_res_bound)):
-                        entered_root_bound = True
+            resolved_bounds[label] = (anchored_b, norm_b, _safe_resolve_or_none(anchored_b))
 
-        # 2. Walk normalized parents up to explicit stop bounds (or verified enclosing .git / ambient / OS root mounts).
-        norm_git_stop = git_stop
-        if not has_explicit_stop and norm_git_stop is None and norm_path != uncollapsed:
-            cand_norm_git = _find_enclosing_git_root_for_path(
-                norm_path, include_self=False, stop_at_hostile_symlink=True
+    active_info = resolved_bounds.get("root") or resolved_bounds.get("boundary")
+    entered = False
+    if active_info is not None:
+        entry = _find_bound_entry(uncollapsed, *active_info, orig_path=path, error_cls=error_cls)
+        if entry is not None:
+            entered = True
+            _step_contained_segments(
+                entry[0], entry[1], orig_path=path, root=root, require_contained=require_contained, error_cls=error_cls
             )
-            if cand_norm_git is not None and norm_path.is_relative_to(cand_norm_git):
-                norm_git_stop = cand_norm_git
-        for parent in norm_path.parents:
-            if not has_explicit_stop:
-                if norm_git_stop is not None:
-                    if parent == norm_git_stop:
-                        break
-                elif parent in ambient_stops or _is_root_mount_exemption(parent):
-                    break
-            if _is_symlink_or_junction(parent):
-                raise error_cls(
-                    f"Parent directory '{parent}' of '{path}' is a symlink; refusing to operate through symlink."
-                )
-            if has_explicit_stop:
-                if parent in stop_raw:
-                    break
-                if not norm_under_stop_raw and not _is_strictly_below_stop(parent):
-                    res_parent = _safe_resolve_or_none(parent)
-                    if _is_clean_stop_match(parent, res_parent):
-                        break
+        if not (root is not None and require_contained) and norm_path.is_relative_to(active_info[1]):
+            _step_contained_segments(
+                active_info[1],
+                norm_path.relative_to(active_info[1]).parts,
+                orig_path=path,
+                root=None,
+                require_contained=False,
+                error_cls=error_cls,
+            )
+    elif not raw_p.is_absolute():
+        _step_contained_segments(
+            Path.cwd(), raw_p.parts, orig_path=path, root=None, require_contained=False, error_cls=error_cls
+        )
 
-    if not resolved_computed:
-        resolved_path = _safe_resolve_or_none(uncollapsed)
+    if not (root is not None and require_contained):
+        git_root = _find_nearest_git_root(norm_path)
+        if git_root is not None:
+            git_entry = _find_bound_entry(
+                uncollapsed,
+                git_root,
+                git_root,
+                _safe_resolve_or_none(git_root),
+                orig_path=path,
+                error_cls=error_cls,
+            )
+            if git_entry is not None:
+                _step_contained_segments(
+                    git_entry[0],
+                    git_entry[1],
+                    orig_path=path,
+                    root=None,
+                    require_contained=False,
+                    error_cls=error_cls,
+                )
+            if norm_path.is_relative_to(git_root):
+                _step_contained_segments(
+                    git_root,
+                    norm_path.relative_to(git_root).parts,
+                    orig_path=path,
+                    root=None,
+                    require_contained=False,
+                    error_cls=error_cls,
+                )
+
+    resolved_path = _safe_resolve_or_none(uncollapsed)
     if root is not None and require_contained:
-        raw_root = Path(root)
-        anchored_root = raw_root if raw_root.is_absolute() else (Path.cwd() / raw_root)
-        resolved_root = _safe_resolve_or_none(anchored_root)
+        resolved_root = resolved_bounds["root"][2]
         if resolved_path is None or resolved_root is None:
             raise error_cls(f"Path '{path}' could not be resolved safely within root '{root}'.")
         if resolved_path != resolved_root and not resolved_path.is_relative_to(resolved_root):
             raise error_cls(f"Path '{path}' escapes repository root '{root}'.")
+        if not entered:
+            raise error_cls(
+                f"Destination path '{path}' traverses a symlink or junction; refusing to operate through symlink."
+            )
 
     return resolved_path if resolved_path is not None else norm_path
 
@@ -342,7 +337,7 @@ def check_not_symlink(
     stop_at: Path | None = None,
     error_cls: type[Exception] = ValueError,
 ) -> None:
-    """Raise ``error_cls`` if ``path``, ``root``, ``stop_at``, or any ancestor up to ``root``/``stop_at`` is a symlink."""
+    """Raise ``error_cls`` if ``path``, ``root``, ``stop_at``, or any ancestor below ``root``/``stop_at`` is a symlink."""
     validate_contained_path(path, root=root, stop_at=stop_at, require_contained=False, error_cls=error_cls)
 
 
@@ -351,156 +346,6 @@ def _is_repo_named_eidos_path(path: Path) -> bool:
     if path.name != "eidos":
         return False
     return _safe_is_dir(path / "eidos") or _safe_has_git_marker(path)
-
-
-def _infer_ambient_mount_repo_root(raw_eidos: Path, sym_parent: Path) -> Path | None:
-    """Return a non-symlink repo root below a benign mount-parent symlink, or None if the symlink is in-repo/target."""
-    uncollapsed = raw_eidos if raw_eidos.is_absolute() else (Path.cwd() / raw_eidos)
-    if _has_symlink_loop(uncollapsed) or ".." in uncollapsed.parts:
-        return None
-    norm_eidos = Path(os.path.normpath(str(uncollapsed)))
-    if _is_symlink_or_junction(norm_eidos):
-        return None
-    if sym_parent == norm_eidos or sym_parent == norm_eidos.parent:
-        return None
-    try:
-        rel_parts = norm_eidos.relative_to(sym_parent).parts
-    except ValueError:
-        return None
-    if len(rel_parts) < 2:
-        return None
-    cur = sym_parent
-    for part in rel_parts:
-        cur = cur / part
-        if _is_symlink_or_junction(cur):
-            return None
-    stop_ancestors = _ambient_stop_ancestors()
-    for anc in sym_parent.parents:
-        if _safe_has_git_marker(anc) or _has_eidos_markers(anc / "eidos"):
-            return None
-        if anc in stop_ancestors or _is_root_mount_exemption(anc):
-            break
-    if norm_eidos.name in ("eidos", ".spec", "specs", "spec") and not _is_repo_named_eidos_path(norm_eidos):
-        return norm_eidos.parent
-    for anc in norm_eidos.parents:
-        if anc == sym_parent or not anc.is_relative_to(sym_parent):
-            break
-        if (
-            anc.name in ("eidos", ".spec", "specs", "spec")
-            and anc.parent != sym_parent
-            and not _is_repo_named_eidos_path(anc)
-        ):
-            return anc.parent
-    if norm_eidos.parent != sym_parent:
-        return norm_eidos.parent
-    return None
-
-
-def _find_lexical_symlink_escape(
-    raw_path: Path,
-    *,
-    allow_toplevel_repo_symlink: bool = True,
-) -> Path | None:
-    """Inspect ``raw_path`` lexically BEFORE ``.resolve()`` and return any hostile symlink segment.
-
-    Preserves benign ambient mount symlinks above the stop boundary (e.g. ``/var -> /private/var``,
-    ``$TMPDIR``, ``$HOME``, ``mnt_link/repo``) and (when ``allow_toplevel_repo_symlink=True``) top-level
-    symlinked repository roots outside any enclosing Git/Eidos project.
-    """
-    from eidos.core.workspace.config import CONFIG_FILENAME
-
-    raw_p = Path(raw_path)
-    uncollapsed = raw_p if raw_p.is_absolute() else (Path.cwd() / raw_p)
-    norm_p = Path(os.path.normpath(str(uncollapsed)))
-
-    tainted_git = _find_symlink_below_git_root(uncollapsed)
-    if tainted_git is not None:
-        return tainted_git
-
-    tainted_pwd = _find_tainted_pwd_symlink_for_path(raw_p, norm_p)
-    if tainted_pwd is not None:
-        return tainted_pwd
-
-    enclosing_git = _find_enclosing_git_root_for_path(uncollapsed, include_self=True, stop_at_hostile_symlink=True)
-    stop_ancestors = _ambient_stop_ancestors()
-
-    def _is_ambient_stop(anc: Path) -> bool:
-        return anc in stop_ancestors or _is_root_mount_exemption(anc)
-
-    def _is_benign_mount_above_target(sym: Path) -> bool:
-        if (
-            enclosing_git is not None
-            and enclosing_git != sym
-            and enclosing_git.is_relative_to(sym)
-            and (norm_p == enclosing_git or norm_p.is_relative_to(enclosing_git))
-        ):
-            return True
-        if _infer_ambient_mount_repo_root(uncollapsed, sym) is not None:
-            return True
-        if (
-            not _has_symlink_loop(uncollapsed)
-            and not _is_symlink_or_junction(norm_p)
-            and sym != norm_p
-            and ".." not in uncollapsed.parts
-        ):
-            for child_name in ("eidos", ".spec", "specs"):
-                cand_child = uncollapsed / child_name
-                if (
-                    _safe_is_dir(cand_child)
-                    and (
-                        _has_eidos_markers(cand_child)
-                        or (child_name == ".spec" and _safe_is_file(cand_child / CONFIG_FILENAME))
-                    )
-                    and _infer_ambient_mount_repo_root(cand_child, sym) is not None
-                ):
-                    return True
-        return False
-
-    def _is_hostile_non_git_symlink(sym: Path, *, has_dotdot: bool) -> bool:
-        if _is_ambient_stop(sym):
-            return False
-        if has_dotdot:
-            return True
-        if sym.name in ("eidos", ".spec", "specs", "spec") and not _is_repo_named_eidos_path(sym):
-            return True
-        sym_res = _safe_resolve_or_none(sym)
-        if sym_res is None or not _safe_is_dir(sym):
-            return True
-        par_res = _safe_resolve_or_none(sym.parent)
-        if par_res is not None and (par_res == sym_res or par_res.is_relative_to(sym_res)):
-            return True
-        for anc in sym.parents:
-            if _is_ambient_stop(anc):
-                break
-            if _safe_has_git_marker(anc):
-                return True
-            if _has_eidos_markers(anc / "eidos") or (
-                anc.name in ("eidos", ".spec", "specs", "spec")
-                and not _is_repo_named_eidos_path(anc)
-                and _has_eidos_markers(anc)
-            ):
-                return True
-        return not allow_toplevel_repo_symlink and not _is_benign_mount_above_target(sym)
-
-    has_dotdot = ".." in uncollapsed.parts
-    for cand in (uncollapsed, norm_p) if norm_p != uncollapsed else (uncollapsed,):
-        parts = cand.parts
-        if not parts:
-            continue
-        anchor = cand.anchor
-        cur = Path(anchor) if anchor else Path(".")
-        start_idx = 1 if anchor else 0
-        for idx in range(start_idx, len(parts)):
-            part = parts[idx]
-            if part in ("", "."):
-                continue
-            if part == "..":
-                cur = cur.parent
-                continue
-            cur = cur / part
-            if _is_symlink_or_junction(cur) and _is_hostile_non_git_symlink(cur, has_dotdot=has_dotdot):
-                return cur
-    return None
 
 
 def find_repo_root(start_dir: Path | None = None) -> Path:
@@ -555,7 +400,7 @@ def resolve_spec_and_repo_roots(
 
     if root_dir is None and doc_path is None:
         cwd_now = Path.cwd()
-        if _has_symlink_loop(cwd_now) or _find_lexical_symlink_escape(cwd_now) is not None:
+        if _has_symlink_loop(cwd_now):
             norm_cwd = Path(os.path.normpath(str(cwd_now)))
             return norm_cwd / "eidos", norm_cwd
         repo = find_repo_root(None)
@@ -566,7 +411,10 @@ def resolve_spec_and_repo_roots(
 
     raw_base = root_dir if root_dir is not None else (doc_path.parent if doc_path is not None else Path.cwd())
     raw_base_abs = Path(os.path.normpath(str(raw_base if raw_base.is_absolute() else (Path.cwd() / raw_base))))
-    if _has_symlink_loop(raw_base) or _find_lexical_symlink_escape(raw_base) is not None:
+    if (
+        _has_symlink_loop(raw_base)
+        or _has_in_repo_or_direct_symlink(raw_base, allow_toplevel_git_repo=True) is not None
+    ):
         return raw_base_abs, (
             raw_base_abs.parent if raw_base_abs.name in ("eidos", ".spec", "specs", "spec") else raw_base_abs
         )
@@ -651,7 +499,7 @@ def resolve_spec_and_repo_roots(
         return spec_cand.parent
 
     search_roots = [base]
-    if doc_path is not None and not _has_symlink_loop(doc_path) and _find_lexical_symlink_escape(doc_path) is None:
+    if doc_path is not None and not _has_symlink_loop(doc_path) and _has_in_repo_or_direct_symlink(doc_path) is None:
         res_doc = _safe_resolve_or_none(doc_path)
         res_doc_parent = res_doc.parent if res_doc is not None else _safe_resolve_or_none(doc_path.parent)
         if res_doc_parent is not None and res_doc_parent != base:
@@ -804,6 +652,7 @@ def resolve_workspace_context(
         validate_config_file,
     )
 
+    _real_dir_tail = "specifications must reside in a real directory inside the repository."
     is_symlink_or_escape = False
     containment_error: str | None = None
 
@@ -812,44 +661,31 @@ def resolve_workspace_context(
         anchored_root = raw_root if raw_root.is_absolute() else (Path.cwd() / raw_root)
         norm_anchored_root = Path(os.path.normpath(str(anchored_root)))
         resolved_root = _safe_resolve_or_none(anchored_root) or norm_anchored_root
-        if eidos_dir is not None:
-            ed_path = Path(eidos_dir)
-            raw_eidos = ed_path if ed_path.is_absolute() else (anchored_root / ed_path)
-        else:
-            raw_eidos = anchored_root / "eidos"
+        raw_eidos = (
+            (Path(eidos_dir) if Path(eidos_dir).is_absolute() else (anchored_root / eidos_dir))
+            if eidos_dir is not None
+            else (anchored_root / "eidos")
+        )
         config_root = anchored_root
         sym_parent = find_symlink_ancestor(raw_eidos / CONFIG_FILENAME, repo_root=config_root)
         norm_raw_eidos = Path(os.path.normpath(str(raw_eidos)))
-        is_root_sym = _is_symlink_or_junction(anchored_root) or _is_symlink_or_junction(norm_anchored_root)
-        is_direct_sym = _is_symlink_or_junction(raw_eidos) or _is_symlink_or_junction(norm_raw_eidos)
-        if is_root_sym or _has_symlink_loop(anchored_root):
-            resolved_eidos = norm_raw_eidos
-            is_symlink_or_escape = True
+        if (
+            _is_symlink_or_junction(anchored_root)
+            or _is_symlink_or_junction(norm_anchored_root)
+            or _has_symlink_loop(anchored_root)
+        ):
             containment_error = (
-                f"Repository root '{anchored_root}' traverses a symbolic link or symlink loop; "
-                "specifications must reside in a real directory inside the repository."
-            )
-        elif is_direct_sym:
-            resolved_eidos = norm_raw_eidos
-            is_symlink_or_escape = True
-            containment_error = (
-                f"Specifications directory '{raw_eidos}' is a symbolic link; "
-                "specifications must reside in a real directory inside the repository."
-            )
-        elif sym_parent is not None:
-            resolved_eidos = norm_raw_eidos
-            is_symlink_or_escape = True
-            containment_error = (
-                f"Parent directory '{sym_parent}' of '{raw_eidos}' is a symbolic link; "
-                "specifications must reside in a real directory inside the repository."
+                f"Repository root '{anchored_root}' traverses a symbolic link or symlink loop; {_real_dir_tail}"
             )
         elif _has_symlink_loop(raw_eidos):
+            containment_error = f"Specifications directory '{raw_eidos}' contains a symlink loop; {_real_dir_tail}"
+        elif _is_symlink_or_junction(raw_eidos) or _is_symlink_or_junction(norm_raw_eidos):
+            containment_error = f"Specifications directory '{raw_eidos}' is a symbolic link; {_real_dir_tail}"
+        elif sym_parent is not None:
+            containment_error = f"Parent directory '{sym_parent}' of '{raw_eidos}' is a symbolic link; {_real_dir_tail}"
+        if containment_error is not None:
             resolved_eidos = norm_raw_eidos
             is_symlink_or_escape = True
-            containment_error = (
-                f"Specifications directory '{raw_eidos}' contains a symlink loop; "
-                "specifications must reside in a real directory inside the repository."
-            )
         else:
             resolved_eidos = _safe_resolve_or_none(raw_eidos) or norm_raw_eidos
             if resolved_eidos != resolved_root and not resolved_eidos.is_relative_to(resolved_root):
@@ -860,62 +696,38 @@ def resolve_workspace_context(
     elif eidos_dir is not None:
         raw_ed = Path(eidos_dir)
         anchored_ed = raw_ed if raw_ed.is_absolute() else (Path.cwd() / raw_ed)
+        norm_anchored = Path(os.path.normpath(str(anchored_ed)))
         sym_parent = find_symlink_ancestor(anchored_ed / CONFIG_FILENAME, repo_root=None)
-        ambient_root = _infer_ambient_mount_repo_root(anchored_ed, sym_parent) if sym_parent is not None else None
-        if ambient_root is None and sym_parent is not None and not _has_symlink_loop(anchored_ed):
-            norm_anc = Path(os.path.normpath(str(anchored_ed)))
-            if not _is_symlink_or_junction(norm_anc) and sym_parent != norm_anc and ".." not in anchored_ed.parts:
-                for child_name in ("eidos", ".spec", "specs"):
-                    cand_child = anchored_ed / child_name
-                    if (
-                        _safe_is_dir(cand_child)
-                        and (
-                            _has_eidos_markers(cand_child)
-                            or (child_name == ".spec" and _safe_is_file(cand_child / CONFIG_FILENAME))
-                        )
-                        and _infer_ambient_mount_repo_root(cand_child, sym_parent) is not None
-                    ):
-                        ambient_root = norm_anc
-                        break
-        if (sym_parent is not None and ambient_root is None) or _has_symlink_loop(anchored_ed):
+        if sym_parent is not None or _has_symlink_loop(anchored_ed):
             raw_eidos = anchored_ed
             parent_above = sym_parent.parent if sym_parent is not None else anchored_ed.parent
-            norm_anchored = Path(os.path.normpath(str(anchored_ed)))
-            if (
+            is_direct_spec_sym = (
                 sym_parent is not None
                 and sym_parent == norm_anchored
                 and sym_parent.name in ("eidos", ".spec", "specs", "spec")
-            ):
-                resolved_root = _safe_resolve_or_none(parent_above) or Path(os.path.normpath(str(parent_above)))
-            elif _safe_is_dir(parent_above):
-                resolved_root = find_repo_root(parent_above)
-            else:
-                resolved_root = _safe_resolve_or_none(parent_above) or Path(os.path.normpath(str(parent_above)))
+            )
+            resolved_root = (
+                find_repo_root(parent_above)
+                if (not is_direct_spec_sym and _safe_is_dir(parent_above))
+                else (_safe_resolve_or_none(parent_above) or Path(os.path.normpath(str(parent_above))))
+            )
             config_root = parent_above
             resolved_eidos = norm_anchored
             is_symlink_or_escape = True
             if _has_symlink_loop(anchored_ed):
-                containment_error = (
-                    f"Specifications directory '{raw_eidos}' contains a symlink loop; "
-                    "specifications must reside in a real directory inside the repository."
-                )
+                containment_error = f"Specifications directory '{raw_eidos}' contains a symlink loop; {_real_dir_tail}"
             elif sym_parent == norm_anchored:
-                containment_error = (
-                    f"Specifications directory '{raw_eidos}' is a symbolic link; "
-                    "specifications must reside in a real directory inside the repository."
-                )
+                containment_error = f"Specifications directory '{raw_eidos}' is a symbolic link; {_real_dir_tail}"
             else:
                 containment_error = (
-                    f"Parent directory '{sym_parent}' of '{raw_eidos}' is a symbolic link; "
-                    "specifications must reside in a real directory inside the repository."
+                    f"Parent directory '{sym_parent}' of '{raw_eidos}' is a symbolic link; {_real_dir_tail}"
                 )
         else:
             matched_child: Path | None = None
             if _safe_is_dir(anchored_ed) and not _is_inside_plugin_or_assets(anchored_ed):
                 for child_name in ("eidos", ".spec", "specs"):
                     child = anchored_ed / child_name
-                    is_child_sym = _is_symlink_or_junction(child)
-                    if child_name == "eidos" and (is_child_sym or _has_symlink_loop(child)):
+                    if child_name == "eidos" and (_is_symlink_or_junction(child) or _has_symlink_loop(child)):
                         matched_child = child
                         break
                     if _safe_is_dir(child) and (
@@ -926,94 +738,80 @@ def resolve_workspace_context(
             if matched_child is not None:
                 raw_eidos = matched_child
                 config_root = anchored_ed
-                resolved_root = _safe_resolve_or_none(anchored_ed) or Path(os.path.normpath(str(anchored_ed)))
-                child_sym = find_symlink_ancestor(raw_eidos / CONFIG_FILENAME, repo_root=config_root)
-                is_matched_sym = _is_symlink_or_junction(raw_eidos)
-                if is_matched_sym or child_sym is not None or _has_symlink_loop(raw_eidos):
-                    resolved_eidos = Path(os.path.normpath(str(raw_eidos)))
-                    is_symlink_or_escape = True
-                    containment_error = (
-                        f"Specifications directory '{raw_eidos}' traverses a symbolic link; "
-                        "specifications must reside in a real directory inside the repository."
-                    )
-                else:
-                    resolved_eidos = _safe_resolve_or_none(raw_eidos) or Path(os.path.normpath(str(raw_eidos)))
+                resolved_root = _safe_resolve_or_none(anchored_ed) or norm_anchored
             else:
-                ed = _safe_resolve_or_none(anchored_ed) or Path(os.path.normpath(str(anchored_ed)))
+                ed = _safe_resolve_or_none(anchored_ed) or norm_anchored
                 spec_root, resolved_root = resolve_spec_and_repo_roots(ed)
                 resolved_eidos = spec_root if spec_root.exists() else ed
                 if _safe_resolve_or_none(anchored_ed) == resolved_eidos:
                     raw_eidos = anchored_ed
-                    if ambient_root is not None and _safe_resolve_or_none(ambient_root) == resolved_root:
-                        config_root = ambient_root
-                    else:
-                        config_root = (
-                            anchored_ed.parent
-                            if _safe_resolve_or_none(anchored_ed.parent) == resolved_root
-                            else resolved_root
-                        )
-                else:
-                    raw_eidos = resolved_eidos
-                    for child_name in ("eidos", ".spec", "specs"):
-                        child = resolved_root / child_name
-                        if _safe_resolve_or_none(child) == resolved_eidos:
-                            raw_eidos = child
-                            break
-                    config_root = resolved_root
-                child_sym = find_symlink_ancestor(raw_eidos / CONFIG_FILENAME, repo_root=config_root)
-                if child_sym is not None or _has_symlink_loop(raw_eidos):
-                    resolved_eidos = Path(os.path.normpath(str(raw_eidos)))
-                    is_symlink_or_escape = True
-                    containment_error = (
-                        f"Specifications directory '{raw_eidos}' traverses a symbolic link; "
-                        "specifications must reside in a real directory inside the repository."
+                    config_root = (
+                        anchored_ed.parent
+                        if _safe_resolve_or_none(anchored_ed.parent) == resolved_root
+                        else (anchored_ed if _safe_resolve_or_none(anchored_ed) == resolved_root else resolved_root)
                     )
+                else:
+                    raw_eidos = next(
+                        (
+                            c
+                            for n in ("eidos", ".spec", "specs")
+                            if _safe_resolve_or_none(c := resolved_root / n) == resolved_eidos
+                        ),
+                        resolved_eidos,
+                    )
+                    config_root = resolved_root
+            child_sym = find_symlink_ancestor(raw_eidos / CONFIG_FILENAME, repo_root=config_root)
+            if _is_symlink_or_junction(raw_eidos) or child_sym is not None or _has_symlink_loop(raw_eidos):
+                resolved_eidos = Path(os.path.normpath(str(raw_eidos)))
+                is_symlink_or_escape = True
+                containment_error = (
+                    f"Specifications directory '{raw_eidos}' traverses a symbolic link; {_real_dir_tail}"
+                )
+            elif matched_child is not None:
+                resolved_eidos = _safe_resolve_or_none(raw_eidos) or Path(os.path.normpath(str(raw_eidos)))
     else:
         raw_start = Path(start_dir) if start_dir is not None else Path.cwd()
         anchored_start = raw_start if raw_start.is_absolute() else (Path.cwd() / raw_start)
         norm_start = Path(os.path.normpath(str(anchored_start)))
-        start_sym = _find_lexical_symlink_escape(anchored_start)
+        start_sym = _has_in_repo_or_direct_symlink(anchored_start, allow_toplevel_git_repo=True)
         start_loop = _has_symlink_loop(anchored_start)
         if start_sym is not None or start_loop:
             parent_above = start_sym.parent if start_sym is not None else anchored_start.parent
-            if _safe_is_dir(parent_above):
-                resolved_root = find_repo_root(parent_above)
-            else:
-                resolved_root = _safe_resolve_or_none(parent_above) or Path(os.path.normpath(str(parent_above)))
+            resolved_root = (
+                find_repo_root(parent_above)
+                if _safe_is_dir(parent_above)
+                else (_safe_resolve_or_none(parent_above) or Path(os.path.normpath(str(parent_above))))
+            )
             config_root = parent_above
-            if start_sym is not None and not (norm_start == start_sym or norm_start.is_relative_to(start_sym)):
-                base_eidos_parent = start_sym
-            else:
-                base_eidos_parent = anchored_start
+            base_parent = (
+                start_sym
+                if (start_sym is not None and not (norm_start == start_sym or norm_start.is_relative_to(start_sym)))
+                else anchored_start
+            )
             raw_eidos = (
-                base_eidos_parent
-                if base_eidos_parent.name in ("eidos", ".spec", "specs", "spec")
-                and not _is_repo_named_eidos_path(base_eidos_parent)
-                else (base_eidos_parent / "eidos")
+                base_parent
+                if base_parent.name in ("eidos", ".spec", "specs", "spec")
+                and not _is_repo_named_eidos_path(base_parent)
+                else (base_parent / "eidos")
             )
             resolved_eidos = Path(os.path.normpath(str(raw_eidos)))
             is_symlink_or_escape = True
-            if start_loop:
-                containment_error = (
-                    f"Start directory '{anchored_start}' contains a symlink loop; "
-                    "specifications must reside in a real directory inside the repository."
-                )
-            else:
-                containment_error = (
-                    f"Start directory '{anchored_start}' traverses a symbolic link ('{start_sym}'); "
-                    "specifications must reside in a real directory inside the repository."
-                )
+            containment_error = (
+                f"Start directory '{anchored_start}' contains a symlink loop; {_real_dir_tail}"
+                if start_loop
+                else f"Start directory '{anchored_start}' traverses a symbolic link ('{start_sym}'); {_real_dir_tail}"
+            )
         else:
             resolved_root = find_repo_root(start_dir)
             raw_eidos = resolved_root / "eidos"
             config_root = resolved_root
-            sym_parent = find_symlink_ancestor(raw_eidos / CONFIG_FILENAME, repo_root=config_root)
-            if sym_parent is not None or _has_symlink_loop(raw_eidos):
+            if find_symlink_ancestor(
+                raw_eidos / CONFIG_FILENAME, repo_root=config_root
+            ) is not None or _has_symlink_loop(raw_eidos):
                 resolved_eidos = raw_eidos
                 is_symlink_or_escape = True
                 containment_error = (
-                    f"Specifications directory '{raw_eidos}' traverses a symbolic link; "
-                    "specifications must reside in a real directory inside the repository."
+                    f"Specifications directory '{raw_eidos}' traverses a symbolic link; {_real_dir_tail}"
                 )
             else:
                 resolved_eidos = _safe_resolve_or_none(raw_eidos) or raw_eidos

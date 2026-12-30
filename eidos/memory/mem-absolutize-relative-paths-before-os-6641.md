@@ -1,10 +1,10 @@
 ---
 type: agent/memory
 id: MEM-ABSOLUTIZE-RELATIVE-PATHS-BEFORE-OS-6641
-title: Absolutize relative paths before OS-root tmp/var/etc symlink exemptions
+title: Check both raw and normpath paths before resolving eidos_dir in containment
 category: feedback
 status: active
-summary: "When walking parent directories for symlink containment checks with an OS-root exemption for /tmp, /var, or /etc (macOS private symlinks), always anchor relative paths against Path.cwd() without resolving symlinks and..."
+summary: "Never call .resolve() on eidos_dir before symlink/containment checks, and check both uncollapsed raw paths (sym_dir/../real) and os.path.normpath paths (nonexist/../sym/target) strictly below repo_root."
 targets:
   entities:
     - CMP-CHANGELOG-GENERATOR
@@ -20,15 +20,15 @@ targets:
     - src/eidos/plugin/agents_md.py
     - src/eidos/core/lifecycle/memory/format.py
     - src/eidos/core/workspace/project.py
-verified_at: "2026-12-11"
-verified_commit: e35862aae6c3ffc64554dea33c8e1f9f7ec3832e
+verified_at: "2026-12-30"
+verified_commit: bad67bdecd03acd8d46c63ef78486fdf74620b84
 ---
-# Memory: Absolutize relative paths before OS-root tmp/var/etc symlink exemptions
+# Memory: Check both raw and normpath paths before resolving eidos_dir in containment
 
 ## Guidance
 
-When validating symlink containment before config loading or file writes: (1) never call .resolve() on eidos_dir (or recompute repo_root from a dereferenced path) before symlink/containment checks; (2) anchor relative paths against Path.cwd() without resolving symlinks and require anc.is_absolute() before applying OS-root /tmp, /var, /etc exemptions; (3) check BOTH uncollapsed raw_abs (catching sym_dir/../real) AND os.path.normpath(raw_abs) (catching nonexist/../symlink/target before mkdir); and (4) check trusted stop_ancestors (HOME/TMPDIR/cwd) before anc.is_symlink().
+When validating symlink containment before config loading or file writes: (1) never call .resolve() on eidos_dir (or recompute repo_root from a dereferenced path) before symlink/containment checks; (2) anchor relative paths against Path.cwd() without resolving symlinks and walk only segments strictly below repo_root (tolerating benign host/OS mounts above repo_root with no stop tables); and (3) check BOTH uncollapsed raw_abs (catching sym_dir/../real) AND os.path.normpath(raw_abs) (catching nonexist/../symlink/target before mkdir).
 
 ## Why
 
-In pathlib, Path('tmp').parent == Path(Path('tmp').anchor) is True so relative ./tmp symlinks bypass ancestor walks; lstat on nonexist/../tmp/eidos returns ENOENT and misses the ./tmp symlink until mkdir creates nonexist/; and pre-resolving eidos_dir strips all symlink segments before load_repo_config_with_errors() runs.
+Pre-resolving eidos_dir strips symlink segments before containment runs, and lstat on nonexist/../sym returns ENOENT until mkdir creates nonexist/. Reconciled under DLT-2026-250 after retiring OS-root /tmp|/var|/etc and stop_ancestors tables.
