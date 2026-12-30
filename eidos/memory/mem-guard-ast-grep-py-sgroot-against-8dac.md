@@ -15,8 +15,8 @@ targets:
     - src/eidos/core/index/http/expr.py
     - src/eidos/core/spec/contracts/source_rpc.py
     - src/eidos/core/spec/contracts/source_cli.py
-verified_at: "2026-12-10"
-verified_commit: 3368dbe76c60415059d4206a29f31ca3d5648f7c
+verified_at: "2026-12-30"
+verified_commit: 9c8397a06a7d8363ad842436a11ec944eb5a8282
 ---
 # Memory: Guard ast-grep-py SgRoot against PanicException, Invalid Kind, and C# 6-quote raw strings
 

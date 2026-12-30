@@ -10,8 +10,9 @@ targets:
     - tests/test_graph_index.py
     - tests/test_ast_indexer.py
     - tests/test_portal_spike.py
-verified_at: "2026-12-05"
-verified_commit: 45f71cffe328c152a4eb23f03b94f2b6e389ae45
+    - tests/test_graph_index_traversal_and_code.py
+verified_at: "2026-12-30"
+verified_commit: 9c8397a06a7d8363ad842436a11ec944eb5a8282
 ---
 # Memory: Warm up and use median latency with instrumented ceilings in timing tests
 

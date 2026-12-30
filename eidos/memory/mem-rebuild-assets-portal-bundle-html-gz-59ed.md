@@ -11,8 +11,8 @@ targets:
   paths:
     - src/eidos/portal/frontend/src/**
     - assets/portal/bundle.html.gz
-verified_at: "2026-11-27"
-verified_commit: 218cfb91a839bfd736a15d531a151117d02d3f96
+verified_at: "2026-12-30"
+verified_commit: 9c8397a06a7d8363ad842436a11ec944eb5a8282
 ---
 # Memory: Compile portal bundle.html.gz via pnpm on frontend changes
 

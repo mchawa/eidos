@@ -10,8 +10,8 @@ targets:
     - ".github/workflows/ci.yml"
     - ".github/workflows/release.yml"
     - tests/ci_plan.py
-verified_at: "2026-12-11"
-verified_commit: 979c90416e2dc4bb24742fb29f3a93697cc8bc2c
+verified_at: "2026-12-30"
+verified_commit: 9c8397a06a7d8363ad842436a11ec944eb5a8282
 ---
 # Memory: Keep Vitest and release workflow_call permissions aligned with ci_plan.py
 

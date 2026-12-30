@@ -13,8 +13,8 @@ targets:
     - src/eidos/portal/mermaid.py
     - src/eidos/portal/frontend/src/components/views/ArchitectureView.tsx
     - src/eidos/portal/frontend/src/lib/c4Highlight.ts
-verified_at: "2026-12-09"
-verified_commit: befffc5a1903fdb83b90356624a542d19d34d407
+verified_at: "2026-12-30"
+verified_commit: 9c8397a06a7d8363ad842436a11ec944eb5a8282
 ---
 # Memory: Match real Mermaid v12 DOM prefixes, nested edgeLabels, and avoid html.escape apostrophes
 

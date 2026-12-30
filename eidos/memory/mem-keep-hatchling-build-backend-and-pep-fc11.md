@@ -11,8 +11,8 @@ targets:
   paths:
     - pyproject.toml
     - src/eidos/portal/frontend/scripts/hatch_build.py
-verified_at: "2026-12-04"
-verified_commit: 95a49118a727aa1cadc9305d5f6cb63cb4fadb28
+verified_at: "2026-12-30"
+verified_commit: 9c8397a06a7d8363ad842436a11ec944eb5a8282
 ---
 # Memory: Keep hatchling build backend and PEP 735 dev/docs groups
 

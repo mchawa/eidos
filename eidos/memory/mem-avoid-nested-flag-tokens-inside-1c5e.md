@@ -11,8 +11,8 @@ targets:
   paths:
     - docs/guides/**
     - tests/test_docs_sync.py
-verified_at: "2026-12-04"
-verified_commit: 2465e2d8750547810c402114d1c4e86cbd7ac495
+verified_at: "2026-12-30"
+verified_commit: 9c8397a06a7d8363ad842436a11ec944eb5a8282
 ---
 # Memory: Avoid nested flag tokens inside quoted bash examples in docs
 

@@ -14,14 +14,14 @@ targets:
     - src/eidos/core/index/sync/code_graph.py
     - src/eidos/core/index/sync/dirty.py
     - src/eidos/core/index/context/globs.py
-verified_at: "2026-12-08"
-verified_commit: e4ae70ac78529aa3b871ba17082130e76ea72dea
+verified_at: "2026-12-30"
+verified_commit: 9c8397a06a7d8363ad842436a11ec944eb5a8282
 ---
 # Memory: Preserve literal bracketed route segments in index sync and dirty tracking
 
 ## Guidance
 
-When classifying source_path, owned_path, package_path, specification_file, or workspace.tests.include patterns in sync.py, code_graph.py, sync_dirty.py, and context_globs.py, check '*' and '?' separately from '['. Prefer existing literal paths/prefixes containing '[' on disk before falling back to glob prefix truncation so root-level routes like [locale]/page.tsx and app/users/[id]/route.ts stay owned, indexed, and dirty-tracked alongside character-class globs like mod_[a-z].py.
+When classifying source_path, owned_path, package_path, specification_file, or workspace.tests.include patterns in sync/__init__.py, sync/code_graph.py, sync/dirty.py, and context/globs.py, check '*' and '?' separately from '['. Prefer existing literal paths/prefixes containing '[' on disk before falling back to glob prefix truncation so root-level routes like [locale]/page.tsx and app/users/[id]/route.ts stay owned, indexed, and dirty-tracked alongside character-class globs like mod_[a-z].py.
 
 ## Why
 

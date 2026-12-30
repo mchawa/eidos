@@ -14,8 +14,8 @@ targets:
     - src/eidos/portal/frontend/src/components/ui/sheet.tsx
     - src/eidos/portal/frontend/src/components/ui/MermaidDiagram.tsx
     - src/eidos/portal/frontend/src/theme/theme.css
-verified_at: "2026-11-27"
-verified_commit: 80be731730f437462cc0897fcdc398028f6047b0
+verified_at: "2026-12-30"
+verified_commit: 9c8397a06a7d8363ad842436a11ec944eb5a8282
 ---
 # Memory: Avoid portal sticky, table-border, and dialog Escape traps
 

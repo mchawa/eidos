@@ -3,7 +3,7 @@ type: agent/memory
 id: MEM-GATE-RUST-LIFETIME-SINGLE-QUOTE-38E7
 title: Gate Rust lifetime single-quote heuristics strictly to Rust
 category: feedback
-status: active
+status: archived
 summary: "Only invoke _looks_like_rust_lifetime_at in balanced paren/brace scanners (_find_body_brace_outside_parens, _extract_balanced_call_args) when the file language is explicitly Rust (lang == 'rust' / is_rust=True), and..."
 targets:
   entities:
@@ -24,3 +24,7 @@ Only invoke _looks_like_rust_lifetime_at in balanced paren/brace scanners (_find
 ## Why
 
 Running Rust lifetime heuristics on Python, TypeScript, Java, Kotlin, or C# misclassifies single-quoted strings like ['v1', 'admin ) x'] or 'Billing' + 'v2 ) API' as Rust lifetimes, prematurely closing balanced call/header scans and dropping FastAPI/Flask route metadata or leaking function bodies into signatures.
+
+## Archive Note
+
+Retired: hand-rolled balanced scanners (_looks_like_rust_lifetime_at, _has_non_lifetime_single_quote, _find_body_brace_outside_parens, _extract_balanced_call_args) were replaced by Tree-sitter SgRoot comment/AST scanning in src/eidos/core/index/ast/lexers.py and src/eidos/core/index/http/expr.py.
