@@ -1,8 +1,10 @@
 import * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
+import { App } from "@/App";
 import { NavigationRail } from "@/components/layout/NavigationRail";
 import { CommandDialog, type CommandItem } from "@/components/ui/command";
+import { MarkdownRenderer } from "@/components/ui/MarkdownRenderer";
 import { SpecReader } from "@/components/ui/SpecReader";
 import { HomeView } from "@/components/views/HomeView";
 import { BusinessView } from "@/components/views/BusinessView";
@@ -12,15 +14,17 @@ import { DeltasView } from "@/components/views/DeltasView";
 import { ExplorationsView } from "@/components/views/ExplorationsView";
 import { MemoryView } from "@/components/views/MemoryView";
 import { CatalogView } from "@/components/views/CatalogView";
-import { EntityMemoriesStrip } from "@/components/ui/EntityMemoriesStrip";
+import { EntityMemoriesStrip, MemoryFreshnessIcon } from "@/components/ui/EntityMemoriesStrip";
 import {
   EntityLabelProvider,
   buildEntityLabelIndex,
+  extractHeadingSearchText,
   formatCommandCategory,
   formatContainerType,
   formatDeltaKind,
   formatDisplayTitle,
   formatFlowType,
+  formatHumanProse,
   formatMemoryCategory,
   formatMemoryFreshness,
   formatMemoryFreshnessReason,
@@ -30,14 +34,31 @@ import {
   formatSpecType,
   formatStatus,
   formatTabLabel,
+  hasRealTestBinding,
   humanizeInvariantTitle,
   humanizeToken,
   humanizeTokenPath,
+  isArchivedSpecItem,
   looksLikeRawEntityId,
   resolveEntityTitle,
 } from "@/lib/presentation";
 import type { PortalData } from "@/types";
-import { RAW_ENTITY_ID_RE, makePortalData, makeSpecItem } from "./helpers";
+import {
+  RAW_ENTITY_ID_RE,
+  makePortalData,
+  makeSpecItem,
+  mountElement,
+  setInputValue,
+  unmountAllMounted,
+  waitUi,
+} from "./helpers";
+
+afterEach(async () => {
+  await unmountAllMounted();
+  delete (window as { __EIDOS_DATA__?: PortalData }).__EIDOS_DATA__;
+  window.history.replaceState(null, "", "#/");
+  vi.restoreAllMocks();
+});
 
 function extractVisibleText(html: string): string {
   return html
@@ -780,3 +801,267 @@ describe("INV-PORTAL-HUMAN-READABLE-UI: slug-free and jargon-free SSR across all
     expect(emptyMemoryHtml).toContain("eidos memory add");
   });
 });
+
+describe("Presentation boundaries, entity label resolution, and CommandDialog search", () => {
+  test("D-1 & helpers: strict ID boundaries, hasRealTestBinding, isArchivedSpecItem, extractHeadingSearchText, and MemoryFreshnessIcon", () => {
+    const data = makePortalData({
+      personas: [{ id: "PER-ADMIN", title: "Billing Administrator", role: "Admin", archetype: "admin" }],
+      capabilities: [
+        { id: "CAP-AUTH", title: "Tenant Authentication", domain: "DOM-BILLING", summary: "Auth." },
+      ],
+    });
+    const index = buildEntityLabelIndex(data);
+
+    // Lowercase hyphenated technical words must NEVER be detected or rewritten as entity IDs
+    expect(looksLikeRawEntityId("per-thread")).toBe(false);
+    expect(looksLikeRawEntityId("per-file")).toBe(false);
+    expect(looksLikeRawEntityId("per-parse")).toBe(false);
+    expect(looksLikeRawEntityId("flow-fullscreen")).toBe(false);
+    expect(looksLikeRawEntityId("PER-ADMIN")).toBe(true);
+    expect(looksLikeRawEntityId("CAP-AUTH")).toBe(true);
+
+    const prose =
+      "Uses per-thread locks, per-file caching, and data-flow-fullscreen mode for PER-ADMIN on CAP-AUTH.";
+    const formatted = formatHumanProse(prose, index);
+    expect(formatted).toContain("per-thread");
+    expect(formatted).toContain("per-file");
+    expect(formatted).toContain("data-flow-fullscreen");
+    expect(formatted).toContain("Billing Administrator");
+    expect(formatted).toContain("Tenant Authentication");
+
+    // hasRealTestBinding rejects empty and placeholder values
+    expect(hasRealTestBinding("tests/test_app.py::test_ok")).toBe(true);
+    expect(hasRealTestBinding("")).toBe(false);
+    expect(hasRealTestBinding("   ")).toBe(false);
+    expect(hasRealTestBinding("N/A")).toBe(false);
+    expect(hasRealTestBinding("n/a")).toBe(false);
+    expect(hasRealTestBinding("TBD")).toBe(false);
+    expect(hasRealTestBinding("tbd")).toBe(false);
+    expect(hasRealTestBinding("None")).toBe(false);
+    expect(hasRealTestBinding(null)).toBe(false);
+
+    expect(
+      isArchivedSpecItem({ path: "eidos/memory/mem-1.md", status: "promoted" }, "memory/archive/", [
+        "promoted",
+      ]),
+    ).toBe(true);
+    expect(
+      isArchivedSpecItem({ path: "eidos/deltas/archive/dlt-1.md", status: "applied" }, "deltas/archive/"),
+    ).toBe(true);
+    expect(extractHeadingSearchText("# Title\nProse\n## Section One")).toBe("# Title ## Section One");
+    expect(
+      renderToStaticMarkup(React.createElement(MemoryFreshnessIcon, { freshness: "stale" })),
+    ).toContain("svg");
+  });
+
+  test("resolveEntityTitle, buildEntityLabelIndex, and MarkdownRenderer disambiguate colliding basenames, .. paths, sourcePath, and eidos-root-relative catalogs", async () => {
+    const data = makePortalData({
+      overview: { system_id: "SYS-ACME", system_title: "Acme Commerce Platform" },
+      specs: [
+        makeSpecItem({ id: "SYS-ACME", title: "Acme Commerce Platform", type: "product/system", path: "eidos/system.md" }),
+        makeSpecItem({ id: "ARCH-ACME", title: "System Architecture", type: "tech/architecture", path: "eidos/architecture/system-architecture.md" }),
+        makeSpecItem({ id: "DOM-AUTH", title: "Auth Domain", type: "product/domain", path: "eidos/domains/auth/domain.md" }),
+        makeSpecItem({ id: "DOM-BILLING", title: "Billing Operations", type: "product/domain", path: "eidos/domains/billing/domain.md" }),
+        makeSpecItem({ id: "DOM-IDENTITY", title: "Identity Access", type: "product/domain", path: "eidos/domains/identity/domain.md" }),
+        makeSpecItem({ id: "CNT-PORTAL-SVC", title: "Web Portal Container", type: "tech/container", path: "eidos/architecture/containers/portal.md" }),
+        makeSpecItem({ id: "CNT-CHECKOUT-API", title: "Checkout Service", type: "tech/container", path: "eidos/architecture/containers/checkout.md" }),
+        makeSpecItem({ id: "CLT-WEB", title: "Web Portal Client", type: "design/client", path: "eidos/design/clients/portal.md" }),
+        makeSpecItem({ id: "DS-WEB", title: "Web Design System", type: "design/system", path: "eidos/design/systems/web/system.md" }),
+      ],
+    });
+    const index = buildEntityLabelIndex(data);
+
+    // Colliding basenames must NOT overwrite each other in bare index
+    expect(index.has("domain.md")).toBe(false);
+    expect(index.has("domain")).toBe(false);
+    expect(index.has("portal.md")).toBe(false);
+    expect(index.has("system.md")).toBe(false);
+
+    // Suffix disambiguation, #fragment stripping, and '..' stack popping
+    expect(resolveEntityTitle("domains/billing/domain.md#vision", index)).toBe("Billing Operations");
+    expect(resolveEntityTitle("../../domains/identity/domain.md", index)).toBe("Identity Access");
+    expect(resolveEntityTitle("../containers/portal.md#boundary", index)).toBe("Web Portal Container");
+    expect(resolveEntityTitle("../clients/portal.md", index)).toBe("Web Portal Client");
+    expect(resolveEntityTitle("../design/systems/web/system.md#tokens", index)).toBe("Web Design System");
+    expect(resolveEntityTitle("eidos/system.md", index)).toBe("Acme Commerce Platform");
+    expect(resolveEntityTitle("eidos/domains/billing/capabilities/../domain.md", index)).toBe("Billing Operations");
+    expect(resolveEntityTitle("domains/identity/../billing/domain.md#vision", index)).toBe("Billing Operations");
+    expect(resolveEntityTitle("../domain.md", index)).toBe("Domain");
+    expect(resolveEntityTitle("../domain.md", index)).not.toBe("Identity Access");
+    expect(resolveEntityTitle("domains/billing/missing-spec.md#sec", index)).toBe("Missing Spec");
+
+    // Source-relative resolution without hijacking
+    expect(resolveEntityTitle("../domain.md", index, undefined, "eidos/domains/billing/capabilities/invoices.md")).toBe("Billing Operations");
+    expect(resolveEntityTitle("../system.md#tokens", index, undefined, "eidos/design/systems/web/components/button.md")).toBe("Web Design System");
+    expect(resolveEntityTitle("../system.md", index, undefined, "eidos/architecture/system-architecture.md")).toBe("Acme Commerce Platform");
+    expect(resolveEntityTitle("../containers/checkout.md", index, undefined, "eidos/architecture/components/payment-router.md")).toBe("Checkout Service");
+    expect(resolveEntityTitle("../domain.md", index, undefined, "eidos/domains/unlisted/capabilities/foo.md")).toBe("Domain");
+    expect(resolveEntityTitle("eidos/domains/auth/domain.md", index, undefined, "eidos/domains/billing/capabilities/invoices.md")).toBe("Auth Domain");
+
+    // Eidos-root-relative catalog (no leading eidos/) resolves root ../system.md without DS-only hijacking
+    const eidosRelativeSpecs = data.specs.map((s) => ({ ...s, path: s.path.replace(/^eidos\//, "") }));
+    const relIndex = buildEntityLabelIndex({ ...data, specs: eidosRelativeSpecs });
+    expect(resolveEntityTitle("../system.md", relIndex, undefined, "architecture/system-architecture.md")).toBe("Acme Commerce Platform");
+    expect(resolveEntityTitle("../system.md", relIndex, undefined, "eidos/architecture/system-architecture.md")).toBe("Acme Commerce Platform");
+    expect(resolveEntityTitle("../system.md", relIndex, undefined, "design/systems/web/components/button.md")).toBe("Web Design System");
+    expect(resolveEntityTitle("../system.md", relIndex, undefined, "eidos/design/systems/web/components/button.md")).toBe("Web Design System");
+
+    const dsOnlyIndex = buildEntityLabelIndex({
+      ...data,
+      overview: { ...data.overview, system_id: "", system_title: "" },
+      specs: eidosRelativeSpecs.filter((s) => s.id !== "SYS-ACME"),
+    });
+    expect(resolveEntityTitle("../system.md", dsOnlyIndex, undefined, "architecture/system-architecture.md")).toBe("System");
+    expect(resolveEntityTitle("../../system.md", dsOnlyIndex, undefined, "domains/billing/domain.md")).toBe("System");
+
+    // MarkdownRenderer replaces auto-generated .md link text while preserving custom labels
+    const { container } = await mountElement(
+      React.createElement(
+        EntityLabelProvider,
+        { data },
+        React.createElement(MarkdownRenderer, {
+          content: [
+            "## Cross References",
+            "",
+            "Auto fragment: [domains/billing/domain.md#vision](domains/billing/domain.md#vision).",
+            "Auto plain: [../containers/portal.md](../containers/portal.md).",
+            "Custom text: [Custom Identity Link](domains/identity/domain.md#overview).",
+          ].join("\n"),
+        }),
+      ),
+    );
+    await waitUi(60);
+
+    const links = Array.from(container.querySelectorAll<HTMLAnchorElement>("a[data-spec-ref]"));
+    expect(links).toHaveLength(3);
+    expect(links[0].textContent).toBe("Billing Operations");
+    expect(links[1].textContent).toBe("Web Portal Container");
+    expect(links[2].textContent).toBe("Custom Identity Link");
+    expect(container.textContent).not.toContain(".md");
+  });
+
+  test("CommandDialog handles missing IDs, trims queries, clamps selection on shrink, scrolls active item, toggles Cmd+K, and indexes archived/custom delta buckets (D-7)", async () => {
+    // Missing/undefined item id must not crash
+    const missingIdItems = [
+      { id: undefined as unknown as string, title: "Draft Domain Without ID", category: "Domains" },
+      { id: "DOM-CORE", title: "Core Domain", category: "Domains" },
+    ] as CommandItem[];
+    const { container: cMissing } = await mountElement(
+      React.createElement(CommandDialog, {
+        open: true,
+        onOpenChange: () => {},
+        items: missingIdItems,
+        onSelect: () => {},
+      }),
+    );
+    const missingInput = cMissing.querySelector<HTMLInputElement>("input")!;
+    await React.act(async () => {
+      setInputValue(missingInput, "draft");
+    });
+    expect(cMissing.textContent).toContain("Draft Domain Without ID");
+
+    // C7: Keyboard navigation, list shrink clamping, trimmed query, Cmd+K toggle, scrollIntoView
+    const items: CommandItem[] = [
+      { id: "CMP-ONE", title: "One", searchText: "cmp-one one", category: "components", raw: {} },
+      { id: "CMP-TWO", title: "Two", searchText: "cmp-two two", category: "components", raw: {} },
+      { id: "CMP-THREE", title: "Three", searchText: "cmp-three three", category: "components", raw: {} },
+    ];
+    const onOpenChange = vi.fn();
+    const onSelect = vi.fn();
+    const scrollSpy = vi.fn();
+    const origScrollIntoView = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = scrollSpy;
+    try {
+      const { container: c7, rerender } = await mountElement(
+        React.createElement(CommandDialog, { open: true, onOpenChange, items, onSelect }),
+      );
+      await React.act(async () => {
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+      });
+      await React.act(async () => {
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+      });
+      expect(scrollSpy).toHaveBeenCalled();
+
+      await rerender(
+        React.createElement(CommandDialog, { open: true, onOpenChange, items: [items[0]], onSelect }),
+      );
+      await React.act(async () => {
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      });
+      expect(onSelect).toHaveBeenCalledWith(items[0]);
+
+      await rerender(
+        React.createElement(CommandDialog, { open: true, onOpenChange, items, onSelect }),
+      );
+      const input = c7.querySelector<HTMLInputElement>("input")!;
+      await React.act(async () => {
+        setInputValue(input, "  CMP-TWO  ");
+      });
+      expect(c7.textContent).toContain("Two");
+      expect(c7.textContent).not.toContain("No matching documents");
+
+      onOpenChange.mockClear();
+      const cmdKEvent = new KeyboardEvent("keydown", {
+        key: "k",
+        metaKey: true,
+        bubbles: true,
+        cancelable: true,
+      });
+      await React.act(async () => {
+        window.dispatchEvent(cmdKEvent);
+      });
+      expect(cmdKEvent.defaultPrevented).toBe(true);
+      expect(onOpenChange).toHaveBeenCalledWith(false);
+    } finally {
+      Element.prototype.scrollIntoView = origScrollIntoView;
+    }
+
+    // D-7: CMD+K in mounted App indexes archived and custom delta status buckets
+    await unmountAllMounted();
+    window.__EIDOS_DATA__ = makePortalData({
+      deltas: {
+        proposed: [],
+        in_review: [],
+        approved: [],
+        applied: [],
+        archived: [
+          {
+            id: "DLT-2025-099",
+            title: "Archived Ledger Migration",
+            status: "applied",
+            kind: "enabler",
+            is_archived: true,
+            path: "eidos/deltas/archive/dlt-2025-099.md",
+            body: "Archived migration body.",
+          },
+        ],
+        superseded: [
+          {
+            id: "DLT-2025-088",
+            title: "Superseded Billing Schema",
+            status: "superseded",
+            kind: "enabler",
+            path: "eidos/deltas/dlt-2025-088.md",
+            body: "Custom status body.",
+          },
+        ],
+      } as PortalData["deltas"],
+    });
+    await mountElement(React.createElement(App));
+    await React.act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", ctrlKey: true, bubbles: true }));
+    });
+    const appSearch = document.querySelector<HTMLInputElement>('input[placeholder*="Search"]')!;
+    expect(appSearch).not.toBeNull();
+    await React.act(async () => {
+      setInputValue(appSearch, "Archived Ledger");
+    });
+    expect(document.body.textContent).toContain("Archived Ledger Migration");
+    await React.act(async () => {
+      setInputValue(appSearch, "Superseded Billing");
+    });
+    expect(document.body.textContent).toContain("Superseded Billing Schema");
+  });
+});
+

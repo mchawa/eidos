@@ -3,7 +3,10 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import { App, parseRouteHash } from "@/App";
 import { MarkdownRenderer } from "@/components/ui/MarkdownRenderer";
 import { BusinessView } from "@/components/views/BusinessView";
+import { capabilityMatchesQuery, domainMatchesQuery } from "@/components/views/business/businessHelpers";
 import { CatalogView } from "@/components/views/CatalogView";
+import { DeltasView } from "@/components/views/DeltasView";
+import { ExplorationsView } from "@/components/views/ExplorationsView";
 import { MemoryView } from "@/components/views/MemoryView";
 import { renderMarkdown } from "@/lib/markdown";
 import { EntityLabelProvider } from "@/lib/presentation";
@@ -15,13 +18,21 @@ import {
   makePortalData,
   makeSpecItem,
   mountElement,
+  setInputValue,
   unmountAllMounted,
 } from "./helpers";
+
+vi.mock("@/lib/mermaid", async () => {
+  const { createMermaidMockModule } = await import("./helpers");
+  return createMermaidMockModule();
+});
 
 afterEach(async () => {
   await unmountAllMounted();
   delete (window as { __EIDOS_DATA__?: PortalData }).__EIDOS_DATA__;
   window.history.replaceState(null, "", "#/");
+  registerSpecChunks([]);
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 
@@ -325,4 +336,210 @@ describe("Portal SPA URI decoding, CatalogView filtering, and chunk selection re
     expect(emptyState).not.toBeNull();
     expect(emptyState?.textContent).toContain('eidos memory add --title "Use real temporary databases');
   });
+
+  test("D-3: App mounts cleanly when localStorage throws SecurityError", async () => {
+    vi.stubGlobal("localStorage", {
+      getItem: vi.fn(() => {
+        throw new DOMException("Storage disabled", "SecurityError");
+      }),
+      setItem: vi.fn(() => {
+        throw new DOMException("Storage disabled", "SecurityError");
+      }),
+      removeItem: vi.fn(),
+      clear: vi.fn(),
+      key: vi.fn(),
+      length: 0,
+    });
+    window.__EIDOS_DATA__ = makePortalFixture();
+
+    const { container } = await mountElement(React.createElement(App));
+    expect(container.textContent).toContain("Demo Commerce Platform");
+  });
+
+  test("D1: non-string YAML scalars do not white-screen <App /> or crash Business/Deltas/Explorations search", async () => {
+    const invPfx = "INV";
+    const hostileData = makePortalData({
+      overview: {
+        system_id: "SYS-DEMO",
+        system_title: 12345 as unknown as string,
+      },
+      decisions: [
+        {
+          id: "DEC-1",
+          title: 400 as unknown as string,
+          decision: 500 as unknown as string,
+          rationale: true as unknown as string,
+          source_id: "CNT-CORE",
+        },
+      ],
+      domains: [
+        {
+          id: "DOM-1",
+          title: 101 as unknown as string,
+          mission: 102 as unknown as string,
+          classification: true as unknown as string,
+          boundaries: { responsibilities: [123 as unknown as string, false as unknown as string] },
+        },
+      ],
+      capabilities: [
+        {
+          id: "CAP-1",
+          title: 202 as unknown as string,
+          domain: "DOM-1",
+          summary: 203 as unknown as string,
+          status: false as unknown as string,
+          business: { jtbd: 204 as unknown as string },
+        },
+      ],
+      personas: [
+        {
+          id: "PER-1",
+          title: 999 as unknown as string,
+          role: 888 as unknown as string,
+          archetype: false as unknown as string,
+          goals: [123 as unknown as string, true as unknown as string],
+        },
+      ],
+      policies: [
+        {
+          id: "POL-1",
+          title: 777 as unknown as string,
+          category: 666 as unknown as string,
+          severity: false as unknown as string,
+          invariants: [{ id: `${invPfx}-1`, rule: 555 as unknown as string }],
+        },
+      ],
+      deltas: {
+        proposed: [
+          {
+            id: "DLT-2026-001",
+            title: 333 as unknown as string,
+            status: false as unknown as string,
+            kind: 444 as unknown as string,
+            motivation: 555 as unknown as string,
+            vcs: { branch: 666 as unknown as string },
+            mutations: [{ operation: "modify", target: 777 as unknown as string }],
+          },
+        ],
+      },
+      explorations: [
+        {
+          id: "EXP-2026-001",
+          title: 111 as unknown as string,
+          status: false as unknown as string,
+          hypothesis: 222 as unknown as string,
+          findings: 333 as unknown as string,
+          recommendation: 444 as unknown as string,
+          resulting_deltas: [555 as unknown as string],
+          decision: { outcome: 666 as unknown as string },
+        },
+      ],
+    });
+
+    expect(domainMatchesQuery(hostileData.domains[0], "true")).toBe(true);
+    expect(domainMatchesQuery(hostileData.domains[0], "123")).toBe(true);
+    expect(capabilityMatchesQuery(hostileData.capabilities[0], "false")).toBe(true);
+    expect(capabilityMatchesQuery(hostileData.capabilities[0], "204")).toBe(true);
+
+    window.__EIDOS_DATA__ = hostileData;
+    const { container, rerender } = await mountElement(React.createElement(App));
+    expect(container.textContent).toContain("12345");
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+
+    await rerender(
+      React.createElement(EntityLabelProvider, { data: hostileData }, React.createElement(BusinessView, { data: hostileData })),
+    );
+    const bizInput = container.querySelector<HTMLInputElement>("#businessSearchInput")!;
+    await React.act(async () => {
+      setInputValue(bizInput, "999");
+    });
+    expect(container.textContent).toContain("999");
+
+    await rerender(
+      React.createElement(EntityLabelProvider, { data: hostileData }, React.createElement(DeltasView, { data: hostileData })),
+    );
+    const deltaInput = container.querySelector<HTMLInputElement>("input[type='text']")!;
+    await React.act(async () => {
+      setInputValue(deltaInput, "666");
+    });
+    expect(container.textContent).toContain("333");
+
+    await rerender(
+      React.createElement(EntityLabelProvider, { data: hostileData }, React.createElement(ExplorationsView, { data: hostileData })),
+    );
+    const expInput = container.querySelector<HTMLInputElement>("input[type='text']")!;
+    await React.act(async () => {
+      setInputValue(expInput, "222");
+    });
+    expect(container.textContent).toContain("111");
+  });
+
+  test("PORTAL-5: BusinessView and BusinessInspectorDrawer render cleanly when policies/personas/boundaries/invariants are non-arrays", async () => {
+    const malformedData = makePortalData({
+      domains: [
+        {
+          id: "DOM-BAD",
+          title: "Malformed Domain",
+          mission: "Domain with non-array boundaries",
+          boundaries: {
+            responsibilities: "not-an-array" as unknown as string[],
+            out_of_scope: 123 as unknown as string[],
+          },
+        },
+      ],
+      capabilities: [
+        {
+          id: "CAP-BAD",
+          title: "Malformed Capability",
+          domain: "DOM-BAD",
+          summary: "Draft capability with scalar policies/personas",
+          business: {
+            jtbd: { nested: 1 } as unknown as string,
+            policies: "POL-001" as unknown as string[],
+            personas: "PER-001" as unknown as string[],
+          },
+          technical: "bad-tech" as unknown as NonNullable<PortalData["capabilities"][number]["technical"]>,
+          invariants: "not-an-array" as unknown as PortalData["invariants"],
+        },
+      ],
+      policies: [
+        {
+          id: "POL-001",
+          title: "Strict Policy",
+          category: "governance",
+          severity: "blocking",
+          invariants: null as unknown as PortalData["invariants"],
+        },
+      ],
+      personas: [
+        {
+          id: "PER-001",
+          title: "Draft Persona",
+          role: "Reviewer",
+          archetype: "human",
+          goals: "not-an-array" as unknown as string[],
+          pain_points: 42 as unknown as string[],
+          interaction_modes: {} as unknown as string[],
+        },
+      ],
+    });
+
+    const { container } = await mountElement(
+      React.createElement(EntityLabelProvider, { data: malformedData }, React.createElement(BusinessView, { data: malformedData })),
+    );
+    expect(container.textContent).toContain("Malformed Domain");
+    expect(container.textContent).toContain("Strict Policy");
+
+    for (const label of ["Strict Policy", "Malformed Domain", "Malformed Capability", "Draft Persona"]) {
+      const btn = Array.from(container.querySelectorAll("button")).find((b) =>
+        b.textContent?.includes(label),
+      );
+      expect(btn).toBeTruthy();
+      await React.act(async () => {
+        btn!.click();
+      });
+      expect(document.body.textContent).toContain(label);
+    }
+  });
 });
+

@@ -392,3 +392,72 @@ export function createMermaidMockModule(options: MermaidMockOptions | string = {
     renderMermaidSvg,
   };
 }
+
+/**
+ * Update a controlled React `<input>` element value and dispatch a bubbling `input` event.
+ */
+export function setInputValue(input: HTMLInputElement, value: string): void {
+  const nativeSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+  nativeSetter?.call(input, value);
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+}
+
+/**
+ * Update a controlled React `<select>` element value and dispatch a bubbling `change` event.
+ */
+export function setSelectValue(select: HTMLSelectElement, value: string): void {
+  const nativeSetter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")?.set;
+  nativeSetter?.call(select, value);
+  select.dispatchEvent(new Event("change", { bubbles: true }));
+}
+
+/**
+ * Parse an SVG or HTML string into a detached `DocumentFragment` for DOM inspection.
+ */
+export function parseRenderedSvg(svgHtml: string): DocumentFragment {
+  const tpl = document.createElement("template");
+  tpl.innerHTML = svgHtml;
+  return tpl.content;
+}
+
+/**
+ * Install minimal jsdom SVG geometry & CSSStyleSheet polyfills required by real `mermaid@12.x`
+ * rendering and return a restore callback.
+ */
+export function installMermaidJsdomPolyfills(): () => void {
+  const g = globalThis as Record<string, unknown>;
+  const origCSSStyleSheet = g.CSSStyleSheet;
+  const svgProto = (typeof SVGElement !== "undefined" ? SVGElement.prototype : {}) as {
+    getBBox?: () => { x: number; y: number; width: number; height: number };
+    getComputedTextLength?: () => number;
+  };
+  const origGetBBox = svgProto.getBBox;
+  const origGetComputedTextLength = svgProto.getComputedTextLength;
+
+  if (!origCSSStyleSheet) {
+    g.CSSStyleSheet = class {
+      cssRules: Array<{ cssText: string }> = [];
+      insertRule(rule: string) {
+        this.cssRules.push({ cssText: rule });
+      }
+      replaceSync() {}
+    };
+  }
+  if (typeof SVGElement !== "undefined") {
+    svgProto.getBBox = () => ({ x: 0, y: 0, width: 120, height: 48 });
+    svgProto.getComputedTextLength = () => 60;
+  }
+
+  return () => {
+    if (!origCSSStyleSheet) {
+      delete g.CSSStyleSheet;
+    } else {
+      g.CSSStyleSheet = origCSSStyleSheet;
+    }
+    if (typeof SVGElement !== "undefined") {
+      svgProto.getBBox = origGetBBox;
+      svgProto.getComputedTextLength = origGetComputedTextLength;
+    }
+  };
+}
+
