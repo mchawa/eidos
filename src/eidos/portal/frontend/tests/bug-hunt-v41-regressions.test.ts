@@ -15,7 +15,6 @@ import {
   getSvgNodeBoxInRootSpace,
   parseMermaidEdges,
 } from "@/lib/c4Highlight";
-import { sanitizeMermaidCode } from "@/lib/mermaid";
 import { EntityLabelProvider, buildEntityLabelIndex } from "@/lib/presentation";
 import type { PortalData } from "@/types";
 
@@ -491,19 +490,7 @@ describe("v0.41 Portal Frontend Regression Suite (Bugs 7.1 - 7.8)", () => {
     expect(panY).toBeLessThan(0);
   });
 
-  test("Bug 7.4: apostrophes in Mermaid node labels do not disable ';' splitting in sanitizeMermaidCode or parseMermaidEdges", () => {
-    const xssCode = 'graph TD\n  A[User\'s Profile]; click A "javascript:alert(1)"';
-    const clean = sanitizeMermaidCode(xssCode);
-    expect(clean).toContain("User's Profile");
-    expect(clean).not.toContain("javascript:");
-    expect(clean).not.toContain("click A");
-
-    const htmlStyled =
-      'graph TD\n  A["<div style=\'padding:8px;color:#fff;\'>User\'s App</div>"] --> B; click A call evil()';
-    const cleanHtml = sanitizeMermaidCode(htmlStyled);
-    expect(cleanHtml).toContain("style='padding:8px;color:#fff;'");
-    expect(cleanHtml).not.toContain("evil()");
-
+  test("Bug 7.4: apostrophes in Mermaid node labels do not disable ';' splitting in parseMermaidEdges", () => {
     const parsed = parseMermaidEdges("graph TD\n  A[User's App] --> B[API]; B --> C[DB]");
     expect(parsed.edges).toEqual([
       { source: "A", target: "B" },

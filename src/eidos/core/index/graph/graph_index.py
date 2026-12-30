@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import atexit
 import contextlib
+import os
 import sqlite3
 import threading
 import time
@@ -124,11 +125,19 @@ def _resolve_validated_index_paths(
     if repo_root is not None:
         raw_root = Path(repo_root)
         anchored_root = raw_root if raw_root.is_absolute() else (Path.cwd() / raw_root)
+        norm_root = Path(os.path.normpath(str(anchored_root)))
         if eidos_dir is not None:
             ed = Path(eidos_dir)
             raw_eidos = ed if ed.is_absolute() else (anchored_root / ed)
+            norm_eidos = Path(os.path.normpath(str(raw_eidos)))
             containment_root = (
-                anchored_root if (not ed.is_absolute() or raw_eidos.is_relative_to(anchored_root)) else raw_eidos
+                anchored_root
+                if (
+                    not ed.is_absolute()
+                    or raw_eidos.is_relative_to(anchored_root)
+                    or norm_eidos.is_relative_to(norm_root)
+                )
+                else raw_eidos
             )
         else:
             raw_eidos = anchored_root / "eidos"
@@ -158,16 +167,7 @@ def _resolve_validated_index_paths(
                     validate_cache_db(cand_child / ".cache" / "index.db", containment_root=anchored_eidos)
                     break
     else:
-        from eidos.core.workspace.config_validation import _find_tainted_pwd_symlink_for_path
-
         raw_cwd = Path.cwd()
-        if db_path is None:
-            tainted_cwd = _find_tainted_pwd_symlink_for_path(Path("."), raw_cwd)
-            if tainted_cwd is not None:
-                raise ValueError(
-                    f"Working directory '{tainted_cwd}' traverses a symbolic link inside a Git repository; "
-                    "refusing to operate through symlink."
-                )
         target_root = find_repo_root(None)
         if db_path is None:
             raw_root_eidos = (
@@ -175,7 +175,7 @@ def _resolve_validated_index_paths(
                 if _safe_resolve_or_none(raw_cwd) == _safe_resolve_or_none(target_root)
                 else target_root / "eidos"
             )
-            validate_cache_db(raw_root_eidos / ".cache" / "index.db", containment_root=None)
+            validate_cache_db(raw_root_eidos / ".cache" / "index.db", containment_root=target_root)
         target_eidos = (target_root / "eidos").resolve()
     if db_path is not None:
         validated_db = validate_cache_db(Path(db_path))

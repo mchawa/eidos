@@ -86,7 +86,6 @@ vi.mock("@/lib/mermaid", () => ({
     }
     return { svg: L1_SVG };
   },
-  sanitizeMermaidCode: (src: string) => src,
 }));
 
 let mountedContainer: HTMLDivElement | null = null;

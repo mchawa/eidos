@@ -61,9 +61,6 @@ from eidos.portal.mermaid import (
 from eidos.portal.mermaid import (
     _generate_screen_state_mermaid as _generate_screen_state_mermaid,
 )
-from eidos.portal.mermaid import (
-    _sanitize_mermaid_block as _sanitize_mermaid_block,
-)
 
 _INVARIANT_DOC_DEFAULTS: dict[str, tuple[str, str, str]] = {
     "product/policy": ("policy", "governance", "Policy invariant rule."),

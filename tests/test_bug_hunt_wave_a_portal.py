@@ -1,4 +1,4 @@
-"""Wave A Portal Security regression tests (A11 Mermaid entity sentinels & A12 HTTP isolation)."""
+"""Wave A Portal Security regression tests (A12 HTTP isolation)."""
 
 from __future__ import annotations
 
@@ -8,13 +8,6 @@ import threading
 from pathlib import Path
 from typing import Any
 
-import pytest
-
-from eidos.portal.mermaid_sanitize import (
-    _decode_mermaid_entities,
-    _is_unsafe_mermaid_click_statement,
-    _sanitize_mermaid_block,
-)
 from eidos.portal.server import (
     EidosPortalHandler,
     PortalThreadingHTTPServer,
@@ -43,62 +36,6 @@ def _raw_http_request(port: int, payload: bytes) -> bytes:
                 break
             chunks.append(chunk)
         return b"".join(chunks)
-
-
-# ---------------------------------------------------------------------------
-# A11: Mermaid 12.4.1 internal entity sentinel bypasses
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.parametrize(
-    "stmt",
-    [
-        # Exact 3 repros from Wave A / #44 #5
-        'click A "javascript\ufb02\u00b0\u00b058\u00b6\u00dfalert(1)"',
-        'click A "javascript\ufb02\u00b0colon\u00b6\u00dfalert(1)"',
-        "link Alice: Go @ javascript\ufb02\u00b0\u00b058\u00b6\u00dfalert(1)",
-        # Additional sentinel obfuscation variants across directives & schemes
-        'click A href "javascript\ufb02\u00b0\u00b0x3a\u00b6\u00dfalert(1)" "Open"',
-        'click A "j\ufb02\u00b0amp\u00b6\u00df#x61;vascript\ufb02\u00b0colon\u00b6\u00dfalert(1)"',
-        'click A "javascript&#xFB02;&#xB0;&#xB0;58;&#xB6;&#xDF;alert(1)"',
-        'click A "vbscript\ufb02\u00b0\u00b058\u00b6\u00dfmsgbox(1)"',
-        'click A "data\ufb02\u00b0colon\u00b6\u00dftext/html,<script>alert(1)</script>"',
-        'click A "file\ufb02\u00b0\u00b058\u00b6\u00df///etc/passwd"',
-        'link UserClass "javascript\ufb02\u00b0colon\u00b6\u00dfalert(1)" "Open"',
-        'links Alice: {"Safe": "https://example.com", "Bad": "javascript\ufb02\u00b0\u00b058\u00b6\u00dfalert(1)"}',
-    ],
-)
-def test_a11_mermaid_sentinel_click_and_link_payloads_rejected(stmt: str) -> None:
-    """A11: Mermaid 12.4.1 internal entity sentinels must not bypass Python click/link sanitizers."""
-    assert _is_unsafe_mermaid_click_statement(stmt) is True
-    diagram = f"flowchart LR\n  A[Start] --> B[End]\n  {stmt}\n"
-    cleaned = _sanitize_mermaid_block(diagram)
-    assert "A[Start] --> B[End]" in cleaned
-    assert "alert(1)" not in cleaned
-    assert "msgbox(1)" not in cleaned
-    assert "/etc/passwd" not in cleaned
-    assert "\ufb02\u00b0" not in cleaned
-
-
-def test_a11_decode_mermaid_entities_iterative_and_safe_directives_preserved() -> None:
-    """A11: _decode_mermaid_entities decodes nested sentinels cleanly while preserving benign links."""
-    assert _decode_mermaid_entities("javascript\ufb02\u00b0\u00b058\u00b6\u00dfalert(1)") == "javascript:alert(1)"
-    assert _decode_mermaid_entities("javascript\ufb02\u00b0colon\u00b6\u00dfalert(1)") == "javascript:alert(1)"
-    assert _decode_mermaid_entities("javascript&#xFB02;&#xB0;&#xB0;58&#xB6;&#xDF;alert(1)") == "javascript:alert(1)"
-
-    safe_diagram = "\n".join(
-        [
-            "flowchart LR",
-            "  A[Portal] --> B[Docs]",
-            '  click A "https://example.com/docs" "Open Docs" _blank',
-            '  click B "/local/guide" "Guide"',
-            "  link Alice: Docs @ https://example.com/api",
-        ]
-    )
-    cleaned = _sanitize_mermaid_block(safe_diagram)
-    assert 'click A "https://example.com/docs" "Open Docs" _blank' in cleaned
-    assert 'click B "/local/guide" "Guide"' in cleaned
-    assert "link Alice: Docs @ https://example.com/api" in cleaned
 
 
 # ---------------------------------------------------------------------------

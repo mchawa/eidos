@@ -25,7 +25,7 @@ from eidos.core.lifecycle.scaffolder import create_spec
 from eidos.core.spec.mermaid_validator import validate_mermaid_diagram
 from eidos.portal.assets import get_portal_html_template
 from eidos.portal.generator import _resolve_portal_roots, get_portal_data
-from eidos.portal.mermaid import _generate_c4_containers_mermaid, _sanitize_mermaid_block
+from eidos.portal.mermaid import _generate_c4_containers_mermaid
 from eidos.portal.server import EidosPortalHandler, PortalThreadingHTTPServer, run_portal_server
 
 _ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
@@ -239,22 +239,7 @@ def test_inv_portal_and_cli_resilience_hardening(
     assert null_pdata["deltas"]["applied"][0]["kind"] == "feature"
     assert null_pdata["deltas"]["applied"][0]["motivation"] == ""
 
-    # 7. Mermaid semicolon-chained unsafe click stripping (including ';' inside quoted data:/javascript: URLs) & custom C4 tier escaping
-    sanitized = _sanitize_mermaid_block(
-        "graph TD\n"
-        '  A --> B; click A "javascript:foo();bar()"\n'
-        '  click X "data:text/html;base64,PHNjcmlwdD4="\n'
-        '  click Y "data:text/html,evil"; B --> C; click B call evilFunc()\n'
-        '  click C "#spec/CNT-API" "Inspect"\n'
-    )
-    assert "javascript:" not in sanitized
-    assert "base64" not in sanitized
-    assert "bar()" not in sanitized
-    assert "evilFunc" not in sanitized
-    assert "A --> B" in sanitized
-    assert "B --> C" in sanitized
-    assert 'click C "#spec/CNT-API"' in sanitized
-
+    # 7. Custom C4 tier escaping
     tier_mermaid = _generate_c4_containers_mermaid(
         [
             {"id": "CNT-OPS", "title": "Ops Service", "container_type": "service", "tier": 'ops "v2"'},

@@ -1,7 +1,6 @@
 import * as React from "react";
 import { AlertCircle, Check, Code2, Copy, Eye } from "lucide-react";
 import { MermaidDiagram } from "@/components/ui/MermaidDiagram";
-import { sanitizeMermaidCode } from "@/lib/mermaid";
 import { useDarkMode } from "@/lib/theme";
 import { cn } from "@/lib/utils";
 
@@ -51,12 +50,12 @@ export function DocumentMermaidBlock({
   const accessibleLabel = title?.trim()
     ? `Diagram: ${title.trim()}`
     : "Embedded diagram";
-  const safeSource = React.useMemo(() => sanitizeMermaidCode(code), [code]);
+  const trimmedSource = React.useMemo(() => (code || "").trim(), [code]);
   const diagramId = `${specId ? `${specId}-` : ""}doc-mermaid-${index}`;
 
   const handleCopy = () => {
     try {
-      const maybePromise = navigator.clipboard?.writeText(safeSource);
+      const maybePromise = navigator.clipboard?.writeText(trimmedSource);
       if (maybePromise && typeof maybePromise.catch === "function") {
         maybePromise.catch(() => undefined);
       }
@@ -159,9 +158,9 @@ export function DocumentMermaidBlock({
             <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
             <span>Unable to render diagram.</span>
           </div>
-          {safeSource ? (
+          {trimmedSource ? (
             <pre className="md-mermaid-source-pre">
-              <code>{safeSource}</code>
+              <code>{trimmedSource}</code>
             </pre>
           ) : (
             <p className="px-4 py-3 text-xs text-muted-foreground italic m-0">
@@ -172,9 +171,9 @@ export function DocumentMermaidBlock({
       )}
 
       {viewMode === "source" &&
-        (safeSource ? (
+        (trimmedSource ? (
           <pre className="md-mermaid-source-pre">
-            <code>{safeSource}</code>
+            <code>{trimmedSource}</code>
           </pre>
         ) : (
           <p className="px-4 py-3 text-xs text-muted-foreground italic m-0">

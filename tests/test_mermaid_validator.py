@@ -380,3 +380,28 @@ def test_mermaid_spec_validation_and_cache_lifecycle(tmp_path: Path, monkeypatch
         assert len(new_rows) == 1 and new_rows[0][1] == STRUCTURAL_FALLBACK_ENGINE_VERSION
         res_cached, new_rows2 = validate_mermaid_blocks([dup_blk], db_path=db_path)
         assert res_cached[0].from_cache is True and new_rows2 == []
+
+
+def test_mermaid_syntax_primitives_direct_coverage() -> None:
+    """Exercise BOM/frontmatter stripping, inline %% comments, single/double quotes, and semicolon splitting in mermaid_syntax.py."""
+    from eidos.core.spec.mermaid_syntax import (
+        _has_closing_delimiter_ahead,
+        split_mermaid_statements,
+        strip_mermaid_inline_comment,
+        strip_mermaid_leading_bom_and_frontmatter,
+    )
+
+    assert strip_mermaid_leading_bom_and_frontmatter("\ufeff---\ntitle: Demo\n---\nflowchart TD\nA --> B\n") == (
+        "flowchart TD\nA --> B"
+    )
+    assert strip_mermaid_inline_comment('A["100%%"] --> B') == 'A["100%%"] --> B'
+    assert strip_mermaid_inline_comment('A["ok"] --> B %% trailing') == 'A["ok"] --> B '
+
+    assert _has_closing_delimiter_ahead("foo|", [], True) is True
+    assert _has_closing_delimiter_ahead("foo]", ["["], False) is True
+    assert _has_closing_delimiter_ahead("foo", [], False) is False
+
+    assert split_mermaid_statements("A 'hello' ; B") == ["A 'hello' ", " B"]
+    assert split_mermaid_statements('A "hi; click B call x()"') == ['A "hi', ' click B call x()"']
+    assert split_mermaid_statements("A[&amp;]; B") == ["A[&amp;]", " B"]
+    assert split_mermaid_statements("A[a#59;b] --> B") == ["A[a#59;b] --> B"]

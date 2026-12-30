@@ -8,7 +8,6 @@ vi.mock("@/lib/mermaid", () => ({
   renderMermaidSvg: vi.fn(async () => ({
     svg: '<svg viewBox="0 0 200 100"><g class="node" id="flowchart-CNT_100-0"><text>CNT-100%</text></g></svg>',
   })),
-  sanitizeMermaidCode: (src: string) => src,
 }));
 
 import { App, projectPortalData } from "@/App";

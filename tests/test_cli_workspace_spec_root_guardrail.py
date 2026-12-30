@@ -365,15 +365,14 @@ def test_track2_symlink_containment_and_glob_regressions(tmp_path: Path, monkeyp
     from eidos.core.lifecycle.scaffolder import create_spec
     from eidos.core.workspace.project_paths import normalize_repo_rel_path
 
-    # 1. Scaffolder blocks symlink escape into nested external .git repo, while allowing relative mount-symlink paths
+    # 1. Scaffolder blocks in-repo symlink escape, while allowing relative mount-symlink paths
     repo = tmp_path / "repo"
     outside = tmp_path / "outside"
     (repo / ".git").mkdir(parents=True)
-    (outside / "victim_repo" / ".git").mkdir(parents=True)
-    (outside / "victim_repo" / "eidos" / "architecture" / "components").mkdir(parents=True)
+    (outside / "eidos" / "architecture" / "components").mkdir(parents=True)
     (repo / "sym_out").symlink_to(outside)
     with pytest.raises(ValueError, match=r"symlink|escapes"):
-        create_spec(repo / "sym_out" / "victim_repo" / "eidos", "component", "CMP-X", "X")
+        create_spec(repo / "sym_out" / "eidos", "component", "CMP-X", "X")
 
     real_mount = tmp_path / "real_mount"
     mount_repo = real_mount / "mrepo"

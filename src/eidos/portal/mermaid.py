@@ -1,4 +1,4 @@
-"""C4 Level 1-3 and UX Screen/Flow Mermaid diagram synthesis and directive sanitization for the Living Web Portal."""
+"""C4 Level 1-3 and UX Screen/Flow Mermaid diagram synthesis for the Living Web Portal."""
 
 import html
 import re
@@ -6,30 +6,38 @@ from pathlib import Path
 from typing import Any
 
 from eidos.core.spec.mermaid_validator import extract_mermaid_blocks
-from eidos.portal.mermaid_sanitize import (
-    _MERMAID_EDGE_OP_RE as _MERMAID_EDGE_OP_RE,
+
+_FLOWCHART_MERMAID_RESERVED_IDS: frozenset[str] = frozenset(
+    {
+        "callback",
+        "call",
+        "class",
+        "classdef",
+        "click",
+        "default",
+        "direction",
+        "end",
+        "flowchart",
+        "graph",
+        "href",
+        "link",
+        "links",
+        "linkstyle",
+        "style",
+        "subgraph",
+    }
 )
-from eidos.portal.mermaid_sanitize import (
-    _MERMAID_EDGE_TOKEN_RE as _MERMAID_EDGE_TOKEN_RE,
-)
-from eidos.portal.mermaid_sanitize import (
-    _decode_mermaid_entities as _decode_mermaid_entities,
-)
-from eidos.portal.mermaid_sanitize import (
-    _is_unsafe_mermaid_click_statement as _is_unsafe_mermaid_click_statement,
-)
-from eidos.portal.mermaid_sanitize import (
-    _is_unsafe_mermaid_url as _is_unsafe_mermaid_url,
-)
-from eidos.portal.mermaid_sanitize import (
-    _sanitize_mermaid_block as _sanitize_mermaid_block,
-)
-from eidos.portal.mermaid_sanitize import (
-    _sanitize_mermaid_node_id as _sanitize_mermaid_node_id,
-)
-from eidos.portal.mermaid_sanitize import (
-    _split_mermaid_statements as _split_mermaid_statements,
-)
+
+
+def _sanitize_mermaid_node_id(raw_id: str) -> str:
+    """Return a Mermaid-safe alphanumeric/underscore identifier preserving canonical IDs like CMP-FOO -> CMP_FOO."""
+    cleaned = re.sub(r"[^A-Za-z0-9_]+", "_", str(raw_id or "").strip()).strip("_")
+    if not cleaned:
+        return "node"
+    if cleaned[0].isdigit() or cleaned.lower() in _FLOWCHART_MERMAID_RESERVED_IDS:
+        return f"n_{cleaned}"
+    return cleaned
+
 
 _ACRONYM_MAP: dict[str, str] = {
     "ui": "UI",
@@ -1013,13 +1021,9 @@ def _extract_or_generate_flow_mermaid(
 
     first_block = next((b for b in extract_mermaid_blocks(body or "") if not b.unclosed and b.code.strip()), None)
     if first_block is not None:
-        sanitized = _sanitize_mermaid_block(first_block.code.strip())
-        if not sanitized:
-            return "flowchart LR\n  Start --> End"
         combined_lookup = {**scr_lookup, **clt_lookup}
-        humanized = _humanize_explicit_mermaid_block(sanitized, combined_lookup)
-        resanitized = _sanitize_mermaid_block(humanized)
-        return resanitized or "flowchart LR\n  Start --> End"
+        humanized = _humanize_explicit_mermaid_block(first_block.code.strip(), combined_lookup)
+        return humanized.strip() or "flowchart LR\n  Start --> End"
 
     if not steps:
         return "flowchart LR\n  Start --> End"

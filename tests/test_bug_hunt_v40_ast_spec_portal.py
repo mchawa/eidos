@@ -32,7 +32,7 @@ from eidos.core.spec.models import SpecDocument
 from eidos.core.spec.validator import SpecValidator, ValidationReport
 from eidos.portal.builder import _build_chunked_bootstrap_payload, build_static_portal
 from eidos.portal.generator import get_portal_data
-from eidos.portal.mermaid import _extract_or_generate_flow_mermaid, _sanitize_mermaid_block
+from eidos.portal.mermaid import _extract_or_generate_flow_mermaid
 
 
 def _inv(suffix: str) -> str:
@@ -775,27 +775,7 @@ def test_bug_7_1_7_3_7_6_7_7_portal_orjson_keys_missing_id_decisions_and_empty_b
 
 
 def test_bug_7_2_and_7_5_mermaid_sanitizer_bypass_and_cross_client_sequence_diagram() -> None:
-    """Bugs 7.2 & 7.5: Strip YAML frontmatter + nested directives; emit Mermaid numeric entities in sequenceDiagram."""
-    # Bug 7.2: nested decoy directive & Mermaid v12 YAML frontmatter
-    nested_payload = (
-        '%%%%{x}%%{init: {"themeCSS": "body { background: url(https://evil.example/x); }"}}%%\ngraph TD\nA-->B'
-    )
-    sanitized_nested = _sanitize_mermaid_block(nested_payload)
-    assert "themeCSS" not in sanitized_nested
-    assert "evil.example" not in sanitized_nested
-    assert "A-->B" in sanitized_nested
-
-    yaml_fm_payload = (
-        "%%{decoy}%%\n---\nconfig:\n  themeCSS: 'body { background: url(https://evil.example/y); }'\n---\ngraph TD\nA-->B\n"
-        "A->>B: a#59;b; click A call evil()"
-    )
-    sanitized_fm = _sanitize_mermaid_block(yaml_fm_payload)
-    assert "themeCSS" not in sanitized_fm
-    assert "evil.example" not in sanitized_fm
-    assert "A-->B" in sanitized_fm
-    assert "a#59;b" in sanitized_fm
-    assert "evil()" not in sanitized_fm
-
+    """Bug 7.5: emit Mermaid numeric entities in cross-client sequenceDiagram."""
     # Bug 7.5: cross_client flow with &, ", <, >, ; and fallback participant IDs
     steps = [
         {"client": "CLT-WEB", "action": 'Click "Save"; <img onerror=1> & Exit'},

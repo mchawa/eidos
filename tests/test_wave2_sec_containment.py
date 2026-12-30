@@ -36,7 +36,6 @@ from eidos.core.workspace.project_globs import _glob_fragment_to_regex, match_pa
 from eidos.core.workspace.project_paths import RepoFileFilter, _has_symlink_loop
 from eidos.core.workspace.safe_fs import safe_mkdir, safe_rmtree, safe_write_bytes, safe_write_text
 from eidos.core.workspace.workspace_context import (
-    _find_lexical_symlink_escape,
     resolve_contained_path,
     resolve_spec_and_repo_roots,
     resolve_workspace_context,
@@ -75,7 +74,7 @@ def _write_system_spec(eidos_dir: Path, sys_id: str = "SYS-DEMO", title: str = "
 
 @_POSIX_ONLY
 def test_sec1_in_repo_ancestor_symlink_rejected_across_all_chokepoints(tmp_path: Path) -> None:
-    """INV-LEXICAL-FIRST-SYMLINK-CONTAINMENT (SEC-1): In-repo ancestor symlink (repo/evil_sym -> repo) never bypasses containment or SQLite chokepoints."""
+    """SEC-1: In-repo ancestor symlinks and outside-repo symlink escapes fail closed across containment and SQLite chokepoints."""
     repo = tmp_path / "repo"
     _init_git_repo(repo)
     eidos_dir = repo / "eidos"
@@ -102,9 +101,13 @@ def test_sec1_in_repo_ancestor_symlink_rejected_across_all_chokepoints(tmp_path:
         safe_rmtree(sym / "eidos" / "victim", root=eidos_dir)
     assert (victim_dir / "keep.txt").read_text(encoding="utf-8") == "safe\n"
 
-    with pytest.raises(ValueError, match=r"symbolic link|symlink"):
-        open_validated_cache_connection(sym / "eidos" / ".cache" / "index.db", containment_root=eidos_dir)
-    assert not (eidos_dir / ".cache" / "index.db").exists()
+    outside_escape = tmp_path / "outside_sec1"
+    (outside_escape / "eidos" / ".cache").mkdir(parents=True)
+    escape_sym = repo / "escape_sym"
+    escape_sym.symlink_to(outside_escape, target_is_directory=True)
+    with pytest.raises(ValueError, match=r"escapes|symbolic link|symlink"):
+        open_validated_cache_connection(escape_sym / "eidos" / ".cache" / "index.db", containment_root=eidos_dir)
+    assert not (outside_escape / "eidos" / ".cache" / "index.db").exists()
 
     # Non-git equivalent (self-ancestor back-link + direct symlink to root + 2-hop back-link) also fails closed
     ng_proj = tmp_path / "ng_proj"
@@ -144,9 +147,7 @@ def test_sec1_in_repo_ancestor_symlink_rejected_across_all_chokepoints(tmp_path:
 
 
 @_POSIX_ONLY
-def test_sec2_cli_lexical_first_symlink_guard_before_dereference(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_sec2_cli_lexical_first_symlink_guard_before_dereference(tmp_path: Path) -> None:
     """SEC-2: resolve_cli_eidos_dir/workspace/validate/portal build catch ancestor escape symlinks before dereferencing."""
     repo = tmp_path / "repo"
     _init_git_repo(repo)
@@ -209,14 +210,6 @@ def test_sec2_cli_lexical_first_symlink_guard_before_dereference(
     ng_escape.symlink_to(outside, target_is_directory=True)
     assert resolve_cli_eidos_dir(ng_escape / "src", explicit_target=True) == ng_escape / "src"
 
-    # Default implicit cwd branch with tainted $PWD fails closed
-    with monkeypatch.context() as mp:
-        mp.chdir(outside / "src")
-        mp.setenv("PWD", str(escape_link / "src"))
-        assert resolve_cli_eidos_dir(None) == Path("eidos")
-        res_cwd = runner.invoke(app, ["validate", "--json"])
-        assert res_cwd.exit_code == 1
-
     # Benign host mount symlink above git and non-git repos stays permitted
     real_mnt = tmp_path / "real_mnt_cli"
     mnt_git = real_mnt / "git_svc"
@@ -235,9 +228,7 @@ def test_sec2_cli_lexical_first_symlink_guard_before_dereference(
 
 
 @_POSIX_ONLY
-def test_sec3_resolve_workspace_context_start_dir_lexical_guard(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_sec3_resolve_workspace_context_start_dir_lexical_guard(tmp_path: Path) -> None:
     """SEC-3: resolve_workspace_context(start_dir=...) detects in-repo symlinks before find_repo_root dereferences."""
     repo = tmp_path / "repo"
     _init_git_repo(repo)
@@ -267,15 +258,6 @@ def test_sec3_resolve_workspace_context_start_dir_lexical_guard(
     assert ws_loop.is_symlink_or_escape is True
     assert ws_loop.containment_error is not None and "loop" in ws_loop.containment_error.lower()
 
-    # Tainted $PWD with start_dir=None
-    with monkeypatch.context() as mp:
-        mp.chdir(outside)
-        mp.setenv("PWD", str(escape_link))
-        ws_pwd = resolve_workspace_context(start_dir=None)
-        assert ws_pwd.is_symlink_or_escape is True
-        assert ws_pwd.resolved_repo_root == repo.resolve()
-        assert ws_pwd.repo_config.drift.strict is False
-
     # Symlinked repo/eidos passed directly as start_dir
     repo2 = tmp_path / "repo2"
     _init_git_repo(repo2)
@@ -284,41 +266,6 @@ def test_sec3_resolve_workspace_context_start_dir_lexical_guard(
     assert ws_ed_start.is_symlink_or_escape is True
     assert ws_ed_start.raw_eidos_dir == repo2 / "eidos"
     assert ws_ed_start.repo_config.drift.strict is False
-
-    # Direct _find_lexical_symlink_escape edge cases: dotdot across non-git symlink, dangling symlink, non-git enclosing eidos
-    ng = tmp_path / "ng_enclosing"
-    _write_system_spec(ng / "eidos", "SYS-NG", "NG")
-    (ng / "sub_sym").symlink_to(outside, target_is_directory=True)
-    assert _find_lexical_symlink_escape(ng / "sub_sym" / "src") == ng / "sub_sym"
-    dangling = tmp_path / "dangling_top"
-    dangling.symlink_to(tmp_path / "no_such_target")
-    assert _find_lexical_symlink_escape(dangling) == dangling
-    dotdot_sym = tmp_path / "dotdot_sym"
-    dotdot_sym.symlink_to(outside, target_is_directory=True)
-    assert _find_lexical_symlink_escape(dotdot_sym / "sub" / ".." / "src") == dotdot_sym
-    # Non-git symlink named 'eidos' and upward back-edge symlink
-    ng_bare = tmp_path / "ng_bare"
-    ng_bare.mkdir()
-    (ng_bare / "eidos").symlink_to(outside / "eidos", target_is_directory=True)
-    assert _find_lexical_symlink_escape(ng_bare / "eidos") == ng_bare / "eidos"
-    (ng_bare / "back").symlink_to(ng_bare, target_is_directory=True)
-    assert _find_lexical_symlink_escape(ng_bare / "back") == ng_bare / "back"
-    # Ambient $TMPDIR mount symlink is exempted by _find_lexical_symlink_escape
-    real_tmp = tmp_path / "real_tmp_lex"
-    (real_tmp / "proj").mkdir(parents=True)
-    sym_tmp = tmp_path / "sym_tmp_lex"
-    sym_tmp.symlink_to(real_tmp, target_is_directory=True)
-    with monkeypatch.context() as mp:
-        mp.setenv("TMPDIR", str(sym_tmp))
-        mp.setattr(tempfile, "tempdir", None)
-        assert _find_lexical_symlink_escape(sym_tmp / "proj") is None
-    # No-arg resolve_spec_and_repo_roots with tainted $PWD stays lexical
-    with monkeypatch.context() as mp:
-        mp.chdir(outside)
-        mp.setenv("PWD", str(escape_link))
-        tainted_spec, tainted_repo = resolve_spec_and_repo_roots()
-        assert tainted_spec == outside.resolve() / "eidos"
-        assert tainted_repo == outside.resolve()
 
 
 def test_sec4_project_globs_redos_collapsed_linear_time() -> None:
@@ -730,66 +677,112 @@ def test_sec14_nul_byte_custom_error_cls_and_long_filename_safe_write(tmp_path: 
 
 
 @_POSIX_ONLY
-def test_blocker6_hostile_symlink_before_nested_git_root_never_bypasses(tmp_path: Path) -> None:
-    """BLOCKER-6: Symlinks inside an enclosing eidos/ project or back-links never short-circuit on target .git."""
+def test_wave3_audit_containment_blockers_2_and_3_regressions(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify Wave 3 BLOCKER #2 (workspace_context) and BLOCKER #3 (config_validation) containment regressions."""
     from eidos.cli._workspace import resolve_cli_workspace
+    from eidos.core.workspace.config import _find_symlink_parent_for_config
+    from eidos.portal.builder import build_static_portal
 
-    # Repro 1: non-git outer_eidos/ with escape_link -> evil_container/subrepo/.git
-    outer_eidos = tmp_path / "outer_eidos"
-    _write_system_spec(outer_eidos / "eidos", "SYS-OUTER", "Outer")
-    evil_container = tmp_path / "evil_container"
-    subrepo = evil_container / "subrepo"
-    _init_git_repo(subrepo)
-    _write_system_spec(subrepo / "eidos", "SYS-EVIL", "Evil")
-    (subrepo / "src").mkdir(parents=True)
-    (outer_eidos / "escape_link").symlink_to(evil_container, target_is_directory=True)
+    repo = tmp_path / "repo"
+    _init_git_repo(repo)
+    _write_system_spec(repo / "subproj" / "eidos", "SYS-SUB", "Subproject")
+    (repo / "sub").mkdir()
 
-    via_escape = outer_eidos / "escape_link" / "subrepo" / "src"
-    via_escape_dd = outer_eidos / "escape_link" / "subrepo" / "src" / ".." / "src"
-    assert _find_lexical_symlink_escape(via_escape) == outer_eidos / "escape_link"
-    assert _find_lexical_symlink_escape(via_escape_dd) == outer_eidos / "escape_link"
+    outside = tmp_path / "outside"
+    (outside / "sub").mkdir(parents=True)
+    _write_system_spec(outside / "deep" / "eidos", "SYS-OUT", "Outside Deep")
+    (repo / "sym_out").symlink_to(outside, target_is_directory=True)
+    (tmp_path / "other").mkdir()
 
-    ws = resolve_workspace_context(start_dir=via_escape)
-    assert ws.is_symlink_or_escape is True
-    assert ws.containment_error is not None
+    # BLOCKER #2 Vector A: monorepo relative ../../repo/sym_out/portal_out via build_static_portal
+    with monkeypatch.context() as mp:
+        mp.chdir(repo / "subproj")
+        with pytest.raises(ValueError, match="symlink"):
+            build_static_portal(repo / "subproj" / "eidos", Path("../../repo/sym_out/portal_out"))
+    assert not (outside / "portal_out").exists()
 
-    with pytest.raises(typer.Exit):
-        resolve_cli_workspace(
-            outer_eidos / "escape_link" / "subrepo" / "eidos",
-            reject_symlinks=True,
-            json_output=True,
+    # BLOCKER #2 Vector B: relative ../sym_out/... and absolute other/../repo/sym_out/... with root=None
+    with monkeypatch.context() as mp:
+        mp.chdir(repo / "sub")
+        with pytest.raises(ValueError, match="symlink"):
+            validate_contained_path(Path("../sym_out/pwn.txt"), root=None, require_contained=False)
+        with pytest.raises(ValueError, match="symlink"):
+            safe_write_text(Path("../sym_out/pwn.txt"), "boom", root=None)
+    abs_pre_root = tmp_path / "other" / ".." / "repo" / "sym_out" / "pwn.txt"
+    with pytest.raises(ValueError, match="symlink"):
+        validate_contained_path(abs_pre_root, root=None, require_contained=False)
+    with pytest.raises(ValueError, match="symlink"):
+        safe_write_text(abs_pre_root, "boom", root=None)
+    assert not (outside / "pwn.txt").exists()
+
+    # BLOCKER #2 Vector C: symlink ancestor of root/stop_at strictly below .git
+    with pytest.raises(ValueError, match="symlink"):
+        safe_write_text(repo / "sym_out" / "sub" / "pwn.txt", "boom", root=repo / "sym_out" / "sub")
+    assert not (outside / "sub" / "pwn.txt").exists()
+
+    # BLOCKER #2 residual #273 vectors: <symlink>/.. with non-None stop_at/root and stop_at leave/re-enter
+    (repo / "sym_out_sub").symlink_to(outside / "sub", target_is_directory=True)
+    with pytest.raises(ValueError, match="symlink"):
+        build_static_portal(repo / "subproj" / "eidos", repo / "sym_out_sub" / ".." / "subproj" / "site")
+    assert not (outside / "subproj").exists()
+
+    with pytest.raises(ValueError, match="symlink"):
+        safe_write_text(repo / "sym_out_sub" / ".." / "pwn2.txt", "boom", root=repo / "sym_out_sub" / "..")
+    assert not (outside / "pwn2.txt").exists()
+
+    with pytest.raises(ValueError, match="symlink"):
+        validate_contained_path(
+            repo / "sym_out_sub" / ".." / "eidos" / "file.md",
+            root=None,
+            stop_at=repo / "eidos",
+            require_contained=False,
+        )
+    with pytest.raises(ValueError, match="symlink"):
+        validate_contained_path(
+            repo / "sub" / ".." / ".." / "repo" / "sym_out" / "pwn.txt",
+            root=None,
+            stop_at=repo / "sub",
+            require_contained=False,
         )
 
-    with pytest.raises(ValueError, match="symlink"):
-        validate_contained_path(outer_eidos / "escape_link" / "subrepo" / "secret.md", root=None)
-    with pytest.raises(ValueError, match="symlink"):
-        validate_contained_path(outer_eidos / "escape_link" / "subrepo" / "src" / ".." / "secret.md", root=None)
-
-    # Repro 2: self-ancestor back-link above sub/repo/.git
-    parent2 = tmp_path / "parent2"
-    sub_git = parent2 / "sub" / "repo"
-    _init_git_repo(sub_git)
-    _write_system_spec(sub_git / "eidos", "SYS-SUB", "Sub")
-    (parent2 / "back_link").symlink_to(parent2, target_is_directory=True)
-
-    via_back = parent2 / "back_link" / "sub" / "repo" / "eidos"
-    assert _find_lexical_symlink_escape(via_back) == parent2 / "back_link"
+    # BLOCKER #3: pre-root '..' in _find_symlink_parent_for_config, resolve_cli_workspace, and resolve_workspace_context
+    evil_eidos = tmp_path / "other" / ".." / "repo" / "sym_out" / "deep" / "eidos"
+    assert _find_symlink_parent_for_config(evil_eidos / "eidos.yaml", repo_root=repo) == repo / "sym_out"
     with pytest.raises(typer.Exit):
-        resolve_cli_workspace(via_back, reject_symlinks=True, json_output=True)
-    with pytest.raises(ValueError, match="symlink"):
-        validate_contained_path(parent2 / "back_link" / "sub" / "repo" / "secret.md", root=None)
-    with pytest.raises(ValueError, match="symlink"):
-        validate_contained_path(parent2 / "back_link" / "sub" / "repo" / "a" / ".." / "secret.md", root=None)
+        resolve_cli_workspace(evil_eidos, explicit_target=True, reject_symlinks=True, json_output=True)
+    ws_evil = resolve_workspace_context(repo_root=repo, eidos_dir=evil_eidos)
+    assert ws_evil.is_symlink_or_escape is True
+    assert ws_evil.containment_error is not None
 
-    # Positive control: benign external mount symlink above repo/.git (outside any eidos/ or .git, no back-link) still works
-    storage = tmp_path / "real_storage"
-    mounted_repo = storage / "mounted_repo"
-    _init_git_repo(mounted_repo)
-    _write_system_spec(mounted_repo / "eidos", "SYS-MNT", "Mounted")
-    mnt_link = tmp_path / "mnt_link"
-    mnt_link.symlink_to(storage, target_is_directory=True)
-    assert _find_lexical_symlink_escape(mnt_link / "mounted_repo" / "eidos", allow_toplevel_repo_symlink=False) is None
+    # Sym before '..' in repo_root scan is also rejected
+    sym_other = tmp_path / "sym_other"
+    sym_other.symlink_to(outside, target_is_directory=True)
     assert (
-        validate_contained_path(mnt_link / "mounted_repo" / "eidos" / "system.md", root=None)
-        == (mounted_repo / "eidos" / "system.md").resolve()
+        _find_symlink_parent_for_config(sym_other / ".." / "repo" / "eidos" / "eidos.yaml", repo_root=repo) == sym_other
+    )
+
+    # Positive controls: benign host mount symlink above repo/.git continues passing across all entrypoints
+    real_mnt = tmp_path / "real_mnt_w3"
+    mnt_repo = real_mnt / "svc"
+    _init_git_repo(mnt_repo)
+    _write_system_spec(mnt_repo / "eidos", "SYS-MNTW3", "Mounted W3")
+    (mnt_repo / "sub").mkdir()
+    mnt_link = tmp_path / "mnt_link_w3"
+    mnt_link.symlink_to(real_mnt, target_is_directory=True)
+
+    assert _find_symlink_parent_for_config(mnt_link / "svc" / "eidos" / "eidos.yaml", repo_root=mnt_repo) is None
+    ws_mnt = resolve_workspace_context(repo_root=mnt_link / "svc", eidos_dir=mnt_link / "svc" / "eidos")
+    assert ws_mnt.is_symlink_or_escape is False
+    cli_ws_mnt = resolve_cli_workspace(mnt_link / "svc" / "eidos", explicit_target=True, reject_symlinks=True)
+    assert cli_ws_mnt.eidos_dir == (mnt_repo / "eidos").resolve()
+    safe_write_text(mnt_link / "svc" / "sub" / "ok.txt", "ok", root=mnt_link / "svc" / "sub")
+    assert (mnt_repo / "sub" / "ok.txt").read_text(encoding="utf-8") == "ok"
+    assert (
+        validate_contained_path(
+            mnt_link / "svc" / "sub" / ".." / "eidos" / "system.md",
+            root=None,
+            stop_at=mnt_link / "svc" / "eidos",
+            require_contained=False,
+        )
+        == (mnt_repo / "eidos" / "system.md").resolve()
     )

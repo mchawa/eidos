@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import contextlib
-import errno
 import json
 import os
 import sqlite3
@@ -28,8 +27,6 @@ from eidos.core.lifecycle.initializer import init_repository
 from eidos.core.lifecycle.scaffolder import list_specs
 from eidos.core.workspace.config import (
     CONFIG_FILENAME,
-    _ambient_stop_ancestors,
-    _find_symlink_below_git_root,
     _find_symlink_parent_for_config,
     init_config_file,
     load_repo_config_with_errors,
@@ -68,134 +65,6 @@ def _write_minimal_system_spec(eidos_dir: Path, sys_id: str = "SYS-DEMO", title:
 
 
 @_POSIX_ONLY
-def test_a1_pwd_cwd_symlink_bypass_blocked_in_git_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """INV-WORKSPACE-OUTERMOST-GIT-CONTAINMENT (A1): In-repo symlinks under .git are never exempted via $PWD/Path.cwd() ambient stops."""
-    repo = tmp_path / "repo"
-    outside = tmp_path / "outside"
-    _init_git_repo(repo)
-    _write_minimal_system_spec(repo / "eidos", "SYS-REPO", "Repo")
-    _write_minimal_system_spec(outside / "eidos", "SYS-OUT", "Outside")
-    _write_minimal_system_spec(outside / "nested" / "eidos", "SYS-NEST", "Nested")
-
-    # Hostile external eidos.yaml enabling warn_only
-    outside_cfg = outside / "eidos" / CONFIG_FILENAME
-    outside_cfg.write_text("version: 1\ndrift:\n  warn_only: true\n", encoding="utf-8")
-
-    # Also test an unrelated clean repo outside the symlinked cwd
-    other_repo = tmp_path / "other_repo"
-    _init_git_repo(other_repo)
-    _write_minimal_system_spec(other_repo / "eidos", "SYS-OTHER", "Other")
-
-    # Nested victim git repo inside outside (to verify outermost .git stop wins)
-    _init_git_repo(outside / "victim_repo")
-    _write_minimal_system_spec(outside / "victim_repo" / "eidos", "SYS-VICTIM", "Victim")
-
-    sub_link = repo / "sub_link"
-    sub_link.symlink_to(outside)
-    eidos_link = repo / "eidos_link"
-    eidos_link.symlink_to(outside / "eidos")
-
-    # Simulate `cd -L repo/sub_link`: kernel cwd is resolved `outside`, shell $PWD is `repo/sub_link`.
-    with monkeypatch.context() as mp:
-        mp.chdir(outside)
-        mp.setenv("PWD", str(sub_link))
-
-        # _ambient_stop_ancestors must NOT include tainted sub_link or resolved outside
-        stops = _ambient_stop_ancestors()
-        assert sub_link not in stops
-        assert outside not in stops
-        assert outside.resolve() not in stops
-
-        # 1. load_repo_config_with_errors with repo_root=None (explicit symlink path, relative path, and default None)
-        for ed_arg in (sub_link / "eidos", Path("eidos"), None):
-            cfg, errs = load_repo_config_with_errors(eidos_dir=ed_arg, repo_root=None, env={})
-            assert cfg.drift.warn_only is False
-            assert errs and any("symbolic link" in e.lower() for e in errs), (
-                f"Expected symlink error for {ed_arg}: {errs}"
-            )
-
-        # Explicit symlinked repo_root with eidos_dir=None also fails closed
-        cfg_rr, errs_rr = load_repo_config_with_errors(eidos_dir=None, repo_root=sub_link, env={})
-        assert cfg_rr.drift.warn_only is False
-        assert errs_rr and any("symbolic link" in e.lower() for e in errs_rr)
-
-        # 2. safe_write_text with root=None (absolute symlink path, relative path, resolved cwd, dotdot, nested git)
-        for bad_target in (
-            sub_link / "pwned.txt",
-            Path("pwned.txt"),
-            outside / "pwned.txt",
-            sub_link / "victim_repo" / "pwned.txt",
-            repo / "sub_link" / ".." / "real" / "pwned.txt",
-        ):
-            with pytest.raises(ValueError, match="symlink"):
-                safe_write_text(bad_target, "OWNED\n", root=None)
-        assert not (outside / "pwned.txt").exists()
-        assert not (outside / "victim_repo" / "pwned.txt").exists()
-
-        # Explicit root pointing through an in-repo symlink (even to a real subdir inside outside) is rejected
-        with pytest.raises(ValueError, match="symlink"):
-            safe_write_text(sub_link / "nested" / "pwned.txt", "OWNED\n", root=sub_link / "nested")
-        assert not (outside / "nested" / "pwned.txt").exists()
-
-        # 3. init_config_file blocks both direct and CLI invocations (with and without -p)
-        outside_cfg.unlink()
-        for bad_dir in (sub_link / "eidos", Path("eidos"), outside / "eidos", eidos_link):
-            with pytest.raises(FileExistsError, match="symbolic link"):
-                init_config_file(bad_dir)
-        assert not outside_cfg.exists()
-
-        res_no_p = runner.invoke(app, ["config", "init"])
-        assert res_no_p.exit_code == 1
-        assert "symbolic link" in res_no_p.output.lower()
-        assert not outside_cfg.exists()
-
-        res_with_p = runner.invoke(app, ["config", "init", "-p", str(sub_link / "eidos")])
-        assert res_with_p.exit_code == 1
-        assert "symbolic link" in res_with_p.output.lower()
-        assert not outside_cfg.exists()
-
-        # Explicit repo_root with dotdot through symlinked PWD is still caught
-        sym_dotdot = _find_symlink_parent_for_config(
-            repo / "sub_link" / ".." / "real" / CONFIG_FILENAME,
-            repo_root=repo,
-        )
-        assert sym_dotdot == sub_link
-
-        # Unrelated clean repo outside the tainted cwd still succeeds cleanly
-        created_other = init_config_file(other_repo / "eidos")
-        assert created_other.is_file()
-
-    # Nested non-symlink subdir inside in-repo symlink (`cd -L repo/sub_link/nested`)
-    with monkeypatch.context() as mp:
-        mp.chdir(outside / "nested")
-        mp.setenv("PWD", str(sub_link / "nested"))
-        with pytest.raises(ValueError, match="symlink"):
-            safe_write_text(sub_link / "nested" / "pwned.txt", "OWNED\n", root=None)
-        with pytest.raises(FileExistsError, match="symbolic link"):
-            init_config_file(sub_link / "nested" / "eidos")
-        assert not (outside / "nested" / "eidos" / CONFIG_FILENAME).exists()
-
-    # Direct symlinked eidos dir (`cd -L repo/eidos_link`)
-    outside_cfg.write_text("version: 1\ndrift:\n  warn_only: true\n", encoding="utf-8")
-    with monkeypatch.context() as mp:
-        mp.chdir(outside / "eidos")
-        mp.setenv("PWD", str(eidos_link))
-        cfg_ed, errs_ed = load_repo_config_with_errors(eidos_dir=eidos_link, repo_root=None, env={})
-        assert cfg_ed.drift.warn_only is False
-        assert errs_ed and any("symbolic link" in e.lower() for e in errs_ed)
-
-    # Mocked Path.cwd() directly returning repo/sub_link (even with PWD unset)
-    with monkeypatch.context() as mp:
-        mp.delenv("PWD", raising=False)
-        mp.setattr(Path, "cwd", classmethod(lambda cls: sub_link))
-        assert sub_link not in _ambient_stop_ancestors()
-        assert _find_symlink_below_git_root(Path("eidos/eidos.yaml")) == sub_link
-        with pytest.raises(ValueError, match="symlink"):
-            safe_write_text(sub_link / "pwned2.txt", "OWNED\n", root=None)
-        assert not (outside / "pwned2.txt").exists()
-
-
-@_POSIX_ONLY
 def test_a1_benign_host_mount_symlinks_above_repo_preserved(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A1: Benign host/mount symlinks above a git or non-git repo remain allowed, while in-repo symlinks fail."""
     real_mount = tmp_path / "real_mount"
@@ -218,7 +87,6 @@ def test_a1_benign_host_mount_symlinks_above_repo_preserved(tmp_path: Path, monk
     for workdir_rel in (Path("git_service"), Path("git_service") / "src"):
         with monkeypatch.context() as mp:
             mp.chdir(real_mount / workdir_rel)
-            mp.setenv("PWD", str(mnt_link / workdir_rel))
 
             cfg_file = init_config_file(mnt_link / "git_service" / "eidos", force=True)
             assert cfg_file.is_file()
@@ -238,10 +106,9 @@ def test_a1_benign_host_mount_symlinks_above_repo_preserved(tmp_path: Path, monk
                 safe_write_text(mnt_link / "git_service" / "evil_in_repo" / "bad.txt", "NO\n", root=None)
             assert not (outside / "bad.txt").exists()
 
-    # 2. Non-git project under benign mount symlink with PWD pointing through mnt_link
+    # 2. Non-git project under benign mount symlink
     with monkeypatch.context() as mp:
         mp.chdir(nongit_proj)
-        mp.setenv("PWD", str(mnt_link / "nongit_service"))
         cfg_ng = init_config_file(mnt_link / "nongit_service" / "eidos", force=True)
         assert cfg_ng.is_file()
         _, errs_ng = load_repo_config_with_errors(
@@ -257,8 +124,8 @@ def test_a1_benign_host_mount_symlinks_above_repo_preserved(tmp_path: Path, monk
 
 
 @_POSIX_ONLY
-def test_a2_index_db_and_sidecar_symlinks_rejected(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A2: Symlinks on .cache, index.db, and SQLite sidecars (-wal/-shm/-journal/.lock) are rejected before connect."""
+def test_a2_index_db_and_sidecar_symlinks_rejected(tmp_path: Path) -> None:
+    """A2: Direct symlinks and loops on index.db, .cache, and eidos/ are rejected before connect."""
     assert _validate_cache_db_path(Path(":memory:")) == Path(":memory:")
 
     repo = tmp_path / "repo"
@@ -288,21 +155,7 @@ def test_a2_index_db_and_sidecar_symlinks_rejected(tmp_path: Path, monkeypatch: 
     assert not outside_db.exists()
     db_link.unlink()
 
-    # 2. Symlinked sidecars (-wal, -shm, -journal, .lock) all rejected before opening/locking
-    for suffix in ("-wal", "-shm", "-journal", ".lock"):
-        ext_sidecar = tmp_path / f"outside{suffix}"
-        sidecar_link = Path(f"{db_link}{suffix}")
-        sidecar_link.symlink_to(ext_sidecar)
-        with pytest.raises(ValueError, match="symbolic link"):
-            open_cache_connection(db_link)
-        with pytest.raises(ValueError, match="symbolic link"), _advisory_db_lock(db_link):
-            pass  # pragma: no cover
-        with pytest.raises(ValueError, match="symbolic link"):
-            ArchitecturalIndex(repo_root=repo, eidos_dir=eidos_dir)
-        assert not ext_sidecar.exists()
-        sidecar_link.unlink()
-
-    # 3. Symlinked .cache directory rejected
+    # 2. Symlinked .cache directory rejected
     outside_cache = tmp_path / "outside_cache"
     outside_cache.mkdir()
     cache_dir.rmdir()
@@ -314,7 +167,7 @@ def test_a2_index_db_and_sidecar_symlinks_rejected(tmp_path: Path, monkeypatch: 
     assert list(outside_cache.iterdir()) == []
     cache_dir.unlink()
 
-    # 4. Symlink loop on .cache or nested ancestor rejected
+    # 3. Symlink loop on .cache or nested ancestor rejected
     loop_a = eidos_dir / "loop_a"
     loop_b = eidos_dir / "loop_b"
     loop_a.symlink_to(loop_b)
@@ -324,35 +177,17 @@ def test_a2_index_db_and_sidecar_symlinks_rejected(tmp_path: Path, monkeypatch: 
     with pytest.raises(ValueError, match="symbolic link loop"):
         open_cache_connection(loop_a / "nested" / "index.db")
 
-    # 5. In-repo symlinked eidos dir and tainted $PWD cache target passed directly to open_cache_connection rejected
+    # 4. In-repo symlinked eidos dir passed directly to open_cache_connection rejected
     ext_eidos = tmp_path / "ext_eidos"
     (ext_eidos / ".cache").mkdir(parents=True)
     sym_eidos = repo / "sym_eidos"
     sym_eidos.symlink_to(ext_eidos)
     with pytest.raises(ValueError, match="symbolic link"):
         open_cache_connection(sym_eidos / ".cache" / "index.db")
-    with monkeypatch.context() as mp:
-        mp.chdir(ext_eidos)
-        mp.setenv("PWD", str(sym_eidos))
-        with pytest.raises(ValueError, match="symbolic link"):
-            open_cache_connection(ext_eidos / ".cache" / "index.db")
     assert not (ext_eidos / ".cache" / "index.db").exists()
 
-    # 6. TOCTOU ELOOP on O_NOFOLLOW inside _advisory_db_lock raises ValueError cleanly
+    # 5. Mid-process swap of index.db to symlink invalidates cached handle and fails closed
     cache_dir.mkdir()
-    with monkeypatch.context() as mp:
-        orig_open = os.open
-
-        def _eloop_open(path_arg: str, flags: int, mode: int = 0o777) -> int:
-            if str(path_arg).endswith(".lock"):
-                raise OSError(errno.ELOOP, "Too many levels of symbolic links")
-            return orig_open(path_arg, flags, mode)
-
-        mp.setattr(os, "open", _eloop_open)
-        with pytest.raises(ValueError, match="symbolic link"), _advisory_db_lock(db_link):
-            pass  # pragma: no cover
-
-    # 7. Mid-process swap of index.db to symlink invalidates cached handle and fails closed
     idx = ArchitecturalIndex(repo_root=repo, eidos_dir=eidos_dir)
     try:
         idx.sync(force=True)
@@ -367,7 +202,7 @@ def test_a2_index_db_and_sidecar_symlinks_rejected(tmp_path: Path, monkeypatch: 
     finally:
         idx.close()
 
-    # 8. _unlink_cache_files never removes symlinked targets
+    # 6. _unlink_cache_files never removes symlinked targets
     ext_target = tmp_path / "keep_me.db"
     ext_target.write_text("KEEP", encoding="utf-8")
     db_link.unlink()
@@ -602,62 +437,6 @@ def test_a13_context_glob_suppresses_escaping_symlink_synthesis(tmp_path: Path) 
         assert _has_escaping_leading_prefix(repo.resolve(), ("", ".", "src", "planned_new_dir")) is False
     finally:
         idx.close()
-
-
-@_POSIX_ONLY
-def test_a1_tainted_pwd_with_explicit_root_init_and_index(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Wave F A1: Tainted $PWD inside .git fails closed even with explicit root=Path('.'), init_repository, or ArchitecturalIndex()."""
-    from eidos.core.lifecycle.initializer import init_repository
-
-    repo = tmp_path / "repo_a1_wf"
-    outside = tmp_path / "outside_a1_wf"
-    _init_git_repo(repo)
-    outside.mkdir(parents=True)
-    outside_eidos = outside / "eidos"
-    outside_eidos.mkdir()
-    outside_gitignore = outside_eidos / ".gitignore"
-    outside_gitignore.write_text("# pre-existing\n", encoding="utf-8")
-
-    sub_link = repo / "sub_link"
-    sub_link.symlink_to(outside, target_is_directory=True)
-
-    monkeypatch.chdir(outside)
-    monkeypatch.setenv("PWD", str(sub_link))
-
-    # 1. safe_write_text with explicit root=Path(".") must fail closed and never write outside
-    with pytest.raises(ValueError, match="symlink"):
-        safe_write_text(Path("pwned.txt"), "OWNED\n", root=Path("."))
-    assert not (outside / "pwned.txt").exists()
-
-    # 2. init_repository(Path(".")) must fail closed (raising ValueError) without mutating outside/eidos/.gitignore
-    with pytest.raises(ValueError, match="symlink"):
-        init_repository(Path("."), title=None)
-    assert outside_gitignore.read_text(encoding="utf-8") == "# pre-existing\n"
-
-    # 3. ArchitecturalIndex() with no args must fail closed BEFORE creating outside/eidos/.cache
-    with pytest.raises(ValueError, match="symlink"):
-        ArchitecturalIndex()
-    assert not (outside_eidos / ".cache").exists()
-
-    # 4. Nested subdirectory under tainted $PWD (cd -L repo/sub_link/sub) must ALSO fail closed for
-    #    both ArchitecturalIndex() and `eidos index sync --json`, without creating outside/eidos/.cache
-    from typer.testing import CliRunner
-
-    from eidos.cli.main import app as cli_app
-
-    _write_minimal_system_spec(outside_eidos, sys_id="SYS-OUT", title="Out")
-    nested_sub = outside / "sub"
-    nested_sub.mkdir()
-    monkeypatch.chdir(nested_sub)
-    monkeypatch.setenv("PWD", str(sub_link / "sub"))
-
-    with pytest.raises(ValueError, match="symlink"):
-        ArchitecturalIndex()
-    assert not (outside_eidos / ".cache").exists()
-
-    res_sync = CliRunner().invoke(cli_app, ["index", "sync", "--json"])
-    assert res_sync.exit_code != 0, res_sync.output
-    assert not (outside_eidos / ".cache").exists()
 
 
 @_POSIX_ONLY

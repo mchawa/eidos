@@ -3,7 +3,6 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, test, vi } from "vitest";
 
 import { renderMarkdown } from "@/lib/markdown";
-import { isUnsafeMermaidClickStatement, sanitizeMermaidCode } from "@/lib/mermaid";
 import { registerSpecChunks, useResolvedSpecBody } from "@/lib/specChunks";
 import { isSpecDocumentPath } from "@/lib/specNav";
 import { SpecReader, type SpecReaderItem } from "@/components/ui/SpecReader";
@@ -308,45 +307,14 @@ describe("DLT-2026-234: Portal live-reload sync, DOM isolation, rooted links, an
     }
   });
 
-  test("Mermaid sanitizer strips unsafe link/links/callback directives, resists quote/entity smuggling, and preserves benign labels", () => {
-    expect(isUnsafeMermaidClickStatement('link UserClass "javascript:alert(1)" "Open"')).toBe(true);
-    expect(isUnsafeMermaidClickStatement('link UserClass "https://example.com/docs" "Docs"')).toBe(false);
-    expect(isUnsafeMermaidClickStatement('callback UserClass "evilCallback" "Tooltip"')).toBe(true);
-    expect(isUnsafeMermaidClickStatement("link Alice: Evil @ javascript:alert(1)")).toBe(true);
-    expect(isUnsafeMermaidClickStatement("link Alice : Evil @ javascript:alert(1)")).toBe(true);
-    expect(isUnsafeMermaidClickStatement("link Alice:Label@javascript:alert(1)@https://example.com")).toBe(true);
-    expect(isUnsafeMermaidClickStatement("link Alice: Docs @ https://example.com/docs")).toBe(false);
-    expect(
-      isUnsafeMermaidClickStatement('links Alice: {"Ok": "https://example.com", "Bad": "javascript:alert(1)"}')
-    ).toBe(true);
-    expect(isUnsafeMermaidClickStatement('links Alice: {"Ok": "https://example.com"}')).toBe(false);
-    expect(isUnsafeMermaidClickStatement("link --> target")).toBe(false);
-
-    const smuggled = [
-      "flowchart LR",
-      '  A -->|unclosed; click A "javascript:alert(1)"',
-      '  B["foo\\" ; click B \\"javascript:alert(2)\\""] --> C',
-      '  D -->|unclosed&amp; click D "javascript:alert(3)"',
-      "  E[Save &amp; click here to continue] --> F",
-    ].join("\n");
-    const sanitized = sanitizeMermaidCode(smuggled);
-    expect(sanitized).not.toMatch(/javascript:/i);
-    expect(sanitized).toContain("E[Save &amp; click here to continue] --> F");
-  });
-
-  test("DocumentMermaidBlock copies sanitized safeSource rather than raw unsanitized code", () => {
+  test("DocumentMermaidBlock copies trimmed verbatim diagram source", () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, "clipboard", {
       value: { writeText },
       configurable: true,
     });
 
-    const rawCode = [
-      '%%{init: {"securityLevel": "loose"}}%%',
-      "flowchart LR",
-      "  A --> B",
-      "  click A call evil()",
-    ].join("\n");
+    const rawCode = "\n  flowchart LR\n    A --> B\n  ";
 
     const container = mountElement(
       React.createElement(DocumentMermaidBlock, { code: rawCode, index: 0, title: "Flow" })
@@ -358,9 +326,6 @@ describe("DLT-2026-234: Portal live-reload sync, DOM isolation, rooted links, an
     });
 
     expect(writeText).toHaveBeenCalledTimes(1);
-    const copiedText = String(writeText.mock.calls[0][0]);
-    expect(copiedText).not.toContain("%%{init");
-    expect(copiedText).not.toContain("evil()");
-    expect(copiedText).toContain("A --> B");
+    expect(String(writeText.mock.calls[0][0])).toBe("flowchart LR\n    A --> B");
   });
 });

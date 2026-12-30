@@ -16,7 +16,11 @@ from eidos.core.lifecycle.catalog import (
 )
 from eidos.core.spec.parser import _parse_spec_content, extract_markdown_section_summary
 from eidos.core.spec.validator import SpecValidator
-from eidos.core.workspace.project import _safe_resolve_or_none, resolve_spec_and_repo_roots
+from eidos.core.workspace.project import (
+    find_symlink_ancestor,
+    resolve_spec_and_repo_roots,
+    validate_contained_path,
+)
 from eidos.core.workspace.safe_fs import safe_mkdir, safe_unlink, safe_write_text
 
 _resolve_safe_archive_dest = resolve_safe_archive_dest
@@ -251,34 +255,11 @@ def _archive_spec_collection(
         raise ValueError("keep_recent must be >= 0")
     if eidos_dir.is_symlink():
         raise ValueError(f"Specifications directory '{eidos_dir}' cannot be a symbolic link.")
-    import tempfile
+    sym_anc = find_symlink_ancestor(eidos_dir / subdir)
+    if sym_anc is not None:
+        raise ValueError(f"Parent directory '{sym_anc}' of '{eidos_dir}' cannot be a symbolic link (symlink).")
 
-    raw_abs = eidos_dir if eidos_dir.is_absolute() else (Path.cwd() / eidos_dir)
-    stop_ancestors: set[Path] = set()
-    cwd_res = _safe_resolve_or_none(Path.cwd())
-    for base in (Path(tempfile.gettempdir()), Path.cwd(), Path.home()):
-        stop_ancestors.add(base)
-        resolved_base = _safe_resolve_or_none(base)
-        if resolved_base is not None:
-            stop_ancestors.add(resolved_base)
-    pwd_env = os.environ.get("PWD")
-    if pwd_env and cwd_res is not None:
-        pwd_p = Path(pwd_env)
-        if _safe_resolve_or_none(pwd_p) == cwd_res:
-            stop_ancestors.add(pwd_p)
-    for anc in raw_abs.parents:
-        if anc in stop_ancestors or anc.absolute() in stop_ancestors:
-            break
-        if anc.is_absolute() and anc.parent == Path(anc.anchor) and anc.name in ("tmp", "var", "etc"):
-            break
-        if anc.is_symlink():
-            raise ValueError(f"Parent directory '{anc}' of '{eidos_dir}' cannot be a symbolic link (symlink).")
-        if (anc / ".git").exists():
-            break
-
-    eidos_resolved = _safe_resolve_or_none(eidos_dir)
-    if eidos_resolved is None:
-        raise ValueError(f"Specifications directory '{eidos_dir}' cannot be resolved safely.")
+    eidos_resolved = validate_contained_path(eidos_dir, root=None, error_cls=ValueError)
     col_dir = eidos_dir / subdir
     if col_dir.is_symlink():
         raise ValueError(f"{dir_label} directory '{col_dir}' cannot be a symbolic link.")

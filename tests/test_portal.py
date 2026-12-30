@@ -1928,17 +1928,6 @@ def test_portal_xss_sanitization_path_containment_and_host_cors_isolation(tmp_pa
     assert "<img" not in journey_mermaid
     assert "&lt;img" in journey_mermaid
 
-    raw_mermaid = _extract_or_generate_flow_mermaid(
-        "FLOW-RAW-UNSAFE",
-        "screen_journey",
-        [],
-        '### Diagram\n```mermaid\n%%{init: {"securityLevel": "loose"}}%%\nflowchart TD\n  A["Ok"] --> B["Next"]\n  click A call evilCallback()\n  click B "javascript:alert(1)"\n```\n',
-    )
-    assert "securityLevel" not in raw_mermaid
-    assert "call evilCallback" not in raw_mermaid
-    assert "javascript:" not in raw_mermaid
-    assert 'A["Ok"] --> B["Next"]' in raw_mermaid
-
     # 3. tokens.manifest repository path containment (parent traversal, absolute path, outside symlink)
     outside_secret = tmp_path / "outside_secret.json"
     outside_secret.write_text('{"secret": {"$value": "TOP_SECRET_HOST_TOKEN"}}', encoding="utf-8")
@@ -3313,7 +3302,8 @@ def test_portal_document_mermaid_rendering() -> None:
     for token in (
         "export function renderMermaidSvg",
         'securityLevel: "strict"',
-        "sanitizeMermaidCode",
+        "dompurifyConfig",
+        "timeoutMs",
         "lastInitializedDark",
         "eidos-mermaid-",
         "getConfiguredMermaid",

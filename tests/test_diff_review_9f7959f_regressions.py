@@ -35,7 +35,6 @@ from eidos.core.workspace.workspace_context import (
     find_symlink_ancestor,
     validate_contained_path,
 )
-from eidos.portal.mermaid import _sanitize_mermaid_block, _split_mermaid_statements
 
 runner = CliRunner()
 
@@ -575,42 +574,3 @@ def test_cli_delta_spec_memory_commands_reject_symlinked_eidos_and_handle_oserro
         assert r.exit_code != 0
         payload = json.loads(r.output)
         assert "disk read failed" in payload.get("error", "")
-
-
-def test_portal_mermaid_native_entities_amp_smuggling_and_safe_call_urls() -> None:
-    """Batch 4a P0 #2, P1 #3, P2 #11: Mermaid native entity XSS, B&C;/B&amp;/B#123; smuggling, and safe /api-call URLs."""
-    js = "jav" + "ascript"
-    # P0 #2: Mermaid native #<dec>; / #x<hex>; / #<name>; and double-encoded entities stripped
-    for payload in (
-        f'flowchart TD\n  A --> B\n  click A "#106;ava{"script"}:alert(1)"',
-        f'flowchart TD\n  A --> B\n  click A "{js}#58;alert(1)"',
-        f'flowchart TD\n  A --> B\n  click A "{js}#colon;alert(1)"',
-        f'flowchart TD\n  A --> B\n  click A "#x6a;ava{"script"}:alert(1)"',
-        f'flowchart TD\n  A --> B\n  click A "#35;106;ava{"script"}:alert(1)"',
-        'flowchart TD\n  A --> B\n  click A "data#colon;text/html,evil"',
-    ):
-        sanitized = _sanitize_mermaid_block(payload)
-        assert "click A" not in sanitized, payload
-
-    # P1 #3: same-line click smuggling after B&C;, B&amp;, and B#123; stripped; bracket label preserved
-    for smuggled in (
-        f'flowchart TD\n  A --> B&C; click A "{js}:alert(1)"',
-        f'flowchart TD\n  A --> B&amp; click A "{js}:alert(1)"',
-        f'flowchart TD\n  A --> B#123; click A "{js}:alert(1)"',
-    ):
-        sanitized = _sanitize_mermaid_block(smuggled)
-        assert "click A" not in sanitized, smuggled
-    label_safe = _sanitize_mermaid_block("flowchart TD\n  A[Save &amp; click next] --> B")
-    assert "A[Save &amp; click next] --> B" in label_safe
-    assert len(_split_mermaid_statements("A[Save &amp; click next] --> B")) == 1
-
-    # P2 #11: legitimate URL/tooltip containing word 'call' preserved; trailing call blocked
-    safe_call = _sanitize_mermaid_block(
-        'flowchart TD\n  A --> B\n  click A "https://example.com/api-call" "Call Docs"\n'
-        '  click B href "https://example.com/call" "Call API" _blank'
-    )
-    assert 'click A "https://example.com/api-call" "Call Docs"' in safe_call
-    assert 'click B href "https://example.com/call" "Call API" _blank' in safe_call
-
-    trailing_call = _sanitize_mermaid_block('flowchart TD\n  A --> B\n  click A "https://example.com" call evil()')
-    assert "click A" not in trailing_call

@@ -34,7 +34,6 @@ vi.mock("@/lib/mermaid", () => ({
     // Intentionally omit viewBox so getSvgNaturalDimensions exercises getBBox() try/catch guard!
     svg: '<svg data-no-viewbox="true"><g id="flowchart-CNT_BILLING-0" class="node"><text>Billing Service</text></g></svg>',
   }),
-  sanitizeMermaidCode: (src: string) => src,
 }));
 
 function makeGenericPortalFixture(): PortalData {

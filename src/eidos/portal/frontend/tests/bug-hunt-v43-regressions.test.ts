@@ -14,7 +14,6 @@ import { ExplorationsView } from "@/components/views/ExplorationsView";
 import { HomeView } from "@/components/views/HomeView";
 import { MemoryView } from "@/components/views/MemoryView";
 import { renderMarkdown } from "@/lib/markdown";
-import { sanitizeMermaidCode } from "@/lib/mermaid";
 import {
   EntityLabelProvider,
   buildEntityLabelIndex,
@@ -327,51 +326,6 @@ describe("v0.43 Portal Frontend Regression Suite (Bugs 60-63, 67-69)", () => {
     const secondPre = blocks[1].querySelector("pre")!;
     expect(secondPre.previousElementSibling?.classList.contains("md-code-bar")).toBe(true);
     expect(secondPre.previousElementSibling?.textContent).toContain("python");
-  });
-
-  test("Bug 61: sanitizeMermaidCode blocks CR-only line endings, indented frontmatter, and unclosed directives", async () => {
-    // 1. Bare CR (\r) frontmatter + click bypass
-    const crPayload =
-      '---\rconfig:\r  securityLevel: loose\r---\rflowchart TD\r  A["Safe"] --> B["Next"]\r  click A "javascript:alert(1)"';
-    const crCleaned = sanitizeMermaidCode(crPayload);
-    expect(crCleaned).not.toContain("securityLevel");
-    expect(crCleaned).not.toContain("javascript:");
-    expect(crCleaned).toContain('A["Safe"] --> B["Next"]');
-
-    // 2. Indented YAML frontmatter (with matching indentation on both fences + leading blank line)
-    const indentedFm = [
-      "",
-      "  ---",
-      "  config:",
-      "    securityLevel: loose",
-      "  ---",
-      "  flowchart TD",
-      '    A["Safe"] --> B["Next"]',
-    ].join("\n");
-    const indentedCleaned = sanitizeMermaidCode(indentedFm);
-    expect(indentedCleaned).not.toContain("securityLevel");
-    expect(indentedCleaned).not.toContain("---");
-    expect(indentedCleaned).toContain("flowchart TD");
-
-    // 3. Unclosed %%{init: ...} directive at EOF (parsed by Mermaid v12.4.0 without closing }%%)
-    const unclosedDirective = [
-      "flowchart TD",
-      '  A["Safe"] --> B["Next"]',
-      '%%{init: {"securityLevel": "loose"}}',
-    ].join("\n");
-    const unclosedCleaned = sanitizeMermaidCode(unclosedDirective);
-    expect(unclosedCleaned).not.toContain("securityLevel");
-    expect(unclosedCleaned).not.toContain("%%{");
-    expect(unclosedCleaned).toContain('A["Safe"] --> B["Next"]');
-
-    // 4. Normal Mermaid comments remain intact and sanitized outputs pass real Mermaid v12.4.0 parse()
-    const withComment = "flowchart TD\n  %% safe comment\n  A --> B";
-    expect(sanitizeMermaidCode(withComment)).toContain("%% safe comment");
-
-    mermaid.initialize({ startOnLoad: false, securityLevel: "strict" });
-    await expect(mermaid.parse(crCleaned)).resolves.toBeTruthy();
-    await expect(mermaid.parse(indentedCleaned)).resolves.toBeTruthy();
-    await expect(mermaid.parse(unclosedCleaned)).resolves.toBeTruthy();
   });
 
   test("Bug 62: findMatchingSpecs never falls through on multi-segment explicit relative or root-escaping ../ paths", () => {
@@ -1027,25 +981,6 @@ describe("v0.43 Portal Frontend Regression Suite (Bugs 60-63, 67-69)", () => {
       expect(document.body.textContent).toContain("Procurement Lead");
     } finally {
       vi.useRealTimers();
-    }
-  });
-
-  test("F3: sanitizeMermaidCode blocks asymmetric indent, BOM, NBSP, and click-smuggled YAML frontmatter", async () => {
-    const payloads = [
-      "  ---\nconfig:\n  theme: forest\n  securityLevel: loose\n---\nflowchart TD\n  A --> B",
-      "---\nconfig:\n  theme: forest\n  securityLevel: loose\n  ---\nflowchart TD\n  A --> B",
-      "\uFEFF---\nconfig:\n  theme: forest\n  securityLevel: loose\n---\nflowchart TD\n  A --> B",
-      "\u00a0---\nconfig:\n  theme: forest\n  securityLevel: loose\n---\nflowchart TD\n  A --> B",
-      '\uFEFFclick A "javascript:alert(1)"\n\u00a0  ---\nconfig:\n  theme: forest\n  securityLevel: loose\n---\nflowchart TD\n  A --> B',
-    ];
-    mermaid.initialize({ startOnLoad: false, securityLevel: "strict" });
-    for (const raw of payloads) {
-      const cleaned = sanitizeMermaidCode(raw);
-      expect(cleaned).toBe("flowchart TD\n  A --> B");
-      expect(cleaned).not.toContain("securityLevel");
-      expect(cleaned).not.toContain("theme: forest");
-      expect(cleaned).not.toContain("javascript:");
-      await expect(mermaid.parse(cleaned)).resolves.toBeTruthy();
     }
   });
 

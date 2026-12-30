@@ -106,7 +106,6 @@ PORTAL_E2E_TESTS: frozenset[str] = frozenset(
 
 FRONTEND_CONSUMED_TESTS: frozenset[str] = frozenset(
     {
-        "tests/fixtures/mermaid_click_vectors.json",
         "tests/fixtures/mermaid_node_slug_vectors.json",
     }
 )

@@ -1,9 +1,7 @@
-"""Pure-stdlib Mermaid syntax primitives shared by SpecValidator and Portal sanitization (CMP-MERMAID-VALIDATOR).
+"""Pure-stdlib Mermaid syntax primitives for SpecValidator (CMP-MERMAID-VALIDATOR).
 
 Centralizes UTF-8 BOM/frontmatter stripping, inline ``%%`` comment stripping, and delimiter-aware
-``;`` statement splitting so spec-level structural validation (``core/spec/mermaid_validator.py``)
-and portal sanitization (``portal/mermaid_sanitize.py``) share one canonical lexer without violating
-C4 ``core -> portal`` import boundaries.
+``;`` statement splitting for spec-level structural validation (``core/spec/mermaid_validator.py``).
 """
 
 from __future__ import annotations

@@ -20,8 +20,7 @@ from eidos.core.lifecycle.initializer import init_repository
 from eidos.core.spec.parser import safe_load_yaml
 from eidos.portal.builder import build_static_portal
 from eidos.portal.generator import get_portal_data
-from eidos.portal.mermaid import _generate_c4_containers_mermaid
-from eidos.portal.mermaid_sanitize import _sanitize_mermaid_node_id
+from eidos.portal.mermaid import _generate_c4_containers_mermaid, _sanitize_mermaid_node_id
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 PORTAL_SCHEMA_PATH = REPO_ROOT / "assets" / "schemas" / "portal" / "portal-data.v1.schema.yaml"

@@ -21,7 +21,6 @@ from eidos.portal.mermaid import (
     _generate_c4_containers_mermaid,
     _generate_c4_context_mermaid,
     _generate_screen_state_mermaid,
-    _sanitize_mermaid_block,
     _sanitize_state_transition_label,
 )
 from eidos.portal.server import (
@@ -439,40 +438,6 @@ def test_bug_58_mermaid_v12_no_apostrophe_entities_and_state_transition_semicolo
         assert "&#x27;" not in diag, f"Found &#x27; in {name}:\n{diag}"
         ok, err = validate_mermaid_diagram(diag)
         assert ok, f"Diagram {name} failed Mermaid v12 validation: {err}\n{diag}"
-
-    # 4. _sanitize_mermaid_block strips bare-CR frontmatter, indented frontmatter, and unclosed directives
-    indented = "  ---\n  config:\n    securityLevel: loose\n  ---\nflowchart TD\n  A --> B"
-    assert _sanitize_mermaid_block(indented) == "flowchart TD\n  A --> B"
-    cr_only = '---\rconfig:\r  securityLevel: loose\r---\rflowchart TD\r  A --> B\r  click A "javascript:alert(1)"'
-    sanitized_cr = _sanitize_mermaid_block(cr_only)
-    assert "securityLevel" not in sanitized_cr and "javascript:" not in sanitized_cr and "A --> B" in sanitized_cr
-    unclosed = 'flowchart TD\n  A --> B\n%%{init: {"securityLevel": "loose"}}'
-    sanitized_unclosed = _sanitize_mermaid_block(unclosed)
-    assert "securityLevel" not in sanitized_unclosed and "A --> B" in sanitized_unclosed
-
-
-def test_f4_mermaid_frontmatter_asymmetric_indent_bom_nbsp_and_click_smuggling() -> None:
-    """F4: _sanitize_mermaid_block strips asymmetric-indent, BOM, NBSP, and click-smuggled YAML frontmatter."""
-    payloads = [
-        # Asymmetric opening indent (indented opening fence, zero-indented closing fence)
-        "  ---\nconfig:\n  theme: forest\n  securityLevel: loose\n---\nflowchart TD\n  A --> B",
-        # Asymmetric closing indent (zero-indented opening fence, indented closing fence)
-        "---\nconfig:\n  theme: forest\n  securityLevel: loose\n  ---\nflowchart TD\n  A --> B",
-        # Leading UTF-8 BOM before frontmatter
-        "\ufeff---\nconfig:\n  theme: forest\n  securityLevel: loose\n---\nflowchart TD\n  A --> B",
-        # Leading Unicode NBSP before frontmatter
-        "\u00a0---\nconfig:\n  theme: forest\n  securityLevel: loose\n---\nflowchart TD\n  A --> B",
-        # Click statement + BOM + NBSP smuggling frontmatter into line 1 after first pass
-        '\ufeffclick A "javascript:alert(1)"\n\u00a0  ---\nconfig:\n  theme: forest\n  securityLevel: loose\n---\nflowchart TD\n  A --> B',
-    ]
-    for raw in payloads:
-        sanitized = _sanitize_mermaid_block(raw)
-        assert sanitized == "flowchart TD\n  A --> B", f"Failed to sanitize {raw!r} -> {sanitized!r}"
-        assert "securityLevel" not in sanitized
-        assert "theme: forest" not in sanitized
-        assert "javascript:" not in sanitized
-        ok, err = validate_mermaid_diagram(sanitized)
-        assert ok, f"Sanitized Mermaid diagram failed validation: {err}\n{sanitized}"
 
 
 def test_bug_59_source_file_path_resolution_client_refs_and_colliding_screen_stems(tmp_path: Path) -> None:

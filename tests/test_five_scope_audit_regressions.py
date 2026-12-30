@@ -69,7 +69,6 @@ from eidos.portal.mermaid import (
     _escape_mermaid_html_text,
     _extract_or_generate_flow_mermaid,
     _generate_screen_state_mermaid,
-    _sanitize_mermaid_block,
 )
 
 runner = CliRunner()
@@ -1026,27 +1025,7 @@ def test_scope5_cli_robustness_limits_globs_and_markup_escaping(
 
 
 def test_scope5_portal_mermaid_sanitization_and_directives() -> None:
-    """Verify Mermaid click smuggling defenses (hex colors, backslash-quote, bare callback, HTML entities) and %% neutralization."""
-    # P1 #5: all 4 click bypasses stripped
-    s1 = _sanitize_mermaid_block('flowchart LR\n  A --> B\n  style A fill:#000; click A "javascript:alert(1)"')
-    assert "click" not in s1.lower() and "style A fill:#000" in s1
-
-    s2 = _sanitize_mermaid_block("flowchart LR\n  classDef x fill:#334155; click A call evil()")
-    assert "click" not in s2.lower() and "classDef x fill:#334155" in s2
-
-    s3 = _sanitize_mermaid_block('flowchart LR\n  A["foo\\"]; click A "javascript:alert(1)"')
-    assert "click" not in s3.lower()
-
-    s4 = _sanitize_mermaid_block('flowchart LR\n  A --> B\n  click A evilCallback "Click me"')
-    assert "click" not in s4.lower()
-
-    s5 = _sanitize_mermaid_block('flowchart LR\n  A --> B\n  click A "jav&#x61;script:alert(1)"')
-    assert "click" not in s5.lower()
-
-    # Legitimate https click URL is preserved
-    s_safe = _sanitize_mermaid_block('flowchart LR\n  A --> B\n  click A "https://example.com" "Docs"')
-    assert 'click A "https://example.com"' in s_safe
-
+    """Verify iterative %% directive neutralization in generated state transitions, HTML labels, and flow diagrams."""
     # P2 #17: iterative %% collapse in state transitions, HTML labels, and post-humanize flow diagrams
     state_mmd = _generate_screen_state_mermaid(
         "SCR-1",

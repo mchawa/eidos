@@ -13,7 +13,6 @@ import {
   getConfiguredMermaid,
   loadMermaid,
   renderMermaidSvg,
-  sanitizeMermaidCode,
 } from "@/lib/mermaid";
 import { isSpecDocumentPath, looksLikeSpecId, resolveSpecTarget } from "@/lib/specNav";
 
@@ -184,22 +183,16 @@ describe("INV-PORTAL-READING-ERGONOMICS: markdown-it reader", () => {
     expect(html).not.toMatch(/href="javascript:/i);
   });
 
-  test("INV-PORTAL-XSS-AND-SERVER-ISOLATION: Mermaid config enforces strict securityLevel and strips unsafe directives", () => {
-    expect(buildMermaidConfig(true).securityLevel).toBe("strict");
-    expect(buildMermaidConfig(false).securityLevel).toBe("strict");
-    const sanitized = sanitizeMermaidCode(
-      [
-        '%%{init: {"securityLevel": "loose"}}%%',
-        "flowchart TD",
-        '  A["Safe"] --> B["Node"]; click A "javascript:alert(1)"',
-        "  click A call alert()",
-        '  click B "javascript:alert(1)"',
-      ].join("\n"),
-    );
-    expect(sanitized).not.toContain("securityLevel");
-    expect(sanitized).not.toContain("call alert");
-    expect(sanitized).not.toContain("javascript:");
-    expect(sanitized).toContain('A["Safe"] --> B["Node"]');
+  test("INV-PORTAL-XSS-AND-SERVER-ISOLATION: Mermaid config enforces strict securityLevel, secure keys, and dompurifyConfig", () => {
+    for (const dark of [true, false]) {
+      const cfg = buildMermaidConfig(dark);
+      expect(cfg.securityLevel).toBe("strict");
+      expect(cfg.secure).toContain("securityLevel");
+      expect(cfg.secure).toContain("themeCSS");
+      expect(cfg.secure).toContain("dompurifyConfig");
+      expect(cfg.dompurifyConfig?.SANITIZE_DOM).toBe(true);
+      expect(cfg.dompurifyConfig?.ALLOW_DATA_ATTR).toBe(false);
+    }
   });
 
   test("outline ids equal the rendered heading ids (levels 2 and 3)", async () => {
@@ -475,7 +468,7 @@ describe("INV-PORTAL-DOCUMENT-MERMAID-RENDERING: token Mermaid extraction, seria
       expect(rendered.html).toContain('class="md-mermaid-slot"');
 
       for (const block of rendered.mermaidBlocks) {
-        const parsed = await mermaid.parse(sanitizeMermaidCode(block.code));
+        const parsed = await mermaid.parse(block.code);
         expect(parsed, `${rel} block #${block.index} must pass mermaid.parse()`).toBeTruthy();
       }
     }
@@ -483,9 +476,6 @@ describe("INV-PORTAL-DOCUMENT-MERMAID-RENDERING: token Mermaid extraction, seria
 
   test("renderMermaidSvg serializes concurrent renders, tracks theme switches, rejects empty input, and removes orphan #d<id> error nodes", async () => {
     await expect(renderMermaidSvg("empty", "   ", true)).rejects.toThrow(/Empty Mermaid/);
-    await expect(
-      renderMermaidSvg("directive-only", '%%{init: {"securityLevel": "loose"}}%%', false),
-    ).rejects.toThrow(/Empty Mermaid/);
 
     const mermaid = await loadMermaid();
     const initSpy = vi.spyOn(mermaid, "initialize").mockImplementation(() => undefined);

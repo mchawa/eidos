@@ -104,28 +104,19 @@ from eidos.core.workspace.config_models import (
     WorkspaceTestsConfig as WorkspaceTestsConfig,
 )
 from eidos.core.workspace.config_validation import (
-    _ambient_stop_ancestors as _ambient_stop_ancestors,
-)
-from eidos.core.workspace.config_validation import (
     _brace_expansion_exceeds_limit as _brace_expansion_exceeds_limit,
 )
 from eidos.core.workspace.config_validation import (
     _check_config_symlink_and_containment as _check_config_symlink_and_containment,
 )
 from eidos.core.workspace.config_validation import (
-    _find_enclosing_git_root_for_path as _find_enclosing_git_root_for_path,
+    _find_nearest_git_root as _find_nearest_git_root,
 )
 from eidos.core.workspace.config_validation import (
     _find_non_finite_floats as _find_non_finite_floats,
 )
 from eidos.core.workspace.config_validation import (
-    _find_symlink_below_git_root as _find_symlink_below_git_root,
-)
-from eidos.core.workspace.config_validation import (
     _find_symlink_parent_for_config as _find_symlink_parent_for_config,
-)
-from eidos.core.workspace.config_validation import (
-    _find_tainted_pwd_symlink_for_path as _find_tainted_pwd_symlink_for_path,
 )
 from eidos.core.workspace.config_validation import (
     _flatten_schema_properties as _flatten_schema_properties,
@@ -141,9 +132,6 @@ from eidos.core.workspace.config_validation import (
 )
 from eidos.core.workspace.config_validation import (
     _is_junction_path as _is_junction_path,
-)
-from eidos.core.workspace.config_validation import (
-    _is_root_mount_exemption as _is_root_mount_exemption,
 )
 from eidos.core.workspace.config_validation import (
     _is_symlink_or_junction as _is_symlink_or_junction,
@@ -645,9 +633,7 @@ def init_config_file(eidos_dir: Path, *, force: bool = False) -> Path:
         raise FileExistsError(
             f"Specifications directory '{raw_dir}' is a symbolic link; refusing to write configuration through symlink."
         )
-    effective_repo_root = _find_enclosing_git_root_for_path(
-        uncollapsed_dir, include_self=False, stop_at_hostile_symlink=True
-    )
+    effective_repo_root = _find_nearest_git_root(norm_dir)
     sym_parent = _find_symlink_parent_for_config(raw_dir / CONFIG_FILENAME, repo_root=effective_repo_root)
     if sym_parent is not None:
         raise FileExistsError(

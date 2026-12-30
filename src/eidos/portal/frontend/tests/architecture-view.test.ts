@@ -25,7 +25,6 @@ vi.mock("@/lib/mermaid", () => ({
     }
     return { svg: '<svg data-mock-mermaid="true" viewBox="0 0 200 100"><g class="node"></g></svg>' };
   },
-  sanitizeMermaidCode: (src: string) => src,
 }));
 
 const RAW_ENTITY_ID_RE =

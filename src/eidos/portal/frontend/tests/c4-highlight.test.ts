@@ -68,7 +68,6 @@ vi.mock("@/lib/mermaid", () => ({
     render: async () => ({ svg: MOCK_SVG }),
   }),
   renderMermaidSvg: async () => ({ svg: MOCK_SVG }),
-  sanitizeMermaidCode: (src: string) => src,
 }));
 
 function createSvgElement(markup: string): SVGElement {
