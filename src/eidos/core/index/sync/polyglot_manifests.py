@@ -80,6 +80,9 @@ from eidos.core.index.sync.ts_config import (
 from eidos.core.index.sync.ts_config import (
     parse_jsonc as parse_jsonc,
 )
+from eidos.core.index.sync.ts_config import (
+    resolve_tsconfig_graph as resolve_tsconfig_graph,
+)
 from eidos.core.workspace.config import load_repo_config_with_errors
 from eidos.core.workspace.project import (
     STANDARD_EXCLUDED_DIRS,

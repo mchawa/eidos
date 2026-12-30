@@ -232,96 +232,110 @@ def match_markdown_fence_open(line: str, *, max_indent: int | None = None) -> tu
     return match_fence_open(line, max_indent=max_indent)
 
 
+_MAX_MARKDOWN_STRIP_PASSES = 32
+
+
 def strip_markdown_comments(text: str) -> str:
     """Strip HTML comments (``<!-- ... -->``) outside CommonMark fenced code blocks and inline code spans."""
     if not text or "<!--" not in text:
         return text
-    line_pairs = split_commonmark_lines(text)
-    fence_ranges = find_code_block_line_ranges(text, include_indented=False, neutralize_inline_tildes=True)
+    current = text.lstrip("\ufeff")
+    bom_prefix = text[: len(text) - len(current)]
 
-    out: list[str] = []
-    r_idx = 0
-    r_len = len(fence_ranges)
-    in_comment = False
+    for _ in range(_MAX_MARKDOWN_STRIP_PASSES):
+        if not current or "<!--" not in current:
+            break
+        line_pairs = split_commonmark_lines(current)
+        fence_ranges = find_code_block_line_ranges(current, include_indented=False, neutralize_inline_tildes=True)
 
-    for line_idx, (line_no_nl, nl) in enumerate(line_pairs):
-        while r_idx < r_len and fence_ranges[r_idx][1] <= line_idx:
-            r_idx += 1
-        in_fence = r_idx < r_len and fence_ranges[r_idx][0] <= line_idx < fence_ranges[r_idx][1]
-        if in_fence and not in_comment:
-            out.append(line_no_nl + nl)
-            continue
+        out: list[str] = []
+        r_idx = 0
+        r_len = len(fence_ranges)
+        in_comment = False
 
-        if not in_comment and "<!--" not in line_no_nl:
-            out.append(line_no_nl + nl)
-            continue
-
-        # Pre-index backtick runs once per line in O(len(line)) for CommonMark §6.1 O(N) inline code spans.
-        runs_by_len: dict[int, list[tuple[int, int]]] = {}
-        cursor_by_len: dict[int, int] = {}
-        n = len(line_no_nl)
-        if "`" in line_no_nl:
-            p = 0
-            while p < n:
-                if line_no_nl[p] == "`":
-                    q = p + 1
-                    while q < n and line_no_nl[q] == "`":
-                        q += 1
-                    runs_by_len.setdefault(q - p, []).append((p, q))
-                    p = q
-                else:
-                    p += 1
-
-        buf: list[str] = []
-        i = 0
-        saw_comment = in_comment
-        while i < n:
-            if in_comment:
-                close_pos = line_no_nl.find("-->", i)
-                if close_pos == -1:
-                    i = n
-                    break
-                in_comment = False
-                i = close_pos + 3
+        for line_idx, (line_no_nl, nl) in enumerate(line_pairs):
+            while r_idx < r_len and fence_ranges[r_idx][1] <= line_idx:
+                r_idx += 1
+            in_fence = r_idx < r_len and fence_ranges[r_idx][0] <= line_idx < fence_ranges[r_idx][1]
+            if in_fence and not in_comment:
+                out.append(line_no_nl + nl)
                 continue
-            if line_no_nl[i] == "`":
-                j = i + 1
-                while j < n and line_no_nl[j] == "`":
-                    j += 1
-                k = j - i
-                bucket = runs_by_len.get(k, ())
-                c = cursor_by_len.get(k, 0)
-                b_len = len(bucket)
-                while c < b_len and bucket[c][0] <= i:
-                    c += 1
-                cursor_by_len[k] = c
-                if c < b_len:
-                    c_end = bucket[c][1]
-                    buf.append(line_no_nl[i:c_end])
-                    cursor_by_len[k] = c + 1
-                    i = c_end
-                else:
-                    buf.append(line_no_nl[i:j])
-                    i = j
-                continue
-            if line_no_nl.startswith("<!--", i):
-                saw_comment = True
-                close_pos = line_no_nl.find("-->", i + 4)
-                if close_pos == -1:
-                    in_comment = True
-                    i = n
-                    break
-                i = close_pos + 3
-                continue
-            buf.append(line_no_nl[i])
-            i += 1
 
-        rendered = "".join(buf)
-        if saw_comment and not rendered.strip():
-            continue
-        out.append(rendered + nl)
+            if not in_comment and "<!--" not in line_no_nl:
+                out.append(line_no_nl + nl)
+                continue
 
-    return "".join(out)
+            # Pre-index backtick runs once per line in O(len(line)) for CommonMark §6.1 O(N) inline code spans.
+            runs_by_len: dict[int, list[tuple[int, int]]] = {}
+            cursor_by_len: dict[int, int] = {}
+            n = len(line_no_nl)
+            if "`" in line_no_nl:
+                p = 0
+                while p < n:
+                    if line_no_nl[p] == "`":
+                        q = p + 1
+                        while q < n and line_no_nl[q] == "`":
+                            q += 1
+                        runs_by_len.setdefault(q - p, []).append((p, q))
+                        p = q
+                    else:
+                        p += 1
+
+            buf: list[str] = []
+            i = 0
+            saw_comment = in_comment
+            while i < n:
+                if in_comment:
+                    close_pos = line_no_nl.find("-->", i)
+                    if close_pos == -1:
+                        i = n
+                        break
+                    in_comment = False
+                    i = close_pos + 3
+                    continue
+                if line_no_nl[i] == "`":
+                    j = i + 1
+                    while j < n and line_no_nl[j] == "`":
+                        j += 1
+                    k = j - i
+                    bucket = runs_by_len.get(k, ())
+                    c = cursor_by_len.get(k, 0)
+                    b_len = len(bucket)
+                    while c < b_len and bucket[c][0] <= i:
+                        c += 1
+                    cursor_by_len[k] = c
+                    if c < b_len:
+                        c_end = bucket[c][1]
+                        buf.append(line_no_nl[i:c_end])
+                        cursor_by_len[k] = c + 1
+                        i = c_end
+                    else:
+                        buf.append(line_no_nl[i:j])
+                        i = j
+                    continue
+                if line_no_nl.startswith("<!--", i):
+                    saw_comment = True
+                    close_pos = line_no_nl.find("-->", i + 4)
+                    if close_pos == -1:
+                        in_comment = True
+                        i = n
+                        break
+                    i = close_pos + 3
+                    continue
+                buf.append(line_no_nl[i])
+                i += 1
+
+            rendered = "".join(buf)
+            if saw_comment and not rendered.strip():
+                continue
+            out.append(rendered + nl)
+
+        rendered_doc = "".join(out)
+        if rendered_doc == current:
+            break
+        current = rendered_doc
+
+    return bom_prefix + current
 
 
 def _neutralize_unclosed_fences(text: str) -> str:
@@ -378,29 +392,37 @@ def strip_markdown_fenced_blocks(text: str) -> str:
     """Strip CommonMark fenced code blocks (`` ``` `` and ``~~~``) from Markdown text, including list/blockquote fences."""
     if not text or ("```" not in text and "~~~" not in text):
         return text
-    line_pairs = split_commonmark_lines(text)
-    total_lines = len(line_pairs)
-    ranges: list[tuple[int, int]] = []
-    for block in iter_markdown_fence_blocks(text, neutralize_inline_tildes=True):
-        # Strip closed and container-bounded fences, never letting a lone unclosed fence swallow to EOF.
-        if block.closed or block.end_line < total_lines:
-            start = max(0, block.start_line)
-            end = min(total_lines, block.end_line)
-            if start < end:
-                ranges.append((start, end))
-    if not ranges:
-        return text
-    ranges.sort()
-    out: list[str] = []
-    r_idx = 0
-    r_len = len(ranges)
-    for idx, (body, ending) in enumerate(line_pairs):
-        while r_idx < r_len and ranges[r_idx][1] <= idx:
-            r_idx += 1
-        if r_idx < r_len and ranges[r_idx][0] <= idx < ranges[r_idx][1]:
-            continue
-        out.append(body + ending)
-    return "".join(out)
+    current = text.lstrip("\ufeff")
+    bom_prefix = text[: len(text) - len(current)]
+
+    for _ in range(_MAX_MARKDOWN_STRIP_PASSES):
+        if not current or ("```" not in current and "~~~" not in current):
+            break
+        line_pairs = split_commonmark_lines(current)
+        total_lines = len(line_pairs)
+        ranges: list[tuple[int, int]] = []
+        for block in iter_markdown_fence_blocks(current, neutralize_inline_tildes=True):
+            # Strip closed and container-bounded fences, never letting a lone unclosed fence swallow to EOF.
+            if block.closed or block.end_line < total_lines:
+                start = max(0, block.start_line)
+                end = min(total_lines, block.end_line)
+                if start < end:
+                    ranges.append((start, end))
+        if not ranges:
+            break
+        ranges.sort()
+        out: list[str] = []
+        r_idx = 0
+        r_len = len(ranges)
+        for idx, (body, ending) in enumerate(line_pairs):
+            while r_idx < r_len and ranges[r_idx][1] <= idx:
+                r_idx += 1
+            if r_idx < r_len and ranges[r_idx][0] <= idx < ranges[r_idx][1]:
+                continue
+            out.append(body + ending)
+        current = "".join(out)
+
+    return bom_prefix + current
 
 
 def scan_markdown_h2_sections(body: str) -> tuple[list[tuple[str, str]], bool]:

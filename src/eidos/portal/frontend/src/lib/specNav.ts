@@ -175,6 +175,20 @@ export function specPathSegmentsMatchResolved(
   return equalSegments(specSegs.slice(1), resolvedSegs, caseInsensitive);
 }
 
+function hasRootedParentEscape(rootedPath: string): boolean {
+  let depth = 0;
+  for (const seg of rootedPath.split("/")) {
+    if (!seg || seg === ".") continue;
+    if (seg === "..") {
+      if (depth === 0) return true;
+      depth -= 1;
+    } else {
+      depth += 1;
+    }
+  }
+  return false;
+}
+
 /** Resolve a raw xref target to a spec of the catalog (by ID first, then source-relative path, then suffix). */
 export function resolveSpecTarget<T extends SpecLike>(
   specs: T[],
@@ -213,6 +227,7 @@ export function resolveSpecTarget<T extends SpecLike>(
   if (!decodedPath || decodedPath.startsWith("//")) return undefined;
 
   const isRootedTarget = decodedPath.startsWith("/");
+  if (isRootedTarget && hasRootedParentEscape(decodedPath)) return undefined;
   const eidosIdx = isRootedTarget ? decodedPath.lastIndexOf("/eidos/") : -1;
   const normalizedDocTarget =
     eidosIdx >= 0
@@ -222,9 +237,12 @@ export function resolveSpecTarget<T extends SpecLike>(
       : decodedPath;
 
   const normSource = sourcePath ? normalizeSourcePath(sourcePath) : "";
+  const hasParentTraversal = normalizedDocTarget.split("/").includes("..");
   const isExplicitRelative =
     !isRootedTarget &&
-    (normalizedDocTarget.startsWith("./") || normalizedDocTarget.startsWith("../"));
+    (normalizedDocTarget.startsWith("./") ||
+      normalizedDocTarget.startsWith("../") ||
+      hasParentTraversal);
 
   if (normSource && !isRootedTarget) {
     const resolved = resolveRelativeSpecSegmentsNormalized(normalizedDocTarget, normSource);

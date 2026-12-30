@@ -245,23 +245,27 @@ def build_fts_match_query(text: str, operator: str = "OR", expand_synonyms: bool
         op_norm = "OR"
     raw_terms: dict[str, None] = {}
     filtered_terms: dict[str, None] = {}
+    has_filtered_part = False
     for tok in re.findall(r"\w+", text or ""):
         parts = split_identifier(tok)
         for part in parts:
             raw_terms.setdefault(part, None)
             if len(part) > 1 and part not in _FTS_STOP_WORDS:
                 filtered_terms.setdefault(part, None)
+                has_filtered_part = True
         if "_" not in tok and (op_norm == "OR" or len(parts) <= 1):
             lowered = tok.lower()
             raw_terms.setdefault(lowered, None)
             if len(lowered) > 1 and lowered not in _FTS_STOP_WORDS:
                 filtered_terms.setdefault(lowered, None)
+                if len(parts) <= 1:
+                    has_filtered_part = True
     if expand_synonyms and op_norm == "OR":
         for syn in expand_architectural_synonyms(text).split():
             if len(syn) > 1 and syn not in _FTS_STOP_WORDS:
                 filtered_terms.setdefault(syn, None)
                 raw_terms.setdefault(syn, None)
-    active_terms = filtered_terms if filtered_terms else raw_terms
+    active_terms = filtered_terms if has_filtered_part else raw_terms
     joiner = f" {op_norm} "
     return joiner.join(f'"{term}"*' for term in active_terms)
 

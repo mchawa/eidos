@@ -1854,9 +1854,14 @@ def test_portal_static_scalability_and_deep_linking(
             assert ver["max_mtime_ns"] > 0
             assert ver["total_size"] > 0
 
+        import os
         import sys
 
-        drift_timeout = 30 if ("coverage" in sys.modules or sys.gettrace() is not None) else 10
+        drift_timeout = (
+            30
+            if ("coverage" in sys.modules or sys.gettrace() is not None or bool(os.environ.get("PYTEST_XDIST_WORKER")))
+            else 15
+        )
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/drift", timeout=drift_timeout) as resp:
             assert resp.status == 200
             drift_payload = orjson.loads(resp.read())

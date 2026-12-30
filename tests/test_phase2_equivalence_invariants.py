@@ -8,12 +8,14 @@ Verifies executable equivalence oracles across paired execution paths:
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 import re
 import shutil
 import sqlite3
 import tempfile
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -23,6 +25,7 @@ from hypothesis import strategies as st
 
 from eidos.core.index.graph import graph_index as gi_mod
 from eidos.core.index.graph.graph_index import ArchitecturalIndex
+from eidos.core.spec.boundary_validator import evaluate_boundary_rules, format_boundary_violation_message
 from eidos.core.spec.parser import safe_dump_yaml, safe_load_yaml
 from eidos.core.spec.validator import SpecValidator
 from eidos.core.workspace.config import load_repo_config_with_errors, parse_config_yaml_text
@@ -970,6 +973,17 @@ def test_inv_drift_live_vs_snapshot_equivalence() -> None:
             also_edit_other_scope=True,
             stage_changes=False,
         )
+        @example(
+            target_scope="root",
+            mark_generated=False,
+            local_sub_gitattrs=False,
+            add_real_forbidden=False,
+            add_gen_forbidden=False,
+            edit_kind="structural_with_spec",
+            memory_mode="expired",
+            also_edit_other_scope=False,
+            stage_changes=False,
+        )
         def _check(
             target_scope: str,
             mark_generated: bool,
@@ -1161,6 +1175,7 @@ def test_inv_drift_live_vs_snapshot_equivalence() -> None:
         "tier4_sibling_test",
         "untouched_consumer",
         "mem:fresh",
+        "mem:expired",
         "mem:stale",
     }
     assert expected_signals.issubset(observed_signals), (
@@ -1619,3 +1634,619 @@ def test_cochange_gitattributes_invalidation_and_snapshot_parity() -> None:
             assert live_res.affected_tests == []
         finally:
             _close_indexes_under(base)
+
+
+# =============================================================================
+# Phase 3B Pure Seam Algebra PBTs: evaluate_boundary_rules (Zero Git / SQLite)
+# =============================================================================
+
+_BOUNDARY_CONTAINERS: tuple[str, ...] = ("CNT-UI", "CNT-SVC", "CNT-CORE", "CNT-DB")
+_BOUNDARY_TIERS: tuple[str, ...] = ("presentation", "service", "core", "persistence")
+_BOUNDARY_CMP_TO_CNT: dict[str, str] = {
+    "CMP-UI-1": "CNT-UI",
+    "CMP-UI-2": "CNT-UI",
+    "CMP-SVC-1": "CNT-SVC",
+    "CMP-CORE-1": "CNT-CORE",
+    "CMP-DB-1": "CNT-DB",
+}
+_BOUNDARY_ENTITIES: tuple[str, ...] = (*_BOUNDARY_CONTAINERS, *_BOUNDARY_CMP_TO_CNT.keys())
+
+
+@dataclass(frozen=True)
+class _RuleObj:
+    allow: tuple[str, ...] = ()
+    deny: tuple[str, ...] = ()
+    spec_path: str = ""
+
+
+def _entity_container(ent_id: str) -> str:
+    return ent_id if ent_id.startswith("CNT-") else _BOUNDARY_CMP_TO_CNT.get(ent_id, "")
+
+
+@st.composite
+def _coupling_row_st(draw: st.DrawFn) -> dict[str, Any]:
+    src_ent = draw(st.sampled_from(_BOUNDARY_ENTITIES))
+    dst_ent = draw(st.sampled_from(_BOUNDARY_ENTITIES))
+    src_cnt = _entity_container(src_ent)
+    dst_cnt = _entity_container(dst_ent)
+    src_file = draw(st.sampled_from(["src/a.py", "src/b.py", "src/c.ts", "src/d.py"]))
+    line_start = draw(st.integers(min_value=1, max_value=12))
+    target_ref = draw(st.sampled_from(["mod.x", "mod.y", "mod.z"]))
+    provenance = draw(st.sampled_from(["ast_import", "http_call"]))
+    return {
+        "source_entity_id": src_ent,
+        "target_entity_id": dst_ent,
+        "source_cnt_id": src_cnt,
+        "target_cnt_id": dst_cnt,
+        "provenance": provenance,
+        "src_file": src_file,
+        "line_start": line_start,
+        "target_ref": target_ref,
+    }
+
+
+@st.composite
+def _disjoint_allow_deny_st(
+    draw: st.DrawFn,
+    universe: tuple[str, ...],
+) -> tuple[list[str], list[str]]:
+    mode = draw(st.sampled_from(["allow_only", "deny_only", "both"]))
+    if mode == "allow_only":
+        allow = draw(st.lists(st.sampled_from(universe), min_size=1, max_size=2, unique=True))
+        return allow, []
+    if mode == "deny_only":
+        deny = draw(st.lists(st.sampled_from(universe), min_size=1, max_size=2, unique=True))
+        return [], deny
+    allow = draw(st.lists(st.sampled_from(universe), min_size=1, max_size=2, unique=True))
+    remaining = [u for u in universe if u not in allow]
+    deny = draw(st.lists(st.sampled_from(remaining), min_size=1, max_size=2, unique=True)) if remaining else []
+    return allow, deny
+
+
+@st.composite
+def _boundary_scenario_st(draw: st.DrawFn) -> dict[str, Any]:
+    rule_focus = draw(st.sampled_from(["mixed", "tier_only", "component_only"]))
+
+    container_tiers: dict[str, str] = {}
+    for cnt in _BOUNDARY_CONTAINERS:
+        tier = draw(st.sampled_from(_BOUNDARY_TIERS if rule_focus == "tier_only" else (*_BOUNDARY_TIERS, "")))
+        if tier:
+            container_tiers[cnt] = tier
+
+    container_boundaries: dict[str, dict[str, Any]] = {}
+    if rule_focus == "mixed":
+        for cnt in _BOUNDARY_CONTAINERS:
+            if draw(st.booleans()):
+                allow, deny = draw(_disjoint_allow_deny_st(_BOUNDARY_CONTAINERS))
+                container_boundaries[cnt] = {
+                    "allow": allow,
+                    "deny": deny,
+                    "spec_path": f"eidos/architecture/containers/{cnt.lower()}.md",
+                }
+
+    component_boundaries: dict[str, dict[str, Any]] = {}
+    if rule_focus in ("mixed", "component_only"):
+        for cmp_id in _BOUNDARY_CMP_TO_CNT:
+            if draw(st.booleans()):
+                allow, deny = draw(_disjoint_allow_deny_st(_BOUNDARY_ENTITIES))
+                component_boundaries[cmp_id] = {
+                    "allow": allow,
+                    "deny": deny,
+                    "spec_path": f"eidos/architecture/components/{cmp_id.lower()}.md",
+                }
+
+    tier_rules: dict[str, dict[str, Any]] = {}
+    if rule_focus in ("mixed", "tier_only"):
+        for t in _BOUNDARY_TIERS:
+            if draw(st.booleans()):
+                allow, deny = draw(_disjoint_allow_deny_st(_BOUNDARY_TIERS))
+                tier_rules[t] = {"allow": allow, "deny": deny}
+
+    enforce_declared = draw(st.booleans()) if rule_focus == "mixed" else False
+    all_cnt_pairs = [(s, d) for s in _BOUNDARY_CONTAINERS for d in _BOUNDARY_CONTAINERS if s != d]
+    declared_pairs = draw(st.lists(st.sampled_from(all_cnt_pairs), max_size=5, unique=True))
+
+    # Draw a compact active pair pool (1-3 pairs) so non-empty scenarios naturally accumulate
+    # multiple distinct sites per pair, exercising ratchet violations (obs > max_imports >= 1),
+    # exact ceiling matches, and shrink candidates while still testing empty coupling lists.
+    hot_pairs = draw(
+        st.lists(
+            st.tuples(st.sampled_from(_BOUNDARY_ENTITIES), st.sampled_from(_BOUNDARY_ENTITIES)),
+            min_size=1,
+            max_size=3,
+            unique=True,
+        )
+    )
+    hot_coupling_st = st.builds(
+        lambda pair, src_file, line_start, target_ref, provenance: {
+            "source_entity_id": pair[0],
+            "target_entity_id": pair[1],
+            "source_cnt_id": _entity_container(pair[0]),
+            "target_cnt_id": _entity_container(pair[1]),
+            "provenance": provenance,
+            "src_file": src_file,
+            "line_start": line_start,
+            "target_ref": target_ref,
+        },
+        st.sampled_from(hot_pairs),
+        st.sampled_from(["src/a.py", "src/b.py", "src/c.ts", "src/d.py"]),
+        st.integers(min_value=1, max_value=12),
+        st.sampled_from(["mod.x", "mod.y", "mod.z"]),
+        st.sampled_from(["ast_import", "http_call"]),
+    )
+    couplings = draw(
+        st.one_of(
+            st.lists(hot_coupling_st, min_size=4, max_size=12),
+            st.lists(hot_coupling_st, min_size=1, max_size=6),
+            st.lists(hot_coupling_st, min_size=0, max_size=2),
+        )
+    )
+    extra_couplings = draw(st.lists(st.one_of(hot_coupling_st, _coupling_row_st()), min_size=0, max_size=4))
+
+    active_pairs = sorted(
+        {
+            pair
+            for c in couplings
+            for pair in (
+                (str(c["source_cnt_id"]), str(c["target_cnt_id"])),
+                (str(c["source_entity_id"]), str(c["target_entity_id"])),
+                (str(c["source_entity_id"]), str(c["target_cnt_id"])),
+            )
+            if pair[0] != pair[1]
+        }
+    )
+    fallback_pool = [
+        (s, d) for s in (*_BOUNDARY_ENTITIES, "CNT-RETIRED") for d in (*_BOUNDARY_ENTITIES, "CNT-GONE") if s != d
+    ]
+    ratchet_pair_pool = active_pairs + [p for p in fallback_pool[:6] if p not in active_pairs]
+    ratchet_pairs = draw(st.lists(st.sampled_from(ratchet_pair_pool), max_size=4, unique=True))
+    ratchet_list: list[dict[str, Any]] = []
+    for r_src, r_dst in ratchet_pairs:
+        ratchet_list.append(
+            {
+                "source": r_src,
+                "target": r_dst,
+                "max_imports": draw(st.integers(min_value=0, max_value=4)),
+                "reason": f"ratchet {r_src}->{r_dst}",
+                "spec_path": "eidos/architecture/system-architecture.md",
+            }
+        )
+
+    perm_shift = draw(st.integers(min_value=0, max_value=11))
+    ratchet_bump = draw(st.integers(min_value=1, max_value=3))
+    return {
+        "couplings": couplings,
+        "extra_couplings": extra_couplings,
+        "container_boundaries": container_boundaries,
+        "component_boundaries": component_boundaries,
+        "container_tiers": container_tiers,
+        "component_to_container": dict(_BOUNDARY_CMP_TO_CNT),
+        "tier_rules": tier_rules,
+        "enforce_declared_containers": enforce_declared,
+        "declared_container_pairs": declared_pairs,
+        "ratchet_baseline": ratchet_list,
+        "perm_shift": perm_shift,
+        "ratchet_bump": ratchet_bump,
+    }
+
+
+def _assert_boundary_outputs_well_formed(
+    violations: list[dict[str, Any]],
+    shrink_candidates: list[dict[str, Any]],
+    ratchet_ceilings: dict[tuple[str, str], int],
+) -> None:
+    viol_pairs: set[tuple[str, str]] = set()
+    for v in violations:
+        pair = (str(v["source"]), str(v["target"]))
+        assert pair not in viol_pairs, f"Duplicate violation pair {pair}"
+        viol_pairs.add(pair)
+        obs = int(v["observed_imports"])
+        max_imp = int(v["max_imports"])
+        assert obs > max_imp >= 0
+        assert obs == int(v["total_evidence"]) == len(v["evidence"])
+        ev_sort_keys: list[tuple[str, int, str]] = []
+        for ev_str in v["evidence"]:
+            loc, sep, target_ref = str(ev_str).partition(" -> ")
+            assert sep == " -> "
+            src_file, colon, line_str = loc.rpartition(":")
+            assert colon == ":"
+            ev_sort_keys.append((src_file, int(line_str), target_ref))
+        assert ev_sort_keys == sorted(ev_sort_keys)
+        assert str(v["rule"]).strip() != ""
+        msg = format_boundary_violation_message(v)
+        assert v["rule"] in msg and v["source"] in msg and v["target"] in msg
+        if pair in ratchet_ceilings:
+            assert max_imp == ratchet_ceilings[pair]
+        else:
+            assert max_imp == 0
+
+    shrink_pairs: set[tuple[str, str]] = set()
+    for sc in shrink_candidates:
+        pair = (str(sc["source"]), str(sc["target"]))
+        assert pair not in shrink_pairs, f"Duplicate shrink candidate pair {pair}"
+        shrink_pairs.add(pair)
+        assert pair in ratchet_ceilings, f"Shrink candidate {pair} absent from ratchet_baseline"
+        obs = int(sc["observed_imports"])
+        max_imp = int(sc["max_imports"])
+        assert max_imp == ratchet_ceilings[pair]
+        assert int(sc["suggested_max_imports"]) == obs
+        assert obs >= 0
+        if obs == 0:
+            assert sc["action"] == "remove_entry"
+            assert max_imp >= 0
+        else:
+            assert obs < max_imp
+            assert sc["action"] == f"lower max_imports to {obs}"
+
+    assert viol_pairs.isdisjoint(shrink_pairs), (
+        f"Overlap between violations and shrink candidates: {viol_pairs & shrink_pairs}"
+    )
+
+
+def test_pbt_evaluate_boundary_rules_algebra_and_monotonicity() -> None:
+    """High-example pure PBT verifying algebra, parity, non-mutation, and monotonicity of evaluate_boundary_rules."""
+    observed: set[str] = set()
+
+    @settings(max_examples=200, deadline=None, derandomize=True)
+    @given(scenario=_boundary_scenario_st())
+    def _check(scenario: dict[str, Any]) -> None:
+        couplings = scenario["couplings"]
+        extra_couplings = scenario["extra_couplings"]
+        cnt_bounds = scenario["container_boundaries"]
+        cmp_bounds = scenario["component_boundaries"]
+        cnt_tiers = scenario["container_tiers"]
+        cmp_to_cnt = scenario["component_to_container"]
+        tier_rules = scenario["tier_rules"]
+        enforce_declared = scenario["enforce_declared_containers"]
+        declared_pairs = scenario["declared_container_pairs"]
+        ratchet_list = scenario["ratchet_baseline"]
+        ratchet_ceilings = {(r["source"], r["target"]): int(r["max_imports"]) for r in ratchet_list}
+
+        # 1. Non-mutation of caller-supplied inputs
+        before = copy.deepcopy(scenario)
+        violations, shrinks = evaluate_boundary_rules(
+            couplings,
+            container_boundaries=cnt_bounds,
+            component_boundaries=cmp_bounds,
+            container_tiers=cnt_tiers,
+            component_to_container=cmp_to_cnt,
+            tier_rules=tier_rules,
+            enforce_declared_containers=enforce_declared,
+            declared_container_pairs=declared_pairs,
+            ratchet_baseline=ratchet_list,
+            arch_id="ARCH-PURE",
+            arch_spec_path="eidos/architecture/system-architecture.md",
+        )
+        assert scenario == before
+        _assert_boundary_outputs_well_formed(violations, shrinks, ratchet_ceilings)
+
+        # 2. Permutation invariance & duplicate-site idempotence
+        if len(couplings) > 1:
+            shift = scenario["perm_shift"] % len(couplings)
+            permuted = list(reversed(couplings[shift:] + couplings[:shift]))
+        else:
+            permuted = list(couplings)
+        v_perm, s_perm = evaluate_boundary_rules(
+            permuted,
+            container_boundaries=cnt_bounds,
+            component_boundaries=cmp_bounds,
+            container_tiers=cnt_tiers,
+            component_to_container=cmp_to_cnt,
+            tier_rules=tier_rules,
+            enforce_declared_containers=enforce_declared,
+            declared_container_pairs=declared_pairs,
+            ratchet_baseline=ratchet_list,
+            arch_id="ARCH-PURE",
+            arch_spec_path="eidos/architecture/system-architecture.md",
+        )
+        assert (v_perm, s_perm) == (violations, shrinks)
+
+        v_dup, s_dup = evaluate_boundary_rules(
+            couplings + couplings,
+            container_boundaries=cnt_bounds,
+            component_boundaries=cmp_bounds,
+            container_tiers=cnt_tiers,
+            component_to_container=cmp_to_cnt,
+            tier_rules=tier_rules,
+            enforce_declared_containers=enforce_declared,
+            declared_container_pairs=declared_pairs,
+            ratchet_baseline=ratchet_list,
+            arch_id="ARCH-PURE",
+            arch_spec_path="eidos/architecture/system-architecture.md",
+        )
+        assert (v_dup, s_dup) == (violations, shrinks)
+
+        # 3. Representation parity: Mapping ratchet_baseline, arch_rules wrapper, and object-style rules
+        ratchet_mapping = {
+            (r["source"], r["target"]): {
+                "max_imports": r["max_imports"],
+                "reason": r["reason"],
+                "spec_path": r["spec_path"],
+            }
+            for r in ratchet_list
+        }
+        v_map, s_map = evaluate_boundary_rules(
+            couplings,
+            container_boundaries={
+                k: _RuleObj(tuple(v["allow"]), tuple(v["deny"]), v["spec_path"]) for k, v in cnt_bounds.items()
+            },
+            component_boundaries={
+                k: _RuleObj(tuple(v["allow"]), tuple(v["deny"]), v["spec_path"]) for k, v in cmp_bounds.items()
+            },
+            container_tiers=cnt_tiers,
+            component_to_container=cmp_to_cnt,
+            arch_rules=[
+                {
+                    "arch_id": "ARCH-PURE",
+                    "spec_path": "eidos/architecture/system-architecture.md",
+                    "tier_rules": {k: _RuleObj(tuple(v["allow"]), tuple(v["deny"])) for k, v in tier_rules.items()},
+                    "enforce_declared_containers": enforce_declared,
+                    "ratchet_baseline": ratchet_mapping,
+                }
+            ],
+            declared_container_pairs=declared_pairs,
+        )
+        assert (v_map, s_map) == (violations, shrinks)
+
+        # 4. Coupling monotonicity: adding couplings never cures violations or decreases observed counts
+        v_more, s_more = evaluate_boundary_rules(
+            couplings + extra_couplings,
+            container_boundaries=cnt_bounds,
+            component_boundaries=cmp_bounds,
+            container_tiers=cnt_tiers,
+            component_to_container=cmp_to_cnt,
+            tier_rules=tier_rules,
+            enforce_declared_containers=enforce_declared,
+            declared_container_pairs=declared_pairs,
+            ratchet_baseline=ratchet_list,
+            arch_id="ARCH-PURE",
+            arch_spec_path="eidos/architecture/system-architecture.md",
+        )
+        _assert_boundary_outputs_well_formed(v_more, s_more, ratchet_ceilings)
+        viol_map_base = {(v["source"], v["target"]): int(v["observed_imports"]) for v in violations}
+        viol_map_more = {(v["source"], v["target"]): int(v["observed_imports"]) for v in v_more}
+        assert len(v_more) >= len(violations)
+        assert set(viol_map_base).issubset(viol_map_more)
+        for pair, base_obs in viol_map_base.items():
+            assert viol_map_more[pair] >= base_obs
+        assert sum(viol_map_more.values()) >= sum(viol_map_base.values())
+
+        # 5. Monotonic ratchet ceiling: raising max_imports never introduces new violations
+        bump = int(scenario["ratchet_bump"])
+        if ratchet_list:
+            bumped_ratchets = [{**r, "max_imports": int(r["max_imports"]) + bump} for r in ratchet_list]
+            bumped_ceilings: dict[tuple[str, str], int] = {
+                (str(r["source"]), str(r["target"])): int(r["max_imports"]) for r in bumped_ratchets
+            }
+            v_bump, s_bump = evaluate_boundary_rules(
+                couplings,
+                container_boundaries=cnt_bounds,
+                component_boundaries=cmp_bounds,
+                container_tiers=cnt_tiers,
+                component_to_container=cmp_to_cnt,
+                tier_rules=tier_rules,
+                enforce_declared_containers=enforce_declared,
+                declared_container_pairs=declared_pairs,
+                ratchet_baseline=bumped_ratchets,
+                arch_id="ARCH-PURE",
+                arch_spec_path="eidos/architecture/system-architecture.md",
+            )
+            _assert_boundary_outputs_well_formed(v_bump, s_bump, bumped_ceilings)
+            v_bump_pairs = {(v["source"], v["target"]) for v in v_bump}
+            s_bump_pairs = {(s["source"], s["target"]) for s in s_bump}
+            assert len(v_bump) <= len(violations)
+            assert v_bump_pairs.issubset(viol_map_base)
+            for pair, obs in viol_map_base.items():
+                if pair in bumped_ceilings:
+                    new_cap = bumped_ceilings[pair]
+                    if obs <= new_cap:
+                        assert pair not in v_bump_pairs
+                    if obs < new_cap:
+                        assert pair in s_bump_pairs
+
+        # 6. Declared-container allowlist monotonicity
+        if enforce_declared:
+            all_observed_cnt_pairs = set(declared_pairs) | {
+                (c["source_cnt_id"], c["target_cnt_id"]) for c in couplings if c["source_cnt_id"] != c["target_cnt_id"]
+            }
+            v_decl, s_decl = evaluate_boundary_rules(
+                couplings,
+                container_boundaries=cnt_bounds,
+                component_boundaries=cmp_bounds,
+                container_tiers=cnt_tiers,
+                component_to_container=cmp_to_cnt,
+                tier_rules=tier_rules,
+                enforce_declared_containers=True,
+                declared_container_pairs=all_observed_cnt_pairs,
+                ratchet_baseline=ratchet_list,
+                arch_id="ARCH-PURE",
+                arch_spec_path="eidos/architecture/system-architecture.md",
+            )
+            _assert_boundary_outputs_well_formed(v_decl, s_decl, ratchet_ceilings)
+            assert len(v_decl) <= len(violations)
+            assert all("enforce_declared_containers" not in str(v["rule"]) for v in v_decl)
+
+        for v in violations:
+            rule_parts = [part.strip() for part in str(v["rule"]).split(",")]
+            if any(p.startswith("CNT-") and ".import_boundary.deny" in p for p in rule_parts):
+                observed.add("cnt_deny")
+            if any(p.startswith("CNT-") and ".import_boundary.allow" in p for p in rule_parts):
+                observed.add("cnt_allow")
+            if any(p.startswith("CMP-") and ".import_boundary.deny" in p for p in rule_parts):
+                observed.add("cmp_deny")
+            if any(p.startswith("CMP-") and ".import_boundary.allow" in p for p in rule_parts):
+                observed.add("cmp_allow")
+            if any(".tier_rules." in p and ".deny(" in p for p in rule_parts):
+                observed.add("tier_deny")
+            if any(".tier_rules." in p and ".allow(" in p for p in rule_parts):
+                observed.add("tier_allow")
+            if any("enforce_declared_containers" in p for p in rule_parts):
+                observed.add("enforce_declared")
+            if int(v["max_imports"]) > 0:
+                observed.add("ratchet_violation")
+        for sc in shrinks:
+            if int(sc["observed_imports"]) == 0:
+                observed.add("shrink_remove")
+            else:
+                observed.add("shrink_lower")
+
+    _check()
+
+    required = {
+        "cnt_deny",
+        "cnt_allow",
+        "cmp_deny",
+        "cmp_allow",
+        "tier_deny",
+        "tier_allow",
+        "enforce_declared",
+        "ratchet_violation",
+        "shrink_remove",
+        "shrink_lower",
+    }
+    assert required.issubset(observed), f"Non-vacuity check failed; missing boundary signals: {required - observed}"
+
+
+@settings(max_examples=200, deadline=None, derandomize=True)
+@given(
+    couplings=st.lists(_coupling_row_st(), min_size=1, max_size=10),
+    active_ratchet_mask=st.tuples(st.booleans(), st.booleans(), st.booleans(), st.booleans()),
+    high_ceiling=st.booleans(),
+    cmp_allow_includes_sibling=st.booleans(),
+)
+def test_pbt_evaluate_boundary_rules_precedence_and_bucketing(
+    couplings: list[dict[str, Any]],
+    active_ratchet_mask: tuple[bool, bool, bool, bool],
+    high_ceiling: bool,
+    cmp_allow_includes_sibling: bool,
+) -> None:
+    """Verify zero-rule identity, same-container isolation, rule precedence, CMP allow semantics, and ratchet site conservation."""
+    # 1. Zero rules -> always ([], [])
+    assert evaluate_boundary_rules(couplings) == ([], [])
+
+    # 2. Same-container couplings never trigger container boundaries, tier_rules, or enforce_declared_containers
+    same_cnt_couplings = [
+        {
+            **c,
+            "target_entity_id": "CMP-UI-2",
+            "source_entity_id": "CMP-UI-1",
+            "source_cnt_id": "CNT-UI",
+            "target_cnt_id": "CNT-UI",
+        }
+        for c in couplings
+    ]
+    v_same, s_same = evaluate_boundary_rules(
+        same_cnt_couplings,
+        container_boundaries={"CNT-UI": {"deny": ["CNT-CORE", "CNT-UI"]}},
+        container_tiers={"CNT-UI": "presentation"},
+        component_to_container=_BOUNDARY_CMP_TO_CNT,
+        tier_rules={"presentation": {"deny": ["presentation"]}},
+        enforce_declared_containers=True,
+        declared_container_pairs=[],
+    )
+    assert (v_same, s_same) == ([], [])
+
+    # 3. CMP.import_boundary.allow intra-container semantics:
+    #    container-only allowlist exempts same-container siblings; CMP-containing allowlist enforces them.
+    cmp_allow = ["CNT-CORE", "CMP-UI-1"] if cmp_allow_includes_sibling else ["CNT-CORE"]
+    v_cmp, _ = evaluate_boundary_rules(
+        same_cnt_couplings,
+        component_boundaries={"CMP-UI-1": {"allow": cmp_allow}},
+        component_to_container=_BOUNDARY_CMP_TO_CNT,
+    )
+    if cmp_allow_includes_sibling:
+        assert len(v_cmp) == 1
+        assert (v_cmp[0]["source"], v_cmp[0]["target"]) == ("CMP-UI-1", "CMP-UI-2")
+    else:
+        assert v_cmp == []
+
+    # 4. Precedence: CNT-*.import_boundary > ARCH-*.tier_rules > enforce_declared_containers
+    cross_sample = [
+        {
+            "source_entity_id": "CMP-CORE-1",
+            "target_entity_id": "CMP-UI-1",
+            "source_cnt_id": "CNT-CORE",
+            "target_cnt_id": "CNT-UI",
+            "provenance": "ast_import",
+            "src_file": "src/core/x.py",
+            "line_start": 1,
+            "target_ref": "ui.widget",
+        }
+    ]
+    v_cnt_wins, _ = evaluate_boundary_rules(
+        cross_sample,
+        container_boundaries={"CNT-CORE": {"deny": ["CNT-UI"]}},
+        container_tiers={"CNT-CORE": "core", "CNT-UI": "presentation"},
+        tier_rules={"core": {"deny": ["presentation"]}},
+        enforce_declared_containers=True,
+        declared_container_pairs=[],
+    )
+    assert len(v_cnt_wins) == 1 and v_cnt_wins[0]["rule"] == "CNT-CORE.import_boundary.deny"
+
+    v_tier_wins, _ = evaluate_boundary_rules(
+        cross_sample,
+        container_tiers={"CNT-CORE": "core", "CNT-UI": "presentation"},
+        tier_rules={"core": {"deny": ["presentation"]}},
+        enforce_declared_containers=True,
+        declared_container_pairs=[],
+        arch_id="ARCH-PREC",
+    )
+    assert len(v_tier_wins) == 1 and v_tier_wins[0]["rule"] == "ARCH-PREC.tier_rules.core.deny(presentation)"
+
+    # 5. Multi-granularity ratchet bucketing specificity & exact site-count conservation
+    #    Every distinct coupling site in CNT-CORE -> CNT-UI lands in exactly one bucket:
+    #    (src_ent, dst_ent) > (src_ent, CNT-UI) > (CNT-CORE, dst_ent) > (CNT-CORE, CNT-UI).
+    core_to_ui: list[dict[str, Any]] = []
+    for idx, c in enumerate(couplings):
+        src_ent = "CMP-CORE-1" if idx % 2 == 0 else "CNT-CORE"
+        dst_ent = "CMP-UI-1" if (idx // 2) % 2 == 0 else "CNT-UI"
+        core_to_ui.append(
+            {
+                "source_entity_id": src_ent,
+                "target_entity_id": dst_ent,
+                "source_cnt_id": "CNT-CORE",
+                "target_cnt_id": "CNT-UI",
+                "provenance": c["provenance"],
+                "src_file": c["src_file"],
+                "line_start": c["line_start"],
+                "target_ref": c["target_ref"],
+            }
+        )
+    cand_keys = [
+        ("CMP-CORE-1", "CMP-UI-1"),
+        ("CMP-CORE-1", "CNT-UI"),
+        ("CNT-CORE", "CMP-UI-1"),
+        ("CNT-CORE", "CNT-UI"),
+    ]
+    cap = 100 if high_ceiling else 0
+    chosen_keys = [k for k, on in zip(cand_keys, active_ratchet_mask, strict=True) if on]
+    ratchet_map = {k: cap for k in chosen_keys}
+
+    v_bkt, s_bkt = evaluate_boundary_rules(
+        core_to_ui,
+        container_boundaries={"CNT-CORE": {"deny": ["CNT-UI"]}},
+        component_to_container=_BOUNDARY_CMP_TO_CNT,
+        ratchet_baseline=ratchet_map,
+    )
+    # Build expected site partition independently by specificity precedence
+    expected_bucket_sites: dict[tuple[str, str], set[tuple[str, int, str, str]]] = {}
+    for row in core_to_ui:
+        site = (row["src_file"], int(row["line_start"]), row["target_ref"], row["provenance"])
+        s_ent, d_ent = row["source_entity_id"], row["target_entity_id"]
+        bucket = ("CNT-CORE", "CNT-UI")
+        for cand in ((s_ent, d_ent), (s_ent, "CNT-UI"), ("CNT-CORE", d_ent), ("CNT-CORE", "CNT-UI")):
+            if cand in ratchet_map:
+                bucket = cand
+                break
+        expected_bucket_sites.setdefault(bucket, set()).add(site)
+
+    observed_by_bucket: dict[tuple[str, str], int] = {}
+    for v in v_bkt:
+        observed_by_bucket[(v["source"], v["target"])] = int(v["observed_imports"])
+    for sc in s_bkt:
+        observed_by_bucket[(sc["source"], sc["target"])] = int(sc["observed_imports"])
+
+    for bucket, sites in expected_bucket_sites.items():
+        assert observed_by_bucket[bucket] == len(sites)
+    # Conservation: total observed sites across all buckets equals sum of distinct sites per bucket
+    assert sum(observed_by_bucket.values()) == sum(len(sites) for sites in expected_bucket_sites.values())

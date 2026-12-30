@@ -33,6 +33,7 @@ from eidos.vcs.consumers_symbols import (
     _NAMESPACE_EXTS,
     _extract_python_top_level_assigns,
     _FileChangeSummary,
+    _inspect_js_ts_default_and_aliases,
     _is_python_dunder,
     _is_wildcard_reexport_key,
     _JsTsImportBinding,
@@ -350,6 +351,7 @@ def _expand_polyglot_wildcard_reexports(
         bmap: dict[tuple[Any, ...], str],
         *,
         skip_default: bool = False,
+        skip_names: set[str] | frozenset[str] = frozenset(),
         skip_private: bool = False,
     ) -> set[str]:
         direct: set[str] = set()
@@ -358,7 +360,7 @@ def _expand_polyglot_wildcard_reexports(
             if len(k) >= 3 and k[1]:
                 continue
             c = _clean_symbol_name(None, k)
-            if not c or (skip_default and c == "default") or (skip_private and c.startswith("_")):
+            if not c or (skip_default and (c == "default" or c in skip_names)) or (skip_private and c.startswith("_")):
                 continue
             if _is_wildcard_reexport_key(c):
                 nested_wcs.add(c)
@@ -412,15 +414,23 @@ def _expand_polyglot_wildcard_reexports(
                                 break
             if not target or target == norm_cf:
                 continue
-            t_bmap: dict[tuple[Any, ...], str] | None = (
-                smap.get_boundary(norm_versions[target], side)
-                if target in norm_versions
-                else (
-                    boundary_symbol_map(t_src, target) if (t_src := _read_target_source(target)) is not None else None
-                )
-            )
+            t_src: str | None = None
+            if target in norm_versions:
+                t_bmap: dict[tuple[Any, ...], str] | None = smap.get_boundary(norm_versions[target], side)
+                if t_bmap:
+                    t_src = _read_target_source(target)
+            else:
+                t_src = _read_target_source(target)
+                t_bmap = boundary_symbol_map(t_src, target) if t_src is not None else None
             if t_bmap:
-                direct_names = _collect_bmap_names(target, t_bmap, skip_default=True)
+                default_only_names: set[str] = set()
+                if t_src and ("default" in t_src or "module.exports" in t_src):
+                    has_def, def_name, def_also_named, _aliases, _has_def_reexp = _inspect_js_ts_default_and_aliases(
+                        t_src, Path(target).suffix.lower()
+                    )
+                    if has_def and def_name and not def_also_named:
+                        default_only_names.add(def_name)
+                direct_names = _collect_bmap_names(target, t_bmap, skip_default=True, skip_names=default_only_names)
                 expanded.update(direct_names)
                 if by_key is not None:
                     by_key.setdefault(wc_key, set()).update(direct_names)

@@ -31,7 +31,8 @@ Synthesizes all 17 living specification types (including Git-native `agent/memor
 
 ## Public Surface
 - `get_portal_data(eidos_dir: Path) -> dict[str, Any]`
+- `assemble_portal_spec_items(documents: Sequence[Any], repo_root_resolved: Path) -> tuple[list[dict[str, Any]], dict[str, list[dict[str, Any]]]]`
 - `build_validation_summary(report: ValidationReport, repo_root_resolved: Path) -> dict[str, Any]`
 
 ## Design Constraints & Operational Notes
-- **Archived SpecDelta Slimming**: Replaces verbose bodies on `applied` and `rejected` SpecDeltas in `data.specs` with concise motivation summaries to keep static portal payloads compact.
+- **Archived SpecDelta Slimming & Pure Spec Assembly**: `assemble_portal_spec_items` converts `SpecDocument` instances into `(specs, specs_by_type)` purely in memory without SQLite or validator I/O, replacing verbose bodies on `applied` and `rejected` SpecDeltas in `data.specs` with concise motivation summaries to keep static portal payloads compact.

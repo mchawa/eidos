@@ -251,9 +251,15 @@ describe("INV-PORTAL-CANONICAL-SPEC-PATH-RESOLUTION: fast-check property tests f
           expect(bareResolved?.id).not.toBe("CAP-NESTED");
           expect(["CAP-ONE", "CAP-TWO"]).toContain(bareResolved?.id);
 
-          // Explicit escaping relative paths (plain and %2e%2e/) must fail closed and never fall back to suffix match
+          // Explicit escaping relative paths (plain, %2e%2e/, mid-path, backslash, and rooted) must fail closed and never fall back to suffix match
           expect(resolveSpecTarget(specs, `../../../../../../${sharedStem}${ext}`, specs[0].path)).toBeUndefined();
           expect(resolveSpecTarget(specs, `%2e%2e/%2e%2e/%2e%2e/%2e%2e/${sharedStem}${ext}`, specs[0].path)).toBeUndefined();
+          expect(resolveSpecTarget(specs, `a/../../../../${sharedStem}${ext}`, specs[0].path)).toBeUndefined();
+          expect(resolveSpecTarget(specs, `a/../../../../../${sharedStem}${ext}`, specs[0].path)).toBeUndefined();
+          expect(resolveSpecTarget(specs, `${sub}/../../../../../../eidos/domains/${f1}/${sharedStem}${ext}`, specs[0].path)).toBeUndefined();
+          expect(resolveSpecTarget(specs, `a/%2e%2e/%2e%2e/%2e%2e/%2e%2e/${sharedStem}${ext}`, specs[0].path)).toBeUndefined();
+          expect(resolveSpecTarget(specs, `a\\..\\..\\..\\..\\${sharedStem}${ext}`, specs[0].path)).toBeUndefined();
+          expect(resolveSpecTarget(specs, `/a/../../../../${sharedStem}${ext}`, specs[0].path)).toBeUndefined();
 
           // Dangerous URI schemes, protocol-relative, and backslash-rooted paths fail closed to undefined
           for (const bad of [
@@ -326,8 +332,10 @@ describe("INV-PORTAL-CANONICAL-SPEC-PATH-RESOLUTION: fast-check property tests f
           expect(resolveEntityTitle(`${sharedStem}.md`, index)).not.toBe("Alpha Capability");
           expect(resolveEntityTitle(`${sharedStem}.md`, index)).not.toBe("Beta Capability");
 
-          // Escaping explicit relative path fails closed instead of matching a colliding spec
+          // Escaping explicit & mid-path relative paths fail closed instead of matching a colliding spec
           expect(resolveEntityTitle(`../../../../../../${sharedStem}${ext}`, index, undefined, srcAlpha)).toBe(expectedHumanized);
+          expect(resolveEntityTitle(`a/../../../../${sharedStem}${ext}`, index, undefined, srcAlpha)).toBe(expectedHumanized);
+          expect(resolveEntityTitle(`a/../../../../../eidos/domains/${f1}/${sharedStem}${ext}`, index, undefined, srcAlpha)).toBe(expectedHumanized);
 
           // Unknown target and empty/N/A fallbacks
           const missingStem = `missing_${sharedStem}`;
