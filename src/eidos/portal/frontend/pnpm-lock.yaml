@@ -167,8 +167,8 @@ importers:
   .:
     dependencies:
       '@fontsource/geist':
-        specifier: 5.3.1
-        version: 5.3.1
+        specifier: 6.0.0
+        version: 6.0.0
       '@fontsource/geist-mono':
         specifier: 6.0.0
         version: 6.0.0
@@ -269,8 +269,8 @@ packages:
   '@fontsource/geist-mono@6.0.0':
     resolution: {integrity: sha512-5NU0l6cgrhvtJYQBkVYc+MOgL8xXwwguSAq0AR8h1HijkRTZfu2C4PXvqn0hYDQn0tFjD4Nu71nJvchVD6PFww==}
 
-  '@fontsource/geist@5.3.1':
-    resolution: {integrity: sha512-6qMzazwZ7/0dEGlaMOdLrTa79YpWIEs/OLQ7OOD2K2dSnAguZj08gcVa6/6rviX7Gp+OLMaUYRpA8xnW37A0+w==}
+  '@fontsource/geist@6.0.0':
+    resolution: {integrity: sha512-UEeTsTDYC2wiisdqgYh8pKF269Xzrm5uAa4P33j6bwLiT+Y0726/l8q+mFsofiMhX7dQTTctgcqqQawOkS1Wkw==}
 
   '@iconify/types@2.0.0':
     resolution: {integrity: sha512-+wluvCrRhXrhyOmRDJ3q8mux9JkKy5SJ/v8ol2tu4FVjyYvtEzkc/3pK15ET6RKg4b4w4BmTk1+gsCUhf21Ykg==}
@@ -1535,7 +1535,7 @@ snapshots:
 
   '@fontsource/geist-mono@6.0.0': {}
 
-  '@fontsource/geist@5.3.1': {}
+  '@fontsource/geist@6.0.0': {}
 
   '@iconify/types@2.0.0': {}
 
