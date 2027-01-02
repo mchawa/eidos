@@ -1,0 +1,36 @@
+---
+type: tech/component
+id: CMP-REMOTE-SNAPSHOT-PULL
+title: RemoteSnapshotPull
+container: CNT-EIDOS-INDEX
+status: active
+source_path: src/eidos/core/index/remote_pull.py
+decisions:
+  - id: DEC-INDEX-REMOTE-SNAPSHOT-PULL
+    title: "Pull Verified Remote SQLite Snapshots via Closest Merge-Base Resolution, No-Auth Redirects, and Atomic Choke-Point Installation"
+    decision: "Implement a zero-extra-dependency remote index snapshot client in src/eidos/core/index/remote_pull.py matching CTR-API-INDEX: resolve settings via CLI > EIDOS_INDEX_REMOTE_{URL,REPO_ID} > context.index.* > defaults (reading read-only Bearer tokens from os.environ[token_env] and redacting secrets in repr/errors), dynamically detect stdlib compression.zstd with clean gzip fallback on Python 3.11-3.13, support conditional 304 Not Modified via If-None-Match, manually validate 302 presigned S3/RustFS redirects (blocking HTTPS->HTTP downgrades, non-HTTP(S) schemes, credentials, control chars, and loops) while stripping Authorization and If-None-Match headers and preserving X-Eidos-* verification headers from the 302 response, implement the 4-step Closest Merge-Base Snapshot Selection Algorithm on 404 (exact_match -> newest_cached_ancestor -> oldest_compatible_retained -> shallow_clone_fallback, with schema_version filtering and GET /v1/repos fallback), verify streaming wire SHA-256, bounded decompression bomb limits, uncompressed SHA-256 and byte length, SQLite magic header, PRAGMA quick_check, and SCHEMA_VERSION via storage_conn.py (INV-SQLITE-CONNECT-CHOKEPOINT), atomically replace eidos/.cache/index.db under advisory lock via safe_fs-compliant staging (INV-SAFE-FS-ATOMIC-WRITE-GUARDRAIL) while clearing stale -wal/-shm/-journal sidecars, persist remote_pull_state.json, and run incremental sync_index for uncommitted local edits unless --no-sync is passed."
+    rationale: "Allows developer workstations and ephemeral CI runners to bootstrap warm prebuilt AST/FTS5/embedding SQLite snapshots in milliseconds without adding third-party HTTP/compression dependencies, leaking Bearer tokens to object-storage redirect targets, accepting tampered or decompression-bomb payloads, or violating Eidos's SQLite connect and safe_fs architectural chokepoints."
+    rejected_alternatives:
+      - option: "Use urllib default automatic redirect handling and open staged SQLite files with direct sqlite3.connect()"
+        reason_rejected: "Default urllib redirect handling can forward sensitive headers or allow HTTPS->HTTP downgrades, drops 302 X-Eidos-* verification metadata, and direct sqlite3.connect() violates INV-SQLITE-CONNECT-CHOKEPOINT."
+      - option: "Always fall back directly to sha=latest on snapshot miss without merge-base ancestor resolution"
+        reason_rejected: "Causes unnecessary index churn on feature branches and risks pulling snapshots built for incompatible SQLite schema versions."
+    graduated_from: DLT-2027-001-ADD-REMOTE-INDEX-PULL-379F
+---
+# Component: RemoteSnapshotPull
+
+## Responsibility
+Implements the zero-extra-dependency remote SQLite index snapshot pull client (`src/eidos/core/index/remote_pull.py`) under `CNT-EIDOS-INDEX`, fetching, verifying, and atomically installing prebuilt `eidos/.cache/index.db` snapshots from a remote Eidos index server (`CTR-API-INDEX`) before running fast local incremental `sync_index` catch-up (`DEC-INDEX-REMOTE-SNAPSHOT-PULL`, `INV-INDEX-REMOTE-SNAPSHOT-PULL`).
+
+## Key Responsibilities & Collaborators
+- **Settings Precedence, Secret Redaction & Encoding Fallback**: Resolves remote server configuration (`resolve_remote_pull_settings`) in strict precedence order (`CLI flags > EIDOS_INDEX_REMOTE_URL / EIDOS_INDEX_REMOTE_REPO_ID > context.index.* > defaults`), validates HTTP(S) base URLs (`validate_remote_base_url`) rejecting credentials, queries, fragments, and control characters, reads the read-only Bearer token from `os.environ[token_env]` (default `EIDOS_INDEX_REMOTE_TOKEN`) with redaction in exceptions and `RemotePullSettings.__repr__`, and dynamically probes `compression.zstd` (`is_zstd_available`) via `resolve_effective_encoding` to fall back cleanly to `gzip` when `zstd` is unavailable on Python 3.11–3.13.
+- **Closest Merge-Base Snapshot Resolution & Conditional HTTP Protocol**: Resolves local Git context (`resolve_local_git_context`: `HEAD`, default branch, `merge_base`, first-parent ancestry, shallow-clone status) and executes `GET /v1/repos/{repo_id}/index-snapshot` with `Authorization: Bearer <token>`, `Accept-Encoding: identity`, `schema_version`, and conditional `If-None-Match` (`304 Not Modified` short-circuit unless `--force` or missing `index.db`); handles `302 Found` presigned redirects manually via `validate_redirect_url` (blocking HTTPS-to-HTTP downgrades, non-HTTP(S) schemes, credentials, whitespace/control chars, and redirect loops, stripping `Authorization` and `If-None-Match` on redirect hops, and preserving `X-Eidos-*` verification headers from the `302` response); and resolves `404 Not Found` snapshot misses via `select_closest_snapshot` across the 4-step Closest Merge-Base Selection Algorithm (`exact_match`, `newest_cached_ancestor`, `oldest_compatible_retained`, `shallow_clone_fallback`) with `schema_version` compatibility filtering, vanished-object retry, and `GET /v1/repos` fallback.
+- **Streaming Integrity Verification, Chokepoint SQLite Inspection & Atomic Install (`INV-SQLITE-CONNECT-CHOKEPOINT`, `INV-SAFE-FS-ATOMIC-WRITE-GUARDRAIL`)**: Streams wire bytes while computing `X-Eidos-Snapshot-Wire-Sha256` and enforcing `DEFAULT_MAX_WIRE_BYTES`, decompresses `.zst` or `.gz` streams with bounded `max_length` bomb guards against `DEFAULT_MAX_UNCOMPRESSED_BYTES` and `X-Eidos-Snapshot-Uncompressed-Bytes`, verifies `X-Eidos-Snapshot-Sha256`, SQLite magic bytes (`SQLite format 3\x00`), `PRAGMA quick_check`, and `SCHEMA_VERSION` via `CMP-GRAPH-STORAGE`'s `open_validated_cache_connection(..., read_only=True, require_current_schema=False)`, atomically replaces `eidos/.cache/index.db` under `_advisory_db_lock` using `CMP-PROJECT-RESOLVER`'s `safe_fs` primitives (`safe_mkdir`, `safe_unlink`, `safe_write_text`) while removing stale `-wal`/`-shm`/`-journal` sidecars and persisting `eidos/.cache/remote_pull_state.json`, and delegates post-pull local catch-up to `CMP-INCREMENTAL-SYNC-ENGINE` (`sync_index`) unless `--no-sync` is passed.
+
+## Public Surface
+- `DEFAULT_HTTP_TIMEOUT_SECONDS`, `DEFAULT_MAX_REDIRECTS`, `DEFAULT_MAX_UNCOMPRESSED_BYTES`, `DEFAULT_MAX_WIRE_BYTES`
+- `LocalGitContext`, `RemotePullConfigError`, `RemotePullError`, `RemotePullResult`, `RemotePullSettings`, `SnapshotIntegrityError`, `SnapshotMetadata`, `SnapshotSelection`
+- `is_zstd_available`, `pull_remote_index`, `resolve_effective_encoding`, `resolve_local_git_context`, `resolve_remote_pull_settings`, `select_closest_snapshot`, `validate_redirect_url`, `validate_remote_base_url`
+
+## Design Constraints & Operational Notes
+- **Chokepoint Compliance & Zero Extra Dependencies**: Uses strictly Python stdlib + `orjson`, routes all SQLite verification exclusively through `storage_conn.py` (`INV-SQLITE-CONNECT-CHOKEPOINT`), routes cache directory/state/sidecar mutations through `safe_fs` (`INV-SAFE-FS-ATOMIC-WRITE-GUARDRAIL`), and never leaks Bearer tokens in errors, logs, or `--json` outputs.

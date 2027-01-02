@@ -148,11 +148,19 @@ context:
     guardrails: 1000
     deep: 2500
   repo_map_max_tokens: 1500
+  index:
+    # remote_url: https://index.example.com          # HTTP(S) only; no credentials/query/fragment
+    # repo_id: 42                                    # positive integer repository ID
+    token_env: EIDOS_INDEX_REMOTE_TOKEN              # env var name holding read-only Bearer token
+    encoding: zstd                                   # zstd | gzip
+    auto_seed: false                                 # auto-seed missing local index.db from remote
   semantic:
     enabled: true
     variant: quantized               # quantized | fp32 | fp16
     # model_mirror_url: https://artifacts.internal/harrier   # HTTP(S) only; SHA-256 manifest enforced
     max_inline_refresh: 10           # max stale/missing specs refreshed inline on semantic queries (0 disables)
+    # remote_embed_url: https://index.example.com/v1/embed   # optional self-hosted HTTP embedding endpoint
+    remote_embed_docs: false         # allow remote HTTP embedding during `eidos index semantic sync`
   cochange:
     enabled: true
     window_commits: 500
@@ -201,10 +209,14 @@ Environment variables override `eidos/eidos.yaml` and are themselves overridden 
 | `EIDOS_DRIFT_WARN_ONLY` | `drift.warn_only` | `boolean` |
 | `EIDOS_DRIFT_FAIL_ON_WARNINGS` | `drift.fail_on_warnings` | `boolean` |
 | `EIDOS_CONTEXT_TIER` | `context.default_tier` | `anchor \| guardrails \| deep` |
+| `EIDOS_INDEX_REMOTE_URL` | `context.index.remote_url` | `http(s) URL` |
+| `EIDOS_INDEX_REMOTE_REPO_ID` | `context.index.repo_id` | `integer (>= 1)` |
 | `EIDOS_SEMANTIC_ENABLED` | `context.semantic.enabled` | `boolean` |
 | `EIDOS_SEMANTIC_VARIANT` | `context.semantic.variant` | `quantized \| fp32 \| fp16` |
 | `EIDOS_SEMANTIC_MIRROR_URL` | `context.semantic.model_mirror_url` | `http(s) URL` |
 | `EIDOS_SEMANTIC_MAX_INLINE_REFRESH` | `context.semantic.max_inline_refresh` | `integer (>= 0)` |
+| `EIDOS_SEMANTIC_REMOTE_EMBED_URL` | `context.semantic.remote_embed_url` | `http(s) URL` |
+| `EIDOS_SEMANTIC_REMOTE_EMBED_DOCS` | `context.semantic.remote_embed_docs` | `boolean` |
 | `EIDOS_COCHANGE_ENABLED` | `context.cochange.enabled` | `boolean` |
 | `EIDOS_NO_UPDATE_CHECK` | `doctor.updates_check` (`false`) | `boolean` |
 | `EIDOS_FORCE_UPDATE_CHECK` | `doctor.updates_check` (`true`, when `EIDOS_NO_UPDATE_CHECK` is unset) | `boolean` |
@@ -370,6 +382,32 @@ Options:
 * `--json`: Output synchronization metrics and semantic status as machine-readable JSON.
 * `-p, --path PATH`: Path to specifications directory (default: `eidos`).
 
+#### `eidos index pull`
+Pull a verified prebuilt SQLite index snapshot (`eidos/.cache/index.db`) from a configured remote Eidos snapshot server (`CLI flags > EIDOS_INDEX_REMOTE_URL / EIDOS_INDEX_REMOTE_REPO_ID > context.index.*` in `eidos/eidos.yaml`, authenticating with the read-only Bearer token in `os.environ[token_env]`, defaulting to `EIDOS_INDEX_REMOTE_TOKEN`). Supports conditional `304 Not Modified` caching (`If-None-Match`), no-`Authorization` `302` presigned object-storage redirects, 4-step Closest Merge-Base Snapshot Selection on `404`, streaming wire + uncompressed SHA-256 and SQLite verification, atomic replacement, and post-pull incremental local `sync_index` catch-up.
+
+```bash
+# Pull snapshot matching local merge-base using eidos/eidos.yaml settings:
+eidos index pull
+
+# Override endpoint, repository ID, encoding, and emit machine-readable JSON:
+eidos index pull --url https://index.example.com --repo-id 42 --encoding zstd --json
+
+# Force download bypassing If-None-Match and skip post-pull local sync:
+eidos index pull --force --no-sync
+```
+
+Options:
+* `--url TEXT`: Remote snapshot server base URL (overrides `EIDOS_INDEX_REMOTE_URL` and `context.index.remote_url`).
+* `--repo-id INTEGER`: Numeric repository ID on the remote snapshot server (overrides `EIDOS_INDEX_REMOTE_REPO_ID` and `context.index.repo_id`).
+* `--branch TEXT`: Target Git branch for snapshot resolution (defaults to repository default branch).
+* `--sha TEXT`: Explicit Git commit SHA or `latest` to pull (defaults to local merge-base with closest ancestor fallback).
+* `--encoding TEXT`: Wire compression encoding (`zstd` or `gzip`; falls back cleanly to `gzip` when `zstd` is unavailable).
+* `--token-env TEXT`: Environment variable holding the read-only Bearer token (defaults to `context.index.token_env` or `EIDOS_INDEX_REMOTE_TOKEN`).
+* `--no-sync`: Skip post-pull incremental local index synchronization.
+* `-f, --force`: Force snapshot download even if local ETag matches remote (skips `If-None-Match`).
+* `--json`: Output remote snapshot pull telemetry as machine-readable JSON.
+* `-p, --path PATH`: Path to specifications directory (default: `eidos`).
+
 #### `eidos index search`
 Perform two-tier (`AND` conjunction before `OR` fallback) column-weighted BM25 full-text search (with `camelCase`/`snake_case` identifier de-compounding and AST symbol projection) across specification titles, requirements, decisions, and invariants.
 
@@ -461,7 +499,7 @@ Options:
 * `-p, --path PATH`: Path to specifications directory (default: `eidos`).
 
 #### `eidos index semantic`
-Manage and inspect the optional local Harrier-OSS-v1-0.6B ONNX semantic embedding index (`eidos-ai[semantic]`, stored in `spec_embeddings`).
+Manage and inspect the optional Harrier-OSS-v1-0.6B semantic embedding index (`eidos-ai[semantic]` local ONNX or self-hosted remote HTTP `POST /v1/embed`, stored in `spec_embeddings`).
 
 ```bash
 # Inspect semantic runtime, provisioned ONNX model variant, and cached spec_embeddings status:

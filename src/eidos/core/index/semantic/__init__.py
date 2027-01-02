@@ -11,6 +11,7 @@ simplified under DLT-2026-230 (DEC-INDEX-FOREGROUND-AND-INLINE-SEMANTIC-SYNC):
   with explicit entity ID pinning (+1.0), multi-term AND boost (+0.25), k0=20, w_lex=1.0, w_sem=0.50, and tau_min=0.50.
 
 Internal pipeline stages are organized acyclically under ``DEC-ARCH-MODULAR-COMPONENT-COHESION``:
+- ``semantic/remote.py``: zero-extra-dependency HTTP ``POST /v1/embed`` client, URL/batch validation, and token redaction.
 - ``semantic/model.py``: ONNX artifact provisioning, protobuf GQA pruning, session cache, digest helper, and query encoding.
 - ``semantic/sync.py``: data-derived completeness, status telemetry, OS advisory lock, batch sync, and inline query refresh.
 - ``semantic/__init__.py``: backwards-compatible facade, CLI progress reporter, cosine scan, and Hybrid RRF fusion.
@@ -137,6 +138,69 @@ from eidos.core.index.semantic.model import (
 )
 from eidos.core.index.semantic.model import (
     format_spec_embedding_document as format_spec_embedding_document,
+)
+from eidos.core.index.semantic.remote import (
+    DEFAULT_REMOTE_EMBED_QUERY_TIMEOUT_SECONDS as DEFAULT_REMOTE_EMBED_QUERY_TIMEOUT_SECONDS,
+)
+from eidos.core.index.semantic.remote import (
+    DEFAULT_REMOTE_EMBED_TIMEOUT_SECONDS as DEFAULT_REMOTE_EMBED_TIMEOUT_SECONDS,
+)
+from eidos.core.index.semantic.remote import (
+    DEFAULT_REMOTE_TOKEN_ENV as DEFAULT_REMOTE_TOKEN_ENV,
+)
+from eidos.core.index.semantic.remote import (
+    ENV_INDEX_REMOTE_URL as ENV_INDEX_REMOTE_URL,
+)
+from eidos.core.index.semantic.remote import (
+    ENV_REMOTE_EMBED_DOCS as ENV_REMOTE_EMBED_DOCS,
+)
+from eidos.core.index.semantic.remote import (
+    ENV_REMOTE_EMBED_URL as ENV_REMOTE_EMBED_URL,
+)
+from eidos.core.index.semantic.remote import (
+    REMOTE_EMBED_ENDPOINT_PATH as REMOTE_EMBED_ENDPOINT_PATH,
+)
+from eidos.core.index.semantic.remote import (
+    REMOTE_EMBED_MAX_BATCH_SIZE as REMOTE_EMBED_MAX_BATCH_SIZE,
+)
+from eidos.core.index.semantic.remote import (
+    REMOTE_EMBED_MAX_BODY_BYTES as REMOTE_EMBED_MAX_BODY_BYTES,
+)
+from eidos.core.index.semantic.remote import (
+    REMOTE_EMBED_MAX_RESPONSE_BYTES as REMOTE_EMBED_MAX_RESPONSE_BYTES,
+)
+from eidos.core.index.semantic.remote import (
+    REMOTE_EMBED_MAX_TEXT_CHARS as REMOTE_EMBED_MAX_TEXT_CHARS,
+)
+from eidos.core.index.semantic.remote import (
+    REMOTE_EMBEDDING_DIM as REMOTE_EMBEDDING_DIM,
+)
+from eidos.core.index.semantic.remote import (
+    RemoteEmbedConfig as RemoteEmbedConfig,
+)
+from eidos.core.index.semantic.remote import (
+    RemoteEmbedError as RemoteEmbedError,
+)
+from eidos.core.index.semantic.remote import (
+    encode_remote_query as encode_remote_query,
+)
+from eidos.core.index.semantic.remote import (
+    encode_remote_texts as encode_remote_texts,
+)
+from eidos.core.index.semantic.remote import (
+    plan_remote_embed_batches as plan_remote_embed_batches,
+)
+from eidos.core.index.semantic.remote import (
+    plan_remote_embed_record_batches as plan_remote_embed_record_batches,
+)
+from eidos.core.index.semantic.remote import (
+    redact_token as redact_token,
+)
+from eidos.core.index.semantic.remote import (
+    resolve_remote_embed_config as resolve_remote_embed_config,
+)
+from eidos.core.index.semantic.remote import (
+    validate_remote_embed_url as validate_remote_embed_url,
 )
 from eidos.core.index.semantic.sync import (
     _SEMANTIC_MAX_MISSING_GAP as _SEMANTIC_MAX_MISSING_GAP,
@@ -357,11 +421,16 @@ class _semantic_cli_progress:
                 return
             self._ensure_progress_started(event)
             if phase == "sync_start":
+                desc = (
+                    f"Encoding {total} specs via remote embedding service..."
+                    if event.get("backend") == "remote"
+                    else f"Loading Harrier ONNX & encoding {total} specs..."
+                )
                 self._progress.update(
                     self._task_id,
                     total=total,
                     completed=0,
-                    description=f"Loading Harrier ONNX & encoding {total} specs...",
+                    description=desc,
                 )
             elif phase == "batch_start":
                 batch_ids = event.get("batch_ids") or []

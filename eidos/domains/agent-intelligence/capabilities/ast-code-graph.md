@@ -4,7 +4,7 @@ id: CAP-AST-CODE-GRAPH
 title: "Polyglot AST Code Graph & Structural Repo Map Intelligence"
 domain: DOM-AGENT-INTELLIGENCE
 status: active
-version: "1.28.0"
+version: "1.29.0"
 
 business:
   personas:
@@ -32,6 +32,7 @@ technical:
     - "CMP-GRAPH-TRAVERSAL-ENGINE"
     - "CMP-FTS-QUERY-ENGINE"
     - "CMP-RETRIEVAL-EVAL-HARNESS"
+    - "CMP-REMOTE-SNAPSHOT-PULL"
     - "CMP-CLI-INDEX-COMMANDS"
   contracts:
     - "CTR-EIDOS-CLI"
@@ -147,6 +148,9 @@ technical:
     - id: INV-INDEX-TS-PATH-ALIASES
       rule: "CMP-INCREMENTAL-SYNC-ENGINE (sync/ts_config.py, sync/polyglot_manifests.py, sync/polyglot_imports.py, sync/code_graph.py) must parse JSONC tsconfig.json and jsconfig.json (supporting single and TS 5.0+ array extends, repo-local node_modules extends, diamond/cycle/depth/escape guards, TS 5.5+ ${configDir}, and inherited baseUrl), resolve JS/TS path aliases (exact > longest-prefix specificity, multi-target arrays, baseUrl fallback, nearest-ancestor monorepo selection, and ESM .js/.jsx/.mjs/.cjs -> .ts/.tsx/.d.ts/.mts/.cts remapping) into code_couplings, import_boundaries, and reverse test imports, track tsconfig.json/jsconfig.json and repo-local extends targets in manifest dirty checks with Phase 6 parity, and emit conservative unresolved JS/TS alias/local import diagnostics via collect_unresolved_js_ts_imports."
       test_binding: "tests/test_ts_path_aliases.py::test_saraab_nextjs_path_alias_coupling_and_boundaries"
+    - id: INV-INDEX-REMOTE-SNAPSHOT-PULL
+      rule: "CMP-REMOTE-SNAPSHOT-PULL (src/eidos/core/index/remote_pull.py) and CMP-CLI-INDEX-COMMANDS (eidos index pull) must pull prebuilt SQLite snapshots using zero extra PyPI dependencies with CLI > EIDOS_INDEX_REMOTE_{URL,REPO_ID} > context.index.* precedence, stdlib compression.zstd with clean gzip fallback, conditional 304 Not Modified via If-None-Match, manually validated 302 presigned redirects blocking HTTPS->HTTP downgrades/credentials/loops while stripping Authorization and preserving X-Eidos-* headers, 4-step Closest Merge-Base Snapshot Selection on 404 with schema_version filtering and GET /v1/repos fallback, streaming wire and uncompressed SHA-256 plus bounded decompression bomb verification, SQLite quick_check and SCHEMA_VERSION validation routed through storage_conn.py (INV-SQLITE-CONNECT-CHOKEPOINT), safe_fs-compliant advisory-locked atomic replacement of eidos/.cache/index.db with sidecar cleanup (INV-SAFE-FS-ATOMIC-WRITE-GUARDRAIL), secret-free error/JSON outputs, and optional post-pull incremental sync_index."
+      test_binding: "tests/test_index_pull.py::test_inv_index_remote_snapshot_pull"
 ---
 # Capability: Polyglot AST Code Graph & Structural Repo Map Intelligence
 
@@ -181,3 +185,5 @@ In strict compliance with *POL-ZERO-AI-CALL-DEPENDENCY*, all AST extraction, rep
    Extracts OpenTofu/Terraform/Vault HCL block/policy addresses and dual-mode YAML (Kubernetes `kind`/`metadata.name` + key-addressed child-key signatures) via `parse_sg_root`, persists owned governed IaC/YAML symbols (including explicit dot-files like `.gitlab-ci.yml`, dot-dirs like `.gitlab/ci/*.yml`, and `drift.structural_globs`) into `code_symbols`, `source_path` `symbol_mappings`, `specs_fts`, and `resolve_symbol_or_path_in_db` with non-destructive `ast_iac_config_indexed` backfill, and excludes `IAC_CONFIG_SYMBOL_KINDS` from `generate_repo_map_from_db` to preserve token budgets.
 10. **Native TypeScript/JavaScript `tsconfig.json` & `jsconfig.json` Path Alias Resolution (`CMP-INCREMENTAL-SYNC-ENGINE`, `DEC-INDEX-TS-PATH-ALIAS-RESOLUTION`, `INV-INDEX-TS-PATH-ALIASES`)**:
     Parses JSONC `tsconfig.json`/`jsconfig.json` configs (`paths`, `baseUrl`, single/array `extends`, repo-local `node_modules` extends, TS 5.5+ `${configDir}`) natively in `sync/ts_config.py` with nearest-ancestor monorepo selection, ESM `.js`/`.jsx`/`.mjs`/`.cjs` extension remapping, manifest dirty-checking with Phase 6 parity, and conservative unresolved alias/local JS/TS import diagnostics (`collect_unresolved_js_ts_imports`).
+11. **Verified Remote SQLite Snapshot Pull (`CMP-REMOTE-SNAPSHOT-PULL`, `eidos index pull`, `DEC-INDEX-REMOTE-SNAPSHOT-PULL`, `INV-INDEX-REMOTE-SNAPSHOT-PULL`)**:
+    Bootstraps `eidos/.cache/index.db` from prebuilt remote snapshots via `GET /v1/repos/{repo_id}/index-snapshot` with conditional `304 Not Modified`, no-`Authorization` `302` presigned redirects, 4-step Closest Merge-Base Snapshot Selection on `404`, streaming wire + uncompressed SHA-256 and decompression-bomb checks, chokepoint SQLite validation (`storage_conn.py`), atomic `safe_fs`-compliant replacement, and incremental local `sync_index` catch-up.

@@ -1,6 +1,6 @@
 """Architectural knowledge graph commands (`eidos index ...`).
 
-Facade module owning ``index_app``, ``status``, and ``sync``, mounting the read-only query subcommands
+Facade module owning ``index_app``, ``status``, ``sync``, and ``pull``, mounting the read-only query subcommands
 (``index_query_commands``) and governance/analytics/semantic subcommands (``index_analytics_commands``),
 and re-exporting all helpers and command callbacks with exact identity for backwards-compatible imports
 and test monkeypatching.
@@ -16,6 +16,7 @@ from rich.panel import Panel
 from rich.table import Table
 
 from eidos.cli._shared import (
+    _validate_positive_cli_int,
     cli_error_boundary,
     console,
     echo_json,
@@ -92,6 +93,7 @@ from eidos.cli.index_query_commands import (
     index_search_cmd as index_search_cmd,
 )
 from eidos.core.index.graph.graph_index import get_architectural_index as get_architectural_index
+from eidos.core.index.remote_pull import pull_remote_index as pull_remote_index
 
 index_app = typer.Typer(
     name="index",
@@ -339,6 +341,114 @@ def index_sync_cmd(
                 )
 
         _run_with_semantic_progress("sync", json_output=json_output, fn=_sync_action)
+
+
+@index_app.command("pull")
+def index_pull_cmd(
+    path: Path | None = workspace_path_option("Path to eidos directory (defaults to ./eidos)."),
+    url: str | None = typer.Option(
+        None,
+        "--url",
+        help="Remote snapshot server base URL (overrides EIDOS_INDEX_REMOTE_URL and context.index.remote_url).",
+    ),
+    repo_id: int | None = typer.Option(
+        None,
+        "--repo-id",
+        help="Numeric repository ID on the remote snapshot server (overrides EIDOS_INDEX_REMOTE_REPO_ID and context.index.repo_id).",
+    ),
+    branch: str | None = typer.Option(
+        None,
+        "--branch",
+        help="Target Git branch for snapshot resolution (defaults to repository default branch).",
+    ),
+    sha: str | None = typer.Option(
+        None,
+        "--sha",
+        help="Explicit Git commit SHA or 'latest' to pull (defaults to local merge-base with closest ancestor fallback).",
+    ),
+    encoding: str | None = typer.Option(
+        None,
+        "--encoding",
+        help="Wire compression encoding ('zstd' or 'gzip'; falls back cleanly to 'gzip' when zstd is unavailable).",
+    ),
+    token_env: str | None = typer.Option(
+        None,
+        "--token-env",
+        help="Environment variable holding the read-only Bearer token (defaults to context.index.token_env or EIDOS_INDEX_REMOTE_TOKEN).",
+    ),
+    no_sync: bool = typer.Option(
+        False,
+        "--no-sync",
+        help="Skip post-pull incremental local index synchronization.",
+    ),
+    force: bool = typer.Option(
+        False,
+        "--force",
+        "-f",
+        help="Force snapshot download even if local ETag matches remote (skips If-None-Match).",
+    ),
+    json_output: bool = typer.Option(
+        False,
+        "--json",
+        help="Output remote snapshot pull telemetry as machine-readable JSON.",
+    ),
+):
+    """Pull a verified prebuilt SQLite index snapshot from a remote Eidos snapshot server."""
+    if repo_id is not None:
+        _validate_positive_cli_int(repo_id, "--repo-id", json_output=json_output)
+    ws = _resolve_index_workspace(path, json_output=json_output)
+    with cli_error_boundary(json_output=json_output):
+        result = pull_remote_index(
+            repo_root=ws.repo_root,
+            eidos_dir=ws.eidos_dir,
+            repo_config=ws.config,
+            url=url,
+            repo_id=repo_id,
+            branch=branch,
+            sha=sha,
+            encoding=encoding,
+            token_env=token_env,
+            force=force,
+            no_sync=no_sync,
+            open_index_fn=lambda: _open_cli_index(ws),
+        )
+
+    if json_output:
+        echo_json(result.to_dict())
+        return
+
+    if result.encoding_fallback_reason:
+        console.print(f"[bold yellow]⚠[/bold yellow] {escape(result.encoding_fallback_reason)}")
+
+    short_sha = (result.commit_sha or result.selected_sha or "n/a")[:12]
+    if result.status == "pulled":
+        wire_kb = (result.wire_bytes or 0) / 1024.0
+        raw_kb = (result.uncompressed_bytes or 0) / 1024.0
+        via_redirect = " via presigned redirect" if result.redirected else ""
+        console.print(
+            f"[bold green]✓ Pulled remote index snapshot[/bold green] "
+            f"[cyan]{escape(short_sha)}[/cyan] "
+            f"[dim]({escape(result.encoding)}, {wire_kb:.1f} KB -> {raw_kb:.1f} KB{via_redirect}, "
+            f"strategy={escape(result.selection_strategy)}, {result.duration_ms:.1f}ms)[/dim]"
+        )
+    elif result.status == "not_modified":
+        console.print(
+            f"[bold green]✓ Remote index snapshot is up to date (304 Not Modified).[/bold green] "
+            f"[dim](commit={escape(short_sha)}, {result.duration_ms:.1f}ms)[/dim]"
+        )
+    else:
+        reason = result.skipped_reason or "no compatible remote snapshot available"
+        console.print(f"[bold yellow]⚠ Skipped remote snapshot pull:[/bold yellow] {escape(reason)}")
+
+    if result.synced and result.sync_stats is not None:
+        sync_s = result.sync_stats
+        if sync_s.get("was_clean"):
+            console.print(f"[dim]Local index verified clean in {sync_s['duration_ms']:.2f}ms.[/dim]")
+        else:
+            console.print(
+                f"[dim]Incremental local sync applied in {sync_s['duration_ms']:.2f}ms "
+                f"(+{sync_s['indexed_new']} new, ~{sync_s['updated_modified']} modified, -{sync_s['pruned_deleted']} pruned).[/dim]"
+            )
 
 
 index_app.add_typer(index_query_app)

@@ -212,6 +212,13 @@ def test_repo_config_schema_precedence_and_subproject_isolation(
     assert cfg_path_absent is None
     assert all(v == "default" for v in sources_absent.values())
     assert DEFAULT_CONFIG.context.budgets.as_dict() == {"anchor": 300, "guardrails": 1000, "deep": 2500}
+    assert DEFAULT_CONFIG.context.index.remote_url is None
+    assert DEFAULT_CONFIG.context.index.repo_id is None
+    assert DEFAULT_CONFIG.context.index.token_env == "EIDOS_INDEX_REMOTE_TOKEN"
+    assert DEFAULT_CONFIG.context.index.encoding == "zstd"
+    assert DEFAULT_CONFIG.context.index.auto_seed is False
+    assert DEFAULT_CONFIG.context.semantic.remote_embed_url is None
+    assert DEFAULT_CONFIG.context.semantic.remote_embed_docs is False
     assert DEFAULT_CONFIG.memory.tier_caps.as_dict() == {"anchor": (2, 0), "guardrails": (3, 2), "deep": (5, 3)}
 
     # 3. Closed schema validation, future version & unknown-key upgrade hints, URL & out_dir containment
@@ -493,7 +500,7 @@ def test_repo_config_schema_precedence_and_subproject_isolation(
     schema_info = get_config_schema_info()
     assert schema_info["schema_version"] == 1
     assert len(schema_info["sections"]) == 7
-    assert len(schema_info["env_vars"]) == 12
+    assert len(schema_info["env_vars"]) == 16
     key_desc = {entry["key"]: entry["description"] for entry in schema_info["keys"]}
     assert "source_ownership" in key_desc["workspace.tests.exclude"]
     assert "workspace.exclude" in key_desc["workspace.tests.exclude"]
@@ -2135,3 +2142,220 @@ def test_repo_config_security_containment_isolation_and_audit_regressions(
     res_doc_outdated = runner.invoke(app, ["doctor", "--path", str(sub_eidos)])
     assert res_doc_outdated.exit_code == 1
     assert "OUTDATED" in res_doc_outdated.stdout
+
+
+def test_context_index_and_remote_embed_config_schema_validation_and_env_precedence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify INV-REPO-CONFIG-SCHEMA-AND-PRECEDENCE for context.index.* and context.semantic.remote_embed_*."""
+    _clear_config_env(monkeypatch)
+    ws = tmp_path / "remote_cfg_ws"
+    eidos_dir = ws / "eidos"
+    eidos_dir.mkdir(parents=True)
+
+    # 1. Backward compatibility: version: 1 YAML without context.index or remote_embed_* keeps safe defaults
+    cfg_min, errs_min, src_min = parse_config_yaml_text("version: 1\ncontext:\n  default_tier: anchor\n", env={})
+    assert errs_min == []
+    assert cfg_min.context.index.remote_url is None
+    assert cfg_min.context.index.repo_id is None
+    assert cfg_min.context.index.token_env == "EIDOS_INDEX_REMOTE_TOKEN"
+    assert cfg_min.context.index.encoding == "zstd"
+    assert cfg_min.context.index.auto_seed is False
+    assert cfg_min.context.semantic.remote_embed_url is None
+    assert cfg_min.context.semantic.remote_embed_docs is False
+    for k in (
+        "context.index.remote_url",
+        "context.index.repo_id",
+        "context.index.token_env",
+        "context.index.encoding",
+        "context.index.auto_seed",
+        "context.semantic.remote_embed_url",
+        "context.semantic.remote_embed_docs",
+    ):
+        assert src_min[k] == "default"
+
+    # 2. Closed schema additionalProperties: false on context.index and context.semantic
+    assert validate_config_data({"version": 1, "context": {"index": {"unknown_key": 1}}})
+    assert validate_config_data({"version": 1, "context": {"semantic": {"unknown_key": 1}}})
+
+    # 3. URL validation for context.index.remote_url and context.semantic.remote_embed_url
+    valid_urls = (
+        None,
+        "https://index.example.com",
+        "http://127.0.0.1:8081",
+        "https://index.example.com:8443/v1/embed",
+        "HTTPS://[::1]:8082/v1/embed",
+    )
+    bad_urls: tuple[Any, ...] = (
+        "",
+        "   ",
+        "file:///etc/passwd",
+        "ftp://index.example.com",
+        "https://user:secret@index.example.com",
+        "https://@index.example.com",
+        "https://index.example.com?foo=bar",
+        "https://index.example.com#frag",
+        "https://index.example.com;param=1",
+        "https://index.example.com\\path",
+        "https://index.example.com/has space",
+        "https://index.example.com\n",
+        "https://index.example.com\x00",
+        "https://index.example.com\x80",
+        "https://index.example.com\x85",
+        "https://index.example.com:0",
+        "https://index.example.com:99999",
+        "https://index.example.com:",
+        "https://",
+        123,
+        True,
+    )
+    for good in valid_urls:
+        assert validate_config_data({"version": 1, "context": {"index": {"remote_url": good}}}) == []
+        assert validate_config_data({"version": 1, "context": {"semantic": {"remote_embed_url": good}}}) == []
+    for bad in bad_urls:
+        assert validate_config_data({"version": 1, "context": {"index": {"remote_url": bad}}}), f"remote_url={bad!r}"
+        assert validate_config_data({"version": 1, "context": {"semantic": {"remote_embed_url": bad}}}), (
+            f"remote_embed_url={bad!r}"
+        )
+
+    # 4. repo_id validation (nullable positive int 1..9007199254740991)
+    for good_id in (None, 1, 42, 9_007_199_254_740_991):
+        assert validate_config_data({"version": 1, "context": {"index": {"repo_id": good_id}}}) == []
+    for bad_id in (0, -1, 1.5, True, False, "42", 9_007_199_254_740_992):
+        assert validate_config_data({"version": 1, "context": {"index": {"repo_id": bad_id}}}), f"repo_id={bad_id!r}"
+
+    # 5. token_env validation (strict ^[A-Z_][A-Z0-9_]*$, rejecting trailing newline/lowercase/leading digit/null)
+    for good_env in ("EIDOS_INDEX_REMOTE_TOKEN", "_CUSTOM_TOKEN_1", "A", "MY_TOKEN_2027"):
+        assert validate_config_data({"version": 1, "context": {"index": {"token_env": good_env}}}) == []
+    for bad_env in (
+        "",
+        None,
+        123,
+        "eidos_token",
+        "1TOKEN",
+        "EIDOS-TOKEN",
+        "EIDOS TOKEN",
+        "EIDOS_TOKEN\n",
+        " EIDOS_TOKEN ",
+        "EIDOS_TOKEN\x00",
+        "EIDOS.TOKEN",
+    ):
+        assert validate_config_data({"version": 1, "context": {"index": {"token_env": bad_env}}}), (
+            f"token_env={bad_env!r}"
+        )
+
+    # 6. encoding, auto_seed, and remote_embed_docs validation
+    for good_enc in ("zstd", "gzip"):
+        assert validate_config_data({"version": 1, "context": {"index": {"encoding": good_enc}}}) == []
+    for bad_enc in ("brotli", "ZSTD", "", None, 1):
+        assert validate_config_data({"version": 1, "context": {"index": {"encoding": bad_enc}}})
+    for bad_bool in ("true", 1, 0, None):
+        assert validate_config_data({"version": 1, "context": {"index": {"auto_seed": bad_bool}}})
+        assert validate_config_data({"version": 1, "context": {"semantic": {"remote_embed_docs": bad_bool}}})
+
+    # 7. Full YAML file loading + EIDOS_* env precedence + blank env fallback + fail-closed invalid env
+    cfg_path = eidos_dir / CONFIG_FILENAME
+    cfg_path.write_text(
+        "version: 1\n"
+        "context:\n"
+        "  index:\n"
+        "    remote_url: https://index.example.com\n"
+        "    repo_id: 42\n"
+        "    token_env: CUSTOM_REMOTE_TOKEN\n"
+        "    encoding: gzip\n"
+        "    auto_seed: true\n"
+        "  semantic:\n"
+        "    remote_embed_url: https://index.example.com/v1/embed\n"
+        "    remote_embed_docs: true\n",
+        encoding="utf-8",
+    )
+    loaded, _, src_file = load_repo_config_with_sources(eidos_dir=eidos_dir, repo_root=ws, env={})
+    assert loaded.context.index.remote_url == "https://index.example.com"
+    assert loaded.context.index.repo_id == 42
+    assert loaded.context.index.token_env == "CUSTOM_REMOTE_TOKEN"
+    assert loaded.context.index.encoding == "gzip"
+    assert loaded.context.index.auto_seed is True
+    assert loaded.context.semantic.remote_embed_url == "https://index.example.com/v1/embed"
+    assert loaded.context.semantic.remote_embed_docs is True
+    for k in (
+        "context.index.remote_url",
+        "context.index.repo_id",
+        "context.index.token_env",
+        "context.index.encoding",
+        "context.index.auto_seed",
+        "context.semantic.remote_embed_url",
+        "context.semantic.remote_embed_docs",
+    ):
+        assert src_file[k] == "file"
+
+    env_overrides = {
+        "EIDOS_INDEX_REMOTE_URL": "http://127.0.0.1:8081",
+        "EIDOS_INDEX_REMOTE_REPO_ID": "007",
+        "EIDOS_SEMANTIC_REMOTE_EMBED_URL": "http://127.0.0.1:8082/v1/embed",
+        "EIDOS_SEMANTIC_REMOTE_EMBED_DOCS": "off",
+    }
+    env_cfg, _, src_env = load_repo_config_with_sources(eidos_dir=eidos_dir, repo_root=ws, env=env_overrides)
+    assert env_cfg.context.index.remote_url == "http://127.0.0.1:8081"
+    assert env_cfg.context.index.repo_id == 7
+    assert env_cfg.context.semantic.remote_embed_url == "http://127.0.0.1:8082/v1/embed"
+    assert env_cfg.context.semantic.remote_embed_docs is False
+    for k in (
+        "context.index.remote_url",
+        "context.index.repo_id",
+        "context.semantic.remote_embed_url",
+        "context.semantic.remote_embed_docs",
+    ):
+        assert src_env[k] == "env"
+
+    # Blank env vars are ignored and preserve file values
+    blank_env_cfg, _, src_blank = load_repo_config_with_sources(
+        eidos_dir=eidos_dir,
+        repo_root=ws,
+        env={
+            "EIDOS_INDEX_REMOTE_URL": "   ",
+            "EIDOS_INDEX_REMOTE_REPO_ID": "",
+            "EIDOS_SEMANTIC_REMOTE_EMBED_URL": "\t",
+            "EIDOS_SEMANTIC_REMOTE_EMBED_DOCS": " ",
+        },
+    )
+    assert blank_env_cfg.context.index.remote_url == "https://index.example.com"
+    assert blank_env_cfg.context.index.repo_id == 42
+    assert blank_env_cfg.context.semantic.remote_embed_url == "https://index.example.com/v1/embed"
+    assert blank_env_cfg.context.semantic.remote_embed_docs is True
+    assert src_blank["context.index.remote_url"] == "file"
+
+    # Fail-closed on invalid env values (including 0, negative, huge digit DoS string, credential URL)
+    for bad_env_map in (
+        {"EIDOS_INDEX_REMOTE_URL": "https://user:pass@index.example.com"},
+        {"EIDOS_INDEX_REMOTE_URL": "https://user:SUPERSECRET@index.example.com?q=1"},
+        {"EIDOS_INDEX_REMOTE_URL": "https://user:SUPERSECRET@[::1/bad"},
+        {"EIDOS_INDEX_REMOTE_URL": "https://index.example.com?q=1"},
+        {"EIDOS_INDEX_REMOTE_URL": "file:///tmp/index.db"},
+        {"EIDOS_INDEX_REMOTE_REPO_ID": "0"},
+        {"EIDOS_INDEX_REMOTE_REPO_ID": "-5"},
+        {"EIDOS_INDEX_REMOTE_REPO_ID": "abc"},
+        {"EIDOS_INDEX_REMOTE_REPO_ID": "9007199254740992"},
+        {"EIDOS_INDEX_REMOTE_REPO_ID": "9" * 5000},
+        {"EIDOS_SEMANTIC_REMOTE_EMBED_URL": "https://user:pass@embed.internal/v1/embed"},
+        {"EIDOS_SEMANTIC_REMOTE_EMBED_URL": "https://embed.internal/v1/embed#frag"},
+        {"EIDOS_SEMANTIC_REMOTE_EMBED_DOCS": "maybe"},
+    ):
+        with pytest.raises(ConfigValidationError) as exc_info:
+            load_repo_config(eidos_dir=eidos_dir, repo_root=ws, env=bad_env_map)
+        assert "SUPERSECRET" not in str(exc_info.value)
+
+    # 8. Schema introspection exposes all 7 keys and 4 env vars
+    info = get_config_schema_info()
+    keys_by_name = {row["key"]: row for row in info["keys"]}
+    assert keys_by_name["context.index.remote_url"]["default"] is None
+    assert keys_by_name["context.index.remote_url"]["env_vars"] == ["EIDOS_INDEX_REMOTE_URL"]
+    assert keys_by_name["context.index.repo_id"]["default"] is None
+    assert keys_by_name["context.index.repo_id"]["env_vars"] == ["EIDOS_INDEX_REMOTE_REPO_ID"]
+    assert keys_by_name["context.index.token_env"]["default"] == "EIDOS_INDEX_REMOTE_TOKEN"
+    assert keys_by_name["context.index.encoding"]["default"] == "zstd"
+    assert keys_by_name["context.index.encoding"]["enum"] == ["zstd", "gzip"]
+    assert keys_by_name["context.index.auto_seed"]["default"] is False
+    assert keys_by_name["context.semantic.remote_embed_url"]["default"] is None
+    assert keys_by_name["context.semantic.remote_embed_url"]["env_vars"] == ["EIDOS_SEMANTIC_REMOTE_EMBED_URL"]
+    assert keys_by_name["context.semantic.remote_embed_docs"]["default"] is False
+    assert keys_by_name["context.semantic.remote_embed_docs"]["env_vars"] == ["EIDOS_SEMANTIC_REMOTE_EMBED_DOCS"]

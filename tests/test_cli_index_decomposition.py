@@ -37,6 +37,7 @@ _INDEX_MODULE_PATHS: dict[str, Path] = {
 _EXPECTED_SUBCOMMANDS: list[str] = [
     "status",
     "sync",
+    "pull",
     "search",
     "blast-radius",
     "repo-map",
@@ -332,7 +333,7 @@ class _StubIndex:
 
 def test_inv_cli_index_command_decomposition(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Verify INV-CLI-INDEX-COMMAND-DECOMPOSITION: 4 modules strictly < 650 LOC, acyclic top-level import DAG,
-    all 11 subcommands registered on index_app with exact facade re-export identity, and monkeypatch propagation
+    all 12 subcommands registered on index_app with exact facade re-export identity, and monkeypatch propagation
     through eidos.cli.index_commands.get_architectural_index."""
     # 1. All 4 modules exist and are strictly < 650 LOC.
     for dotted, path in _INDEX_MODULE_PATHS.items():
@@ -396,7 +397,7 @@ def test_inv_cli_index_command_decomposition(tmp_path: Path, monkeypatch: pytest
         )
         assert proc.returncode == 0, f"Fresh import failed for {order}: {proc.stderr}"
 
-    # 3. All 11 subcommands registered on index_app in exact canonical order + AST CLI contract parity.
+    # 3. All 12 subcommands registered on index_app in exact canonical order + AST CLI contract parity.
     click_index_group = typer.main.get_command(facade_mod.index_app)
     assert isinstance(click_index_group, TyperGroup)
     assert list(click_index_group.commands.keys()) == _EXPECTED_SUBCOMMANDS

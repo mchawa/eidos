@@ -147,7 +147,7 @@ properties:
   context:
     type: object
     additionalProperties: false
-    description: "Tiered context slicing budgets, repo-map limits, and optional local semantic embedding settings."
+    description: "Tiered context slicing budgets, repo-map limits, remote index snapshot settings, and optional semantic embedding settings."
     properties:
       default_tier:
         type: string
@@ -178,10 +178,45 @@ properties:
         $ref: "#/$defs/positive_int"
         default: 1500
         description: "Default maximum token budget for structural repo-map generation."
+      index:
+        type: object
+        additionalProperties: false
+        description: "Settings for pulling prebuilt remote SQLite index snapshots from an Eidos index server."
+        properties:
+          remote_url:
+            anyOf:
+              - type: string
+                pattern: "^[Hh][Tt][Tt][Pp][Ss]?://\\S+$"
+              - type: "null"
+            default: null
+            description: "Optional HTTP(S) base URL of the remote Eidos index server (must not embed credentials, query strings, or fragments)."
+          repo_id:
+            anyOf:
+              - $ref: "#/$defs/positive_int"
+              - type: "null"
+            default: null
+            description: "Optional positive integer repository ID on the remote Eidos index server."
+          token_env:
+            type: string
+            minLength: 1
+            pattern: "^[A-Z_][A-Z0-9_]*$"
+            default: "EIDOS_INDEX_REMOTE_TOKEN"
+            description: "Environment variable name holding the read-only Bearer token for the remote index and embedding server (never commit raw tokens)."
+          encoding:
+            type: string
+            enum:
+              - zstd
+              - gzip
+            default: zstd
+            description: "Preferred snapshot wire compression encoding ('zstd' or 'gzip')."
+          auto_seed:
+            type: boolean
+            default: false
+            description: "Automatically seed a missing local index.db from the remote index server when available."
       semantic:
         type: object
         additionalProperties: false
-        description: "Settings for optional local ONNX semantic embedding indexing and retrieval."
+        description: "Settings for optional local ONNX or remote HTTP semantic embedding indexing and retrieval."
         properties:
           enabled:
             type: boolean
@@ -208,6 +243,17 @@ properties:
             maximum: 9007199254740991
             default: 10
             description: "Maximum number of stale or missing specifications refreshed inline synchronously during a semantic query (0 disables query-time inline refresh)."
+          remote_embed_url:
+            anyOf:
+              - type: string
+                pattern: "^[Hh][Tt][Tt][Pp][Ss]?://\\S+$"
+              - type: "null"
+            default: null
+            description: "Optional HTTP(S) URL for a remote semantic embedding service endpoint (e.g. https://index.example.com/v1/embed)."
+          remote_embed_docs:
+            type: boolean
+            default: false
+            description: "Allow eidos index semantic sync to embed document chunks via the configured remote embedding endpoint instead of local ONNX weights."
       cochange:
         type: object
         additionalProperties: false

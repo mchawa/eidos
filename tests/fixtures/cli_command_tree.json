@@ -1899,6 +1899,7 @@
     "order": [
       "status",
       "sync",
+      "pull",
       "search",
       "blast-radius",
       "repo-map",
@@ -2024,6 +2025,160 @@
         "required": false,
         "default": "False",
         "help": "Output index synchronization telemetry as machine-readable JSON.",
+        "panel": null,
+        "envvar": "None",
+        "type": "BOOL"
+      }
+    ]
+  },
+  {
+    "order": [],
+    "path": [
+      "index",
+      "pull"
+    ],
+    "help": "Pull a verified prebuilt SQLite index snapshot from a remote Eidos snapshot server.",
+    "hidden": false,
+    "panel": null,
+    "params": [
+      {
+        "name": "path",
+        "opts": [
+          "--path",
+          "-p"
+        ],
+        "secondary": [],
+        "kind": "TyperOption",
+        "required": false,
+        "default": "None",
+        "help": "Path to eidos directory (defaults to ./eidos).",
+        "panel": null,
+        "envvar": "None",
+        "type": "<typer.models.TyperPath object>"
+      },
+      {
+        "name": "url",
+        "opts": [
+          "--url"
+        ],
+        "secondary": [],
+        "kind": "TyperOption",
+        "required": false,
+        "default": "None",
+        "help": "Remote snapshot server base URL (overrides EIDOS_INDEX_REMOTE_URL and context.index.remote_url).",
+        "panel": null,
+        "envvar": "None",
+        "type": "STRING"
+      },
+      {
+        "name": "repo_id",
+        "opts": [
+          "--repo-id"
+        ],
+        "secondary": [],
+        "kind": "TyperOption",
+        "required": false,
+        "default": "None",
+        "help": "Numeric repository ID on the remote snapshot server (overrides EIDOS_INDEX_REMOTE_REPO_ID and context.index.repo_id).",
+        "panel": null,
+        "envvar": "None",
+        "type": "INT"
+      },
+      {
+        "name": "branch",
+        "opts": [
+          "--branch"
+        ],
+        "secondary": [],
+        "kind": "TyperOption",
+        "required": false,
+        "default": "None",
+        "help": "Target Git branch for snapshot resolution (defaults to repository default branch).",
+        "panel": null,
+        "envvar": "None",
+        "type": "STRING"
+      },
+      {
+        "name": "sha",
+        "opts": [
+          "--sha"
+        ],
+        "secondary": [],
+        "kind": "TyperOption",
+        "required": false,
+        "default": "None",
+        "help": "Explicit Git commit SHA or 'latest' to pull (defaults to local merge-base with closest ancestor fallback).",
+        "panel": null,
+        "envvar": "None",
+        "type": "STRING"
+      },
+      {
+        "name": "encoding",
+        "opts": [
+          "--encoding"
+        ],
+        "secondary": [],
+        "kind": "TyperOption",
+        "required": false,
+        "default": "None",
+        "help": "Wire compression encoding ('zstd' or 'gzip'; falls back cleanly to 'gzip' when zstd is unavailable).",
+        "panel": null,
+        "envvar": "None",
+        "type": "STRING"
+      },
+      {
+        "name": "token_env",
+        "opts": [
+          "--token-env"
+        ],
+        "secondary": [],
+        "kind": "TyperOption",
+        "required": false,
+        "default": "None",
+        "help": "Environment variable holding the read-only Bearer token (defaults to context.index.token_env or EIDOS_INDEX_REMOTE_TOKEN).",
+        "panel": null,
+        "envvar": "None",
+        "type": "STRING"
+      },
+      {
+        "name": "no_sync",
+        "opts": [
+          "--no-sync"
+        ],
+        "secondary": [],
+        "kind": "TyperOption",
+        "required": false,
+        "default": "False",
+        "help": "Skip post-pull incremental local index synchronization.",
+        "panel": null,
+        "envvar": "None",
+        "type": "BOOL"
+      },
+      {
+        "name": "force",
+        "opts": [
+          "--force",
+          "-f"
+        ],
+        "secondary": [],
+        "kind": "TyperOption",
+        "required": false,
+        "default": "False",
+        "help": "Force snapshot download even if local ETag matches remote (skips If-None-Match).",
+        "panel": null,
+        "envvar": "None",
+        "type": "BOOL"
+      },
+      {
+        "name": "json_output",
+        "opts": [
+          "--json"
+        ],
+        "secondary": [],
+        "kind": "TyperOption",
+        "required": false,
+        "default": "False",
+        "help": "Output remote snapshot pull telemetry as machine-readable JSON.",
         "panel": null,
         "envvar": "None",
         "type": "BOOL"
