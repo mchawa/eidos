@@ -1839,3 +1839,189 @@ def test_portal_architecture_view_modular_decomposition() -> None:
     html_text = gzip.decompress(gz_bytes).decode("utf-8")
     for hook in ("c4InspectorDrawer", "c4HeatmapToggle", "btnC4FullPage", "c4HighlightSelect", "btnC4FocusMode"):
         assert hook in html_text
+
+
+def test_portal_security_spec_decisions_and_catalog_compatibility(tmp_path: Path) -> None:
+    """Verify INV-PORTAL-SECURITY-SPEC-COMPATIBILITY: tech/security (SEC-*) inclusion, DEC-* decision collection with source_type='security', SEC|TRUST|TB|OOS Mermaid humanization without broken sub-item links, Draft 2020-12 portal schema validity, and compiled air-gapped bundle <= 5 MiB."""
+    import gzip
+
+    import jsonschema
+
+    from eidos.core.lifecycle.initializer import init_repository
+    from eidos.core.spec.mermaid_validator import validate_mermaid_diagram
+    from eidos.core.spec.parser import safe_load_yaml
+    from eidos.portal.assets import _get_portal_html_bundle_bytes
+    from eidos.portal.builder import build_static_portal
+    from eidos.portal.mermaid import (
+        _clean_mermaid_summary,
+        _humanize_explicit_mermaid_block,
+        _humanize_token,
+    )
+
+    repo = tmp_path / "portal_security_repo"
+    repo.mkdir()
+    ok, msg, _ = init_repository(repo, title="Acme Platform")
+    assert ok, msg
+    eidos_dir = repo / "eidos"
+    assert (eidos_dir / "security.md").is_file()
+
+    # Populate a valid active container + active singleton eidos/security.md with DEC-*, TRUST-*, TB-*, OOS-*, and Mermaid
+    (eidos_dir / "architecture" / "containers").mkdir(parents=True, exist_ok=True)
+    (eidos_dir / "architecture" / "containers" / "api.md").write_text(
+        "---\n"
+        "type: tech/container\n"
+        "id: CNT-ACME-API\n"
+        'title: "Acme API Service"\n'
+        "status: active\n"
+        'container_type: "service"\n'
+        'runtime: "Python 3.12"\n'
+        'source_path: "src/acme"\n'
+        "---\n"
+        "# Container: Acme API Service\n\n"
+        "## Architectural Boundary\n"
+        "Handles external requests under TB-API-INGRESS.\n",
+        encoding="utf-8",
+    )
+    (repo / "src" / "acme").mkdir(parents=True, exist_ok=True)
+    (repo / "src" / "acme" / "__init__.py").write_text('"""Acme API package."""\n', encoding="utf-8")
+
+    (eidos_dir / "security.md").write_text(
+        "---\n"
+        "type: tech/security\n"
+        "id: SEC-ACME\n"
+        'title: "Acme Security Scope"\n'
+        "status: active\n"
+        'version: "1.0.0"\n'
+        "operating_envelope:\n"
+        "  deployment_model:\n"
+        "    - local-cli\n"
+        '  privilege_model: "Single unprivileged developer workstation user."\n'
+        "  multi_tenant: false\n"
+        '  network_exposure: "loopback-only"\n'
+        "trusted:\n"
+        "  - id: TRUST-DEVELOPER-WORKSTATION\n"
+        '    subject: "Local developer workstation"\n'
+        '    precondition: "Single-user OS session with no shared multi-tenant shell."\n'
+        "    scope:\n"
+        "      - SYS-ACME-PLATFORM\n"
+        "trust_boundaries:\n"
+        "  - id: TB-API-INGRESS\n"
+        '    title: "API Ingress Validation"\n'
+        "    untrusted_inputs:\n"
+        '      - "HTTP JSON payloads"\n'
+        "    targets:\n"
+        "      - CNT-ACME-API\n"
+        '    controls: "Strict JSON schema validation and loopback binding."\n'
+        "out_of_scope:\n"
+        "  - id: OOS-SAME-USER-TOCTOU\n"
+        '    threat: "Same-user local filesystem symlink race conditions"\n'
+        '    reason: "Equivalent to same-user arbitrary code execution."\n'
+        '    delegated_to: "OS user isolation"\n'
+        "decisions:\n"
+        "  - id: DEC-SEC-PROPORTIONAL-ENVELOPE\n"
+        '    title: "Adopt Proportional Security Envelope"\n'
+        '    decision: "Focus reviews on declared trust boundaries rather than same-user threats."\n'
+        '    rationale: "Eliminates false-positive findings without weakening boundary controls."\n'
+        "    rejected_alternatives:\n"
+        '      - option: "Treat local CLI as multi-tenant network daemon"\n'
+        '        reason_rejected: "Creates high-noise defensive complexity."\n'
+        "---\n"
+        "# Security Scope: Acme Security Scope\n\n"
+        "## Trust Boundary Architecture\n\n"
+        "```mermaid\n"
+        "flowchart LR\n"
+        '  IN["Untrusted Input"] --> TB["TB-API-INGRESS"]\n'
+        '  TB --> API["CNT-ACME-API"]\n'
+        "```\n",
+        encoding="utf-8",
+    )
+
+    payload = get_portal_data(eidos_dir)
+
+    # 1. Validation clean and SEC-* present in specs[]
+    assert payload["validation"]["is_clean"] is True
+    sec_specs = [s for s in payload["specs"] if s.get("type") == "tech/security"]
+    assert len(sec_specs) == 1
+    assert sec_specs[0]["id"] == "SEC-ACME"
+    assert sec_specs[0]["title"] == "Acme Security Scope"
+    assert sec_specs[0]["path"] == "eidos/security.md"
+    assert sec_specs[0]["is_valid"] is True
+    assert "```mermaid" in sec_specs[0]["body"]
+
+    # 2. Embedded DEC-* from tech/security collected with source_type="security"
+    sec_decs = [d for d in payload["decisions"] if d.get("id") == "DEC-SEC-PROPORTIONAL-ENVELOPE"]
+    assert len(sec_decs) == 1
+    assert sec_decs[0]["source_entity"] == "SEC-ACME"
+    assert sec_decs[0]["source_id"] == "SEC-ACME"
+    assert sec_decs[0]["source_type"] == "security"
+    assert payload["overview"]["decisions_count"] == len(payload["decisions"])
+
+    # 3. Portal payload validates strictly against unchanged portal-data.v1.schema.yaml (Draft 2020-12)
+    repo_root = Path(__file__).resolve().parent.parent
+    schema = safe_load_yaml(
+        (repo_root / "assets" / "schemas" / "portal" / "portal-data.v1.schema.yaml").read_text(encoding="utf-8")
+    )
+    validator = jsonschema.Draft202012Validator(schema)
+    schema_errors = [f"{list(err.path)}: {err.message}" for err in validator.iter_errors(payload)]
+    assert schema_errors == [], f"Portal payload failed portal-data.v1.schema.yaml: {schema_errors}"
+
+    # Static portal chunked build succeeds cleanly with SEC-ACME chunk
+    out_dir = tmp_path / "static_site"
+    build_static_portal(eidos_dir, out_dir)
+    assert (out_dir / "index.html").is_file()
+    assert (out_dir / "data.json").is_file()
+    assert any(p.name.startswith("SEC-ACME") and p.suffix == ".json" for p in (out_dir / "specs").iterdir())
+
+    # 4. Mermaid prefix stripping & inline humanization for SEC|TRUST|TB|OOS without broken links or false boundary matches
+    assert _humanize_token("SEC-ACME") == "Acme"
+    assert _humanize_token("TRUST-DEVELOPER-WORKSTATION") == "Developer Workstation"
+    assert _humanize_token("TB-API-INGRESS") == "API Ingress"
+    assert _humanize_token("OOS-SAME-USER-TOCTOU") == "Same User Toctou"
+
+    summary = _clean_mermaid_summary(
+        "Enforces TB-API-INGRESS and TRUST-DEVELOPER-WORKSTATION under SEC-ACME; excludes OOS-SAME-USER-TOCTOU while keeping 10-TB-DISK intact."
+    )
+    for raw_id in ("SEC-ACME", "TB-API-INGRESS", "TRUST-DEVELOPER-WORKSTATION", "OOS-SAME-USER-TOCTOU"):
+        assert raw_id not in summary
+    assert "API Ingress" in summary
+    assert "Developer Workstation" in summary
+    assert "Same User Toctou" in summary
+    assert "10-TB-DISK" in summary
+
+    raw_flow = (
+        "flowchart LR\n"
+        '  A["SEC-ACME"] --> B["TB-API-INGRESS"]\n'
+        '  B --> C["TRUST-DEVELOPER-WORKSTATION"]\n'
+        '  C -.-> D["OOS-SAME-USER-TOCTOU"]'
+    )
+    humanized_flow = _humanize_explicit_mermaid_block(raw_flow, {"SEC-ACME": "Acme Security Scope"})
+    assert '"Acme Security Scope"' in humanized_flow
+    assert '"API Ingress"' in humanized_flow
+    assert '"Developer Workstation"' in humanized_flow
+    assert '"Same User Toctou"' in humanized_flow
+    for raw_id in ("SEC-ACME", "TB-API-INGRESS", "TRUST-DEVELOPER-WORKSTATION", "OOS-SAME-USER-TOCTOU"):
+        assert raw_id not in humanized_flow
+    assert "click " not in humanized_flow.lower()
+    assert "href" not in humanized_flow.lower()
+    ok_flow, err_flow = validate_mermaid_diagram(humanized_flow)
+    assert ok_flow, err_flow
+
+    raw_seq = (
+        "sequenceDiagram\n"
+        "  participant SEC_ACME as SEC-ACME\n"
+        "  participant TB_API as TB-API-INGRESS\n"
+        "  SEC_ACME->>TB_API: Validate input"
+    )
+    humanized_seq = _humanize_explicit_mermaid_block(raw_seq, {"SEC-ACME": "Acme Security Scope"})
+    assert "participant SEC_ACME as Acme Security Scope" in humanized_seq
+    assert "participant TB_API as API Ingress" in humanized_seq
+    ok_seq, err_seq = validate_mermaid_diagram(humanized_seq)
+    assert ok_seq, err_seq
+
+    # 5. Compiled air-gapped portal bundle stays <= 5 MiB uncompressed and includes Security Scope hooks
+    raw_bytes, gz_bytes = _get_portal_html_bundle_bytes()
+    assert len(raw_bytes) <= 5 * 1024 * 1024
+    assert len(gz_bytes) <= 2 * 1024 * 1024
+    html_text = gzip.decompress(gz_bytes).decode("utf-8")
+    assert "tech/security" in html_text
+    assert "Security Scope" in html_text

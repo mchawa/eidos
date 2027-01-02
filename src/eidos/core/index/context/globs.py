@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 import os
+import posixpath
 import re
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
+import orjson
+
 from eidos.core.workspace.project import (
     STANDARD_EXCLUDED_DIRS,
     _has_symlink_loop,
+    _safe_is_dir,
     _safe_is_file,
     _safe_rel_parts,
     _safe_resolve_or_none,
@@ -26,6 +30,7 @@ from eidos.core.workspace.project import (
     has_brace_glob as has_brace_glob,
 )
 from eidos.core.workspace.project_globs import (
+    _normalize_rel_path,
     escape_bracket_glob,
     escape_literal_bracket_segments,
     glob_with_literal_brackets,
@@ -408,3 +413,104 @@ def _expand_single_context_file_pattern(
                         synthesized.append("/".join(cand_parts))
 
     return sorted(dict.fromkeys(synthesized))
+
+
+def _resolve_token_manifest_design_systems(
+    conn: Any,
+    entities_src: str,
+    fpath: str,
+    *,
+    resolved_root: Path,
+    eidos_dir: Path | None = None,
+) -> list[Any]:
+    """Resolve active ``design/system`` rows whose ``tokens.manifest`` matches ``fpath`` with fail-closed containment."""
+    if not fpath.endswith(".json"):
+        return []
+    norm_fpath = _normalize_rel_path(fpath).lstrip("/")
+    if not norm_fpath:
+        return []
+    eidos_rel_prefix = "eidos"
+    if eidos_dir is not None:
+        try:
+            rel_pfx = eidos_dir.resolve().relative_to(resolved_root).as_posix().strip("/")
+            eidos_rel_prefix = "" if rel_pfx == "." else rel_pfx
+        except ValueError:
+            eidos_rel_prefix = "eidos"
+
+    matched_rows: list[Any] = []
+    for ds_row in conn.execute(
+        f"SELECT id, title, type, file_path, data_json FROM {entities_src} WHERE type = 'design/system';"
+    ).fetchall():
+        try:
+            ds_data = orjson.loads(ds_row["data_json"])
+        except (TypeError, ValueError, orjson.JSONDecodeError):
+            continue
+        if not isinstance(ds_data, dict):
+            continue
+        tokens = ds_data.get("tokens") if isinstance(ds_data.get("tokens"), dict) else {}
+        tok = tokens.get("manifest")
+        if not isinstance(tok, str) or not tok.strip():
+            continue
+        raw_tok = tok.strip().replace("\\", "/")
+        if (
+            raw_tok.upper() in ("N/A", "TBD", "NONE")
+            or "\x00" in raw_tok
+            or raw_tok.startswith("/")
+            or Path(raw_tok).is_absolute()
+            or bool(Path(raw_tok).anchor)
+            or (len(raw_tok) >= 2 and raw_tok[0].isalpha() and raw_tok[1] == ":")
+            or ".." in raw_tok.split("/")
+        ):
+            continue
+        norm_tok = _normalize_rel_path(raw_tok).lstrip("/")
+        if not norm_tok:
+            continue
+        ds_fp = _normalize_rel_path(str(ds_row["file_path"] or "")).lstrip("/")
+        ds_dir = posixpath.dirname(ds_fp)
+        cand_bases: list[str] = []
+        if ds_dir:
+            cand_bases.append(ds_dir)
+            if eidos_rel_prefix and not ds_fp.startswith(f"{eidos_rel_prefix}/"):
+                cand_bases.append(f"{eidos_rel_prefix}/{ds_dir}")
+        if eidos_rel_prefix:
+            cand_bases.append(eidos_rel_prefix)
+        cand_bases.append("")
+        existing_resolved: str | None = None
+        lexical_cands: list[str] = []
+        for base in dict.fromkeys(cand_bases):
+            cand_rel = posixpath.normpath(posixpath.join(base, norm_tok)) if base else posixpath.normpath(norm_tok)
+            if cand_rel.startswith("..") or cand_rel == ".":
+                continue
+            cand_parts = [seg for seg in cand_rel.split("/") if seg and seg != "."]
+            if not cand_parts or ".." in cand_parts:
+                continue
+            cur = resolved_root
+            contained = True
+            for idx_seg, seg in enumerate(cand_parts):
+                cur = cur / seg
+                step_res = _safe_resolve_or_none(cur)
+                if step_res is None or not step_res.is_relative_to(resolved_root):
+                    contained = False
+                    break
+                if idx_seg < len(cand_parts) - 1 and cur.is_symlink() and not _safe_is_dir(step_res):
+                    contained = False
+                    break
+                cur = step_res
+            if not contained or cur == resolved_root:
+                continue
+            cand_path = resolved_root / cand_rel
+            if _has_symlink_loop(cand_path):
+                continue
+            if _safe_is_file(cur):
+                existing_resolved = cur.relative_to(resolved_root).as_posix()
+                break
+            if not cand_path.is_symlink():
+                try:
+                    cand_exists = cand_path.exists() or cur.exists()
+                except OSError:
+                    cand_exists = True
+                if not cand_exists:
+                    lexical_cands.append(cand_rel)
+        if (existing_resolved == norm_fpath) if existing_resolved is not None else (norm_fpath in lexical_cands):
+            matched_rows.append(ds_row)
+    return matched_rows

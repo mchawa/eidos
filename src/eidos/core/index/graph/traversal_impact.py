@@ -464,6 +464,7 @@ def execute_k_hop_traversal(
             "product/system",
             "product/exploration",
             "agent/memory",
+            "tech/security",
         )
     )
     cursor = conn.cursor()

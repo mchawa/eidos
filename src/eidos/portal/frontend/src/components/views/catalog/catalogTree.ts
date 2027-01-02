@@ -60,11 +60,11 @@ export const SPEC_CATEGORIES: SpecCategoryDefinition[] = [
   {
     id: "governance",
     name: "Overview & Policies",
-    description: "System overview and organization-wide governance policies",
+    description: "System overview, security scope, and organization-wide governance policies",
     icon: ShieldCheck,
     color: "text-emerald-500",
     badgeBg: "bg-emerald-500/10 text-emerald-500 border-emerald-500/20",
-    types: ["product/system", "product/policy"],
+    types: ["product/system", "tech/security", "product/policy"],
   },
   {
     id: "domains",
@@ -518,6 +518,7 @@ export function buildCatalogHierarchy(
       }
     } else if (cat.id === "governance") {
       const systemSpecs = catSpecs.filter((s) => s.type === "product/system");
+      const securitySpecs = catSpecs.filter((s) => s.type === "tech/security");
       const policySpecs = catSpecs.filter((s) => s.type === "product/policy");
 
       systemSpecs.forEach((sys) => {
@@ -527,6 +528,17 @@ export function buildCatalogHierarchy(
           badge: "System Overview",
           icon: ShieldCheck,
           parentSpec: sys,
+          specs: [],
+        });
+      });
+
+      securitySpecs.forEach((sec) => {
+        subgroups.push({
+          id: `subgroup-${sec.id}`,
+          name: formatDisplayTitle(sec.title, sec.id),
+          badge: "Security Scope",
+          icon: ShieldCheck,
+          parentSpec: sec,
           specs: [],
         });
       });

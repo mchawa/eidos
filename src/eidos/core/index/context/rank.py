@@ -12,6 +12,7 @@ from eidos.core.index.context.globs import _has_wildcard_glob
 from eidos.core.index.context.memories import attach_context_memories
 from eidos.core.index.context.models import COCHANGE_TIER_CAPS, TieredContextSlice, _tokenize_text
 from eidos.core.index.context.resolve import _SliceBuildState
+from eidos.core.index.context.security import attach_security_context
 from eidos.core.index.sync.cochange import query_cochanged_files
 from eidos.core.index.sync.code_graph import _normalize_rel_path, build_reverse_test_import_map
 
@@ -374,6 +375,22 @@ def _assemble_and_rank_context_slice(
         freshness_cache=freshness_cache,
     )
 
+    explicit_security = bool(state.explicit_security_id)
+    security_seed_ids = (
+        set(state.primary_cids)
+        | set(state.direct_ctr_ids)
+        | set(state.direct_cap_ids)
+        | {str(d) for d in state.domains if d}
+        | {eid for eid in state.direct_anchor_ids if not eid.upper().startswith("SEC-")}
+    )
+    attached_security = attach_security_context(
+        state.conn,
+        tier=state.tier,
+        seed_entity_ids=security_seed_ids,
+        has_architectural_matches=has_arch_matches,
+        explicit=explicit_security,
+    )
+
     eff_include_cochange = (
         state.repo_cfg.context.cochange.enabled if include_cochange is None else bool(include_cochange)
     )
@@ -397,6 +414,7 @@ def _assemble_and_rank_context_slice(
         invariants=ordered_invs,
         policies=sorted_pols,
         memories=attached_memories,
+        security=attached_security,
         matched_reasons=state.matched_reasons,
         provenance_tags=state.provenance_tags,
         query_latency_ms=0.0,

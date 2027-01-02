@@ -27,7 +27,7 @@ def assert_valid_spec(validator: SpecValidator, path: Path):
 
 
 def test_scaffold_all_spec_types(tmp_path):
-    """Verify that create_spec scaffolds syntactically valid documents for all 15 living spec types and rejects delta (CTR-EIDOS-CLI, POL-INVARIANT-TEST-ENFORCEMENT, INV-SPIKE-ISOLATION)."""
+    """Verify that create_spec scaffolds syntactically valid documents for all 16 living spec types and rejects delta (CTR-EIDOS-CLI, POL-INVARIANT-TEST-ENFORCEMENT, INV-SPIKE-ISOLATION)."""
     from eidos.core.lifecycle.scaffolder import get_spec_schema_info
 
     validator = SpecValidator()
@@ -41,6 +41,16 @@ def test_scaffold_all_spec_types(tmp_path):
     )
     assert sys_file == tmp_path / "system.md"
     assert_valid_spec(validator, sys_file)
+
+    # 0a-sec. Security
+    sec_file = create_spec(
+        eidos_dir=tmp_path,
+        doc_type_key="security",
+        raw_id="SEC-AUTH-PLATFORM",
+        title="Auth Platform Security Scope",
+    )
+    assert sec_file == tmp_path / "security.md"
+    assert_valid_spec(validator, sec_file)
 
     # 0b. Architecture
     arch_file = create_spec(
@@ -522,14 +532,18 @@ def test_init_repository_programmatic(tmp_path):
     assert (eidos_dir / ".gitignore").exists()
     assert not (tmp_path / ".agents").exists()
 
-    # Verify system.md is scaffolded when title is provided
+    # Verify system.md and security.md are scaffolded when title is provided
     assert (eidos_dir / "system.md").exists()
     sys_content = (eidos_dir / "system.md").read_text(encoding="utf-8")
     assert "SYS-TEST-PROJECT-SYSTEM" in sys_content
     assert "Test Project System" in sys_content
+    assert (eidos_dir / "security.md").exists()
+    sec_content = (eidos_dir / "security.md").read_text(encoding="utf-8")
+    assert "SEC-TEST-PROJECT-SYSTEM" in sec_content
+    assert "Test Project System Security Scope" in sec_content
 
     # Verify no other example .md specifications exist
-    other_adocs = [p for p in eidos_dir.rglob("*.md") if p.name != "system.md"]
+    other_adocs = [p for p in eidos_dir.rglob("*.md") if p.name not in ("system.md", "security.md")]
     assert not other_adocs
 
     # Verify all empty directories contain .gitkeep files
@@ -557,16 +571,17 @@ def test_init_repository_programmatic(tmp_path):
     assert not success2
     assert "already exist" in msg2
 
-    # Re-init with force (without title) preserves existing authored system.md
+    # Re-init with force (without title) preserves existing authored system.md and security.md
     success3, _, _ = init_repository(project_dir=tmp_path, force=True)
     assert success3
     assert "SYS-TEST-PROJECT-SYSTEM" in (eidos_dir / "system.md").read_text(encoding="utf-8")
+    assert "SEC-TEST-PROJECT-SYSTEM" in (eidos_dir / "security.md").read_text(encoding="utf-8")
 
     # Validate directory
     validator = SpecValidator()
     report = validator.validate_directory(eidos_dir)
     assert report.is_clean
-    assert report.total_docs == 1
+    assert report.total_docs == 2
 
 
 def test_init_repository_cli(tmp_path):
@@ -577,13 +592,16 @@ def test_init_repository_cli(tmp_path):
     assert "Successfully initialized" in result.stdout
     assert (target / "eidos" / ".gitignore").exists()
     assert (target / "eidos" / "system.md").exists()
+    assert (target / "eidos" / "security.md").exists()
     sys_text = (target / "eidos" / "system.md").read_text(encoding="utf-8")
     assert "SYS-MY-APP" in sys_text
+    sec_text = (target / "eidos" / "security.md").read_text(encoding="utf-8")
+    assert "SEC-MY-APP" in sec_text
     assert (target / "eidos" / "policies" / ".gitkeep").exists()
     assert (target / "eidos" / "architecture" / "containers" / ".gitkeep").exists()
     assert (target / "eidos" / "architecture" / "components" / ".gitkeep").exists()
     assert not (target / "eidos" / "design" / "screens").exists()
-    assert not any(p for p in (target / "eidos").rglob("*.md") if p.name != "system.md")
+    assert not any(p for p in (target / "eidos").rglob("*.md") if p.name not in ("system.md", "security.md"))
     assert not (target / ".agents").exists()
 
     # Passing <repo>/eidos directly to `eidos init` initializes <repo>/eidos without nesting eidos/eidos
@@ -591,6 +609,7 @@ def test_init_repository_cli(tmp_path):
     res_explicit = runner.invoke(app, ["init", str(target_explicit_eidos), "--title", "explicit-eidos-app"])
     assert res_explicit.exit_code == 0
     assert (target_explicit_eidos / "system.md").is_file()
+    assert (target_explicit_eidos / "security.md").is_file()
     assert not (target_explicit_eidos / "eidos").exists()
 
     # A repository root whose own directory name is `eidos` (with .git) initializes <repo>/eidos/system.md
@@ -599,6 +618,7 @@ def test_init_repository_cli(tmp_path):
     res_repo_named = runner.invoke(app, ["init", str(repo_named_eidos), "--title", "self-named-repo"])
     assert res_repo_named.exit_code == 0
     assert (repo_named_eidos / "eidos" / "system.md").is_file()
+    assert (repo_named_eidos / "eidos" / "security.md").is_file()
 
 
 def test_init_repository_custom(tmp_path):
@@ -611,13 +631,16 @@ def test_init_repository_custom(tmp_path):
     assert ok
     assert (target / "eidos" / ".gitignore").exists()
     assert (target / "eidos" / "system.md").exists()
+    assert (target / "eidos" / "security.md").exists()
     sys_text = (target / "eidos" / "system.md").read_text(encoding="utf-8")
     assert "SYS-CUSTOM-SERVICE" in sys_text
     assert "Custom Service" in sys_text
+    sec_text = (target / "eidos" / "security.md").read_text(encoding="utf-8")
+    assert "SEC-CUSTOM-SERVICE" in sec_text
     assert (target / "eidos" / "architecture" / "containers" / ".gitkeep").exists()
     assert (target / "eidos" / "architecture" / "components" / ".gitkeep").exists()
     assert not (target / "eidos" / "design" / "screens").exists()
-    assert not any(p for p in (target / "eidos").rglob("*.md") if p.name != "system.md")
+    assert not any(p for p in (target / "eidos").rglob("*.md") if p.name not in ("system.md", "security.md"))
     assert not (target / ".agents").exists()
 
     # Passing <repo>/eidos directly to `init_repository` initializes <repo>/eidos without nesting eidos/eidos
@@ -625,6 +648,7 @@ def test_init_repository_custom(tmp_path):
     ok_exp, _msg_exp, _ = init_repository(project_dir=target_explicit_eidos, title="Explicit Service")
     assert ok_exp
     assert (target_explicit_eidos / "system.md").is_file()
+    assert (target_explicit_eidos / "security.md").is_file()
     assert not (target_explicit_eidos / "eidos").exists()
 
 
@@ -918,7 +942,7 @@ def test_engine_genericity_zero_self_references():
 
     forbidden = re.compile(
         r"\b("
-        r"SYS-EIDOS(?:-\d+)?|ARCH-EIDOS(?:-\d+)?|"
+        r"SYS-EIDOS(?:-\d+)?|ARCH-EIDOS(?:-\d+)?|SEC-EIDOS(?:-\d+)?|"
         r"CNT-EIDOS-[A-Z0-9_-]+|CTR-EIDOS-[A-Z0-9_-]+|"
         r"DOM-SPEC-ENGINE|DOM-AGENT-INTELLIGENCE|DOM-EXPERIENCE-PORTAL|DOM-VCS-LIFECYCLE|DOM-DEVEX-VCS|"
         r"CAP-PROD-\d+|CAP-AGENT-\d+|CAP-EXP-\d+|CAP-VCS-\d+|"
@@ -1880,14 +1904,14 @@ def test_deep_audit_group_a_a1_through_a8(tmp_path):
 
 
 def test_spec_schema_introspection_loads_from_assets_and_synthesizes_valid_examples(tmp_path):
-    """Verify get_spec_schema_info and 'eidos spec schema' dynamically load all 17 v1 schemas from assets/schemas/v1/."""
+    """Verify get_spec_schema_info and 'eidos spec schema' dynamically load all 18 v1 schemas from assets/schemas/v1/."""
     import orjson
 
     from eidos.core.lifecycle.scaffolder import get_spec_schema_info
 
     all_schemas = get_spec_schema_info()
     assert isinstance(all_schemas, list)
-    assert len(all_schemas) == 17
+    assert len(all_schemas) == 18
 
     validator = SpecValidator()
     seen_types = set()
@@ -1906,6 +1930,8 @@ def test_spec_schema_introspection_loads_from_assets_and_synthesizes_valid_examp
             synthetic_path = tmp_path / "eidos" / "architecture" / "components" / "example.md"
         elif ctype == "design/screen":
             synthetic_path = tmp_path / "eidos" / "design" / "clients" / "web" / "screens" / "example.md"
+        elif ctype == "tech/security":
+            synthetic_path = tmp_path / "eidos" / "security.md"
         else:
             synthetic_path = tmp_path / "example.md"
         synthetic_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1924,7 +1950,7 @@ def test_spec_schema_introspection_loads_from_assets_and_synthesizes_valid_examp
     res_all_json = runner.invoke(app, ["spec", "schema", "--json"])
     assert res_all_json.exit_code == 0
     payload_all = orjson.loads(res_all_json.stdout)
-    assert payload_all["count"] == 17
+    assert payload_all["count"] == 18
 
     res_cap_json = runner.invoke(app, ["spec", "schema", "capability", "--json"])
     assert res_cap_json.exit_code == 0

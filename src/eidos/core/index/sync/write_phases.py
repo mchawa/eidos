@@ -37,6 +37,7 @@ from eidos.core.index.sync.dirty import (
 )
 from eidos.core.index.sync.polyglot_manifests import _refresh_test_manifest_digests
 from eidos.core.index.sync.spec_edges import (
+    _build_security_fts_fields,
     _is_allowed_test_binding_for_repo,
     _is_under_nested_prefixes,
     _iter_id_chunks,
@@ -433,6 +434,9 @@ def _build_spec_fts_fields(
         mem_summary = str(fm.get("summary") or "").strip()
         if mem_summary:
             jtbd_parts.append(mem_summary)
+    sec_jtbd, sec_kw = _build_security_fts_fields(fm) if doc_type == "tech/security" else ("", "")
+    if sec_jtbd:
+        jtbd_parts.append(sec_jtbd)
     if model.intent and model.intent.motivation:
         jtbd_parts.append(model.intent.motivation)
     jtbd_or_rule = " ".join(jtbd_parts)
@@ -484,6 +488,7 @@ def _build_spec_fts_fields(
             source_path,
             *decision_ids,
             *mem_keyword_parts,
+            sec_kw,
             spec_synonyms,
         ]
         if x

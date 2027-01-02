@@ -412,7 +412,8 @@ def rebuild_spec_edges(
                       'graduated_from', 'graduated_to', 'implemented_by',
                       'styled_by', 'styles_container', 'extends',
                       'serves_persona', 'delivered_by', 'has_screen', 'has_flow', 'uses_screen',
-                      'anchors_entity', 'promoted_to'
+                      'anchors_entity', 'promoted_to',
+                      'secures_boundary', 'trusts_scope', 'enforces_policy', 'enforces_invariant'
                   );
                 """,
                 tuple(chunk),
@@ -427,7 +428,8 @@ def rebuild_spec_edges(
                       'contains_container', 'describes_system', 'graduated_from', 'graduated_to',
                       'implemented_by', 'styled_by', 'styles_container', 'extends',
                       'serves_persona', 'delivered_by', 'has_screen', 'has_flow', 'uses_screen',
-                      'anchors_entity', 'promoted_to'
+                      'anchors_entity', 'promoted_to',
+                      'secures_boundary', 'trusts_scope', 'enforces_policy', 'enforces_invariant'
                   );
                 """,
                 tuple(chunk),
@@ -498,9 +500,10 @@ def rebuild_spec_edges(
                 ):
                     scope_set.add(cand_id)
 
-        # Include design/client and tech/architecture entities so indirect design and C4 Level 1 edges stay consistent.
+        # Include design/client, tech/architecture, and tech/security entities so indirect design, C4 Level 1,
+        # and security scope edges stay consistent.
         clt_rows = conn.execute(
-            "SELECT id FROM entities WHERE type IN ('design/client', 'tech/architecture');"
+            "SELECT id FROM entities WHERE type IN ('design/client', 'tech/architecture', 'tech/security');"
         ).fetchall()
         if clt_rows:
             scope_set.update(r[0] for r in clt_rows if r[0])
@@ -788,6 +791,58 @@ def rebuild_spec_edges(
                         f"{spec_fp}:promoted_to",
                     )
 
+        if doc_type == "tech/security":
+            for tb in _as_list(fm.get("trust_boundaries")):
+                if not isinstance(tb, dict):
+                    continue
+                for tgt_ref in _as_list(tb.get("targets")):
+                    tgt_id = _resolve_ref(tgt_ref, source_file_path=spec_fp)
+                    if tgt_id:
+                        upsert_edge(
+                            conn,
+                            doc_id,
+                            tgt_id,
+                            "secures_boundary",
+                            "declared_spec",
+                            f"{spec_fp}:trust_boundaries.targets",
+                        )
+                for pol_ref in _as_list(tb.get("policies")):
+                    pol_id = _resolve_ref(pol_ref, source_file_path=spec_fp)
+                    if pol_id:
+                        upsert_edge(
+                            conn,
+                            doc_id,
+                            pol_id,
+                            "enforces_policy",
+                            "declared_spec",
+                            f"{spec_fp}:trust_boundaries.policies",
+                        )
+                for inv_ref in _as_list(tb.get("invariants")):
+                    inv_id = _resolve_ref(inv_ref, source_file_path=spec_fp)
+                    if inv_id:
+                        upsert_edge(
+                            conn,
+                            doc_id,
+                            inv_id,
+                            "enforces_invariant",
+                            "declared_spec",
+                            f"{spec_fp}:trust_boundaries.invariants",
+                        )
+            for tr in _as_list(fm.get("trusted")):
+                if not isinstance(tr, dict):
+                    continue
+                for scope_ref in _as_list(tr.get("scope")):
+                    scope_id = _resolve_ref(scope_ref, source_file_path=spec_fp)
+                    if scope_id:
+                        upsert_edge(
+                            conn,
+                            doc_id,
+                            scope_id,
+                            "trusts_scope",
+                            "declared_spec",
+                            f"{spec_fp}:trusted.scope",
+                        )
+
         for inv in invariants:
             iid = inv.get("id") if isinstance(inv, dict) else None
             if isinstance(iid, str) and iid.strip():
@@ -823,6 +878,53 @@ def delete_spec_fts_rows(conn: sqlite3.Connection, doc_id: str, rel_path: str) -
         "DELETE FROM specs_fts WHERE entity_id = ? OR entity_id IN (SELECT id FROM entities WHERE file_path = ?);",
         (doc_id, rel_path),
     )
+
+
+def _build_security_fts_fields(fm: dict[str, Any]) -> tuple[str, str]:
+    """Extract ``(jtbd_or_rule_text, keywords_text)`` from ``tech/security`` frontmatter for ``specs_fts``."""
+    jtbd_parts: list[str] = []
+    kw_parts: list[str] = []
+
+    def _add(bucket: list[str], raw: Any) -> None:
+        if isinstance(raw, str):
+            cleaned = raw.strip()
+            if cleaned:
+                bucket.append(cleaned)
+
+    env = fm.get("operating_envelope")
+    if isinstance(env, dict):
+        _add(jtbd_parts, env.get("privilege_model"))
+        raw_dm = env.get("deployment_model")
+        for dm in raw_dm if isinstance(raw_dm, list) else ():
+            _add(kw_parts, dm)
+        _add(kw_parts, env.get("network_exposure"))
+
+    raw_trusted = fm.get("trusted")
+    for item in raw_trusted if isinstance(raw_trusted, list) else ():
+        if isinstance(item, dict):
+            _add(kw_parts, item.get("id"))
+            _add(jtbd_parts, item.get("subject"))
+            _add(jtbd_parts, item.get("precondition"))
+
+    raw_boundaries = fm.get("trust_boundaries")
+    for item in raw_boundaries if isinstance(raw_boundaries, list) else ():
+        if isinstance(item, dict):
+            _add(kw_parts, item.get("id"))
+            _add(jtbd_parts, item.get("title"))
+            _add(jtbd_parts, item.get("controls"))
+            raw_inputs = item.get("untrusted_inputs")
+            for inp in raw_inputs if isinstance(raw_inputs, list) else ():
+                _add(kw_parts, inp)
+
+    raw_oos = fm.get("out_of_scope")
+    for item in raw_oos if isinstance(raw_oos, list) else ():
+        if isinstance(item, dict):
+            _add(kw_parts, item.get("id"))
+            _add(jtbd_parts, item.get("threat"))
+            _add(jtbd_parts, item.get("reason"))
+            _add(kw_parts, item.get("delegated_to"))
+
+    return " ".join(jtbd_parts), " ".join(kw_parts)
 
 
 _DEFINED_FTS_SYMBOL_KINDS = (

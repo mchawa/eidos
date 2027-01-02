@@ -4,19 +4,19 @@ description: "Planned-mode workflows: technical explorations (EXP-*), SpecDeltas
 license: MIT
 metadata:
   author: mchawa
-  version: "6.1.0"
+  version: "6.2.0"
   min_cli_version: "1.0.0"
 ---
 # Eidos Planning, SpecDeltas & Architectural Review (`eidos-plan`)
 
 Governs **Planned Mode** workflows:
 1. **Explorations (`EXP-*`)**: Hypothesis-driven spikes for uncertain feasibility.
-2. **SpecDeltas (`DLT-*`)**: Formal mutations across product, architecture, and design specs.
+2. **SpecDeltas (`DLT-*`)**: Formal mutations across product, architecture, security, and design specs.
 3. **Architectural Review**: 5-dimension audit, YAGNI Zoom-Out gate, and opt-in Zero-Repo Comprehension check.
 
 ## 1. Technical Spikes & Feasibility Discovery (`EXP-*`)
 
-Search prior spikes first; create an `EXP-*` (`eidos/explorations/exp-yyyy-nnn.md`) when feasibility is uncertain:
+Search prior spikes first; create `EXP-*` (`eidos/explorations/exp-yyyy-nnn.md`) when feasibility is uncertain:
 
 ```text
 proposed ──► in_progress ──► adopted   (Graduates to DLT-* via decision.resulting_deltas)
@@ -62,7 +62,7 @@ decision:
 
 ## 2. SpecDelta Mutation Lifecycle (`DLT-*`)
 
-In **Planned Mode**, adding/removing `CNT-*`/`CMP-*`, altering `CTR-*`, extending `CAP-*`, or modifying `POL-*` uses a **SpecDelta** (`eidos/deltas/dlt-*.md`; monorepos: `-p <subproject>/eidos`).
+In **Planned Mode**, adding/removing `CNT-*`/`CMP-*`, altering `CTR-*`, extending `CAP-*`, or modifying `POL-*`/`SEC-*` uses a **SpecDelta** (`eidos/deltas/dlt-*.md`; monorepos: `-p <subproject>/eidos`).
 
 ### 2.1 End-to-End SpecDelta Workflow
 
@@ -104,7 +104,7 @@ eidos delta archive --keep-recent 15 --dry-run --json
 ### 2.2 SpecDelta Frontmatter, Plan Reconciliation & Schema Rules
 
 > **Critical Authoring & Schema Rules (`delta.schema.yaml`)**:
-> 1. **Composable `operation` + `target` Only**: Use `operation: add | modify | remove | deprecate` + `target: <ENTITY-ID>` (`CNT-*`, `CMP-*`, `CTR-*`, `CAP-*`, `INV-*`, `DOM-*`, `PER-*`, `POL-*`, `DS-*`/`UIC-*`/`CLT-*`/`SCR-*`/`FLOW-*`); never `parent:`, `affects:`, or `blast_radius:` (`additionalProperties: false`).
+> 1. **Composable `operation` + `target` Only**: Use `operation: add | modify | remove | deprecate` + `target: <ENTITY-ID>` (`CNT-*`, `CMP-*`, `CTR-*`, `CAP-*`, `INV-*`, `DOM-*`, `PER-*`, `POL-*`, `SEC-*`, `DS-*`/`UIC-*`/`CLT-*`/`SCR-*`/`FLOW-*`); never `parent:`, `affects:`, or `blast_radius:` (`additionalProperties: false`).
 > 2. **Closed `expect:` Schema**: Only `body:`/`frontmatter:` sub-blocks (§2.3); flat keys fail.
 > 3. **Bottom-Up `## Implementation Plan` Reconciliation**: Slice every file or **quoted** glob (`eidos context -f "apps/*/Dockerfile" --tier guardrails --json` or `-f a,b`; never unquoted). Declare 1-hop owners (`CMP-*`, parent `CNT-*`, bound `CTR-*`/`CAP-*`) on structural/boundary edits, plus `DS-*`/`CLT-*`/`UIC-*`/`SCR-*`/`FLOW-*` on design-token/`ui_contract` edits. `SYS-*`/`ARCH-*` cover *unmapped* files only.
 > 4. **Avoid `UNMODIFIED` Catch-22s**: Only list a `CNT-*`/`CMP-*` in `mutations:` if its `.md` changes (`eidos delta verify` rejects unchanged specs as `UNMODIFIED`). Annotate unchanged parent/non-structural files inline in `## Implementation Plan` as `(covered via parent CNT-*)` or `(body-only; no spec mutation)` (`eidos drift --strict` still requires test edits on body-only changes).
@@ -177,17 +177,18 @@ Block spoofed billing webhooks via timestamped HMAC-SHA256 verification.
 
 ### 2.3 Composable `operation` + `target` & `expect:` Post-Conditions
 
-Entities support `add | modify | deprecate | remove` (`SYS-*`/`ARCH-*`: `add`, `modify`; `INV-*`: `add`, `modify`, `remove`). `eidos delta verify` checks baseline edits (refresh stale `vcs.base_commit`) and `expect:`:
+Entities support `add | modify | deprecate | remove` (`SYS-*`/`ARCH-*`/`SEC-*`: `add`, `modify`; `INV-*`: `add`, `modify`, `remove`). `eidos delta verify` checks baseline edits (refresh stale `vcs.base_commit`) and `expect:`:
 * **`expect.frontmatter`**: Match `version`, `status`, `severity`, `category`, `source_path`, `rule` (substring), `test_binding` (`file::func`, `TBD` pre-apply), `null` (deleted), or nested paths (`technical.components`, `decisions.id`, `invariants.id`).
 * **`expect.body`** (comment-stripped): `contains`/`not_contains` (string/list). Prefer stable IDs, SemVer, `source_path`, and contract ops over fragile prose.
 * **`tombstone:` (`remove`/`deprecate`)**: `tombstone: { search_tokens: ["LegacySymbol", "legacy.key", "old cmd", "assets/legacy"], allowed_reasons: [{ path: "CHANGELOG.md", reason: "Historical" }] }` for `eidos delta audit <ID> --strict`; keep negative assertions single-line.
 
 ## 3. Staff Systems Architect 5-Dimension Review (`eidos-review`)
 
-Run **autonomously** before presenting a SpecDelta and on `git diff` *before* `eidos delta apply` (prefer fresh read-only subagent with operating envelope/non-goals, no prompt rationale; else self-review without rationalizing; require concrete in-scope trigger paths—`0` findings is valid; fix `BLOCKER`s + reachable `WARNING`s or dismiss out-of-scope `WARNING`s with spec evidence in author/builder context, fresh fixer only if stuck/bloated; `NIT`s optional; re-review `BLOCKER` fixes fresh, then `apply` + post-apply `eidos drift`):
+Run **autonomously** before presenting a SpecDelta and on `git diff` *before* `eidos delta apply` (prefer fresh read-only subagent with operating envelope/non-goals via `eidos context --envelope --uncommitted --json`, no prompt rationale; else self-review without rationalizing; require concrete in-scope trigger paths—`0` findings is valid; fix `BLOCKER`s + reachable `WARNING`s or dismiss out-of-scope `WARNING`s with spec evidence in author/builder context, fresh fixer only if stuck/bloated; `NIT`s optional; re-review `BLOCKER` fixes fresh, then `apply` + post-apply `eidos drift`):
 
 ```bash
 eidos drift --uncommitted --json
+eidos context --envelope --uncommitted --json
 eidos delta conflicts --json
 eidos context -f "<PLANNED_FILE_OR_QUOTED_GLOB>" --tier guardrails --json
 eidos context -c <TARGET_ENTITY_ID> --tier deep --json
@@ -199,7 +200,7 @@ eidos delta audit <DLT-ID> --strict --json
 
 1. **Blast Radius & 1-Hop Boundaries**: Every structural file/glob in `## Implementation Plan` and `git diff` resolves via `eidos context -f` to `mutations[].target` or its 1-hop neighborhood (`CMP-*`, parent `CNT-*`, bound `CTR-*`/`CAP-*`, plus `DS-*`/`CLT-*`/`UIC-*`/`SCR-*`/`FLOW-*` on design/`ui_contract` edits; `SYS-*`/`ARCH-*` cover unmapped files only), with unchanged parent/non-structural edits annotated inline (`(covered via parent CNT-*)` / `(body-only; no spec mutation)`) to avoid `UNMODIFIED`.
 2. **Contract & Surface Parity (`CTR-*`, `CMP-*`, `CNT-*`)**: Sync flags/endpoints/RPCs in `CTR-*` with SemVer bumps; match `## Public Surface` to AST symbols with zero `stale_removed_symbol`.
-3. **Policies & Invariant Pairing (`POL-*`, `INV-*`)**: Cite active `POL-*`/`INV-*` limits (word ceilings, `>90%` coverage) and pair new/modified tests or rules with `INV-*` (`expect.frontmatter: { rule, test_binding }`).
+3. **Policies, Security Scope & Invariants (`POL-*`, `SEC-*`, `INV-*`)**: Cite active `POL-*`/`INV-*` limits (word ceilings, `>90%` coverage) and pair tests/rules with `INV-*` (`expect.frontmatter: { rule, test_binding }`). Security `BLOCKER`/`WARNING` findings MUST cite an exact in-scope `TB-*` ID from `eidos/security.md` (`eidos context --envelope`) with a reachable trigger path; never file active `TRUST-*`/`OOS-*` threats as blockers/warnings—emit a non-blocking `[ENVELOPE-CHALLENGE]` note naming the `TRUST-*`/`OOS-*` ID to recommend updating `eidos/security.md`.
 4. **Verification & Grounding**: `add`/`modify` targets declare stable `expect: { frontmatter, body }`; CLI flags, snapshots, paths/symlinks, and templates match live repo.
 5. **Spec Purity & Decisions (`DEC-*`)**: Zero ADRs; trade-offs/`rejected_alternatives` live in `decisions:`; standalone `CMP-*` reside in `eidos/architecture/components/` with `container: CNT-*`.
 
@@ -221,8 +222,9 @@ eidos delta audit <DLT-ID> --strict --json
 - **Comprehension & Zoom-Out** *(optional)*: PASS / SKIPPED / PRUNED
 
 ### Findings by Severity
-- **[BLOCKER]**: Reachable in-scope failure—must fix (schema, broken invariants, missing `expect:`, unauthorized blast radius).
-- **[WARNING]**: Reachable smell, missing `DEC-*`, or SemVer gap—fix or dismiss with spec/non-goal evidence.
+- **[BLOCKER]**: Reachable in-scope failure—must fix (security findings must cite `TB-*`).
+- **[WARNING]**: Reachable smell, missing `DEC-*`, or SemVer gap (security findings must cite `TB-*`).
+- **[ENVELOPE-CHALLENGE]** *(non-blocking)*: Stale `TRUST-*`/`OOS-*` precondition—recommend updating `eidos/security.md`.
 - **[NIT]**: Optional low-risk polish.
 - **[Suggested Memory]** *(optional)*: Non-obvious trap (`eidos memory add`).
 ```

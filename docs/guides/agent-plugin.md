@@ -218,10 +218,10 @@ AI agents execute Eidos CLI commands directly from terminal / subshell tools. Al
 | `eidos config show` | `--path <path>`, `--json` | Inspects effective repository configuration (`eidos/eidos.yaml` + `EIDOS_*` env vars) with per-key source attribution. |
 | `eidos config schema` | `--json` | Inspects all valid `eidos/eidos.yaml` v1 schema keys, defaults, and `EIDOS_*` env vars offline. |
 | `eidos info` | | Returns current engine version, loaded v1 schemas, and supported platforms. |
-| `eidos spec list` | `--type <type>`, `--status <status>`, `--include-archived`, `--json` | Lists living specifications across all 15 blueprint types. |
+| `eidos spec list` | `--type <type>`, `--status <status>`, `--include-archived`, `--json` | Lists living specifications across all 16 blueprint types. |
 | `eidos spec show` | `<id_or_path>` | Displays frontmatter metadata and preview of a specification document. |
 | `eidos spec schema` | `[type]`, `--json` | Inspects bundled v1 YAML frontmatter schemas, required/optional keys, nested sub-schemas, and valid templates. |
-| `eidos spec create` | `<type> <id> --title <title> [--path <path>]` | Scaffolds a minimal draft blueprint across all 15 living specification types. |
+| `eidos spec create` | `<type> <id> --title <title> [--path <path>]` | Scaffolds a minimal draft blueprint across all 16 living specification types. |
 | `eidos spec delete` | `<id_or_path> [--force]` | Safely deletes a living specification with cross-reference safety checks. |
 | `eidos delta create` | `[id] --title <title> [--kind <feature\|enabler\|bug>] [--slug]` | Scaffolds a new collision-free SpecDelta mutation document (`DLT-*`) for Planned Mode. |
 | `eidos delta list` | `--status <status>`, `--include-archived`, `--json` | Lists SpecDeltas in flat `eidos/deltas/` (and `archive/` when requested). |

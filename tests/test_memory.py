@@ -587,13 +587,13 @@ def test_memory_cli_subcommands_and_nonblocking_audit(tmp_path: Path) -> None:
     _repo, eidos_dir, _head = _setup_memory_repo(tmp_path, name="cli_mem_repo")
     cli = CliRunner()
 
-    # Root CLI mounts 'memory' under Knowledge Graph & AI Context and 'info' reports 17 schemas
+    # Root CLI mounts 'memory' under Knowledge Graph & AI Context and 'info' reports 18 schemas
     help_res = cli.invoke(app, ["--help"])
     assert help_res.exit_code == 0
     assert "memory" in help_res.stdout
     info_res = cli.invoke(app, ["info"])
     assert info_res.exit_code == 0
-    assert "17 loaded" in info_res.stdout
+    assert "18 loaded" in info_res.stdout
 
     # Empty list & search
     assert cli.invoke(app, ["memory", "list", "--path", str(eidos_dir)]).exit_code == 0

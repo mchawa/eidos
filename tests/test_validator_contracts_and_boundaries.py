@@ -630,10 +630,10 @@ def test_schema_cache_collision_free_and_functional_cli_parity(tmp_path: Path, v
     assert prod_schema is not None and prod_schema["title"] == "SystemSchema"
     assert ds_schema is not None and ds_schema["title"] == "DesignSystemSchema"
 
-    # 2. eidos info reports 17 loaded schemas
+    # 2. eidos info reports 18 loaded schemas
     res = CliRunner().invoke(app, ["info"])
     assert res.exit_code == 0
-    assert "17 loaded" in res.stdout
+    assert "18 loaded" in res.stdout
     assert "product/system.schema.yaml" in res.stdout
     assert "design/system.schema.yaml" in res.stdout
 

@@ -108,6 +108,11 @@ def context_cmd(
         "--cochange/--no-cochange",
         help="Enable or disable Stage-0 budgeted Git co-change sibling file hints (guardrails and deep tiers).",
     ),
+    envelope: bool = typer.Option(
+        False,
+        "--envelope",
+        help="Output a design-free auditor security envelope (operating envelope, crossed TB-*, TRUST-*, OOS-*, bound policies/invariants) instead of an architectural context slice.",
+    ),
     json_output: bool = typer.Option(
         False,
         "--json",
@@ -146,8 +151,14 @@ def context_cmd(
             effective_path = routed_ws[0].raw_eidos_dir
         elif ws_dirs and not has_eidos_markers(Path("eidos")) and not component and not task:
             env_cfg = _validate_cli_env_config(json_output=json_output)
-            eff_tier = str(resolve_param_from_config("tier", tier_norm, env_cfg.context.default_tier)).strip().lower()
             diff_label = "--uncommitted" if uncommitted else f"{base}...{head}"
+            if envelope:
+                from eidos.core.index.context.security import build_security_envelope_slice
+
+                env_slice = build_security_envelope_slice(None, files=[], diff_label=diff_label)
+                typer.echo(env_slice.to_json() if json_output else env_slice.to_markdown())
+                return
+            eff_tier = str(resolve_param_from_config("tier", tier_norm, env_cfg.context.default_tier)).strip().lower()
             if json_output:
                 from eidos.core.index.context.models import TieredContextSlice
 
@@ -173,8 +184,8 @@ def context_cmd(
     eff_cochange = bool(resolve_param_from_config("cochange", cochange, repo_cfg.context.cochange.enabled))
 
     resolved_eidos = _safe_resolve(eidos_dir)
+    diff_label: str | None = None
     if uncommitted or base is not None:
-        from eidos.core.index.context.models import TieredContextSlice
         from eidos.vcs.diff import GitResolutionError, get_git_diff_files
 
         diff_label = "--uncommitted" if uncommitted else f"{base}...{head}"
@@ -192,25 +203,38 @@ def context_cmd(
                 fail_cli(str(exc), json_output=json_output)
 
         combined = list(dict.fromkeys([*(normalized_files or []), *diff_files]))
-        if not combined and not component and not task:
+        if not combined and not component and not task and not envelope:
+            from eidos.core.index.context.models import TieredContextSlice
+
             if json_output:
                 empty_slice = TieredContextSlice(tier=eff_tier, query={"diff": diff_label})
                 typer.echo(empty_slice.to_json())
             else:
                 typer.echo(f"No changed files detected ({diff_label}).")
             return
-        normalized_files = combined or None
+        normalized_files = combined if envelope else (combined or None)
 
     with cli_error_boundary(json_output=json_output):
         idx = get_architectural_index(repo_root=repo_root, eidos_dir=resolved_eidos)
-        slice_result = idx.get_tiered_context_slice(
-            files=normalized_files,
-            component=component,
-            task=task,
-            tier=eff_tier,
-            use_semantic=eff_semantic,
-            include_cochange=eff_cochange,
-        )
+        if envelope:
+            from eidos.core.index.context.security import build_security_envelope_slice
+
+            slice_result = build_security_envelope_slice(
+                idx,
+                files=normalized_files,
+                component=component,
+                task=task,
+                diff_label=diff_label,
+            )
+        else:
+            slice_result = idx.get_tiered_context_slice(
+                files=normalized_files,
+                component=component,
+                task=task,
+                tier=eff_tier,
+                use_semantic=eff_semantic,
+                include_cochange=eff_cochange,
+            )
 
     if json_output:
         typer.echo(slice_result.to_json())

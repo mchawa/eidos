@@ -4,26 +4,26 @@ description: "Repository bootstrap, brownfield extraction (eidos init, eidos spe
 license: MIT
 metadata:
   author: mchawa
-  version: "6.1.0"
+  version: "6.2.0"
   min_cli_version: "1.0.0"
 ---
 # Eidos Operations: Bootstrap, Brownfield Extraction, Index & Web Portal (`eidos-ops`)
 
-This skill covers repository-level lifecycle operations in Eidos:
-1. **Greenfield Repository Initialization (`eidos init`)**: Bootstrapping a new repository with the Eidos specification skeleton.
-2. **Brownfield Codebase Extraction**: Reverse-engineering an existing codebase into accurate Arc42/C4 living specifications, domains, capabilities, and test-bound invariants.
-3. **Knowledge Graph & Opt-In Semantic Index Operations (`eidos index`)**: Inspecting index telemetry, force-syncing the SQLite graph, and provisioning/syncing local Harrier ONNX semantic embeddings.
-4. **Living Web Portal & Static Site Operations (`eidos portal serve`, `eidos portal build`)**: Launching the interactive architecture portal locally or exporting a static bundle for CI/CD hosting.
+Covers repository-level lifecycle operations in Eidos:
+1. **Greenfield Init (`eidos init`)**: Bootstrapping a new repo with the Eidos spec skeleton (`system.md`, `security.md`).
+2. **Brownfield Extraction**: Reverse-engineering an existing codebase into Arc42/C4 specs, security scope (`SEC-*`), domains, capabilities, and test-bound invariants.
+3. **Knowledge Graph & Semantic Index (`eidos index`)**: Index telemetry, SQLite graph sync, and opt-in Harrier ONNX embeddings.
+4. **Living Web Portal (`eidos portal serve`, `eidos portal build`)**: Local preview server or static bundle export.
 
 ---
 
 ## 1. Greenfield Repository Bootstrapping (`eidos init`)
 
 ```bash
-# 1. Scaffold 11-directory eidos/ skeleton, eidos/.gitignore, and root eidos/system.md
+# 1. Scaffold 11-directory eidos/ skeleton, eidos/.gitignore, eidos/system.md, and eidos/security.md
 eidos init --title "My System"
 
-# 2. Scaffold Arc42 Master Architecture, initial product domains, personas, and C4 containers
+# 2. Scaffold Arc42 Master Architecture, domains, personas, and C4 containers
 #    (load 'eidos-spec' or run 'eidos spec schema <type>' for YAML schemas)
 eidos spec schema
 eidos spec create architecture ARCH-MY-SYSTEM --title "My System Architecture"
@@ -31,9 +31,9 @@ eidos spec create domain DOM-CORE --title "Core Application Domain"
 eidos spec create persona PER-DEVELOPER --title "Application Developer"
 eidos spec create container CNT-APP-API --title "Core Application API"
 
-# 3. Populate C4 Level 1 System Context (eidos/system.md) and Arc42 Master Architecture (eidos/architecture/system-architecture.md)
+# 3. Populate eidos/system.md (SYS-*), eidos/security.md (SEC-*), and eidos/architecture/system-architecture.md
 
-# 4. Synchronize the knowledge graph index and verify workspace health
+# 4. Sync index and verify workspace health
 eidos index sync --force
 eidos validate eidos --json
 eidos doctor --json
@@ -43,26 +43,26 @@ eidos doctor --json
 
 ## 2. Brownfield Reverse-Engineering & Codebase Extraction
 
-When introducing Eidos into an **existing codebase**, never invent speculative architecture. Systematically extract the **actual as-built architecture** across these 8 phases:
+When adopting Eidos in an **existing codebase**, never invent speculative architecture. Extract the **actual as-built architecture** across 8 phases:
 
-1. **Initialize & Map AST Codebase Topology**: Run `eidos init` if `eidos/` does not exist, then run `eidos spec discover --json` to deterministically enumerate polyglot manifests, API schemas, test roots, and unmapped source roots. Once initial `CNT-*` `source_path` bindings exist, run `eidos index sync --force` and use `eidos index repo-map --max-tokens 2000` and `eidos index find-symbol <Name> --json` instead of blind directory walks.
-2. **Author C4 Level 1 & Arc42 Master Architecture**: Populate `eidos/system.md` (`SYS-*`) and `eidos/architecture/system-architecture.md` (`ARCH-*`, registering C4 Level 1 actors and external systems in `c4_context`).
-3. **Extract C4 Level 2 Containers (`CNT-*`) & Level 3 Components (`CMP-*`)**:
-   * Create a container in `eidos/architecture/containers/<slug>.md` for each deployable service, CLI binary, web app, worker, or library package.
-   * Set `source_path` to the exact repo-relative source path(s) so `eidos drift`, `eidos context`, and `eidos index repo-map` map every source file accurately.
-   * Run `eidos index repo-map --max-tokens 1500` and `eidos index find-symbol <ClassOrFunction> --json` to inspect major internal classes/modules, creating standalone `eidos/architecture/components/<slug>.md` specifications (`id: CMP-*`, `title`, `container: CNT-*`, `status`, `source_path` in YAML frontmatter; author `## Responsibility` and `## Public Surface` in the Markdown body) via `eidos spec create component <CMP-ID> --title "..."`.
-   * Record non-obvious as-built architectural trade-offs in `decisions:` (`DEC-*`).
-4. **Extract Interface Contracts (`CTR-*`) & Import Boundaries**: Create contract specs in `eidos/architecture/contracts/<slug>.md` for REST/OpenAPI, gRPC/Protobuf, GraphQL, or CLI boundaries (`specification_file`), inspect `ast_http` / `ast_import` edges via `eidos index blast-radius <CNT-ID> --min-confidence derived --json`, link `provides:` / `consumes:` on `CNT-*`, and optionally set `import_boundaries` on `ARCH-*`.
-5. **Extract Product Domains (`DOM-*`), Personas (`PER-*`) & Capabilities (`CAP-*`)**: Group business logic into bounded contexts (`eidos/domains/<slug>/domain.md`), create personas (`eidos/personas/<slug>.md`), and author capabilities (`eidos/domains/<slug>/capabilities/<cap>.md`) linking `business.personas`, `business.policies`, and `technical.containers` in frontmatter (Jobs-to-be-Done in body).
-6. **Extract Design Systems & Client Flows (If Applicable)**: For web/mobile/desktop/TUI clients, scaffold `DS-*` (`tokens.json`), `UIC-*`, `CLT-*`, `SCR-*`, and `FLOW-*` under `eidos/design/`.
-7. **Bind Automated Tests to Invariants (`INV-*`)**: Use `eidos index find-symbol "test_" --json` to locate tests in `tests/`, declare `INV-*` (`test_binding: "<test_file>::<test_func>"`) on owning capabilities, and mention each `INV-*` ID in the test docstring/comment.
-8. **Synchronize, Inspect Graph & Verify Zero Drift**:
+1. **Initialize & Map Topology**: Run `eidos init` if `eidos/` is absent, then `eidos spec discover --json` to enumerate polyglot manifests, API schemas, test roots, and unmapped source roots. Once initial `CNT-*` `source_path` bindings exist, run `eidos index sync --force` and use `eidos index repo-map --max-tokens 2000` and `eidos index find-symbol <Name> --json`.
+2. **Author C4 Level 1, Arc42 & Security Scope (`SYS-*`, `ARCH-*`, `SEC-*`)**: Populate `eidos/system.md` (`SYS-*`), `eidos/architecture/system-architecture.md` (`ARCH-*` `c4_context`), and `eidos/security.md` (`SEC-*`: `operating_envelope`, `trusted` `TRUST-*`, `trust_boundaries` `TB-*`, `out_of_scope` `OOS-*`; verify via `eidos context --envelope --json`).
+3. **Extract Containers (`CNT-*`) & Components (`CMP-*`)**:
+   * Create `eidos/architecture/containers/<slug>.md` for each deployable service, CLI, web app, worker, or library with exact `source_path`.
+   * Use `eidos index repo-map --max-tokens 1500` and `eidos index find-symbol <ClassOrFunction> --json` to scaffold standalone `eidos/architecture/components/<slug>.md` (`id: CMP-*`, `container: CNT-*`, `source_path`, `## Responsibility`, `## Public Surface`) via `eidos spec create component <CMP-ID> --title "..."`.
+   * Record non-obvious trade-offs in `decisions:` (`DEC-*`).
+4. **Extract Contracts (`CTR-*`) & Import Boundaries**: Create `eidos/architecture/contracts/<slug>.md` (`specification_file`), inspect `ast_http`/`ast_import` edges via `eidos index blast-radius <CNT-ID> --min-confidence derived --json`, wire `provides:`/`consumes:` on `CNT-*`, and optionally set `import_boundaries` on `ARCH-*`.
+5. **Extract Domains (`DOM-*`), Personas (`PER-*`) & Capabilities (`CAP-*`)**: Group bounded contexts (`eidos/domains/<slug>/domain.md`), create `eidos/personas/<slug>.md`, and author `eidos/domains/<slug>/capabilities/<cap>.md` linking `business.personas`, `business.policies`, and `technical.containers`.
+6. **Extract Design Systems & Flows (If Applicable)**: Scaffold `DS-*` (`tokens.json`), `UIC-*`, `CLT-*`, `SCR-*`, and `FLOW-*` under `eidos/design/`.
+7. **Bind Tests to Invariants (`INV-*`)**: Locate tests (`eidos index find-symbol "test_" --json`), declare `INV-*` (`test_binding: "<test_file>::<test_func>"`) on owning specs, and mention each `INV-*` ID in the test docstring/comment.
+8. **Sync, Inspect & Verify Zero Drift**:
    ```bash
    eidos index sync --force
    eidos index status --json
    eidos index repo-map --max-tokens 1500
    eidos index search "core" --json
    eidos context -c CNT-APP-API --tier guardrails --json
+   eidos context --envelope --json
    eidos index blast-radius CNT-APP-API --depth 2 --min-confidence derived --json
    eidos drift --uncommitted --json
    ```

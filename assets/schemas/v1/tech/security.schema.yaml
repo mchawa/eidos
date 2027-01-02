@@ -1,0 +1,156 @@
+$schema: "https://json-schema.org/draft/2020-12/schema"
+title: SecuritySchema
+description: "Defines the repository's singleton security scope specification (eidos/security.md): structured operating envelope, explicit trust assumptions (TRUST-*), in-scope trust boundaries (TB-*), and out-of-scope threat classes (OOS-*)."
+type: object
+additionalProperties: false
+required:
+  - type
+  - id
+  - title
+  - status
+  - operating_envelope
+  - trusted
+  - trust_boundaries
+  - out_of_scope
+properties:
+  type:
+    type: string
+    const: "tech/security"
+    description: "The fixed document type identifier. Must always be 'tech/security'."
+  id:
+    type: string
+    pattern: "^SEC-[A-Z0-9_-]+$"
+    description: "Unique security scope identifier following the SEC-<NAME> convention (e.g. SEC-BILLING-PLATFORM)."
+  title:
+    $ref: "#/$defs/non_empty_string"
+    description: "Human-readable title of the repository security scope specification."
+  status:
+    $ref: "#/$defs/lifecycle_status"
+  version:
+    $ref: "#/$defs/semver"
+  operating_envelope:
+    type: object
+    description: "Structured runtime deployment model, OS/IAM privilege model, tenancy, and network exposure defining the system's proportional security boundary."
+    additionalProperties: false
+    required:
+      - deployment_model
+      - privilege_model
+    properties:
+      deployment_model:
+        type: array
+        minItems: 1
+        description: "Non-empty list of machine-readable deployment model slugs (e.g. 'local-cli', 'service', 'devcontainer', 'ci-runner', 'static-portal')."
+        items:
+          type: string
+          pattern: "^[a-z0-9_-]+$"
+          description: "Machine-readable deployment model slug."
+      privilege_model:
+        $ref: "#/$defs/non_empty_string"
+        description: "Concise description of the execution user, OS/IAM privilege model, and privilege equivalence assumptions."
+      multi_tenant:
+        type: boolean
+        description: "Whether the runtime serves multiple mutually untrusted tenants in a shared execution boundary."
+      network_exposure:
+        type: string
+        pattern: "^[a-z0-9_-]+$"
+        description: "Machine-readable network exposure slug (e.g. 'none', 'loopback-only', 'private-vpc', 'public-internet')."
+  trusted:
+    type: array
+    description: "Explicit trust assumptions (TRUST-*) and the preconditions under which they hold (empty array permitted across all lifecycle statuses)."
+    items:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - subject
+        - precondition
+      properties:
+        id:
+          type: string
+          pattern: "^TRUST-[A-Z0-9_-]+$"
+          description: "Unique trust assumption identifier following TRUST-<NAME>."
+        subject:
+          $ref: "#/$defs/non_empty_string"
+          description: "Actor, host, environment, or infrastructure component assumed trusted."
+        precondition:
+          $ref: "#/$defs/non_empty_string"
+          description: "Condition under which this trust assumption holds and what change invalidates it."
+        scope:
+          type: array
+          description: "Optional list of target entities this assumption applies to; omitted or empty means system-wide global assumption."
+          items:
+            $ref: "#/$defs/security_target_ref"
+  trust_boundaries:
+    type: array
+    description: "In-scope trust boundaries (TB-*) where untrusted inputs cross into protected system targets (empty array permitted across all lifecycle statuses)."
+    items:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - title
+        - untrusted_inputs
+        - targets
+        - controls
+      properties:
+        id:
+          type: string
+          pattern: "^TB-[A-Z0-9_-]+$"
+          description: "Unique in-scope trust boundary identifier following TB-<NAME>."
+        title:
+          $ref: "#/$defs/non_empty_string"
+          description: "Concise human-readable title of the trust boundary."
+        untrusted_inputs:
+          type: array
+          minItems: 1
+          description: "Non-empty list of untrusted input sources, payloads, or surfaces crossing this boundary."
+          items:
+            $ref: "#/$defs/non_empty_string"
+        targets:
+          type: array
+          minItems: 1
+          description: "Non-empty list of protected architecture, product, or design target entities guarded by this boundary."
+          items:
+            $ref: "#/$defs/security_target_ref"
+        controls:
+          $ref: "#/$defs/non_empty_string"
+          description: "Summary of the canonical validation, containment, authentication, or sanitization controls enforced at this boundary."
+        policies:
+          type: array
+          description: "Optional list of governance policies (POL-*) enforced at this trust boundary."
+          items:
+            $ref: "#/$defs/policy_ref"
+        invariants:
+          type: array
+          description: "Optional list of test-bound invariants (INV-*) verifying the controls at this trust boundary."
+          items:
+            $ref: "#/$defs/invariant_ref"
+  out_of_scope:
+    type: array
+    description: "Explicitly out-of-scope threat classes (OOS-*) excluded from application-level defense and optionally delegated to external controls (empty array permitted across all lifecycle statuses)."
+    items:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - threat
+        - reason
+      properties:
+        id:
+          type: string
+          pattern: "^OOS-[A-Z0-9_-]+$"
+          description: "Unique out-of-scope threat identifier following OOS-<NAME>."
+        threat:
+          $ref: "#/$defs/non_empty_string"
+          description: "Concise statement of the excluded threat class."
+        reason:
+          $ref: "#/$defs/non_empty_string"
+          description: "Architectural or operational rationale explaining why this threat is out of scope."
+        delegated_to:
+          $ref: "#/$defs/non_empty_string"
+          description: "Optional external layer, platform, or process responsible for mitigating this threat class."
+  decisions:
+    type: array
+    description: "In-place security architecture decisions, trade-offs, and rejected alternatives recorded on the singleton security scope specification."
+    items:
+      $ref: "#/$defs/decision"

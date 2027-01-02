@@ -110,6 +110,7 @@ class ArchitecturalContextSlice:
     invariants: list[dict[str, Any]] = field(default_factory=list)
     policies: list[dict[str, Any]] = field(default_factory=list)
     memories: list[dict[str, Any]] = field(default_factory=list)
+    security: dict[str, Any] | None = None
     co_changed_files: list[dict[str, Any]] = field(default_factory=list)
     matched_reasons: dict[str, list[str]] = field(default_factory=dict)
     provenance_tags: dict[str, dict[str, str]] = field(default_factory=dict)
@@ -121,10 +122,12 @@ class ArchitecturalContextSlice:
         return self.matched_reasons.get(cid) == ["Internal dependency"]
 
     def to_dict(self) -> dict[str, Any]:
-        """Convert slice to dictionary (omitting empty co_changed_files)."""
+        """Convert slice to dictionary (omitting empty co_changed_files and absent security)."""
         payload = asdict(self)
         if not payload.get("co_changed_files"):
             payload.pop("co_changed_files", None)
+        if payload.get("security") is None:
+            payload.pop("security", None)
         return payload
 
     def to_json(self, indent: int = 2) -> str:
@@ -151,6 +154,7 @@ class TieredContextSlice(ArchitecturalContextSlice):
     _compact_metadata: bool = False
     _drop_anchor_decisions: bool = False
     _compact_memories: bool = False
+    _compact_security: bool = False
     _compact_query: bool = False
     _compact_reasons: bool = False
     _compact_source_paths: int = 0
@@ -485,6 +489,76 @@ class TieredContextSlice(ArchitecturalContextSlice):
                     out["why"] = self._clip(raw_w, 200) if self._compact_prose else raw_w
         return out
 
+    def _project_security(self) -> dict[str, Any] | None:
+        sec = self.security
+        if not isinstance(sec, dict):
+            return None
+        raw_env = sec.get("operating_envelope")
+        env = dict(raw_env) if isinstance(raw_env, dict) else {}
+        raw_crossed = sec.get("crossed_boundaries") or []
+        if self._compact_security:
+            raw_oos = sec.get("out_of_scope")
+            if isinstance(raw_oos, list):
+                oos_ids = [str(o.get("id") or "") for o in raw_oos if isinstance(o, dict) and o.get("id")]
+            else:
+                oos_ids = [str(oid) for oid in (sec.get("out_of_scope_ids") or []) if oid]
+            return {
+                "id": str(sec.get("id") or ""),
+                "file_path": str(sec.get("file_path") or ""),
+                "operating_envelope": env,
+                "crossed_boundaries": [
+                    {
+                        "id": str(b.get("id") or ""),
+                        "title": str(b.get("title") or ""),
+                        "matched_targets": list(b.get("matched_targets") or []),
+                    }
+                    for b in raw_crossed
+                    if isinstance(b, dict)
+                ],
+                "out_of_scope_ids": oos_ids,
+            }
+        oos_out: list[dict[str, Any]] = []
+        for o in sec.get("out_of_scope") or []:
+            if not isinstance(o, dict):
+                continue
+            entry: dict[str, Any] = {
+                "id": str(o.get("id") or ""),
+                "threat": str(o.get("threat") or ""),
+            }
+            if self.tier == "deep":
+                entry["reason"] = str(o.get("reason") or "")
+                if o.get("delegated_to"):
+                    entry["delegated_to"] = str(o["delegated_to"])
+            oos_out.append(entry)
+        out: dict[str, Any] = {
+            "id": str(sec.get("id") or ""),
+            "status": str(sec.get("status") or ""),
+            "file_path": str(sec.get("file_path") or ""),
+            "operating_envelope": env,
+            "crossed_boundaries": [
+                {
+                    "id": str(b.get("id") or ""),
+                    "title": str(b.get("title") or ""),
+                    "matched_targets": list(b.get("matched_targets") or []),
+                    "controls": str(b.get("controls") or ""),
+                }
+                for b in raw_crossed
+                if isinstance(b, dict)
+            ],
+            "out_of_scope": oos_out,
+        }
+        if "trusted" in sec and isinstance(sec.get("trusted"), list):
+            out["trusted"] = [
+                {
+                    "id": str(t.get("id") or ""),
+                    "subject": str(t.get("subject") or ""),
+                    "precondition": str(t.get("precondition") or ""),
+                }
+                for t in sec["trusted"]
+                if isinstance(t, dict)
+            ]
+        return out
+
     def _compress_verbose_fields_in_place(self, primary_cids: set[str]) -> bool:
         """Progressively compress verbose prose fields (invariant rules and primary tail decision narratives)
         and, on later calls, secondary governance/design metadata before dropping invariants or policies.
@@ -560,6 +634,17 @@ class TieredContextSlice(ArchitecturalContextSlice):
         prune_matched_reasons(self)
 
     def _state_signature(self, budget: int) -> tuple[Any, ...]:
+        sec_sig = (
+            (
+                str(self.security.get("id") or ""),
+                len(self.security.get("crossed_boundaries") or ()),
+                len(self.security.get("out_of_scope") or ()),
+                len(self.security.get("out_of_scope_ids") or ()),
+                len(self.security.get("trusted") or ()),
+            )
+            if isinstance(self.security, dict)
+            else None
+        )
         return (
             budget,
             self.tier,
@@ -569,6 +654,7 @@ class TieredContextSlice(ArchitecturalContextSlice):
             self._compact_metadata,
             self._drop_anchor_decisions,
             self._compact_memories,
+            self._compact_security,
             self._compact_query,
             self._compact_reasons,
             self._compact_source_paths,
@@ -578,6 +664,7 @@ class TieredContextSlice(ArchitecturalContextSlice):
             len(self.invariants),
             len(self.policies),
             len(self.memories),
+            sec_sig,
             len(self.co_changed_files),
         )
 

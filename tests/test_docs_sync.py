@@ -13,12 +13,12 @@ from eidos.core.spec.parser import safe_load_yaml
 
 
 def test_documentation_and_schemas_in_sync():
-    """Verify INV-DOCS-SYNCHRONIZATION, INV-POL-CONTINUOUS-DOCUMENTATION-SYNC, and POL-CONTINUOUS-DOCUMENTATION-SYNC: All 17 living specification schemas and CLI commands are accurately documented."""
+    """Verify INV-DOCS-SYNCHRONIZATION, INV-POL-CONTINUOUS-DOCUMENTATION-SYNC, and POL-CONTINUOUS-DOCUMENTATION-SYNC: All 18 living specification schemas and CLI commands are accurately documented."""
     repo_root = Path(__file__).parent.parent
 
     # 1. Verify all canonical v1 schemas are represented in docs/concepts/schema-glossary.md
     schema_files = sorted(glob.glob(str(repo_root / "assets/schemas/v1/**/*.schema.yaml"), recursive=True))
-    assert len(schema_files) == 17, f"Expected 17 canonical schemas, found {len(schema_files)}"
+    assert len(schema_files) == 18, f"Expected 18 canonical schemas, found {len(schema_files)}"
 
     glossary_path = repo_root / "docs/concepts/schema-glossary.md"
     assert glossary_path.exists(), "Schema glossary docs/concepts/schema-glossary.md is missing"
@@ -244,6 +244,7 @@ def test_schema_glossary_yaml_examples_conform_to_v1_schemas():
     fence_re = re.compile(r"(`{3,})(?:yaml|markdown|md)\n(.*?)\1", re.DOTALL)
 
     glossary_validated = 0
+    glossary_types: set[str] = set()
     total_validated = 0
     for md_file in sorted((repo_root / "docs").rglob("*.md")):
         content = md_file.read_text(encoding="utf-8")
@@ -273,10 +274,12 @@ def test_schema_glossary_yaml_examples_conform_to_v1_schemas():
             total_validated += 1
             if md_file.name == "schema-glossary.md":
                 glossary_validated += 1
+                glossary_types.add(doc.doc_type)
 
-    assert glossary_validated >= 12, f"Expected at least 12 glossary YAML examples, validated {glossary_validated}"
-    assert total_validated >= 25, (
-        f"Expected at least 25 validated spec frontmatter examples across docs/, got {total_validated}"
+    assert glossary_validated >= 13, f"Expected at least 13 glossary YAML examples, validated {glossary_validated}"
+    assert "tech/security" in glossary_types, "Missing schema-valid tech/security YAML example in schema-glossary.md"
+    assert total_validated >= 26, (
+        f"Expected at least 26 validated spec frontmatter examples across docs/, got {total_validated}"
     )
 
 

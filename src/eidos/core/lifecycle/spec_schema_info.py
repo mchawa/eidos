@@ -179,9 +179,9 @@ def _describe_property_schema(prop_schema: dict[str, Any], defs: dict[str, Any],
 def get_spec_schema_info(doc_type_key: str | None = None) -> dict[str, Any] | list[dict[str, Any]]:
     """Load and inspect bundled v1 YAML schemas directly from ``assets/schemas/v1/``.
 
-    If ``doc_type_key`` is None, returns a summary list across all 17 bundled schemas.
-    Otherwise resolves ``doc_type_key`` by short type alias (e.g. ``"capability"``, ``"container"``, ``"delta"``)
-    or canonical type (e.g. ``"product/capability"``, ``"tech/container"``, ``"delta/mutation"``) and returns
+    If ``doc_type_key`` is None, returns a summary list across all 18 bundled schemas.
+    Otherwise resolves ``doc_type_key`` by short type alias (e.g. ``"capability"``, ``"security"``, ``"delta"``)
+    or canonical type (e.g. ``"product/capability"``, ``"tech/security"``, ``"delta/mutation"``) and returns
     detailed property constraints and a schema-synthesized example YAML frontmatter block.
     """
     from eidos.core.spec.models import TYPE_TO_SCHEMA_NAME

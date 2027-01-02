@@ -96,7 +96,7 @@ from eidos.core.lifecycle.delta_expectations import (
 from eidos.core.lifecycle.delta_expectations import (
     _verify_modify_target_digest as _verify_modify_target_digest,
 )
-from eidos.core.spec.models import resolve_entity_prefix_meta
+from eidos.core.spec.models import infer_entity_type_from_path, resolve_entity_prefix_meta
 from eidos.core.spec.parser import parse_spec_file
 from eidos.core.workspace.project import (
     _safe_is_file,
@@ -219,11 +219,16 @@ def verify_delta_mutations(
         is_path_like_target = isinstance(raw_target, str) and (
             "/" in target or "\\" in target or target.endswith(".md")
         )
-        invalid_path_target = (
-            is_path_like_target
-            and not target_path_exists
-            and _lexical_eidos_rel_path(target, eidos_dir, delta_file=file_path) is None
+        lexical_rel_target = (
+            _lexical_eidos_rel_path(target, eidos_dir, delta_file=file_path) if is_path_like_target else None
         )
+        if entity_kind is None and is_path_like_target:
+            inferred = infer_entity_type_from_path(target)
+            if inferred is None and lexical_rel_target is not None:
+                inferred = infer_entity_type_from_path(lexical_rel_target)
+            if inferred is not None and inferred[1] == "tech/security":
+                entity_kind = "security"
+        invalid_path_target = is_path_like_target and not target_path_exists and lexical_rel_target is None
 
         overlapping_decisions = sorted(delta_decision_ids & _extract_expected_decision_ids(m))
 
@@ -262,6 +267,11 @@ def verify_delta_mutations(
             verified = False
             status = "UNSUPPORTED_ACTION"
             failure_reason = f"Operation 'deprecate' is not supported for invariant targets (got '{target}')."
+
+        elif op in ("remove", "deprecate") and entity_kind == "security":
+            verified = False
+            status = "UNSUPPORTED_ACTION"
+            failure_reason = f"Operation '{op}' is not supported for singleton tech/security targets (got '{target}')."
 
         elif op == "remove" and entity_kind == "invariant":
             if lookup_target not in invariants:
@@ -758,6 +768,7 @@ def detect_delta_conflicts(
             "product/policy",
             "product/persona",
             "agent/memory",
+            "tech/security",
         }
         for rec in active_records:
             t_ids = sorted(rec["targets"].keys())

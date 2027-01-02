@@ -553,6 +553,7 @@ def _collect_portal_decisions(
     for per in personas:
         _append_decisions(per.get("decisions", []), per.get("id", "PER"), "persona")
     for spec_type, src_label in (
+        ("tech/security", "security"),
         ("tech/contract", "contract"),
         ("design/system", "design_system"),
         ("design/client", "client"),

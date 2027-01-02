@@ -191,14 +191,14 @@ def test_repo_config_schema_precedence_and_subproject_isolation(
     """
     _clear_config_env(monkeypatch)
 
-    # 1. Schema isolation: config schema lives outside assets/schemas/v1/ (preserving 17 canonical schemas)
+    # 1. Schema isolation: config schema lives outside assets/schemas/v1/ (preserving 18 canonical schemas)
     schema_path = get_config_schema_path()
     assert schema_path.is_file()
     assert schema_path.name == "eidos-config.v1.schema.yaml"
     assert "v1" not in schema_path.parts
     repo_root_real = Path(__file__).parent.parent
     v1_schemas = glob.glob(str(repo_root_real / "assets/schemas/v1/**/*.schema.yaml"), recursive=True)
-    assert len(v1_schemas) == 17
+    assert len(v1_schemas) == 18
 
     # 2. Zero-config defaults & strict <eidos_dir>/eidos.yaml placement (ignoring outer repo-root eidos.yaml)
     ws = tmp_path / "ws"

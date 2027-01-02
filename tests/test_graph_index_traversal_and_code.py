@@ -1989,7 +1989,16 @@ def test_epistemic_provenance_tags_and_confidence_filtering(tmp_path: Path) -> N
         srch_data = orjson.loads(srch_res.stdout)
         assert srch_data["results"][0]["provenance"] == "fts_bm25"
         assert srch_data["results"][0]["confidence"] == "observed"
-        srch_rich = cli.invoke(app, ["index", "search", "Web Fetcher", "--no-semantic", "--path", str(eidos_dir)])
+        from unittest.mock import patch as _patch
+
+        import eidos.cli._shared as _cli_shared
+
+        with _patch.object(_cli_shared.console, "_width", 140):
+            srch_rich = cli.invoke(
+                app,
+                ["index", "search", "Web Fetcher", "--no-semantic", "--path", str(eidos_dir)],
+                env={"COLUMNS": "140"},
+            )
         assert srch_rich.exit_code == 0
         assert "fts_bm25" in srch_rich.stdout and "(observed)" in srch_rich.stdout
 

@@ -379,8 +379,8 @@ def spec_list_cmd(
         "--type",
         "-t",
         help=(
-            "Filter by living spec type (system, architecture, domain, capability, policy, persona, exploration, "
-            "container, component, contract, design-system, ui-component, screen, client, flow)."
+            "Filter by living spec type (system, architecture, security, domain, capability, policy, persona, "
+            "exploration, container, component, contract, design-system, ui-component, screen, client, flow)."
         ),
     ),
     status_filter: str | None = typer.Option(
@@ -493,8 +493,8 @@ def spec_create_cmd(
     doc_type: str = typer.Argument(
         ...,
         help=(
-            "Living specification type: system, architecture, domain, capability, policy, persona, exploration, "
-            "container, component, contract, design-system, ui-component, screen, client, flow."
+            "Living specification type: system, architecture, security, domain, capability, policy, persona, "
+            "exploration, container, component, contract, design-system, ui-component, screen, client, flow."
         ),
     ),
     doc_id: str = typer.Argument(
@@ -589,8 +589,8 @@ def spec_schema_cmd(
     doc_type: str | None = typer.Argument(
         None,
         help=(
-            "Specification type to inspect (e.g. capability, container, "
-            "component, contract, policy, exploration, delta). Omit to list all 17 schemas."
+            "Specification type to inspect (e.g. security, capability, container, "
+            "component, contract, policy, exploration, delta). Omit to list all 18 schemas."
         ),
     ),
     json_output: bool = typer.Option(

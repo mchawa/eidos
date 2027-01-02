@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 ENTITY_PREFIX_REGISTRY: dict[str, tuple[str, str, str | None]] = {
     "SYS-": ("system", "product/system", "product/system.schema.yaml"),
     "ARCH-": ("architecture", "tech/architecture", "tech/architecture.schema.yaml"),
+    "SEC-": ("security", "tech/security", "tech/security.schema.yaml"),
     "DOM-": ("domain", "product/domain", "product/domain.schema.yaml"),
     "CAP-": ("capability", "product/capability", "product/capability.schema.yaml"),
     "PER-": ("persona", "product/persona", "product/persona.schema.yaml"),
@@ -270,6 +271,8 @@ def infer_entity_type_from_path(rel_path: str | Path) -> tuple[str, str, str] | 
 
     if stem_upper == "SYSTEM":
         return ("SYS-", "product/system", "SYS-SYSTEM")
+    if stem_upper == "SECURITY" and not dir_parts:
+        return ("SEC-", "tech/security", "SEC-SECURITY")
 
     p_meta = resolve_entity_prefix_meta(stem_upper)
     if p_meta is not None:
@@ -532,6 +535,95 @@ class ArchitectureImportBoundariesModel(_SpecBaseModel):
         return raw
 
 
+class OperatingEnvelopeModel(_SpecBaseModel):
+    """Typed operating envelope model on tech/security (SEC-*)."""
+
+    deployment_model: list[str] = Field(default_factory=list)
+    privilege_model: str = ""
+    multi_tenant: bool | None = None
+    network_exposure: str | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _normalize_input(cls, data: Any) -> dict[str, Any]:
+        if not isinstance(data, dict):
+            return {}
+        raw = dict(data)
+        raw["deployment_model"] = _coerce_str_list(raw.get("deployment_model"))
+        raw["privilege_model"] = _coerce_req_str(raw.get("privilege_model"))
+        if "multi_tenant" in raw:
+            mt = raw.get("multi_tenant")
+            raw["multi_tenant"] = mt if isinstance(mt, bool) else None
+        if "network_exposure" in raw:
+            raw["network_exposure"] = _coerce_opt_str(raw.get("network_exposure"))
+        return raw
+
+
+class TrustedAssumptionModel(_SpecBaseModel):
+    """Typed explicit trust assumption model (TRUST-*) on tech/security."""
+
+    id: str = ""
+    subject: str = ""
+    precondition: str = ""
+    scope: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _normalize_input(cls, data: Any) -> dict[str, Any]:
+        if not isinstance(data, dict):
+            return {}
+        raw = dict(data)
+        for req_k in ("id", "subject", "precondition"):
+            raw[req_k] = _coerce_req_str(raw.get(req_k))
+        raw["scope"] = _coerce_str_list(raw.get("scope"))
+        return raw
+
+
+class TrustBoundaryModel(_SpecBaseModel):
+    """Typed in-scope trust boundary model (TB-*) on tech/security."""
+
+    id: str = ""
+    title: str = ""
+    untrusted_inputs: list[str] = Field(default_factory=list)
+    targets: list[str] = Field(default_factory=list)
+    controls: str = ""
+    policies: list[str] = Field(default_factory=list)
+    invariants: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _normalize_input(cls, data: Any) -> dict[str, Any]:
+        if not isinstance(data, dict):
+            return {}
+        raw = dict(data)
+        for req_k in ("id", "title", "controls"):
+            raw[req_k] = _coerce_req_str(raw.get(req_k))
+        for list_k in ("untrusted_inputs", "targets", "policies", "invariants"):
+            raw[list_k] = _coerce_str_list(raw.get(list_k))
+        return raw
+
+
+class OutOfScopeThreatModel(_SpecBaseModel):
+    """Typed out-of-scope threat class model (OOS-*) on tech/security."""
+
+    id: str = ""
+    threat: str = ""
+    reason: str = ""
+    delegated_to: str | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _normalize_input(cls, data: Any) -> dict[str, Any]:
+        if not isinstance(data, dict):
+            return {}
+        raw = dict(data)
+        for req_k in ("id", "threat", "reason"):
+            raw[req_k] = _coerce_req_str(raw.get(req_k))
+        if "delegated_to" in raw:
+            raw["delegated_to"] = _coerce_opt_str(raw.get("delegated_to"))
+        return raw
+
+
 _FRONTMATTER_SCALAR_KEYS = (
     "id",
     "type",
@@ -572,6 +664,10 @@ class FrontmatterModel(_SpecBaseModel):
     source_path: list[str] | str | None = None
     import_boundary: ImportBoundaryRuleModel | None = None
     import_boundaries: ArchitectureImportBoundariesModel | None = None
+    operating_envelope: OperatingEnvelopeModel | None = None
+    trusted: list[TrustedAssumptionModel] = Field(default_factory=list)
+    trust_boundaries: list[TrustBoundaryModel] = Field(default_factory=list)
+    out_of_scope: list[OutOfScopeThreatModel] = Field(default_factory=list)
     technical: CapabilityTechnicalModel = Field(default_factory=CapabilityTechnicalModel)
     intent: DeltaIntentModel | None = None
     mutations: list[DeltaMutationModel] = Field(default_factory=list)
@@ -606,6 +702,15 @@ class FrontmatterModel(_SpecBaseModel):
             raw["import_boundaries"] = (
                 ibs_raw if isinstance(ibs_raw, (dict, ArchitectureImportBoundariesModel)) else None
             )
+        if "operating_envelope" in raw:
+            oe_raw = raw.get("operating_envelope")
+            raw["operating_envelope"] = oe_raw if isinstance(oe_raw, (dict, OperatingEnvelopeModel)) else None
+        if "trusted" in raw:
+            raw["trusted"] = _filter_typed_list(raw.get("trusted"), (dict, TrustedAssumptionModel))
+        if "trust_boundaries" in raw:
+            raw["trust_boundaries"] = _filter_typed_list(raw.get("trust_boundaries"), (dict, TrustBoundaryModel))
+        if "out_of_scope" in raw:
+            raw["out_of_scope"] = _filter_typed_list(raw.get("out_of_scope"), (dict, OutOfScopeThreatModel))
         if "intent" in raw:
             intent_raw = raw.get("intent")
             raw["intent"] = intent_raw if isinstance(intent_raw, (dict, DeltaIntentModel)) else None

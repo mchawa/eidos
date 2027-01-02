@@ -6,6 +6,7 @@ from structural drift, invariant verification, and schema validation outcomes.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
 from eidos.core.spec.boundary_validator import format_evidence_preview
@@ -365,3 +366,74 @@ def _record_unfulfilled_delta_errors(
             )
     else:
         err_bucket.append(remap_path(ver_msg))
+
+
+def format_security_impact_lines(
+    security_impact: Mapping[str, Any] | None,
+    *,
+    max_boundaries: int = 10,
+) -> list[str]:
+    """Format concise Rich markup advisory lines for ``DriftCheckResult.security_impact``.
+
+    Returns ``[]`` (prints nothing) when ``security_impact`` is ``None`` or when
+    ``crossed_boundaries`` is empty and ``security_spec_modified`` is ``False``.
+    """
+    if not isinstance(security_impact, Mapping):
+        return []
+
+    raw_crossed = security_impact.get("crossed_boundaries")
+    crossed = [b for b in raw_crossed if isinstance(b, Mapping)] if isinstance(raw_crossed, list) else []
+    spec_modified = bool(security_impact.get("security_spec_modified"))
+    if not crossed and not spec_modified:
+        return []
+
+    from rich.markup import escape
+
+    has_spec_key = "security_spec" in security_impact
+    spec_id = str(security_impact.get("security_spec") or "").strip()
+    spec_path = str(security_impact.get("security_spec_path") or "").strip()
+    is_deleted = spec_modified and has_spec_key and not spec_id
+
+    if spec_id:
+        header_ctx = f"{escape(spec_id)}, Advisory"
+    elif spec_path:
+        header_ctx = f"{escape(spec_path)}, Advisory"
+    else:
+        header_ctx = "Advisory"
+
+    lines: list[str] = [f"\n[bold cyan]→ Security Scope Impact ({header_ctx}):[/bold cyan]"]
+
+    if spec_modified:
+        if is_deleted:
+            del_path = escape(spec_path or "eidos/security.md")
+            lines.append(
+                f"  [yellow]• Security scope specification deleted:[/yellow] {del_path} — review trust boundary coverage"
+            )
+        elif spec_id:
+            path_part = f" ({escape(spec_path)})" if spec_path else ""
+            lines.append(f"  [cyan]• Security scope specification modified:[/cyan] {escape(spec_id)}{path_part}")
+        else:
+            lines.append("  [cyan]• Security scope specification(s) modified in diff.[/cyan]")
+
+    cap = max(1, int(max_boundaries))
+    for boundary in crossed[:cap]:
+        tb_id = escape(str(boundary.get("id") or ""))
+        title = str(boundary.get("title") or "").strip()
+        matched = [str(t).strip() for t in (boundary.get("matched_targets") or []) if str(t).strip()]
+        controls = " ".join(str(boundary.get("controls") or "").split())
+        title_part = f" ({escape(title)})" if title else ""
+        matched_part = f" via {escape(', '.join(matched))}" if matched else ""
+        if len(controls) > 140:
+            controls = f"{controls[:137]}..."
+        controls_part = f" — {escape(controls)}" if controls else ""
+        lines.append(f"  [cyan]• {tb_id}[/cyan]{title_part}{matched_part}{controls_part}")
+
+    if len(crossed) > cap:
+        lines.append(f"  [dim]... and {len(crossed) - cap} more crossed boundary(ies) (use --json for full list)[/dim]")
+
+    if crossed:
+        lines.append(
+            "  [dim]Run [bold]eidos context --envelope --uncommitted[/bold] for the full auditor security envelope.[/dim]"
+        )
+
+    return lines

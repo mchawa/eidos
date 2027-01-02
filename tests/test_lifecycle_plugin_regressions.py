@@ -3196,10 +3196,10 @@ def test_delta_changelog_rejects_whitespace_empty_or_nul_output(
     assert (repo / "CUSTOM_CHANGELOG.md").is_file()
 
 
-def test_spec_show_rejects_agent_memory_and_schema_help_says_17(
+def test_spec_show_rejects_agent_memory_and_schema_help_says_18(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """eidos spec show rejects MEM-* / agent/memory docs and spec schema --help says 17 schemas."""
+    """eidos spec show rejects MEM-* / agent/memory docs and spec schema --help says 18 schemas."""
     repo = tmp_path / "spec_mem_repo"
     _init_repo_with_eidos(repo, with_eidos=True, commit=True)
     monkeypatch.chdir(repo)
@@ -3220,12 +3220,12 @@ def test_spec_show_rejects_agent_memory_and_schema_help_says_17(
 
     res_help = runner.invoke(app, ["spec", "schema", "--help"])
     assert res_help.exit_code == 0, res_help.output
-    assert "all 17 schemas" in res_help.output
-    assert "all 16 schemas" not in res_help.output
+    assert "all 18 schemas" in res_help.output
+    assert "all 17 schemas" not in res_help.output
 
     res_schemas = runner.invoke(app, ["spec", "schema", "--json"])
     assert res_schemas.exit_code == 0, res_schemas.output
-    assert _parse_json(res_schemas)["count"] == 17
+    assert _parse_json(res_schemas)["count"] == 18
 
 
 # ---------------------------------------------------------------------------

@@ -118,6 +118,24 @@ from eidos.core.index.context.resolve import (
 from eidos.core.index.context.resolve import (
     _SliceBuildState as _SliceBuildState,
 )
+from eidos.core.index.context.security import (
+    SecurityEnvelopeSlice as SecurityEnvelopeSlice,
+)
+from eidos.core.index.context.security import (
+    attach_security_context as attach_security_context,
+)
+from eidos.core.index.context.security import (
+    build_security_envelope_slice as build_security_envelope_slice,
+)
+from eidos.core.index.context.security import (
+    expand_security_scope_targets as expand_security_scope_targets,
+)
+from eidos.core.index.context.security import (
+    match_security_boundaries as match_security_boundaries,
+)
+from eidos.core.index.context.security import (
+    render_security_envelope_markdown as render_security_envelope_markdown,
+)
 from eidos.core.index.graph.storage import (
     build_spec_path_resolver,
     escape_sql_like,

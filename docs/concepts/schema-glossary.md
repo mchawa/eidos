@@ -2,7 +2,7 @@
 
 Every specification document in an Eidos repository is an **Markdown (`.md`)** file containing structured **YAML frontmatter**. Frontmatter syntax and cross-references are strictly validated against canonical schemas bundled with the Eidos engine (`assets/schemas/v1/`).
 
-This glossary details all **17 document schemas** (plus shared `$defs` in `common/defs.yaml`), their ID conventions, directory locations, required fields, and architectural intent.
+This glossary details all **18 document schemas** (plus shared `$defs` in `common/defs.yaml`), their ID conventions, directory locations, required fields, and architectural intent.
 
 ---
 
@@ -17,6 +17,7 @@ This glossary details all **17 document schemas** (plus shared `$defs` in `commo
 | `product/persona` | `PER-*` | `personas/*.md` | `product/persona.schema.yaml` | Human and autonomous AI actor roles, goals, and pain points. |
 | `product/exploration` | `EXP-*` | `explorations/*.md` (`archive/`) | `product/exploration.schema.yaml` | Technical spikes, hypotheses, and feasibility discovery. |
 | `tech/architecture` | `ARCH-*` | `architecture/system-architecture.md` | `tech/architecture.schema.yaml` | Global Arc42 architecture, C4 Level 1-2 container topology. |
+| `tech/security` | `SEC-*` | `security.md` | `tech/security.schema.yaml` | Singleton security scope: operating envelope, trust assumptions (`TRUST-*`), trust boundaries (`TB-*`), and out-of-scope threats (`OOS-*`). |
 | `tech/container` | `CNT-*` | `architecture/containers/*.md` | `tech/container.schema.yaml` | C4 Level 2 Container manifests, deployables, runtimes, and contracts. |
 | `tech/component` | `CMP-*` | `architecture/components/*.md` | `tech/component.schema.yaml` | Standalone C4 Level 3 Component manifests, AST-derived dependencies, and component invariants. |
 | `tech/contract` | `CTR-*` | `architecture/contracts/*.md` | `tech/contract.schema.yaml` | Interface protocol contracts (OpenAPI, gRPC, CLI, AsyncAPI, JSON Schema). |
@@ -29,7 +30,7 @@ This glossary details all **17 document schemas** (plus shared `$defs` in `commo
 | `agent/memory` | `MEM-*` | `memory/mem-*.md` (`archive/`) | `agent/memory.schema.yaml` | Git-native, team-scoped advisory engineering memory (`feedback`, `project`, `reference`) shared across coding agents. |
 
 > [!NOTE]
-> **Shared Definitions (`assets/schemas/v1/common/defs.yaml`) & CLI Schema Introspection**: Reusable definitions for `#/$defs/non_empty_string` (`minLength: 1`, `pattern: "\\S"`, forbidding blank or whitespace-only prose/identifiers/paths), `#/$defs/decision` (`DEC-*`, with optional `graduated_from` accepting `EXP-*`, `DLT-*`, or `MEM-*`), `#/$defs/invariant` (`INV-*` with `test_binding`), `#/$defs/lifecycle_status`, `#/$defs/delta_status`, `#/$defs/exploration_status`, `#/$defs/memory_status`, `#/$defs/code_paths` (`minItems: 1` non-whitespace paths or `{a,b}` brace globs), `#/$defs/boundary_entity_ref`, `#/$defs/container_import_boundary`, `#/$defs/component_import_boundary`, `#/$defs/contracts_block`, `#/$defs/external_design_references`, and `x-eidos-ref` entity references are automatically injected across schemas by `SpecValidator`. Each specification's JSON Schema path is automatically derived from `type`. Run `eidos spec schema [type] [--json]` at any time to inspect required/optional keys, nested sub-schemas, and valid YAML frontmatter templates.
+> **Shared Definitions (`assets/schemas/v1/common/defs.yaml`) & CLI Schema Introspection**: Reusable definitions for `#/$defs/non_empty_string` (`minLength: 1`, `pattern: "\\S"`, forbidding blank or whitespace-only prose/identifiers/paths), `#/$defs/decision` (`DEC-*`, with optional `graduated_from` accepting `EXP-*`, `DLT-*`, or `MEM-*`), `#/$defs/invariant` (`INV-*` with `test_binding`), `#/$defs/lifecycle_status`, `#/$defs/delta_status`, `#/$defs/exploration_status`, `#/$defs/memory_status`, `#/$defs/code_paths` (`minItems: 1` non-whitespace paths or `{a,b}` brace globs), `#/$defs/boundary_entity_ref`, `#/$defs/security_ref`, `#/$defs/security_target_ref`, `#/$defs/invariant_ref`, `#/$defs/container_import_boundary`, `#/$defs/component_import_boundary`, `#/$defs/contracts_block`, `#/$defs/external_design_references`, and `x-eidos-ref` entity references are automatically injected across schemas by `SpecValidator`. Each specification's JSON Schema path is automatically derived from `type`. Run `eidos spec schema [type] [--json]` at any time to inspect required/optional keys, nested sub-schemas, and valid YAML frontmatter templates across all 18 schemas.
 
 ---
 
@@ -211,6 +212,57 @@ import_boundaries:
       deny: ["presentation"]
     persistence:
       deny: ["presentation", "extensibility"]
+---
+```
+
+---
+
+### `tech/security`
+* **Schema**: `schemas/v1/tech/security.schema.yaml`
+* **ID Convention**: `SEC-<NAME>` (e.g., `SEC-EIDOS`)
+* **Location**: `eidos/security.md` (strictly singleton per spec root; scaffolded by default on `eidos init`)
+* **Required Properties**: `type`, `id`, `title`, `status`, `operating_envelope`, `trusted`, `trust_boundaries`, `out_of_scope`
+* **Optional Properties**: `version`, `decisions`
+* **Intent**: Defines the repository's proportional security operating envelope, explicit trust assumptions (`TRUST-*`), in-scope trust boundaries (`TB-*`), and out-of-scope threat classes (`OOS-*`) alongside an elaborate 9-section Markdown template (`tech/security.template.md`). Indexed into the knowledge graph with four `declared_spec` edge types (`secures_boundary`, `trusts_scope`, `enforces_policy`, `enforces_invariant`), attached budget-safely to `eidos context`, isolated for read-only code-bug auditors via `eidos context --envelope`, and surfaced as strictly non-blocking `security_impact` advisories in `eidos drift`.
+
+```yaml
+---
+type: tech/security
+id: SEC-EIDOS
+title: "Eidos Security Scope & Proportional Threat Model"
+status: active # draft | planned | active | deprecated | retired
+version: "1.0.0"
+operating_envelope:
+  deployment_model:
+    - local-cli
+    - ci-runner
+  privilege_model: "Unprivileged local OS developer or CI runner user with repository read/write access."
+  multi_tenant: false
+  network_exposure: loopback-only
+trusted:
+  - id: TRUST-DEVELOPER-WORKSTATION
+    subject: "Local developer workstation and OS user"
+    precondition: "Single-user local development where code and tests already run under the same UID."
+    scope:
+      - SYS-EIDOS
+trust_boundaries:
+  - id: TB-FORK-PR-CI-INPUTS
+    title: "Untrusted Fork PR Repository Inputs in Lint CI"
+    untrusted_inputs:
+      - "Fork PR Markdown specs, YAML frontmatter, symlinks, and Git refs"
+    targets:
+      - CNT-EIDOS-CORE
+      - CNT-EIDOS-VCS
+    controls: "Fail-closed repo-root containment, safe_load_yaml, linear-time Markdown scanning, and --end-of-options Git ref guards."
+    policies:
+      - POL-GIT-SOURCE-OF-TRUTH
+    invariants:
+      - INV-SPEC-VALIDATION
+out_of_scope:
+  - id: OOS-SAME-USER-TOCTOU
+    threat: "Local concurrent same-user filesystem TOCTOU races"
+    reason: "Same-user processes already hold equivalent OS privilege over the workspace."
+    delegated_to: "Host OS user/UID filesystem permissions"
 ---
 ```
 

@@ -94,11 +94,12 @@ properties:
           description: "Canonical composable mutation verb (used with 'target')."
         target:
           type: string
-          pattern: "^((SYS|DOM|CAP|PER|POL|INV|ARCH|CNT|CMP|CTR|DS|UIC|SCR|CLT|FLOW)-[A-Z0-9_-]+|.*\\.md)$"
+          pattern: "^((SYS|SEC|DOM|CAP|PER|POL|INV|ARCH|CNT|CMP|CTR|DS|UIC|SCR|CLT|FLOW)-[A-Z0-9_-]+|.*\\.md)$"
           description: "Primary target entity ID (or relative .md path) for composable mutations; entity type is resolved from the ID prefix."
           x-eidos-ref:
             target_types:
               - product/system
+              - tech/security
               - product/domain
               - product/capability
               - product/persona
@@ -115,6 +116,7 @@ properties:
               - design/flow
             prefixes:
               - SYS-
+              - SEC-
               - DOM-
               - CAP-
               - PER-

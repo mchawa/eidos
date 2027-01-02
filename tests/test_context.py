@@ -880,14 +880,17 @@ def test_consolidated_entity_prefix_registry_and_excluded_dirs() -> None:  # eid
     for d in ("vendor", "third_party", "target", "node_modules", ".venv", ".eidos"):
         assert d in STANDARD_EXCLUDED_DIRS
 
-    assert len(ENTITY_PREFIX_REGISTRY) == 19
-    assert len(TYPE_TO_SCHEMA_NAME) == 17
+    assert len(ENTITY_PREFIX_REGISTRY) == 20
+    assert len(TYPE_TO_SCHEMA_NAME) == 18
     assert DOC_TYPE_TO_PREFIX["tech/component"] == "CMP-"
+    assert DOC_TYPE_TO_PREFIX["tech/security"] == "SEC-"
     assert DOC_TYPE_TO_PREFIX["agent/memory"] == "MEM-"
     assert VALID_SPEC_TYPES["ui-component"] == "design/ui-component"
+    assert VALID_SPEC_TYPES["security"] == "tech/security"
     assert "INV-" in ENTITY_ID_PREFIXES
     assert resolve_entity_prefix_meta("DLT-2026-001") is None
     assert resolve_entity_prefix_meta("CNT-CORE") == ("CNT-", "container", "tech/container")
+    assert resolve_entity_prefix_meta("SEC-APP") == ("SEC-", "security", "tech/security")
 
     assert infer_entity_type_from_path("eidos/architecture/components/auth.md") == (
         "CMP-",
@@ -915,6 +918,8 @@ def test_consolidated_entity_prefix_registry_and_excluded_dirs() -> None:  # eid
         "CLT-WEB",
     )
     assert infer_entity_type_from_path("eidos/system.md") == ("SYS-", "product/system", "SYS-SYSTEM")
+    assert infer_entity_type_from_path("eidos/security.md") == ("SEC-", "tech/security", "SEC-SECURITY")
+    assert infer_entity_type_from_path("eidos/design/security.md") is None
     assert is_polyglot_test_file("tests/test_unit.py") is True
     assert is_polyglot_test_file("src/app/test_helpers.py") is False
 

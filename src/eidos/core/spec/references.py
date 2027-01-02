@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import os
 import re
 from collections.abc import Callable
 from pathlib import Path
@@ -50,6 +51,13 @@ _PROSE_FM_KEYS: frozenset[str] = frozenset(
         "trigger",
         "condition",
         "label",
+        "privilege_model",
+        "subject",
+        "precondition",
+        "untrusted_inputs",
+        "controls",
+        "threat",
+        "delegated_to",
     }
 )
 
@@ -394,6 +402,38 @@ def index_catalog_and_sibling_entities(
                 catalog_ids.add(dec_id)
                 entity_types[dec_id] = "tech/decision"
 
+    # Enforce at most one tech/security singleton document per spec root and register
+    # embedded TRUST-*/TB-*/OOS-* IDs in catalog_ids without altering report.entity_index.
+    security_docs = [doc for doc in report.documents if doc.doc_type == "tech/security"]
+    if len(security_docs) > 1:
+        first_sec = security_docs[0]
+        for extra_sec in security_docs[1:]:
+            report.broken_references.append(
+                f"INV-SECURITY-SPEC-SCHEMA-AND-SINGLETON violation: Multiple tech/security specifications found "
+                f"({extra_sec.file_path.name} duplicates singleton {first_sec.file_path.name}); "
+                f"at most one 'eidos/security.md' is permitted per spec root."
+            )
+
+    sec_sub_owners: dict[str, SpecDocument] = {}
+    for doc in security_docs:
+        sec_model = doc.model
+        sub_entries: list[tuple[str, str]] = [
+            *((t.id, "security_assumption") for t in sec_model.trusted if t.id),
+            *((tb.id, "trust_boundary") for tb in sec_model.trust_boundaries if tb.id),
+            *((oos.id, "out_of_scope_threat") for oos in sec_model.out_of_scope if oos.id),
+        ]
+        for sub_id, sub_kind in sub_entries:
+            if sub_id in sec_sub_owners or sub_id in catalog_ids:
+                prev_doc = sec_sub_owners.get(sub_id) or report.entity_index.get(sub_id)
+                prev_name = prev_doc.file_path.name if prev_doc else doc.file_path.name
+                msg = f"Duplicate entity ID '{sub_id}' found in {doc.file_path.name} (already defined in {prev_name})"
+                if msg not in report.broken_references:
+                    report.broken_references.append(msg)
+            else:
+                sec_sub_owners[sub_id] = doc
+                catalog_ids.add(sub_id)
+                entity_types.setdefault(sub_id, sub_kind)
+
     # When validating a subdirectory of an existing spec_root (eidos/domains), seed
     # catalog_ids and entity_types from sibling specs in spec_root so cross-directory
     # references do not falsely fail.
@@ -430,6 +470,24 @@ def index_catalog_and_sibling_entities(
                     if inv.id:
                         catalog_ids.add(inv.id)
                         entity_types.setdefault(inv.id, "invariant")
+                if ext_doc.doc_type == "tech/security":
+                    if security_docs:
+                        for extra_sec in security_docs:
+                            msg = (
+                                f"INV-SECURITY-SPEC-SCHEMA-AND-SINGLETON violation: Multiple tech/security "
+                                f"specifications found ({extra_sec.file_path.name} duplicates singleton "
+                                f"{ext_doc.file_path.name}); at most one 'eidos/security.md' is permitted per spec root."
+                            )
+                            if msg not in report.broken_references:
+                                report.broken_references.append(msg)
+                    ext_model = ext_doc.model
+                    for sub_id, sub_kind in (
+                        *((t.id, "security_assumption") for t in ext_model.trusted if t.id),
+                        *((tb.id, "trust_boundary") for tb in ext_model.trust_boundaries if tb.id),
+                        *((oos.id, "out_of_scope_threat") for oos in ext_model.out_of_scope if oos.id),
+                    ):
+                        catalog_ids.add(sub_id)
+                        entity_types.setdefault(sub_id, sub_kind)
 
     return catalog_ids, entity_types, sibling_docs
 
@@ -812,6 +870,19 @@ def validate_architectural_invariants(
 
     dtype = doc.doc_type
     if dtype == "delta/mutation":
+        is_md_doc = doc.file_path.suffix.lower() == ".md"
+        res_spec_root: Path | None = None
+        res_repo_root: Path | None = None
+        res_doc_parent: Path | None = None
+        res_git_root: Path | None = None
+        if is_md_doc:
+            spec_root, repo_root = resolve_spec_and_repo_roots(root_dir, doc.file_path)
+            res_spec_root = _safe_resolve_or_none(spec_root)
+            res_repo_root = _safe_resolve_or_none(repo_root)
+            res_doc_parent = _safe_resolve_or_none(doc.file_path.parent)
+            if res_spec_root is not None:
+                git_root = _find_nearest_git_root(res_spec_root)
+                res_git_root = _safe_resolve_or_none(git_root) if git_root is not None else None
         for mut in fm.get("mutations") or []:
             if not isinstance(mut, dict):
                 continue
@@ -822,7 +893,27 @@ def validate_architectural_invariants(
             target_upper = target_val.upper()
             effective_target_upper = target_upper
             if target_upper.endswith(".MD"):
-                inferred = infer_entity_type_from_path(target_val)
+                inferred = None
+                clean_tgt = target_val.replace("\\", "/")
+                if is_md_doc and res_spec_root is not None:
+                    base_dirs: tuple[Path | None, ...] = (
+                        (res_doc_parent,)
+                        if clean_tgt.startswith(("../", "./"))
+                        else (res_repo_root, resolved_repo_root, res_git_root, res_spec_root)
+                    )
+                    for base_dir in base_dirs:
+                        if base_dir is None:
+                            continue
+                        norm_cand = Path(os.path.normpath(str(base_dir / clean_tgt)))
+                        if norm_cand.is_relative_to(res_spec_root):
+                            rel_to_spec = norm_cand.relative_to(res_spec_root).as_posix()
+                            if rel_to_spec:
+                                inferred = infer_entity_type_from_path(rel_to_spec)
+                            break
+                if inferred is None and not (is_md_doc and res_spec_root is not None and clean_tgt.startswith("../")):
+                    inferred = infer_entity_type_from_path(target_val)
+                    if inferred is None and is_md_doc and res_spec_root is None:
+                        inferred = infer_entity_type_from_path(os.path.normpath(str(doc.file_path.parent / clean_tgt)))
                 if inferred is not None:
                     effective_target_upper = inferred[2]
             if op_val == "deprecate" and effective_target_upper.startswith("INV-"):
@@ -830,6 +921,37 @@ def validate_architectural_invariants(
                     f"Invalid composable mutation in {doc.file_path.name}: "
                     f"operation 'deprecate' is not supported for INV-* targets (got '{target_val}')."
                 )
+            elif op_val in ("remove", "deprecate") and effective_target_upper.startswith("SEC-"):
+                _record_err(
+                    f"Invalid composable mutation in {doc.file_path.name}: "
+                    f"operation '{op_val}' is not supported for singleton tech/security targets (got '{target_val}')."
+                )
+    elif dtype == "tech/security":
+        if doc.file_path.suffix.lower() == ".md" and root_dir is not None:
+            spec_root, _ = resolve_spec_and_repo_roots(root_dir, doc.file_path)
+            res_doc = doc.file_path.resolve()
+            res_spec_root = spec_root.resolve()
+            if res_doc.is_relative_to(res_spec_root):
+                rel_to_spec = tuple(p.lower() for p in res_doc.relative_to(res_spec_root).parts)
+                if rel_to_spec != ("security.md",):
+                    _record_err(
+                        f"INV-SECURITY-SPEC-SCHEMA-AND-SINGLETON violation: Security scope specification "
+                        f"'{doc.doc_id}' (tech/security) must reside at singleton root 'eidos/security.md' "
+                        f"(got '{'/'.join(rel_to_spec)}')."
+                    )
+        seen_sec_ids: set[str] = set()
+        for section_key in ("trusted", "trust_boundaries", "out_of_scope"):
+            items = fm.get(section_key)
+            for item in items if isinstance(items, list) else ():
+                sub_id = str(item.get("id") or "").strip() if isinstance(item, dict) else ""
+                if not sub_id:
+                    continue
+                if sub_id in seen_sec_ids:
+                    _record_err(
+                        f"Duplicate security scope identifier '{sub_id}' in {doc.file_path.name} ({section_key})."
+                    )
+                else:
+                    seen_sec_ids.add(sub_id)
     elif dtype == "tech/contract":
         owning_ref = str(fm.get("container") or "").strip()
         if owning_ref:
