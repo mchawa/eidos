@@ -82,6 +82,7 @@ from eidos.vcs.invariants import (
     get_living_specs_catalog,
 )
 from eidos.vcs.report import build_drift_remediation, build_spec_coverage_warnings, generate_remediation_prompt
+from eidos.vcs.security_impact import compute_security_impact
 from eidos.vcs.snapshot import (
     DriftEvalContext,
     _load_head_commit_config,
@@ -113,6 +114,7 @@ __all__ = [
     "build_drift_remediation",
     "classify_changed_files",
     "collect_polyglot_test_files",
+    "compute_security_impact",
     "detect_drift",
     "detect_orphan_invariants",
     "extract_invariants_and_verify",
@@ -154,6 +156,7 @@ class DriftCheckResult:
     affected_tests: list[dict[str, Any]] = field(default_factory=list)
     unanalyzed_owned_files: list[dict[str, Any]] = field(default_factory=list)
     analysis_coverage: dict[str, Any] = field(default_factory=dict)
+    security_impact: dict[str, Any] | None = None
     boundaries_only: bool = False
     remediation_suggestions: list[str] = field(default_factory=list)
     eval_config: EidosConfig | None = None
@@ -826,19 +829,25 @@ def _collect_drift_analysis_coverage(ctx: DriftEvalContext) -> dict[str, Any]:
     )
 
 
+@dataclass(frozen=True)
+class _DriftAdvisories:
+    """Strictly non-blocking advisory signals attached to a drift evaluation."""
+
+    untouched_consumers: list[dict[str, Any]]
+    cross_layer_review: list[dict[str, Any]]
+    affected_memories: list[dict[str, Any]]
+    affected_tests: list[dict[str, Any]]
+    unanalyzed_owned_files: list[dict[str, Any]]
+    security_impact: dict[str, Any] | None
+
+
 def _collect_drift_advisories(
     ctx: DriftEvalContext,
     classification: ChangedFilesClassification,
     code_stage: Any,
     validation_report: ValidationReport,
     changed_files: list[str],
-) -> tuple[
-    list[dict[str, Any]],
-    list[dict[str, Any]],
-    list[dict[str, Any]],
-    list[dict[str, Any]],
-    list[dict[str, Any]],
-]:
+) -> _DriftAdvisories:
     """Collect strictly non-blocking advisory drift signals."""
     untouched_consumers = find_untouched_consumers(
         idx=ctx.idx,
@@ -903,7 +912,28 @@ def _collect_drift_advisories(
         else []
     )
     unanalyzed_owned_files = _find_unanalyzed_owned_files(ctx, classification)
-    return untouched_consumers, cross_layer_review, affected_memories, affected_tests, unanalyzed_owned_files
+    security_impact = (
+        None
+        if ctx.eidos_symlink_or_escape
+        else compute_security_impact(
+            idx=ctx.idx,
+            eval_eidos=ctx.eval_eidos,
+            eidos_rel_prefix=ctx.eidos_rel_prefix,
+            touched_components=code_stage.touched_components,
+            changed_spec_files=classification.spec_files,
+            all_changed_files=changed_files,
+            unanalyzed_owned_files=unanalyzed_owned_files,
+            remap_path=ctx.remap_path,
+        )
+    )
+    return _DriftAdvisories(
+        untouched_consumers=untouched_consumers,
+        cross_layer_review=cross_layer_review,
+        affected_memories=affected_memories,
+        affected_tests=affected_tests,
+        unanalyzed_owned_files=unanalyzed_owned_files,
+        security_impact=security_impact,
+    )
 
 
 def detect_drift(
@@ -1084,10 +1114,8 @@ def detect_drift(
         )
 
         # Advisory signals (strictly non-blocking)
-        untouched_consumers, cross_layer_review, affected_memories, affected_tests, unanalyzed_owned_files = (
-            _collect_drift_advisories(
-                ctx, classification, code_stage, validation_stage.validation_report, changed_files
-            )
+        advisories = _collect_drift_advisories(
+            ctx, classification, code_stage, validation_stage.validation_report, changed_files
         )
         analysis_coverage = _collect_drift_analysis_coverage(ctx)
 
@@ -1137,12 +1165,13 @@ def detect_drift(
             boundary_violations=validation_stage.boundary_violations,
             ratchet_shrink_candidates=validation_stage.ratchet_shrink_candidates,
             ready_to_apply_deltas=validation_stage.ready_to_apply_deltas,
-            untouched_consumers=untouched_consumers,
-            cross_layer_review=cross_layer_review,
-            affected_memories=affected_memories,
-            affected_tests=affected_tests,
-            unanalyzed_owned_files=unanalyzed_owned_files,
+            untouched_consumers=advisories.untouched_consumers,
+            cross_layer_review=advisories.cross_layer_review,
+            affected_memories=advisories.affected_memories,
+            affected_tests=advisories.affected_tests,
+            unanalyzed_owned_files=advisories.unanalyzed_owned_files,
             analysis_coverage=analysis_coverage,
+            security_impact=advisories.security_impact,
             boundaries_only=boundaries_only,
             remediation_suggestions=remediation,
             eval_config=ctx.eval_config,

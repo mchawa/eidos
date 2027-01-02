@@ -61,7 +61,7 @@ technical:
   invariants:
     # 1. Technical Invariant:
     - id: INV-SPEC-VALIDATION
-      rule: "Every .md file with a YAML frontmatter across all 17 living specification types must extract frontmatter cleanly across YAML block scalars containing embedded horizontal rules ('---'), serialize safely via safe_dump_yaml, and validate against its type-derived JSON/YAML schema."
+      rule: "Every .md file with a YAML frontmatter across all 18 living specification types must extract frontmatter cleanly across YAML block scalars containing embedded horizontal rules ('---'), serialize safely via safe_dump_yaml, and validate against its type-derived JSON/YAML schema."
       test_binding: "tests/test_validator.py::test_validate_eidos_specifications"
 
     # 2. Structural Invariant:
@@ -71,7 +71,7 @@ technical:
 
     # 3. Documentation Sync Invariant (POL-CONTINUOUS-DOCUMENTATION-SYNC):
     - id: INV-DOCS-SYNCHRONIZATION
-      rule: "All 17 living specification schemas, CLI command interfaces, and C4 components must be accurately documented in docs/ and pass strict static site compilation."
+      rule: "All 18 living specification schemas, CLI command interfaces, and C4 components must be accurately documented in docs/ and pass strict static site compilation."
       test_binding: "tests/test_docs_sync.py::test_documentation_and_schemas_in_sync"
 ```
 

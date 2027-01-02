@@ -25,6 +25,7 @@ All living specifications are authored in **strict portable Eidos Markdown (`.md
 ```text
 eidos/
 ├── system.md                     # Root system descriptor (SYS-*, C4 Level 1)
+├── security.md                   # Singleton security scope & threat boundaries (SEC-*)
 ├── architecture/                 # Technical architecture (Arc42 + C4)
 │   ├── system-architecture.md    # Global architecture & C4 Container topology (ARCH-*, L1 & L2)
 │   ├── containers/               # Container manifests (CNT-*, C4 Level 2)
@@ -65,11 +66,11 @@ Both the Python CLI (`markdown-it-py`) and the Living Web Portal (`markdown-it`,
 
 ## The Five Living Specification Layers
 
-Eidos models software across five interconnected layers across **17 canonical document schemas**:
+Eidos models software across five interconnected layers across **18 canonical document schemas**:
 
 1. **Product & Governance Layer**: Defines strategic archetypes ([`SYS-*`](schema-glossary.md#productsystem)), bounded contexts ([`DOM-*`](schema-glossary.md#productdomain)), capabilities ([`CAP-*`](schema-glossary.md#productcapability)), actor personas ([`PER-*`](schema-glossary.md#productpersona)), and non-negotiable policies ([`POL-*`](schema-glossary.md#productpolicy)).
 2. **Exploration & Discovery Layer**: Formalizes hypothesis-driven technical spikes and prototypes ([`EXP-*`](explorations.md)) before committing to architectural baselines.
-3. **Technical Architecture Layer**: Codifies Arc42 system context ([`ARCH-*`](schema-glossary.md#techarchitecture)), C4 containers ([`CNT-*`](schema-glossary.md#techcontainer)), C4 components ([`CMP-*`](schema-glossary.md#techcomponent)), protocol contracts ([`CTR-*`](schema-glossary.md#techcontract)), and embedded design decisions (`DEC-*`) without ADRs.
+3. **Technical Architecture Layer**: Codifies Arc42 system context ([`ARCH-*`](schema-glossary.md#techarchitecture)), singleton security scope and trust boundaries ([`SEC-*`](schema-glossary.md#techsecurity)), C4 containers ([`CNT-*`](schema-glossary.md#techcontainer)), C4 components ([`CMP-*`](schema-glossary.md#techcomponent)), protocol contracts ([`CTR-*`](schema-glossary.md#techcontract)), and embedded design decisions (`DEC-*`) without ADRs.
 4. **Experience & Design Layer**: Governs multi-brand themes ([`DS-*`](design.md)), official W3C Design Tokens, UI component contracts ([`UIC-*`](design.md#4-ui-component-manifests-uic-)), client surfaces ([`CLT-*`](design.md#6-client-applications-clt-)), screen state machines ([`SCR-*`](design.md#5-screen-state-machines-scr-)), and user flows ([`FLOW-*`](design.md#7-interaction-flows-flow-)).
 5. **Evolution & Operational Memory Layer**: Orchestrates planned architectural changes through auditable SpecDeltas ([`DLT-*`](specdeltas.md)) and captures Git-native team memories (`MEM-*`).
 
@@ -77,7 +78,7 @@ Eidos models software across five interconnected layers across **17 canonical do
 
 ## How Eidos Replaces ADRs: Embedded Decisions (`DEC-*`)
 
-Instead of scattering chronological `ADR-001.md` files into a separate folder where they quickly go stale, Eidos records durable design trade-offs **in-place** inside the `decisions:` frontmatter block of the owning specification (`ARCH-*`, `CNT-*`, `CMP-*`, `CTR-*`, or `CAP-*`).
+Instead of scattering chronological `ADR-001.md` files into a separate folder where they quickly go stale, Eidos records durable design trade-offs **in-place** inside the `decisions:` frontmatter block of the owning specification (`ARCH-*`, `SEC-*`, `CNT-*`, `CMP-*`, `CTR-*`, or `CAP-*`).
 
 Validated via the shared `$defs/decision` schema (`assets/schemas/v1/common/defs.yaml`), every `DEC-*` entry captures:
 * **`id`**: Globally unique decision identifier (`DEC-<NAME>`).
@@ -145,7 +146,7 @@ and AST graph generation for all Eidos operations.
 
 ### Key Elements:
 * **`type`**: Canonical specification type matching the Eidos schema taxonomy (from which the JSON Schema path in `assets/schemas/v1/` is derived automatically).
-* **`id`**: Globally unique document identifier (`SYS-*`, `DOM-*`, `CAP-*`, `POL-*`, `PER-*`, `EXP-*`, `ARCH-*`, `CNT-*`, `CMP-*`, `CTR-*`, `DS-*`, `UIC-*`, `SCR-*`, `CLT-*`, `FLOW-*`, `MEM-*`, `DLT-*`).
+* **`id`**: Globally unique document identifier (`SYS-*`, `DOM-*`, `CAP-*`, `POL-*`, `PER-*`, `EXP-*`, `ARCH-*`, `SEC-*`, `CNT-*`, `CMP-*`, `CTR-*`, `DS-*`, `UIC-*`, `SCR-*`, `CLT-*`, `FLOW-*`, `MEM-*`, `DLT-*`).
 * **Frontmatter Metadata**: Strongly-typed architectural properties (contracts, invariants, decisions, tokens).
 * **Body text**: Strict portable Eidos Markdown documentation that evolves continuously with the code.
 

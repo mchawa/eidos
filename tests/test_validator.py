@@ -16,7 +16,7 @@ def validator() -> SpecValidator:
 
 
 def test_bundled_schemas_loaded(validator):
-    """Verify that all 17 core v1 schemas are preloaded under path-qualified keys."""
+    """Verify that all 18 core v1 schemas are preloaded under path-qualified keys."""
     expected_schemas = [
         "product/system.schema.yaml",
         "product/domain.schema.yaml",
@@ -26,6 +26,7 @@ def test_bundled_schemas_loaded(validator):
         "product/exploration.schema.yaml",
         "delta/delta.schema.yaml",
         "tech/architecture.schema.yaml",
+        "tech/security.schema.yaml",
         "tech/container.schema.yaml",
         "tech/component.schema.yaml",
         "tech/contract.schema.yaml",
@@ -1485,7 +1486,7 @@ def test_pol_statement_test_coverage(tmp_path, monkeypatch, validator):
 
     # CLI index commands branches (search/find-symbol empty, semantic setup/sync/unknown)
     res_no_search = cli_runner.invoke(
-        app, ["index", "search", "zzzz_nonexistent_query_token_999", "--no-semantic", "--path", str(scaf_dir)]
+        app, ["index", "search", "zzzznonexistentqxk999", "--no-semantic", "--path", str(scaf_dir)]
     )
     assert res_no_search.exit_code == 0
     assert "No architectural specifications matched" in res_no_search.stdout
@@ -1713,12 +1714,12 @@ def test_safe_dump_yaml_fast_yaml_08_compatibility():
         safe_dump_yaml({"a": 1}, allow_unicode=True)
 
     schemas = get_spec_schema_info()
-    assert isinstance(schemas, list) and len(schemas) == 17
+    assert isinstance(schemas, list) and len(schemas) == 18
 
     runner = CliRunner()
     res_list = runner.invoke(app, ["spec", "schema"])
     assert res_list.exit_code == 0, res_list.output
-    assert "17 types" in res_list.output
+    assert "18 types" in res_list.output
 
     res_comp = runner.invoke(app, ["spec", "schema", "component", "--json"])
     assert res_comp.exit_code == 0, res_comp.output

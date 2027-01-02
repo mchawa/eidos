@@ -1866,6 +1866,101 @@ def test_eidos_plan_skill_comprehension_and_zoom_out_lenses():
     assert "YAGNI / Zoom-Out Gate" in specdeltas_doc
 
 
+def test_skill_security_envelope_and_challenge_protocol():
+    """Verify INV-PLUGIN-SKILL-SECURITY-ENVELOPE-PROTOCOL: canonical skills, assets/onboarding/agents-md.md,
+    .agents/skills/, and root AGENTS.md enforce eidos/security.md (SEC-*), eidos context --envelope,
+    the TB-* citation rule, non-blocking [ENVELOPE-CHALLENGE] calibration, word ceilings, CLI parity, and VERSION sync."""
+    from eidos.core.spec.models import SpecDocument
+    from eidos.core.spec.parser import safe_load_yaml, split_frontmatter_and_body
+    from eidos.core.spec.validator import SpecValidator
+
+    repo_root = Path(__file__).parent.parent
+    expected_ver = get_bundled_plugin_version()
+    assert expected_ver == "6.2.0"
+
+    # 1. All 5 skills match bundled VERSION, stay within INV-PLUGIN-SKILL-SIZE-CEILING, pass CLI parity, and mirror .agents/skills/
+    bodies: dict[str, str] = {}
+    for name, ceiling in _SKILL_WORD_CEILINGS.items():
+        skill_path = _SKILLS_DIR / name / "SKILL.md"
+        fm, body = _skill_frontmatter_and_body(skill_path)
+        assert fm["metadata"]["version"] == expected_ver, f"{name} version mismatch"
+        assert len(body.split()) <= ceiling, f"{name} body exceeds ceiling {ceiling}"
+        assert len(fm["description"]) <= 400, f"{name} description exceeds 400 chars"
+        assert _cli_parity_violations(body) == [], f"{name} has CLI parity violations"
+        mirror_path = repo_root / ".agents" / "skills" / name / "SKILL.md"
+        if mirror_path.exists():
+            assert mirror_path.read_text(encoding="utf-8") == skill_path.read_text(encoding="utf-8"), (
+                f".agents/skills/{name}/SKILL.md out of sync with skills/{name}/SKILL.md"
+            )
+        bodies[name] = body
+
+    # 2. skills/eidos/SKILL.md: security envelope routing, drift security_impact, TB-* citation rule, and non-blocking [ENVELOPE-CHALLENGE]
+    core_body = bodies["eidos"]
+    assert "eidos/security.md" in core_body and "SEC-*" in core_body
+    assert "eidos context --envelope --uncommitted --json" in core_body
+    assert "security_impact" in core_body
+    stage2 = core_body.split("### Stage 2:", 1)[1].split("## 6.", 1)[0]
+    assert "eidos context --envelope" in stage2
+    assert "TB-*" in stage2 and "TRUST-*" in stage2 and "OOS-*" in stage2
+    assert "[ENVELOPE-CHALLENGE]" in stage2 and "non-blocking" in stage2
+
+    # 3. skills/eidos-plan/SKILL.md: SEC-* targets (add/modify), §3 --envelope + TB-* citation + [ENVELOPE-CHALLENGE] template line
+    plan_body = bodies["eidos-plan"]
+    assert "SEC-*" in plan_body
+    assert "eidos context --envelope --uncommitted --json" in plan_body
+    sec3 = plan_body.split("## 3. Staff Systems Architect 5-Dimension Review", 1)[1]
+    assert "TB-*" in sec3 and "TRUST-*" in sec3 and "OOS-*" in sec3
+    assert "[ENVELOPE-CHALLENGE]" in sec3 and "non-blocking" in sec3
+    report_tpl = plan_body.split("### Review Report Template", 1)[1]
+    assert "**[ENVELOPE-CHALLENGE]**" in report_tpl and "eidos/security.md" in report_tpl
+
+    # 4. skills/eidos-spec/SKILL.md: 18 schemas, 16 creatable living types, tech/security schema-valid YAML example
+    spec_body = bodies["eidos-spec"]
+    assert "18" in spec_body and "16" in spec_body
+    assert "eidos spec create security" in spec_body
+    assert "eidos/security.md" in spec_body and "type: tech/security" in spec_body
+    assert "eidos context --envelope" in spec_body and "[ENVELOPE-CHALLENGE]" in spec_body
+    sec_blocks = re.findall(r"```yaml\n(---\ntype: tech/security\n.*?)```", spec_body, flags=re.S)
+    assert len(sec_blocks) == 1, "Expected schema-valid tech/security YAML template in skills/eidos-spec/SKILL.md"
+    sec_fm_raw, sec_body = split_frontmatter_and_body(sec_blocks[0])
+    sec_fm = safe_load_yaml(sec_fm_raw)
+    sec_doc = SpecDocument(
+        file_path=Path("eidos/security.md"),
+        frontmatter=sec_fm,
+        body=sec_body,
+        doc_type="tech/security",
+        doc_id=sec_fm["id"],
+        schema_ref="tech/security.schema.yaml",
+    )
+    assert SpecValidator().validate_document(sec_doc) == []
+
+    # 5. skills/eidos-ops/SKILL.md: default eidos/security.md on init + brownfield Phase 2 SEC-* extraction
+    ops_body = bodies["eidos-ops"]
+    assert "eidos/security.md" in ops_body and "SEC-*" in ops_body
+    assert "operating_envelope" in ops_body and "TB-*" in ops_body
+    assert "eidos context --envelope --json" in ops_body
+
+    # 6. assets/onboarding/agents-md.md & root AGENTS.md sync within ceilings
+    tpl_text = _AGENTS_MD_TEMPLATE.read_text(encoding="utf-8")
+    assert len(tpl_text.split()) <= 250
+    assert _cli_parity_violations(tpl_text) == []
+    for token in (
+        "SEC-*",
+        "eidos/security.md",
+        "eidos context --envelope --uncommitted --json",
+        "TB-*",
+        "[ENVELOPE-CHALLENGE]",
+    ):
+        assert token in tpl_text, f"Missing {token!r} in assets/onboarding/agents-md.md"
+    rendered_root = render_agents_md_block(tpl_text, subprojects=discover_monorepo_subproject_eidos_paths(repo_root))
+    block = read_managed_block(repo_root / "AGENTS.md", "agents-md")
+    assert block is not None, "Root AGENTS.md missing eidos managed block"
+    assert block.inner == rendered_root, (
+        "Root AGENTS.md managed block is out of sync with assets/onboarding/agents-md.md"
+    )
+    assert block.sha == content_hash(block.inner), "Root AGENTS.md managed block hash mismatch"
+
+
 def test_doctor_detects_wiped_agents_md(tmp_path):
     """Verify INV-DOCTOR-ONBOARDING-INTEGRITY: eidos doctor verifies the root AGENTS.md managed block whenever
     installed eidos/SKILL.md or root skills-lock.json tracking 'eidos' exists (unless opted out via <!-- eidos:agents-md off -->),

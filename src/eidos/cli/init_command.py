@@ -140,6 +140,7 @@ def init_cmd(
         )
     console.print("[dim]Next steps:[/dim]")
     console.print("  • Author your system vision in [cyan]eidos/system.md[/cyan].")
+    console.print("  • Define your operating envelope and trust boundaries in [cyan]eidos/security.md[/cyan].")
     console.print(
         "  • Create specifications using [cyan]eidos spec create <type> <id> --title <title>[/cyan] or AI agent skills."
     )

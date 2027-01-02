@@ -73,12 +73,12 @@ _ACRONYM_MAP: dict[str, str] = {
 }
 
 _ENTITY_PREFIX_RE = re.compile(
-    r"^(?:SYS|ARCH|DOM|CAP|POL|PER|INV|DEC|CNT|CMP|CTR|DS|CLT|SCR|UIC|FLOW|DLT|EXP|MEM)-",
+    r"^(?:SYS|ARCH|DOM|CAP|POL|PER|INV|DEC|CNT|CMP|CTR|DS|CLT|SCR|UIC|FLOW|DLT|EXP|MEM|SEC|TRUST|TB|OOS)-",
     re.IGNORECASE,
 )
 
 _RAW_INLINE_ID_RE = re.compile(
-    r"\b(?:SYS|ARCH|DOM|CAP|POL|PER|INV|DEC|CNT|CMP|CTR|DS|CLT|SCR|UIC|FLOW|DLT|EXP|MEM)-[A-Z0-9_-]+\b"
+    r"(?<![A-Za-z0-9_-])(?:SYS|ARCH|DOM|CAP|POL|PER|INV|DEC|CNT|CMP|CTR|DS|CLT|SCR|UIC|FLOW|DLT|EXP|MEM|SEC|TRUST|TB|OOS)-[A-Z0-9][A-Z0-9_-]*(?![A-Za-z0-9_-])"
 )
 
 _PAREN_CODE_RE = re.compile(r"\s*\((?:`[^`]+`|[\s,;&/:-]|and|or|plus|via|e\.g\.)+\)", re.IGNORECASE)

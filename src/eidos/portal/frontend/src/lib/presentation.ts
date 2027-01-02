@@ -42,13 +42,13 @@ const ACRONYMS: Record<string, string> = {
 };
 
 const ENTITY_PREFIX_RE =
-  /^(?:SYS|ARCH|DOM|CAP|POL|PER|INV|DEC|CNT|CMP|CTR|DS|CLT|SCR|UIC|FLOW|DLT|EXP|MEM)-/i;
+  /^(?:SYS|ARCH|DOM|CAP|POL|PER|INV|DEC|CNT|CMP|CTR|DS|CLT|SCR|UIC|FLOW|DLT|EXP|MEM|SEC|TRUST|TB|OOS)-/i;
 
 const RAW_ENTITY_ID_RE =
-  /^(?:SYS|ARCH|DOM|CAP|POL|PER|INV|DEC|CNT|CMP|CTR|DS|CLT|SCR|UIC|FLOW|DLT|EXP|MEM)-[A-Z0-9_-]+$/;
+  /^(?:SYS|ARCH|DOM|CAP|POL|PER|INV|DEC|CNT|CMP|CTR|DS|CLT|SCR|UIC|FLOW|DLT|EXP|MEM|SEC|TRUST|TB|OOS)-[A-Z0-9_-]+$/;
 
 const EMBEDDED_ENTITY_ID_RE =
-  /(?<![A-Za-z0-9_-])(?:SYS|ARCH|DOM|CAP|POL|PER|INV|DEC|CNT|CMP|CTR|DS|CLT|SCR|UIC|FLOW|DLT|EXP|MEM)-[A-Z0-9][A-Z0-9_-]*(?![A-Za-z0-9_-])/g;
+  /(?<![A-Za-z0-9_-])(?:SYS|ARCH|DOM|CAP|POL|PER|INV|DEC|CNT|CMP|CTR|DS|CLT|SCR|UIC|FLOW|DLT|EXP|MEM|SEC|TRUST|TB|OOS)-[A-Z0-9][A-Z0-9_-]*(?![A-Za-z0-9_-])/g;
 
 const EMBEDDED_SPEC_PATH_RE = /(?:\.?\/)?[A-Za-z0-9_.*{}\[\],/-]+\.md\b/gi;
 const EMBEDDED_TEST_PATH_RE = /(?:[A-Za-z0-9_.-]+\/)*tests\/[^\s,;)]+/gi;
@@ -161,6 +161,7 @@ const SPEC_TYPE_LABELS: Record<string, string> = {
   "product/persona": "Persona",
   "product/exploration": "Exploration",
   "tech/architecture": "Architecture",
+  "tech/security": "Security Scope",
   "tech/container": "Container",
   "tech/component": "Component",
   "tech/contract": "Interface Contract",

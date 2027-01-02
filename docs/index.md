@@ -61,7 +61,7 @@ Modern software development often suffers from two major problems:
    * **Direct Mode**: Co-evolve code, tests, and `.md` specifications in-place for localized fixes and single-container enhancements.
    * **Planned Mode**: Scaffold a declarative **SpecDelta (`DLT-*`)** (or run a hypothesis-driven **Exploration (`EXP-*`)** spike) for cross-container features or breaking contract changes.
 3. **Implement & Bind Invariants**: Write implementation code in `src/` and bind every new or modified invariant (`INV-*`) to an automated test via `test_binding: path/to/test_file::test_function`.
-4. **Verify Zero Drift (`eidos validate && eidos drift`)**: Eidos validates all 17 JSON Schemas, checks `x-eidos-ref` graph integrity, verifies substantive spec updates across 1-hop component neighborhoods, and confirms polyglot `INV-*` test coverage.
+4. **Verify Zero Drift (`eidos validate && eidos drift`)**: Eidos validates all 18 JSON Schemas, checks `x-eidos-ref` graph integrity, verifies substantive spec updates across 1-hop component neighborhoods, and confirms polyglot `INV-*` test coverage.
 
 ---
 
@@ -103,6 +103,6 @@ eidos doctor
 * **[Core Concepts](concepts/living-specs.md)**: Learn about Living Specs, Embedded Decisions (`DEC-*`), SpecDeltas, Invariants, and Dual Workflows.
 * **[Explorations & Spikes](concepts/explorations.md)**: Hypothesis-driven technical discovery and prototype spikes (`EXP-*`).
 * **[Multi-Design Systems](concepts/design.md)**: Multi-brand design systems, W3C tokens, and UI component contracts.
-* **[Schema Glossary](concepts/schema-glossary.md)**: Comprehensive reference for all 17 living specification schemas.
+* **[Schema Glossary](concepts/schema-glossary.md)**: Comprehensive reference for all 18 living specification schemas.
 * **[CLI Reference](guides/cli.md)**: Explore the complete command-line interface.
 

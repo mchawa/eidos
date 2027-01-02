@@ -42,6 +42,7 @@ from eidos.core.workspace.project import (
 )
 from eidos.vcs import GitResolutionError, detect_drift
 from eidos.vcs.cross_layer import CROSS_LAYER_REL_PRIORITY
+from eidos.vcs.security_impact import aggregate_monorepo_security_impact, format_security_impact_lines
 from eidos.vcs.snapshot import _load_head_commit_config
 
 _DEFAULT_DETECT_DRIFT = detect_drift
@@ -159,6 +160,7 @@ def _build_drift_json_payload(result: Any) -> dict[str, Any]:
         "affected_tests": result.affected_tests,
         "unanalyzed_owned_files": list(getattr(result, "unanalyzed_owned_files", []) or []),
         "analysis_coverage": dict(getattr(result, "analysis_coverage", None) or {}),
+        "security_impact": getattr(result, "security_impact", None),
     }
 
 
@@ -703,6 +705,9 @@ def _render_rich_drift_report(result: Any, eff_fail_on_warnings: bool) -> None:
         if len(result.affected_tests) > 15:
             console.print(f"  [dim]... and {len(result.affected_tests) - 15} more (use --json for full list)[/dim]")
 
+    for sec_line in format_security_impact_lines(getattr(result, "security_impact", None)):
+        console.print(sec_line, soft_wrap=True)
+
     has_advisory_warnings = bool(result.validation_warnings or result.ready_to_apply_deltas)
     if result.is_clean and eff_fail_on_warnings and has_advisory_warnings:
         parts: list[str] = []
@@ -1102,6 +1107,7 @@ def drift_cmd(
                     ),
                 ),
                 "analysis_coverage": _merge_monorepo_analysis_coverage(project_entries),
+                "security_impact": aggregate_monorepo_security_impact(project_entries, prefix_path=prefix_project_path),
             }
             echo_json(agg_data)
 

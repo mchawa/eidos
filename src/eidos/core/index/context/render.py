@@ -272,6 +272,9 @@ def prune_matched_reasons(slice_obj: Any) -> None:
         for e in group
         if e.get("id")
     }
+    sec_obj = getattr(slice_obj, "security", None)
+    if isinstance(sec_obj, dict) and sec_obj.get("id"):
+        retained_ids.add(str(sec_obj["id"]))
     max_r = 1 if (slice_obj._compact_reasons or (slice_obj.tier == "anchor" and slice_obj._compact_decisions)) else None
     keep_expanded = not slice_obj._compact_reasons
     expanded_prefixes = getattr(slice_obj, "_EXPANDED_REASON_PREFIXES", _EXPANDED_REASON_PREFIXES)
@@ -548,7 +551,79 @@ def render_slice_markdown(slice_obj: Any) -> str:
                         lines.append(f"  - *Why:* {_clip_text(mwhy, 200) if compact_prose else mwhy}")
         lines.append("")
 
-    # 7. Historically Co-Changed Files (Stage-0 headroom-only inferred hints, omitted when empty)
+    # 7. Security Scope (Stage-0 budgeted attachment, omitted when None)
+    if getattr(slice_obj, "security", None) is not None:
+        proj_sec = slice_obj._project_security() if hasattr(slice_obj, "_project_security") else slice_obj.security
+        if isinstance(proj_sec, dict):
+            sec_id = str(proj_sec.get("id") or "")
+            sec_status = str(proj_sec.get("status") or "")
+            sec_fp = str(proj_sec.get("file_path") or "")
+            lines.append(f"## Security Scope ({sec_id})")
+            meta_parts: list[str] = []
+            if sec_status:
+                meta_parts.append(f"**Status:** `{sec_status}`")
+            if sec_fp:
+                meta_parts.append(f"**Spec:** `{sec_fp}`")
+            if meta_parts:
+                lines.append(f"- {' | '.join(meta_parts)}")
+            env = proj_sec.get("operating_envelope")
+            if isinstance(env, dict):
+                dep = ", ".join(str(d) for d in (env.get("deployment_model") or []) if d)
+                env_parts: list[str] = []
+                if dep:
+                    env_parts.append(f"deployment=`{dep}`")
+                if env.get("network_exposure"):
+                    env_parts.append(f"network=`{env['network_exposure']}`")
+                if env.get("multi_tenant") is not None:
+                    env_parts.append(f"multi_tenant=`{str(bool(env['multi_tenant'])).lower()}`")
+                if env_parts:
+                    lines.append(f"- **Envelope:** {', '.join(env_parts)}")
+                priv = str(env.get("privilege_model") or "").strip()
+                if priv:
+                    lines.append(f"- **Privilege:** {priv}")
+            crossed = proj_sec.get("crossed_boundaries") or []
+            if crossed:
+                lines.append("- **Crossed Boundaries:**")
+                for b in crossed:
+                    if not isinstance(b, dict):
+                        continue
+                    bid = b.get("id", "")
+                    btitle = b.get("title", "")
+                    mtargets = ", ".join(f"`{t}`" for t in (b.get("matched_targets") or []))
+                    m_part = f" [{mtargets}]" if mtargets else ""
+                    ctrl = str(b.get("controls") or "").strip()
+                    c_part = f" — {ctrl}" if ctrl else ""
+                    lines.append(f"  - `{bid}` ({btitle}){m_part}{c_part}")
+            oos_list = proj_sec.get("out_of_scope")
+            oos_ids = proj_sec.get("out_of_scope_ids")
+            if isinstance(oos_list, list) and oos_list:
+                lines.append("- **Out of Scope:**")
+                for o in oos_list:
+                    if not isinstance(o, dict):
+                        continue
+                    oid = o.get("id", "")
+                    threat = str(o.get("threat") or "")
+                    reason = str(o.get("reason") or "").strip()
+                    deleg = str(o.get("delegated_to") or "").strip()
+                    extra = f" — {reason}" if reason else ""
+                    if deleg:
+                        extra += f" (delegated: {deleg})"
+                    lines.append(f"  - `{oid}`: {threat}{extra}")
+            elif isinstance(oos_ids, list) and oos_ids:
+                lines.append(f"- **Out of Scope:** {', '.join(f'`{oid}`' for oid in oos_ids)}")
+            trusted_list = proj_sec.get("trusted")
+            if isinstance(trusted_list, list) and trusted_list:
+                lines.append("- **Trusted Assumptions:**")
+                for tr in trusted_list:
+                    if not isinstance(tr, dict):
+                        continue
+                    tid = tr.get("id", "")
+                    subj = str(tr.get("subject") or "")
+                    pre = str(tr.get("precondition") or "")
+                    lines.append(f"  - `{tid}` ({subj}): {pre}")
+            lines.append("")
+
+    # 8. Historically Co-Changed Files (Stage-0 headroom-only inferred hints, omitted when empty)
     if slice_obj.co_changed_files:
         lines.append(f"## 🔁 Historically Co-Changed Files ({len(slice_obj.co_changed_files)}, inferred)")
         for item in slice_obj.co_changed_files:
@@ -591,6 +666,10 @@ def project_tiered_slice_dict(slice_obj: Any) -> dict[str, Any]:
         payload["provenance_tags"] = slice_obj._project_provenance_tags()
     if slice_obj.memories:
         payload["memories"] = [slice_obj._project_memory(m) for m in slice_obj.memories]
+    if getattr(slice_obj, "security", None) is not None:
+        proj_sec = slice_obj._project_security()
+        if proj_sec is not None:
+            payload["security"] = proj_sec
     if slice_obj.co_changed_files:
         payload["co_changed_files"] = [slice_obj._project_cochange_entry(c) for c in slice_obj.co_changed_files]
     payload["query_latency_ms"] = slice_obj.query_latency_ms
@@ -639,6 +718,18 @@ def enforce_token_budget(
             slice_obj._invalidate_budget_cache()
 
     original_memories = list(slice_obj.memories)
+    original_security = getattr(slice_obj, "security", None)
+    orig_sec_id = str(original_security.get("id") or "") if isinstance(original_security, dict) else ""
+    saved_sec_reason = (
+        list(slice_obj.matched_reasons[orig_sec_id])
+        if orig_sec_id and orig_sec_id in slice_obj.matched_reasons
+        else None
+    )
+    saved_sec_prov = (
+        dict(slice_obj.provenance_tags[orig_sec_id])
+        if orig_sec_id and orig_sec_id in slice_obj.provenance_tags
+        else None
+    )
 
     def _compact_source_paths_step(target_level: int) -> None:
         if slice_obj._exceeds_budget(budget) and slice_obj._compact_source_paths < target_level:
@@ -650,15 +741,107 @@ def enforce_token_budget(
                 slice_obj._compact_source_paths = target_level
                 slice_obj._invalidate_budget_cache()
 
-    def _prune_memories_first() -> None:
-        # Stage 0: Secondary team memories always yield before any architectural entity or invariant.
-        if not slice_obj.memories or not slice_obj._exceeds_budget(budget):
+    def _is_sole_security_slice() -> bool:
+        return (
+            getattr(slice_obj, "security", None) is not None
+            and not slice_obj.components
+            and not slice_obj.contracts
+            and not slice_obj.capabilities
+            and not slice_obj.invariants
+            and not slice_obj.policies
+        )
+
+    def _shrink_sole_security_to_budget() -> None:
+        """Progressively trim a sole/explicit security payload within budget without ever dropping it to None."""
+        sec = getattr(slice_obj, "security", None)
+        if not isinstance(sec, dict):
             return
-        for idx in range(len(slice_obj.memories) - 1, -1, -1):
-            if slice_obj.memories[idx].get("match_scope") == "global":
-                slice_obj._pop_item(slice_obj.memories, idx)
+        if not slice_obj._compact_security:
+            slice_obj._compact_security = True
+            slice_obj._invalidate_budget_cache()
+            if not slice_obj._exceeds_budget(budget):
+                return
+        raw_env = sec.get("operating_envelope")
+        env = dict(raw_env) if isinstance(raw_env, dict) else {}
+        if isinstance(env.get("privilege_model"), str) and len(env["privilege_model"]) > 80:
+            env["privilege_model"] = _clip_text(env["privilege_model"], 80)
+        raw_oos = sec.get("out_of_scope")
+        if isinstance(raw_oos, list):
+            oos_ids = [str(o.get("id") or "") for o in raw_oos if isinstance(o, dict) and o.get("id")]
+        else:
+            oos_ids = [str(oid) for oid in (sec.get("out_of_scope_ids") or []) if oid]
+        trimmed: dict[str, Any] = {
+            "id": str(sec.get("id") or ""),
+            "file_path": str(sec.get("file_path") or ""),
+            "operating_envelope": env,
+            "crossed_boundaries": [
+                {
+                    "id": str(b.get("id") or ""),
+                    "title": _clip_text(str(b.get("title") or ""), 48),
+                    "matched_targets": list(b.get("matched_targets") or []),
+                }
+                for b in (sec.get("crossed_boundaries") or [])
+                if isinstance(b, dict)
+            ],
+            "out_of_scope_ids": oos_ids,
+        }
+        slice_obj.security = trimmed
+        slice_obj._invalidate_budget_cache()
+        if not slice_obj._exceeds_budget(budget):
+            return
+        while trimmed["crossed_boundaries"] and slice_obj._exceeds_budget(budget):
+            trimmed["crossed_boundaries"].pop()
+            slice_obj._invalidate_budget_cache()
+        while trimmed["out_of_scope_ids"] and slice_obj._exceeds_budget(budget):
+            trimmed["out_of_scope_ids"].pop()
+            slice_obj._invalidate_budget_cache()
+        if slice_obj._exceeds_budget(budget) and isinstance(env.get("privilege_model"), str) and env["privilege_model"]:
+            env["privilege_model"] = _clip_text(env["privilege_model"], 40)
+            slice_obj._invalidate_budget_cache()
+        if slice_obj._exceeds_budget(budget) and "privilege_model" in env:
+            env["privilege_model"] = ""
+            slice_obj._invalidate_budget_cache()
+        if (
+            slice_obj._exceeds_budget(budget)
+            and isinstance(env.get("deployment_model"), list)
+            and len(env["deployment_model"]) > 2
+        ):
+            env["deployment_model"] = env["deployment_model"][:2]
+            slice_obj._invalidate_budget_cache()
+
+    def _prune_memories_first() -> None:
+        # Stage 0: Drop untargeted global memories, then compact/stash security scope, then
+        # compact/pop anchored memories — always before touching any architectural entity or invariant.
+        if not slice_obj._exceeds_budget(budget):
+            return
+        if slice_obj.memories:
+            for idx in range(len(slice_obj.memories) - 1, -1, -1):
+                if slice_obj.memories[idx].get("match_scope") == "global":
+                    slice_obj._pop_item(slice_obj.memories, idx)
+                    if not slice_obj._exceeds_budget(budget):
+                        return
+        if _is_sole_security_slice():
+            if slice_obj.memories and not slice_obj._compact_memories and slice_obj._exceeds_budget(budget):
+                slice_obj._compact_memories = True
+                slice_obj._invalidate_budget_cache()
                 if not slice_obj._exceeds_budget(budget):
                     return
+            while slice_obj.memories and slice_obj._exceeds_budget(budget):
+                slice_obj._pop_item(slice_obj.memories)
+            if slice_obj._exceeds_budget(budget):
+                _shrink_sole_security_to_budget()
+            return
+        if getattr(slice_obj, "security", None) is not None and slice_obj._exceeds_budget(budget):
+            if not slice_obj._compact_security:
+                slice_obj._compact_security = True
+                slice_obj._invalidate_budget_cache()
+                if not slice_obj._exceeds_budget(budget):
+                    return
+            slice_obj.security = None
+            slice_obj._compact_security = False
+            slice_obj._invalidate_budget_cache()
+            if not slice_obj._exceeds_budget(budget):
+                return
         if slice_obj.memories and not slice_obj._compact_memories and slice_obj._exceeds_budget(budget):
             slice_obj._compact_memories = True
             slice_obj._invalidate_budget_cache()
@@ -706,6 +889,52 @@ def enforce_token_budget(
                     slice_obj.memories.pop()
                     slice_obj._invalidate_budget_cache()
 
+    def _backfill_security_into_headroom() -> None:
+        # After Stage 3 and anchored memories settle, restore full (else compact) security scope
+        # strictly into unused headroom ahead of co_changed_files with 0% primary/invariant/memory displacement.
+        if original_security is None or slice_obj._exceeds_budget(budget):
+            return
+        if slice_obj.security is not None and not slice_obj._compact_security:
+            return
+        prev_security = slice_obj.security
+        prev_compact = slice_obj._compact_security
+        prev_reason = slice_obj.matched_reasons.get(orig_sec_id) if orig_sec_id else None
+        prev_prov = slice_obj.provenance_tags.get(orig_sec_id) if orig_sec_id else None
+
+        def _restore_sec_meta() -> None:
+            if orig_sec_id:
+                if saved_sec_reason is not None and orig_sec_id not in slice_obj.matched_reasons:
+                    slice_obj.matched_reasons[orig_sec_id] = list(saved_sec_reason)
+                if saved_sec_prov is not None and orig_sec_id not in slice_obj.provenance_tags:
+                    slice_obj.provenance_tags[orig_sec_id] = dict(saved_sec_prov)
+
+        def _revert_sec_meta() -> None:
+            if orig_sec_id:
+                if prev_reason is None:
+                    slice_obj.matched_reasons.pop(orig_sec_id, None)
+                else:
+                    slice_obj.matched_reasons[orig_sec_id] = prev_reason
+                if prev_prov is None:
+                    slice_obj.provenance_tags.pop(orig_sec_id, None)
+                else:
+                    slice_obj.provenance_tags[orig_sec_id] = prev_prov
+
+        slice_obj.security = original_security
+        slice_obj._compact_security = False
+        _restore_sec_meta()
+        slice_obj._invalidate_budget_cache()
+        if not slice_obj._exceeds_budget(budget):
+            return
+        if prev_security is None:
+            slice_obj._compact_security = True
+            slice_obj._invalidate_budget_cache()
+            if not slice_obj._exceeds_budget(budget):
+                return
+        slice_obj.security = prev_security
+        slice_obj._compact_security = prev_compact
+        _revert_sec_meta()
+        slice_obj._invalidate_budget_cache()
+
     if slice_obj.tier == "anchor":
         slice_obj.capabilities = []
         slice_obj.invariants = []
@@ -741,6 +970,7 @@ def enforce_token_budget(
         slice_obj._prune_matched_reasons()
         slice_obj._invalidate_budget_cache()
         _backfill_memories_into_headroom()
+        _backfill_security_into_headroom()
         slice_obj._invalidate_budget_cache()
         slice_obj.token_estimate = slice_obj._estimate_tokens()
         return
@@ -761,7 +991,7 @@ def enforce_token_budget(
                 if not slice_obj._exceeds_budget(budget):
                     break
 
-    # Stage 0: Prune secondary team memories (globals -> compact -> anchored tail) before touching architectural entities.
+    # Stage 0: Prune secondary team memories and security scope before touching architectural entities.
     _prune_memories_first()
 
     # Stage 1a: Progressively compress verbose prose fields (invariant rules and primary tail DEC-* narratives)
@@ -877,8 +1107,10 @@ def enforce_token_budget(
     slice_obj._invalidate_budget_cache()
     _backfill_memories_into_headroom()
     slice_obj._invalidate_budget_cache()
-    # Attach inferred co-change file hints strictly into remaining headroom after anchored memories,
-    # ensuring 0% displacement of primary entities, contracts, capabilities, policies, invariants, or memories.
+    _backfill_security_into_headroom()
+    slice_obj._invalidate_budget_cache()
+    # Attach inferred co-change file hints strictly into remaining headroom after anchored memories and security,
+    # ensuring 0% displacement of primary entities, contracts, capabilities, policies, invariants, memories, or security.
     cochange_cap = COCHANGE_TIER_CAPS.get(slice_obj.tier, 0)
     if cochanged_candidates and cochange_cap > 0 and not slice_obj._exceeds_budget(budget):
         for cand in cochanged_candidates[:cochange_cap]:

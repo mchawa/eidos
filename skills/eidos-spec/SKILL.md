@@ -1,81 +1,77 @@
 ---
 name: eidos-spec
-description: "Author and edit Eidos living specs (DOM-*, CAP-*, PER-*, POL-*, CNT-*, CMP-*, CTR-*, DEC-*, design/*, and INV-* test bindings) with v1 schemas, eidos spec create/schema, and Public Surface parity. Load when creating or editing living .md specs under eidos/ (excluding deltas/ and memory/) or binding invariants to tests."
+description: "Author and edit Eidos living specs (DOM-*, CAP-*, PER-*, POL-*, CNT-*, CMP-*, CTR-*, SEC-*, DEC-*, design/*, and INV-* test bindings) with 18 v1 schemas, eidos spec create/schema, and Public Surface parity. Load when creating or editing living .md specs under eidos/ (excluding deltas/ and memory/) or binding invariants to tests."
 license: MIT
 metadata:
   author: mchawa
-  version: "6.1.0"
+  version: "6.2.0"
   min_cli_version: "1.0.0"
 ---
 # Eidos Specification & Invariant Authoring (`eidos-spec`)
 
-This skill defines authoring rules, CLI scaffolding, and v1 YAML frontmatter schemas for **Living Specifications** in `eidos/`.
+Defines authoring rules, CLI scaffolding, and 18 v1 YAML frontmatter schemas for **Living Specifications** in `eidos/`.
 
-> **Constitutional Rule**: Never create standalone ADRs. Architectural state, product requirements, contracts, design systems, policies, and design decisions (`decisions:`) live inside `eidos/` specifications.
+> **Constitutional Rule**: Never create standalone ADRs. Architectural state, product requirements, contracts, security scope, design systems, policies, and decisions (`decisions:`) live inside `eidos/`.
 
 ---
 
 ## 1. CLI Scaffolding, Graph Inspection & Schema Introspection (`eidos spec` & `eidos index`)
 
-Never hand-author `.md` specs from scratch. Search existing specs and symbols first (`eidos index search`, `eidos index find-symbol`, `eidos context`), scaffold via `eidos spec create`, and inspect constraints via `eidos spec schema` for valid v1 frontmatter and canonical paths:
+Search existing specs/symbols first (`eidos index search`, `eidos index find-symbol`, `eidos context`), scaffold via `eidos spec create`, and inspect constraints via `eidos spec schema`:
 
 ```bash
-# Search existing specs, capabilities, invariants, and code symbols first
+# Search existing specs, invariants, and code symbols
 eidos index search "billing" --json
 eidos index find-symbol "UsageEventIngestor" --json
 eidos context -c CNT-BILLING-WORKER --tier guardrails --json
 eidos index blast-radius CNT-BILLING-WORKER --depth 2 --json
 
-# List and inspect living specifications (excludes SpecDeltas)
+# List, inspect, and introspect all 18 v1 YAML frontmatter schemas
 eidos spec list [--type <type>] [--status <status>] [--json]
 eidos spec show <ID_OR_PATH>
-
-# Inspect v1 YAML frontmatter schemas, keys, and valid YAML examples
 eidos spec schema
-eidos spec schema capability
+eidos spec schema security
 eidos spec schema container --json
 
-# Scaffold minimal draft blueprints across the 15 living spec types:
-#   system | architecture | domain | capability | persona | policy | exploration |
+# Scaffold drafts across the 16 creatable living spec types:
+#   system | architecture | security | domain | capability | persona | policy | exploration |
 #   container | component | contract | design-system | ui-component | client | screen | flow
+eidos spec create security SEC-BILLING --title "Billing Security Scope"
 eidos spec create domain DOM-BILLING --title "Subscription & Usage Billing"
 eidos spec create capability CAP-METERED-USAGE --title "Metered Usage Aggregation"
 eidos spec create container CNT-BILLING-WORKER --title "Billing Aggregation Worker"
 eidos spec create component CMP-USAGE-LEDGER --title "Double-Entry Usage Ledger"
 eidos spec create contract CTR-BILLING-API --title "Billing REST API"
 eidos spec create policy POL-WEBHOOK-IDEMPOTENCY --title "Idempotent Webhook Processing"
-eidos spec create screen SCR-DASHBOARD --title "Main Dashboard" --client CLT-WEB-APP # --client required for screens
+eidos spec create screen SCR-DASHBOARD --title "Main Dashboard" --client CLT-WEB-APP # --client required
 
-# Safely delete a specification after checking incoming references (run blast-radius first)
+# Delete after checking incoming references (run blast-radius first), then validate
 eidos spec delete <ID_OR_PATH>
-
-# Validate specs, cross-references, disk bindings, Markdown dialect, and contract parity
 eidos validate eidos --json
 ```
 
 ### 1.1 Frontmatter Guardrails & Common Pitfalls (`additionalProperties: false`)
 
-All 17 Eidos v1 schemas enforce `additionalProperties: false` at top level and nested objects. Avoid these mistakes:
+All 18 Eidos v1 schemas enforce `additionalProperties: false` everywhere. Avoid these mistakes:
 
 | Pitfall / Construct | Correct Schema Placement & Allowed Keys | What Fails Validation |
 | :--- | :--- | :--- |
-| **`invariants:` placement** | • **`product/capability` (`CAP-*`)**: Nested under `technical.invariants` (`technical: { containers, components, contracts, invariants }`).<br>• **`product/policy` (`POL-*`), `tech/container` (`CNT-*`), `tech/component` (`CMP-*`), `design/ui-component` (`UIC-*`)**: Top-level `invariants:` array. | Putting top-level `invariants:` on `CAP-*`, or putting `invariants:` on `DOM-*`, `SYS-*`, `ARCH-*`, `CTR-*`, or `PER-*`. |
-| **`invariant` item keys** | Exactly `{ id, rule, test_binding }` (`id` matching `^INV-[A-Z0-9_-]+$` and `rule` required; `test_binding` required on `CAP-*` invariants). | Adding `title`, `description`, `severity`, `category`, or `status` inside an `invariants:` item. |
-| **`decisions:` item keys** | Available on living specs (`product/*`, `tech/*`, `design/*`) and `delta/mutation`. Each item allows **only** `{ id, title, decision, rationale, rejected_alternatives, graduated_from }` where `rejected_alternatives` items allow **only** `{ option, reason_rejected }`. | Adding `status`, `date`, `consequences`, `context`, or `pros`/`cons` inside a `decisions:` item, or using `decisions:` on `product/exploration` (`EXP-*` uses singular `decision: { outcome, resulting_deltas }`). |
-| **`contracts:` shape** | • **`tech/container` (`CNT-*`)**: Object `{ provides: [CTR-*], consumes: [CTR-*] }`.<br>• **`product/capability` (`CAP-*`)**: Flat array under `technical.contracts: [CTR-*]`.<br>• **`tech/component` (`CMP-*`)**: Not a frontmatter key (contracts belong to the container boundary). | Passing a flat array to `CNT-*.contracts`, or adding `contracts:` to `CMP-*`. |
-| **`components:` shape** | • **`product/capability` (`CAP-*`)**: Array of **component ID strings** under `technical.components: [CMP-*]`.<br>• **`tech/component` (`CMP-*`)**: Standalone spec in `eidos/architecture/components/<slug>.md` linking bottom-up via `container: CNT-*`. | Adding `components:` to `CNT-*`. |
-| **`status` enum values** | • **Living specs (`SYS-*`, `DOM-*`, `CAP-*`, `POL-*`, `PER-*`, `ARCH-*`, `CNT-*`, `CMP-*`, `CTR-*`, `DS-*`, `UIC-*`, `SCR-*`, `CLT-*`, `FLOW-*`)**: `draft \| planned \| active \| deprecated \| retired`.<br>• **Explorations (`EXP-*`)**: `proposed \| in_progress \| adopted \| discarded`.<br>• **SpecDeltas (`DLT-*`)**: `proposed \| in_review \| approved \| applied \| rejected`.<br>• **Team memories (`MEM-*`)**: `active \| draft \| archived \| promoted`. | Using `proposed` or `applied` on a living spec, or using `active` or `draft` on `EXP-*` / `DLT-*`. |
-| **Prose-only sections** | Component responsibility (`## Responsibility`), Jobs-to-be-Done (JTBD), functional requirements, acceptance criteria, ubiquitous language tables, and Arc42 narratives belong in the **Markdown body** (`## ...`), never as custom YAML keys. | Adding `responsibility:`, `jtbd:`, `requirements:`, `summary:`, `description:`, or `owners:` (only `DOM-*` has `owners:`) to YAML frontmatter. |
+| **`invariants:` placement** | • **`CAP-*`**: `technical.invariants`.<br>• **`POL-*`, `CNT-*`, `CMP-*`, `UIC-*`**: Top-level `invariants:` array.<br>• **`SEC-*`**: `trust_boundaries[].invariants` holds `INV-*` ID references only. | Top-level `invariants:` on `CAP-*`/`SEC-*`, or inline `invariants:` on `DOM-*`, `SYS-*`, `ARCH-*`, `CTR-*`, `PER-*`. |
+| **`invariant` item keys** | Exactly `{ id, rule, test_binding }` (`^INV-[A-Z0-9_-]+$` and `rule` required; `test_binding` required on `CAP-*`). | Adding `title`, `description`, `severity`, `category`, or `status`. |
+| **`decisions:` item keys** | On living specs (`product/*`, `tech/*`, `design/*`) and `delta/mutation`: `{ id, title, decision, rationale, rejected_alternatives, graduated_from }` (`rejected_alternatives`: `{ option, reason_rejected }`). | Adding `status`, `date`, `consequences`, `context`, or `decisions:` on `EXP-*` (uses singular `decision: { outcome, resulting_deltas }`). |
+| **`contracts:` shape** | • **`CNT-*`**: `{ provides: [CTR-*], consumes: [CTR-*] }`.<br>• **`CAP-*`**: `technical.contracts: [CTR-*]`.<br>• **`CMP-*`**: No `contracts:` key. | Flat array on `CNT-*.contracts`, or `contracts:` on `CMP-*`. |
+| **`components:` shape** | • **`CAP-*`**: `technical.components: [CMP-*]`.<br>• **`CMP-*`**: Standalone `eidos/architecture/components/<slug>.md` with `container: CNT-*`. | Adding `components:` to `CNT-*`. |
+| **`status` enum values** | • **Living specs (`SYS-*`, `DOM-*`, `CAP-*`, `POL-*`, `PER-*`, `ARCH-*`, `SEC-*`, `CNT-*`, `CMP-*`, `CTR-*`, `DS-*`, `UIC-*`, `SCR-*`, `CLT-*`, `FLOW-*`)**: `draft \| planned \| active \| deprecated \| retired`.<br>• **`EXP-*`**: `proposed \| in_progress \| adopted \| discarded`.<br>• **`DLT-*`**: `proposed \| in_review \| approved \| applied \| rejected`.<br>• **`MEM-*`**: `active \| draft \| archived \| promoted`. | Using `proposed`/`applied` on a living spec, or `active`/`draft` on `EXP-*`/`DLT-*`. |
+| **Prose-only sections** | `## Responsibility`, JTBD, requirements, ubiquitous language, and Arc42 narratives belong in the **Markdown body**, never as custom YAML keys. | Custom YAML keys like `responsibility:`, `jtbd:`, `requirements:`, `summary:`, `description:`, or `owners:` outside `DOM-*`. |
 
-> **Strict Eidos Markdown (`drift.checks.markdown_dialect`)**: Use CommonMark + GFM tables/strikethrough + fenced `mermaid`/code blocks + ATX headings (`#`/`##`) + relative `.md` links + top-level GitHub/GitLab alerts (`> [!NOTE]`, `TIP`, `IMPORTANT`, `WARNING`, `CAUTION`). Raw HTML/JSX (except `<!-- ... -->`), Setext headings, indented code blocks, wikilinks (`[[...]]`), `!!!`, `:::`, and footnotes fail validation.
+> **Strict Eidos Markdown (`drift.checks.markdown_dialect`)**: Use CommonMark + GFM tables/strikethrough + fenced `mermaid`/code blocks + ATX headings (`#`/`##`) + relative `.md` links + top-level alerts (`> [!NOTE]`, `TIP`, `IMPORTANT`, `WARNING`, `CAUTION`). Raw HTML/JSX (except `<!-- ... -->`), Setext headings, indented code blocks, wikilinks (`[[...]]`), `!!!`, `:::`, and footnotes fail validation.
 
 ---
 
 ## 2. Product Layer (`SYS-*`, `DOM-*`, `CAP-*`, `PER-*`)
 
 ### 2.1 System Context (`eidos/system.md`)
-* **`type: product/system`** (`id: SYS-*`).
-* **Required keys**: `type`, `id`, `title`, `status`, `archetypes` (non-empty list of system archetype slugs); optional `version`, `decisions`. Business vision, target users, value proposition, and technical profile are authored in the Markdown prose body.
+`type: product/system` (`SYS-*`). Required: `type`, `id`, `title`, `status`, `archetypes` (non-empty slugs); optional `version`, `decisions`. Vision and technical profile live in the body.
 
 ```yaml
 ---
@@ -99,7 +95,6 @@ id: DOM-BILLING
 title: "Subscription & Usage Billing"
 status: active
 classification: core # core | supporting | generic
-
 owners:
   - "Revenue Platform Team"
 ---
@@ -108,7 +103,7 @@ owners:
 
 ### 2.3 Functional Capabilities (`eidos/domains/<slug>/capabilities/<cap>.md`)
 
-Binds user value (`personas`, `policies`) to technical containers (`CNT-*`), components (`CMP-*`), contracts (`CTR-*`), optional UX (`experience: { clients, design_systems, screens, flows, ui_components }`), and test-bound invariants (`INV-*`).
+Binds `personas`/`policies` to `CNT-*`, `CMP-*`, `CTR-*`, optional `experience: { clients, design_systems, screens, flows, ui_components }`, and `INV-*`.
 
 ```yaml
 ---
@@ -134,7 +129,7 @@ technical:
     - "CTR-BILLING-API"
   invariants:
     - id: INV-BILL-IDEMPOTENCY
-      rule: "Duplicate usage events sharing the same idempotency_key within a billing period must be deduplicated without incrementing the customer ledger."
+      rule: "Duplicate usage events with the same idempotency_key must deduplicate without double-charging."
       test_binding: "tests/billing/test_ledger.py::test_duplicate_usage_event_idempotency"
 ---
 # Capability: Metered Usage Aggregation
@@ -155,11 +150,10 @@ role_type: "admin" # end_user | admin | human_engineer | autonomous_agent
 
 ---
 
-## 3. Arc42 & C4 Architecture (`ARCH-*`, `CNT-*`, `CMP-*`, `CTR-*`, `DEC-*`)
+## 3. Arc42, C4 Architecture & Security Scope (`ARCH-*`, `CNT-*`, `CMP-*`, `CTR-*`, `SEC-*`, `DEC-*`)
 
 ### 3.1 Arc42 Master Architecture (`eidos/architecture/system-architecture.md`)
-* **`type: tech/architecture`** (`id: ARCH-*`).
-* **Required keys**: `type`, `id`, `title`, `status`, `c4_context: { actors, external_systems }`; optional `version`, `decisions`. Solution strategy, C4 Level 2 container narrative, cross-cutting concepts, deployment view, and quality requirements are authored in the Markdown prose body (C4 Level 2 container topology is derived automatically from `CNT-*` specs).
+`type: tech/architecture` (`ARCH-*`). Required: `type`, `id`, `title`, `status`, `c4_context: { actors, external_systems }`; optional `version`, `import_boundaries`, `decisions`.
 
 ```yaml
 ---
@@ -187,42 +181,33 @@ title: "Billing Aggregation Worker"
 status: active
 container_type: "background_worker" # service | library | cli_app | web_app | background_worker | ml_pipeline | daemon | database | driver
 runtime: "Python 3.12 / FastAPI"
-source_path: "src/billing" # String or list of repo-relative directory/file paths
-
+source_path: "src/billing"
 domain: DOM-BILLING
 tier: service # presentation | service | core | persistence | extensibility
-
 contracts:
   provides:
     - "CTR-BILLING-API"
   consumes: []
-
 decisions:
   - id: DEC-INVOICE-ADVISORY-LOCKS
     title: "Use PostgreSQL Advisory Locks for Invoice Finalization"
-    decision: "Acquire transaction-scoped PostgreSQL advisory locks per customer account before finalizing monthly invoices."
-    rationale: "Prevents concurrent worker processes from finalizing the same customer invoice without introducing an external Redis lock manager."
+    decision: "Acquire transaction-scoped PostgreSQL advisory locks per account before finalizing invoices."
+    rationale: "Prevents concurrent worker double-finalization without an external Redis lock manager."
     rejected_alternatives:
       - option: "Distributed Redis Redlock"
-        reason_rejected: "Adds operational infrastructure complexity for a low-contention periodic batch operation."
+        reason_rejected: "Adds operational infrastructure for a low-contention periodic batch job."
 ---
 # Container: Billing Aggregation Worker
 
 ## Architectural Boundary
-Describe the C4 Level 2 container boundary, deployment/runtime unit, owned domain responsibility, and what explicitly lies outside this boundary.
-
-## Internal Structure & Key Mechanisms
-Summarize the high-level subsystem organization, internal execution pipeline, and collaboration with external interfaces or persistence layers.
-
-## Quality Attributes & Operational Policies
-Document runtime characteristics, performance targets, concurrency model, and operational guardrails.
+Describe the C4 Level 2 container boundary, runtime unit, and domain ownership.
 ```
 
 ### 3.3 C4 Level 3 Components (`eidos/architecture/components/<slug>.md`)
 
-Every C4 Level 3 component (`CMP-*`) is authored as a standalone `tech/component` specification in `eidos/architecture/components/<slug>.md` via `eidos spec create component <CMP-ID> --title "..."` and links bottom-up to its parent container via `container: CNT-*`. Intra-container `CMP-*` -> `CMP-*` dependencies are derived automatically via AST import analysis.
+Standalone `tech/component` specs link bottom-up via `container: CNT-*`; intra-container `CMP-*` edges are AST-derived.
 
-> **`## Public Surface` AST Parity (`eidos validate` & `eidos drift`)**: Every backticked token under `## Public Surface` in active `CMP-*` and `CNT-*` specs is statically checked by `eidos validate` against AST symbols, module-level assignments, `__all__`, or `TYPE_CHECKING` stubs in `source_path`. Do not backtick prose phrases, CLI flags, or file paths in that section; list only exact source symbols and update or remove entries during refactors so `eidos validate` and `eidos drift` (`stale_removed_symbol`) stay clean.
+> **`## Public Surface` AST Parity (`eidos validate` & `eidos drift`)**: Every backticked token under `## Public Surface` in active `CMP-*`/`CNT-*` specs is checked against AST symbols, module assignments, `__all__`, or `TYPE_CHECKING` stubs in `source_path`. List only exact source symbols (no prose, flags, or file paths) and prune removed symbols (`stale_removed_symbol`).
 
 ```yaml
 ---
@@ -237,23 +222,16 @@ domain: DOM-BILLING
 # Component: Double-Entry Usage Ledger
 
 ## Responsibility
-Appends immutable credit/debit usage entries and computes point-in-time account balances.
-
-## Key Responsibilities & Collaborators
-- **Primary Role**: Maintains double-entry ledger invariants for metered customer usage.
-- **Collaborators**: Invoked by `CMP-BILLING-INGESTOR` and persisted via the billing database adapter.
+Appends immutable credit/debit usage entries and computes account balances.
 
 ## Public Surface
 - `UsageLedger.append_entry(event: UsageEvent) -> LedgerEntry`
 - `UsageLedger.get_balance(account_id: str) -> Decimal`
-
-## Design Constraints & Operational Notes
-- **Append-Only Immutability**: Existing ledger rows are never updated in-place; adjustments are recorded as compensating entries.
 ```
 
 ### 3.4 Interface Contracts (`eidos/architecture/contracts/<name>.md`)
 
-`eidos validate` enforces **bidirectional contract parity** against `specification_file` across all 16 verifiable protocols below: added operations must be documented and removed ones pruned. Use `protocol: other` with `custom_protocol: "<name>"` (forbidden on standard values) for custom protocols.
+`eidos validate` enforces **bidirectional contract parity** against `specification_file` across all 16 verifiable protocols. Use `protocol: other` with `custom_protocol: "<name>"` (forbidden on standard values) for custom protocols.
 
 ```yaml
 ---
@@ -261,7 +239,7 @@ type: tech/contract
 id: CTR-BILLING-API
 title: "Billing Usage Ingestion REST Contract"
 status: active
-version: "1.1.0" # SemVer 2.0.0
+version: "1.1.0"
 container: CNT-BILLING-WORKER
 specification_file: "src/billing/openapi.yaml"
 protocol: openapi # openapi | rest_http | protobuf | graphql | asyncapi | json_schema | json_rpc_stdio | python_protocol | cli_args | code_interface | wsdl | avro | sql_ddl | trpc | websocket | mcp | other
@@ -271,21 +249,62 @@ protocol: openapi # openapi | rest_http | protobuf | graphql | asyncapi | json_s
 
 ### 3.5 Embedded Architectural Decisions (`decisions:` Frontmatter Block)
 
-Record non-obvious trade-offs and rejected alternatives in the `decisions:` array on any living specification (`product/*`, `tech/*`, `design/*`):
-* **Fields per entry**: required `id` (`DEC-*`), `title`, `decision`, `rationale`; optional (strongly recommended) `rejected_alternatives` (`[{ option, reason_rejected }]`); optional `graduated_from` (`EXP-*`, `DLT-*`, or `MEM-*`).
+Record trade-offs in `decisions:` on living specs: required `id` (`DEC-*`), `title`, `decision`, `rationale`; optional `rejected_alternatives` (`[{ option, reason_rejected }]`) and `graduated_from` (`EXP-*`, `DLT-*`, `MEM-*`).
+
+### 3.6 Singleton Security Scope (`eidos/security.md`)
+
+`type: tech/security` (`SEC-*`), strictly singleton at `eidos/security.md` (scaffolded by default on `eidos init`, or via `eidos spec create security`). Required: `operating_envelope: { deployment_model, privilege_model, multi_tenant?, network_exposure? }`, `trusted` (`TRUST-*`), `trust_boundaries` (`TB-*`), `out_of_scope` (`OOS-*`); optional `version`, `decisions`. Empty arrays are valid (e.g., `draft`). Queried by auditors via `eidos context --envelope --json` for `TB-*` citations and non-blocking `[ENVELOPE-CHALLENGE]` calibration.
+
+```yaml
+---
+type: tech/security
+id: SEC-BILLING
+title: "Billing Platform Security Scope"
+status: active
+version: "1.0.0"
+operating_envelope:
+  deployment_model:
+    - service
+  privilege_model: "Unprivileged container user with scoped IAM role."
+  multi_tenant: true
+  network_exposure: public-internet
+trusted:
+  - id: TRUST-VPC-TLS
+    subject: "Ingress TLS termination"
+    precondition: "All public traffic terminates TLS at managed load balancer."
+trust_boundaries:
+  - id: TB-BILLING-WEBHOOKS
+    title: "External Payment Webhook Ingestion"
+    untrusted_inputs:
+      - "External HTTP webhook payloads"
+    targets:
+      - CNT-BILLING-WORKER
+    controls: "Verify HMAC-SHA256 signatures and idempotency keys."
+    policies:
+      - POL-WEBHOOK-IDEMPOTENCY
+    invariants:
+      - INV-BILL-IDEMPOTENCY
+out_of_scope:
+  - id: OOS-HOST-KERNEL
+    threat: "Host kernel compromise"
+    reason: "Isolated at infrastructure layer."
+    delegated_to: "Managed container runtime and cloud IAM"
+---
+# Security Scope: Billing Platform Security Scope
+```
 
 ---
 
 ## 4. Multi-Design Systems & Client UX (`DS-*`, `UIC-*`, `CLT-*`, `SCR-*`, `FLOW-*`)
 
-For repositories with web, mobile, desktop, CLI, or TUI frontends, model UX specifications under `eidos/design/` as pure reusable definitions referenced from `product/capability.experience` and `design/client`:
+Model UX specs under `eidos/design/` referenced from `product/capability.experience` and `design/client`:
 
 | Type & ID Prefix | Canonical Path | Required Keys | Key Optional Properties |
 | :--- | :--- | :--- | :--- |
-| **`design/system` (`DS-*`)** | `eidos/design/systems/<slug>/system.md` | `type`, `id`, `title`, `status`, `tokens: { spec_format: "w3c_design_tokens", manifest: "tokens.json" }` | `brand_name`, `extends` (`DS-*`), `override_mode`, `theme_capabilities: { color_modes, density_modes }`, `external_references`, `decisions` |
-| **`design/ui-component` (`UIC-*`)** | `eidos/design/systems/<slug>/components/<comp>.md` | `type`, `id`, `title`, `design_system` (`DS-*`), `status` | `category`, `implements` (`UIC-*`), `variants: [{name, description}]`, `states`, `invariants`, `external_references`, `decisions` |
-| **`design/client` (`CLT-*`)** | `eidos/design/clients/<app>/client.md` | `type`, `id`, `title`, `status`, `platform` (`web`, `mobile-ios`, `mobile-android`, `desktop`, `cli`, `tui`, `multi-platform`), `design_system` | `container` (`CNT-*`), `screens` (`SCR-*`), `flows` (`FLOW-*`), `decisions` |
-| **`design/screen` (`SCR-*`)** | `eidos/design/clients/<app>/screens/<screen>.md` | `type`, `id`, `title`, `route`, `status` | `slots`, `states: [{name, description}]`, `external_references`, `decisions` |
+| **`design/system` (`DS-*`)** | `eidos/design/systems/<slug>/system.md` | `type`, `id`, `title`, `status`, `tokens: { spec_format: "w3c_design_tokens", manifest: "tokens.json" }` | `brand_name`, `extends`, `override_mode`, `theme_capabilities`, `external_references`, `decisions` |
+| **`design/ui-component` (`UIC-*`)** | `eidos/design/systems/<slug>/components/<comp>.md` | `type`, `id`, `title`, `design_system` (`DS-*`), `status` | `category`, `implements`, `variants`, `states`, `invariants`, `external_references`, `decisions` |
+| **`design/client` (`CLT-*`)** | `eidos/design/clients/<app>/client.md` | `type`, `id`, `title`, `status`, `platform` (`web`, `mobile-ios`, `mobile-android`, `desktop`, `cli`, `tui`, `multi-platform`), `design_system` | `container`, `screens`, `flows`, `decisions` |
+| **`design/screen` (`SCR-*`)** | `eidos/design/clients/<app>/screens/<screen>.md` | `type`, `id`, `title`, `route`, `status` | `slots`, `states`, `external_references`, `decisions` |
 | **`design/flow` (`FLOW-*`)** | `eidos/design/flows/<flow>.md` | `type`, `id`, `title`, `status`, `steps: [{step, title, screen, client, action, outcome}]` | `flow_type` (`client_internal`, `cross_client`), `decisions` |
 
 ---
@@ -304,7 +323,7 @@ category: architectural # governance | architectural | security | compliance | t
 severity: blocking # blocking | warning | advisory
 invariants:
   - id: INV-WEBHOOK-IDEMPOTENCY
-    rule: "All external webhook handlers must deduplicate incoming deliveries by provider event ID before mutating domain state."
+    rule: "External webhook handlers must deduplicate deliveries by provider event ID."
     test_binding: "tests/billing/test_webhooks.py::test_webhook_idempotency"
 ---
 # Policy: Idempotent External Webhook Processing
@@ -312,23 +331,21 @@ invariants:
 
 ### 5.2 Polyglot Invariant Test Bindings
 
-Every capability, policy, container, or component invariant (`INV-[A-Z0-9_-]+`) MUST declare:
-1. `test_binding: "<relative_test_file_path>::<test_function_or_Class::method>"` in YAML frontmatter.
-2. An explicit mention of the `INV-*` ID inside the bound test's docstring, comment, assertion message, or test title/display name.
+Every `INV-[A-Z0-9_-]+` MUST declare `test_binding: "<file>::<func_or_Class::method>"` and mention its `INV-*` ID in the test's docstring, comment, assertion, or display name:
 
 | Language | `test_binding` Format | How to Reference `INV-*` in Test Source |
 | :--- | :--- | :--- |
-| **Python (`pytest`)** | `tests/test_auth.py::test_token_expiry` (or `::TestAuth::test_token_expiry`) | Include `INV-AUTH-EXPIRY` in docstring (`"""Verify INV-AUTH-EXPIRY..."""`) or comment. |
-| **TypeScript / JS (`vitest`, `jest`)** | `tests/auth.test.ts::test_token_expiry` | Include `INV-AUTH-EXPIRY` in `describe`/`it`/`test` title or comment above function. |
-| **Go (`go test`)** | `pkg/auth/auth_test.go::TestTokenExpiry` | Include `// INV-AUTH-EXPIRY` comment on or inside `func TestTokenExpiry(t *testing.T)`. |
-| **Rust (`cargo test`)** | `tests/auth_test.rs::test_token_expiry` | Include `// INV-AUTH-EXPIRY` comment on or inside `#[test] fn test_token_expiry()`. |
-| **Java / Kotlin (`JUnit`)** | `src/test/java/AuthTest.java::testTokenExpiry` | Include `// INV-AUTH-EXPIRY` or `@DisplayName("INV-AUTH-EXPIRY: ...")` on `@Test` method. |
+| **Python (`pytest`)** | `tests/test_auth.py::test_token_expiry` | Docstring (`"""Verify INV-AUTH-EXPIRY..."""`) or comment. |
+| **TypeScript / JS (`vitest`/`jest`)** | `tests/auth.test.ts::test_token_expiry` | `describe`/`it`/`test` title or comment. |
+| **Go (`go test`)** | `pkg/auth/auth_test.go::TestTokenExpiry` | `// INV-AUTH-EXPIRY` on or inside `TestTokenExpiry`. |
+| **Rust (`cargo test`)** | `tests/auth_test.rs::test_token_expiry` | `// INV-AUTH-EXPIRY` on or inside `#[test]`. |
+| **Java / Kotlin (`JUnit`)** | `src/test/java/AuthTest.java::testTokenExpiry` | `// INV-AUTH-EXPIRY` or `@DisplayName("INV-AUTH-EXPIRY: ...")`. |
 
-*(Note: Eidos structural AST and diff indexing also supports C/C++, C#, Ruby, PHP, Swift, Vue, and Svelte source files.)*
+*(AST/diff indexing also supports C/C++, C#, Ruby, PHP, Swift, Vue, and Svelte.)*
 
 ---
 
 ## 6. Cross-Reference Integrity Rules
 
-* **File Path References** (`personas`, `policies`, `screens`, `flows`, `clients`): Must be valid repository-relative paths (`eidos/personas/...`, `eidos/policies/...`, `eidos/design/...`) or entity IDs pointing to existing `.md` files.
-* **Entity ID References** (`domain`, `container`, `containers`, `components`, `contracts`, `provides`, `consumes`, `extends`, `implements`, `design_system`): Must match the exact `id:` declared in the target specification's YAML frontmatter.
+* **File Path References** (`personas`, `policies`, `screens`, `flows`, `clients`): Repo-relative paths (`eidos/...`) or entity IDs pointing to existing `.md` files.
+* **Entity ID References** (`domain`, `container`, `containers`, `components`, `contracts`, `provides`, `consumes`, `extends`, `implements`, `design_system`, `targets`, `scope`, `invariants` on `TB-*`): Exact `id:` declared in target frontmatter.

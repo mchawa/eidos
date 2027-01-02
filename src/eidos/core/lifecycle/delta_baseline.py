@@ -480,7 +480,7 @@ _EIDOS_TOP_DIRS: frozenset[str] = frozenset(
         "memory",
     }
 )
-_EIDOS_ROOT_SPEC_FILES: frozenset[str] = frozenset({"system.md", "architecture.md"})
+_EIDOS_ROOT_SPEC_FILES: frozenset[str] = frozenset({"system.md", "architecture.md", "security.md"})
 
 
 def resolve_delta_target_path(

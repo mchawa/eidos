@@ -13,7 +13,7 @@ Resolves packaged JSON/YAML specification schemas, Markdown prose templates (`*.
 
 ## Key Responsibilities & Collaborators
 - **Multi-Root Asset Discovery**: Probes ordered candidate asset directories (`_iter_assets_roots`) spanning wheel package data, repository ancestors, and `Path.cwd()` to locate verified Eidos asset trees (`schemas/`, `onboarding/`, `portal/`, `mermaid/`).
-- **Template, Schema, Config Schema & Mermaid Bundle Resolution**: Maps canonical and short specification types (including `agent/memory` / `memory` -> `agent/memory.template.md`) to their corresponding `.template.md` blueprints and v1 schema directories for `CMP-LIFECYCLE-SCAFFOLDER` and `CMP-SPEC-VALIDATOR`, resolves `assets/schemas/config/eidos-config.v1.schema.yaml` via `get_config_schema_path()` for `CMP-REPO-CONFIG`, and resolves `assets/mermaid/mermaid.min.js.gz` via `get_mermaid_bundle_path()` for `CMP-MERMAID-VALIDATOR`.
+- **Template, Schema, Config Schema & Mermaid Bundle Resolution**: Maps canonical and short specification types (including `tech/security` / `security` -> `tech/security.template.md` and `agent/memory` / `memory` -> `agent/memory.template.md`) to their corresponding `.template.md` blueprints and v1 schema directories for `CMP-LIFECYCLE-SCAFFOLDER` and `CMP-SPEC-VALIDATOR`, resolves `assets/schemas/config/eidos-config.v1.schema.yaml` via `get_config_schema_path()` for `CMP-REPO-CONFIG`, and resolves `assets/mermaid/mermaid.min.js.gz` via `get_mermaid_bundle_path()` for `CMP-MERMAID-VALIDATOR`.
 
 ## Public Surface
 - `get_assets_root() -> Path`, `get_assets_path(subpath: str) -> Path`

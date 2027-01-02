@@ -58,10 +58,10 @@ Options:
 ---
 
 ### `eidos init`
-Initialize a Git repository (or an independent sub-project inside a monorepo) with an Eidos living specification skeleton, tracking empty directories with `.gitkeep` files, self-contained `eidos/.gitignore`, canonical root `AGENTS.md` managed block (plus conditional `CLAUDE.md` `@AGENTS.md` import when `CLAUDE.md` or `.claude/` exists), and immediate validation. Passing either `<repo>` or `<repo>/eidos` initializes `<repo>/eidos` directly without nesting `eidos/eidos`. Note that `eidos init` operates 100% zero-config and does not create `eidos/eidos.yaml` by default (preserving any pre-existing `eidos/eidos.yaml` untouched; optional config can be scaffolded via `eidos config init`, and the Eidos Agent Skill is installed via `npx skills add mchawa/eidos` or `uvx npx-skills add mchawa/eidos`).
+Initialize a Git repository (or an independent sub-project inside a monorepo) with an Eidos living specification skeleton—including `eidos/system.md` (`product/system`) and a default singleton `eidos/security.md` (`tech/security`, `status: draft`, 9-section Markdown template), empty directories tracked with `.gitkeep` files, self-contained `eidos/.gitignore`, canonical root `AGENTS.md` managed block (plus conditional `CLAUDE.md` `@AGENTS.md` import when `CLAUDE.md` or `.claude/` exists), and immediate validation. Passing either `<repo>` or `<repo>/eidos` initializes `<repo>/eidos` directly without nesting `eidos/eidos`. Note that `eidos init` operates 100% zero-config and does not create `eidos/eidos.yaml` by default (preserving any pre-existing `eidos/eidos.yaml` untouched; optional config can be scaffolded via `eidos config init`, and the Eidos Agent Skill is installed via `npx skills add mchawa/eidos` or `uvx npx-skills add mchawa/eidos`).
 
 ```bash
-# Initialize living specification skeleton + root AGENTS.md managed block
+# Initialize living specification skeleton + eidos/security.md + root AGENTS.md managed block
 eidos init
 
 # Initialize at a custom repository or monorepo sub-project path:
@@ -78,8 +78,8 @@ eidos init --title "My System" --ci gitlab
 
 Options:
 * `PATH`: Target project or `eidos/` directory to initialize (default: current working directory `.`).
-* `--title, -t TEXT`: Human-readable display title.
-* `--force, -f`: Overwrite existing files if present (preserving an existing authored `system.md` when `--title` is omitted; also overwrites a hand-edited root `AGENTS.md` block while never overwriting malformed markers).
+* `--title, -t TEXT`: Human-readable display title (populates both `eidos/system.md` and `eidos/security.md` draft titles/IDs).
+* `--force, -f`: Overwrite existing files if present (preserving existing authored `system.md` and `security.md` untouched when `--title` is omitted; also overwrites a hand-edited root `AGENTS.md` block while never overwriting malformed markers).
 * `--ci TEXT`: Optional turnkey CI workflow template to scaffold (`github` for `.github/workflows/eidos-drift.yml` or `gitlab` for `.gitlab-ci.eidos.yml`; preserves existing workflow files unless `--force` is set).
 * `--agents-md / --no-agents-md`: Project or refresh the canonical Eidos managed block in root `AGENTS.md` (and `CLAUDE.md` `@AGENTS.md` if `CLAUDE.md` or `.claude/` exists; default: `--agents-md`).
 
@@ -279,13 +279,13 @@ Options:
 * `--uncommitted, -u`: Analyze uncommitted working tree and staged changes instead of branch diff.
 * `--path, -p PATH`: Path to eidos specifications directory (defaults to `./eidos`).
 * `--boundaries-only`: Enforce architectural import boundaries and `ratchet_baseline` ceilings only (overriding `drift.checks.import_boundaries: warn/off` unless `--warn-only` is passed), skipping spec-coverage, public-surface, contract-parity, dialect/mermaid/deprecated, delta/onboarding, and invariant-binding failures while keeping `ratchet_shrink_candidates`, `untouched_consumers`, `unanalyzed_owned_files`, and unresolved JS/TS import warnings.
-* `--json`: Output raw JSON verification result (including `boundaries_only`, `structural_code_files`, `body_only_code_files`, `trivially_covered_files`, `boundary_violations` with full `evidence` and `total_evidence`, `ratchet_shrink_candidates`, non-blocking `validation_warnings`, diff-scoped `ready_to_apply_deltas`, advisory `untouched_consumers`, strictly advisory `unanalyzed_owned_files`, unified polyglot `analysis_coverage` telemetry across `language_capability_tiers`, `unanalyzed_owned_files`, and `unresolved_local_imports_by_lang`, strictly non-blocking diff-scoped `affected_memories`, and strictly non-blocking diff-scoped `affected_tests`).
+* `--json`: Output raw JSON verification result (including `boundaries_only`, `structural_code_files`, `body_only_code_files`, `trivially_covered_files`, `boundary_violations` with full `evidence` and `total_evidence`, `ratchet_shrink_candidates`, non-blocking `validation_warnings`, diff-scoped `ready_to_apply_deltas`, advisory `untouched_consumers`, strictly advisory `unanalyzed_owned_files`, unified polyglot `analysis_coverage` telemetry across `language_capability_tiers`, `unanalyzed_owned_files`, and `unresolved_local_imports_by_lang`, strictly non-blocking diff-scoped `affected_memories`, strictly non-blocking diff-scoped `affected_tests`, and strictly non-blocking advisory `security_impact` reporting crossed `TB-*` trust boundaries or `eidos/security.md` modifications/deletions).
 * `--strict / --no-strict`: Treat body-only code changes as drift unless accompanied by a 1-hop spec, active SpecDelta, or test update (resolves default from `drift.strict` / `EIDOS_DRIFT_STRICT`).
-* `--fail-on-warnings / --no-fail-on-warnings`: Exit with code `1` when advisory `validation_warnings` or `ready_to_apply_deltas` are non-empty unless effective `warn_only` is active (resolves default from `drift.fail_on_warnings` / `EIDOS_DRIFT_FAIL_ON_WARNINGS`); `ratchet_shrink_candidates`, `untouched_consumers`, `unanalyzed_owned_files`, `analysis_coverage`, `affected_memories`, and `affected_tests` remain strictly non-blocking review advisories.
+* `--fail-on-warnings / --no-fail-on-warnings`: Exit with code `1` when advisory `validation_warnings` or `ready_to_apply_deltas` are non-empty unless effective `warn_only` is active (resolves default from `drift.fail_on_warnings` / `EIDOS_DRIFT_FAIL_ON_WARNINGS`); `ratchet_shrink_candidates`, `untouched_consumers`, `unanalyzed_owned_files`, `analysis_coverage`, `affected_memories`, `affected_tests`, and `security_impact` remain strictly non-blocking review advisories.
 * `--warn-only / --no-warn-only`: Do not exit with code 1 when drift is detected (resolves default from `drift.warn_only` / `EIDOS_DRIFT_WARN_ONLY`).
 
 Exit Codes:
-* `0`: Specifications and code are synchronized, all schemas, import boundaries, and bindings valid, invariant tests green (advisory `ratchet_shrink_candidates`, `untouched_consumers`, `unanalyzed_owned_files`, `analysis_coverage`, `affected_memories`, `affected_tests`, `validation_warnings`, and `ready_to_apply_deltas` do not fail exit code `0`, though `validation_warnings` and `ready_to_apply_deltas` escalate when effective `fail_on_warnings` is active).
+* `0`: Specifications and code are synchronized, all schemas, import boundaries, and bindings valid, invariant tests green (advisory `ratchet_shrink_candidates`, `untouched_consumers`, `unanalyzed_owned_files`, `analysis_coverage`, `affected_memories`, `affected_tests`, `security_impact`, `validation_warnings`, and `ready_to_apply_deltas` do not fail exit code `0`, though `validation_warnings` and `ready_to_apply_deltas` escalate when effective `fail_on_warnings` is active).
 * `1`: Spec-to-code drift detected, architectural import `boundary_violations` detected, unowned structural code found, specification or `eidos/eidos.yaml` validation errors found, uncovered/orphan invariants detected, or non-empty `validation_warnings` / `ready_to_apply_deltas` under `--fail-on-warnings` (without `--warn-only`).
 
 > [!IMPORTANT]
@@ -296,7 +296,7 @@ Exit Codes:
 ## 3. Knowledge Graph & AI Context
 
 ### `eidos context`
-Extract a compact, rank-ordered, token-budgeted architectural subgraph slice (C4 containers/components, bound contracts, domain capabilities, active invariants, governing policies, and embedded `DEC-*` decisions) given target file paths, comma-separated paths, or quoted glob patterns, a component/container ID, or a natural-language task prompt. Powered by the embedded SQLite knowledge graph for sub-3ms resolution.
+Extract a compact, rank-ordered, token-budgeted architectural subgraph slice (C4 containers/components, bound contracts, domain capabilities, active invariants, governing policies, active `SEC-*` security scope, and embedded `DEC-*` decisions) given target file paths, comma-separated paths, or quoted glob patterns, a component/container ID, or a natural-language task prompt—or pass `--envelope` to emit an isolated security scope slice (`SecurityEnvelopeSlice`) for independent diff and code auditors. Powered by the embedded SQLite knowledge graph for sub-3ms resolution.
 
 ```bash
 # Slice context for touched code files, comma-separated paths, or quoted globs (defaults to guardrails tier)
@@ -317,6 +317,10 @@ eidos context -t "Implement Git-native drift detection"
 eidos context --uncommitted --json
 eidos context --base origin/main --head HEAD --tier guardrails
 
+# Independent auditor security envelope (eidos/security.md; zero component design prose)
+eidos context --envelope --json
+eidos context --envelope --uncommitted --json
+
 # Output in JSON format (or disable inferred co-change hints)
 eidos context -c CNT-EIDOS-CORE --json
 eidos context -f src/eidos/cli/main.py --no-cochange --json
@@ -324,15 +328,16 @@ eidos context -f src/eidos/cli/main.py --no-cochange --json
 
 Options:
 * `-f, --file TEXT`: Target source file path(s), comma-separated paths, or quoted glob patterns (e.g. `'apps/*/Dockerfile'`). Always quote globs so your shell does not expand them into positional arguments.
-* `-c, --component TEXT`: Target container or component identifier (e.g. `CNT-EIDOS-CLI`, `CMP-SPEC-VALIDATOR`).
+* `-c, --component TEXT`: Target container, component, or security scope identifier (e.g. `CNT-EIDOS-CLI`, `CMP-SPEC-VALIDATOR`, `SEC-EIDOS`).
 * `-t, --task TEXT`: Free-text task description or engineering prompt.
-* `-u, --uncommitted`: Slice deduplicated architectural context for all uncommitted working-tree and staged Git changes.
-* `-b, --base REF`: Slice deduplicated architectural context for files changed relative to a base Git reference (e.g. `origin/main`).
+* `-u, --uncommitted`: Slice deduplicated architectural context (or security envelope with `--envelope`) for all uncommitted working-tree and staged Git changes.
+* `-b, --base REF`: Slice deduplicated architectural context (or security envelope with `--envelope`) for files changed relative to a base Git reference (e.g. `origin/main`).
 * `--head REF`: Head Git reference when slicing with `--base` (default: `HEAD`).
-* `-T, --tier [anchor|guardrails|deep]`: Context compression budget (default: `guardrails`).
+* `--envelope`: Emit an isolated `SecurityEnvelopeSlice` from `eidos/security.md` (`operating_envelope`, `touched_entities`, `crossed_boundaries`, `trusted`, `out_of_scope`, and bound `policies`/`invariants`) with zero component design prose, `DEC-*`, capabilities, contracts, or team memories. Supports bare invocations (full repository envelope), `--file`, `--component`, `--task`, `--uncommitted`, `--base`/`--head`, `--json`, and monorepo routing.
+* `-T, --tier [anchor|guardrails|deep]`: Context compression budget (default: `guardrails`; accepted and ignored in `--envelope` mode).
   * `anchor`: Container/component metadata, direct contract signatures, 1-line `DEC-*` summaries, and up to 2 anchored `MEM-*` team memory summaries (`<= 300 tokens`).
-  * `guardrails`: Adds structured epistemic `provenance_tags`, domain capabilities, active invariants with `test_binding`, policies, full `DEC-*` rationale, and up to 3 anchored + 2 global `MEM-*` memories with non-fresh diagnostics and clipped `guidance` (`<= 1,000 tokens`).
-  * `deep`: Adds standalone C4 component details, contract schemas, downstream dependents with `provenance_tags`, and up to 5 anchored + 3 global `MEM-*` memories with extracted `guidance` and `why` sections (`<= 2,500 tokens`).
+  * `guardrails`: Adds structured epistemic `provenance_tags`, domain capabilities, active invariants with `test_binding`, policies, full `DEC-*` rationale, compact active `SEC-*` security scope (`operating_envelope`, `crossed_boundaries`, `out_of_scope` via Stage-0 headroom-only pruning with 0% invariant displacement), and up to 3 anchored + 2 global `MEM-*` memories with non-fresh diagnostics and clipped `guidance` (`<= 1,000 tokens`).
+  * `deep`: Adds standalone C4 component details, contract schemas, downstream dependents with `provenance_tags`, `SEC-*` `trusted` assumptions and full `out_of_scope` rationale, and up to 5 anchored + 3 global `MEM-*` memories with extracted `guidance` and `why` sections (`<= 2,500 tokens`).
 * `--semantic / --no-semantic`: Enable or disable opt-in Harrier Hybrid RRF semantic fusion when `spec_embeddings` meets data-derived coverage completeness (partial/interrupted syncs deterministically fall back to FTS5 BM25; up to `context.semantic.max_inline_refresh` stale specs refresh inline) (default: `--semantic`).
 * `--cochange / --no-cochange`: Enable or disable Stage-0 headroom-only historically co-changed file hints (`co_changed_files`, up to 3 in `guardrails` and 5 in `deep`, `0` in `anchor`; resolves default from `context.cochange.enabled` / `EIDOS_COCHANGE_ENABLED`; built-in default: `--cochange`).
 * `--json`: Output context slice as machine-readable JSON instead of Markdown.
@@ -640,25 +645,26 @@ Sub-commands:
 ## 4. Living Catalog & Mutations
 
 ### `eidos spec`
-Manage the living specification catalog: listing, authoring, inspecting, and deleting specification documents across all 15 living specification types (excluding SpecDeltas, which are managed via `eidos delta`).
+Manage the living specification catalog: listing, authoring, inspecting, and deleting specification documents across all 16 living specification types (excluding SpecDeltas, which are managed via `eidos delta`, and team operational memories, which are managed via `eidos memory`).
 
 ```bash
 # List all living specifications
 eidos spec list
 
-# Filter by specification type (e.g. container, component, capability, exploration)
+# Filter by specification type (e.g. container, component, capability, security, exploration)
 eidos spec list --type container
 eidos spec list --type component --json
 
 # Show details of a specific document
 eidos spec show CNT-EIDOS-CORE
 
-# Inspect bundled v1 YAML frontmatter schemas, required/optional keys, and valid YAML examples
+# Inspect bundled v1 YAML frontmatter schemas, required/optional keys, and valid YAML examples (18 schemas)
 eidos spec schema
-eidos spec schema capability
+eidos spec schema security
 eidos spec schema container --json
 
-# Scaffold a minimal draft specification blueprint
+# Scaffold a minimal draft specification blueprint (16 creatable living types)
+eidos spec create security SEC-MY-SYSTEM --title "System Security Scope"
 eidos spec create component CMP-AUTH-SERVICE --title "Authentication Service"
 
 # Safely delete a specification document
@@ -670,10 +676,10 @@ eidos spec discover --path . --json
 ```
 
 Sub-commands:
-* `list`: Lists all living specifications across the 15 blueprint types in tabular or JSON format, with optional `--type, -t`, `--status, -s`, `--include-archived`, `--path, -p`, and `--json` flags.
+* `list`: Lists all living specifications across the 16 blueprint types in tabular or JSON format, with optional `--type, -t`, `--status, -s`, `--include-archived`, `--path, -p`, and `--json` flags.
 * `show <id_or_path>`: Displays detailed frontmatter metadata and preview of a specification document.
-* `schema [type] [--json]`: Dynamically loads and inspects bundled v1 YAML frontmatter schemas from `assets/schemas/v1/` across all 16 specification types (omit `[type]` to list all 16 schemas, or pass a short alias like `capability` or canonical type like `product/capability`), displaying required/optional keys, nested object/array item constraints, and schema-synthesized YAML frontmatter templates.
-* `create <type> <id> --title <title> [--client <client>] [--design-system <ds>] [--path <path>]`: Scaffolds a minimal, schema-valid draft specification blueprint (`status: draft`) across all 15 living specification types (`system`, `architecture`, `domain`, `capability`, `policy`, `persona`, `exploration`, `container`, `component`, `contract`, `design-system`, `ui-component`, `screen`, `client`, `flow`). Pass `--client, -c <CLT-ID|path|slug>` when creating a `screen` (`design/screen`), placing it under `eidos/design/clients/<client>/screens/<screen>.md`, and optionally pass `--design-system, -d <DS-ID|path|slug>` when creating a `ui-component` (`design/ui-component`) or `client` (`design/client`) in multi-design-system repositories (auto-resolves the first `DS-*` when omitted).
+* `schema [type] [--json]`: Dynamically loads and inspects bundled v1 YAML frontmatter schemas from `assets/schemas/v1/` across all 18 specification types (omit `[type]` to list all 18 schemas, or pass a short alias like `security`/`capability` or canonical type like `tech/security`/`product/capability`), displaying required/optional keys, nested object/array item constraints, and schema-synthesized YAML frontmatter templates.
+* `create <type> <id> --title <title> [--client <client>] [--design-system <ds>] [--path <path>]`: Scaffolds a minimal, schema-valid draft specification blueprint (`status: draft`) across all 16 creatable living specification types (`system`, `architecture`, `security`, `domain`, `capability`, `policy`, `persona`, `exploration`, `container`, `component`, `contract`, `design-system`, `ui-component`, `screen`, `client`, `flow`). Creating `security` (`tech/security`) scaffolds the singleton `eidos/security.md` with the 9-section Markdown template. Pass `--client, -c <CLT-ID|path|slug>` when creating a `screen` (`design/screen`), placing it under `eidos/design/clients/<client>/screens/<screen>.md`, and optionally pass `--design-system, -d <DS-ID|path|slug>` when creating a `ui-component` (`design/ui-component`) or `client` (`design/client`) in multi-design-system repositories (auto-resolves the first `DS-*` when omitted).
 * `delete <id_or_path>`: Safely deletes a living specification document with cross-reference safety checks (`--force, -f` to override).
 * `discover [--path <path>] [--json]`: Deterministically scans polyglot build manifests, schema-first API/data schemas (OpenAPI, AsyncAPI, Protobuf, GraphQL, OpenRPC, WSDL `.wsdl`, Avro `.avsc`/`.avdl`, Prisma `.prisma`, and canonical schema `.sql` files such as `schema.sql`/`ddl.sql`/`*schema*.sql`), code-first modern REST controller/router roots (`rest_http` with `route_count` across ASP.NET Core, FastAPI, NestJS, Express, Spring Boot, and Go), and test roots to output proposed `CNT-*` containers, `CTR-*` contracts, and unmapped code roots in Rich table or `--json` format.
 

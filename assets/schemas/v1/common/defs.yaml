@@ -289,6 +289,61 @@ $defs:
         - FLOW-
       entity_label: flow
 
+  security_ref:
+    type: string
+    pattern: "^(SEC-[A-Z0-9_-]+|.*\\.md)$"
+    description: "Security scope ID (SEC-*) or relative path to a tech/security specification."
+    x-eidos-ref:
+      target_types:
+        - tech/security
+      prefixes:
+        - SEC-
+      entity_label: security scope
+
+  security_target_ref:
+    type: string
+    pattern: "^((SYS|ARCH|DOM|CAP|CNT|CMP|CTR|DS|UIC|SCR|CLT|FLOW)-[A-Z0-9_-]+|.*\\.md)$"
+    description: "Target architecture, product, or design entity ID (SYS-*, ARCH-*, DOM-*, CAP-*, CNT-*, CMP-*, CTR-*, DS-*, UIC-*, SCR-*, CLT-*, FLOW-*) or relative .md specification path."
+    x-eidos-ref:
+      target_types:
+        - product/system
+        - tech/architecture
+        - product/domain
+        - product/capability
+        - tech/container
+        - tech/component
+        - tech/contract
+        - design/system
+        - design/ui-component
+        - design/screen
+        - design/client
+        - design/flow
+      prefixes:
+        - SYS-
+        - ARCH-
+        - DOM-
+        - CAP-
+        - CNT-
+        - CMP-
+        - CTR-
+        - DS-
+        - UIC-
+        - SCR-
+        - CLT-
+        - FLOW-
+      entity_label: security target
+
+  invariant_ref:
+    type: string
+    pattern: "^INV-[A-Z0-9_-]+$"
+    description: "Invariant ID (INV-*) referencing an existing invariant declared on a capability, policy, container, component, or UI component specification."
+    x-eidos-ref:
+      target_types:
+        - invariant
+      prefixes:
+        - INV-
+      entity_label: invariant
+
   contracts_block:
     type: object
     description: "Exposed and consumed boundary interface contracts (CTR-*)."

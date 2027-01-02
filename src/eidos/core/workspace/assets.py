@@ -88,6 +88,8 @@ _TEMPLATE_PATHS_BY_TYPE: dict[str, str] = {
     "system": "product/system.template.md",
     "tech/architecture": "tech/architecture.template.md",
     "architecture": "tech/architecture.template.md",
+    "tech/security": "tech/security.template.md",
+    "security": "tech/security.template.md",
     "product/domain": "product/domain.template.md",
     "domain": "product/domain.template.md",
     "product/capability": "product/capability.template.md",

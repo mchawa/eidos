@@ -211,7 +211,9 @@ def init_repository(
 
     # Pre-validate all target directories and files before mutating disk so symlink/escape errors leave zero partial writes.
     sys_file = eidos_dir / "system.md"
+    sec_file = eidos_dir / "security.md"
     validate_contained_path(sys_file, root=eidos_dir, error_cls=ValueError)
+    validate_contained_path(sec_file, root=eidos_dir, error_cls=ValueError)
     validate_contained_path(eidos_dir / ".gitignore", root=eidos_dir, error_cls=ValueError)
     for d in skeleton_dirs:
         validate_contained_path(d, root=eidos_dir, error_cls=ValueError)
@@ -223,8 +225,12 @@ def init_repository(
         ci_file = repo_root / rel_ci_path
         validate_contained_path(ci_file, root=repo_root, error_cls=ValueError)
 
-    # Pre-validate rendered system.md in-memory before mutating disk so dialect/schema errors leave zero partial writes.
+    # Pre-validate rendered system.md and security.md in-memory before mutating disk so dialect/schema errors leave zero partial writes.
+    validator = SpecValidator()
     sys_content: str | None = None
+    sec_content: str | None = None
+    should_write_sec = bool(title) or not sec_file.exists()
+
     if title:
         clean_title = title.strip()
         raw_slug = re.sub(r"[^A-Z0-9_-]+", "-", (clean_title or "SYSTEM").upper()).strip("-") or "SYSTEM"
@@ -241,9 +247,46 @@ def init_repository(
         sys_body = render_spec_template("product/system", heading=sys_heading)
         sys_content = dump_spec_document(sys_fm, sys_body)
         in_mem_sys = _parse_spec_content(sys_file, sys_content)
-        pre_errors = SpecValidator().validate_document(in_mem_sys, root_dir=eidos_dir)
+        pre_errors = validator.validate_document(in_mem_sys, root_dir=eidos_dir)
         if pre_errors:
             return False, f"Scaffolded specifications failed validation: {'; '.join(pre_errors)}", []
+
+        sec_slug = re.sub(r"^(?:SYS|SEC)-", "", raw_slug).strip("-_") or "SYSTEM"
+        sec_id = f"SEC-{sec_slug}"
+        sec_title = f"{clean_title} Security Scope" if clean_title else "System Security Scope"
+        sec_heading = re.sub(r"\s+", " ", sec_title).strip() or sec_id
+    else:
+        raw_repo_name = repo_root.name or Path(os.path.normpath(str(anchored_repo))).name
+        repo_dir_slug = re.sub(r"[^A-Z0-9_-]+", "-", raw_repo_name.upper()).strip("-_") or "SYSTEM"
+        sec_slug = re.sub(r"^(?:SYS|SEC)-", "", repo_dir_slug).strip("-_") or "SYSTEM"
+        sec_id = f"SEC-{sec_slug}"
+        safe_repo_name = " ".join(re.sub(r"[^A-Za-z0-9 _.-]+", " ", raw_repo_name).split()) or "System"
+        sec_title = f"{safe_repo_name} Security Scope"
+        sec_heading = re.sub(r"\s+", " ", sec_title).strip() or sec_id
+
+    if should_write_sec:
+        sec_fm = {
+            "type": "tech/security",
+            "id": sec_id,
+            "title": sec_title,
+            "status": "draft",
+            "operating_envelope": {
+                "deployment_model": ["service"],
+                "privilege_model": (
+                    "TBD — define execution user, IAM/OS privilege model, "
+                    "and privilege equivalence before marking active."
+                ),
+            },
+            "trusted": [],
+            "trust_boundaries": [],
+            "out_of_scope": [],
+        }
+        sec_body = render_spec_template("tech/security", heading=sec_heading)
+        sec_content = dump_spec_document(sec_fm, sec_body)
+        in_mem_sec = _parse_spec_content(sec_file, sec_content)
+        sec_pre_errors = validator.validate_document(in_mem_sec, root_dir=eidos_dir, check_mermaid=False)
+        if sec_pre_errors:
+            return False, f"Scaffolded specifications failed validation: {'; '.join(sec_pre_errors)}", []
 
     eidos_existed = eidos_dir.exists()
     cache_existed = (eidos_dir / ".cache").exists()
@@ -311,8 +354,18 @@ def init_repository(
     if sys_file not in created_files:
         created_files.append(sys_file)
 
-    # Validate directory immediately; roll back any newly created skeleton artifacts on failure
-    validator = SpecValidator()
+    # Root security.md: scaffold tech/security (status: draft, 9-section template) by default,
+    # preserving any pre-existing security.md when --force is invoked without --title.
+    sec_existed = sec_file.exists()
+    if sec_content is not None:
+        safe_write_text(sec_file, sec_content, root=eidos_dir, error_cls=ValueError)
+        if not sec_existed:
+            newly_created_files.append(sec_file)
+    if sec_file not in created_files:
+        created_files.append(sec_file)
+
+    # Validate directory immediately (including full QuickJS Mermaid verification);
+    # roll back any newly created skeleton artifacts on failure.
     report = validator.validate_directory(eidos_dir)
     if not report.is_clean:
         errs = []

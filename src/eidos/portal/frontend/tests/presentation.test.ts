@@ -13,7 +13,12 @@ import { DesignView } from "@/components/views/DesignView";
 import { DeltasView } from "@/components/views/DeltasView";
 import { ExplorationsView } from "@/components/views/ExplorationsView";
 import { MemoryView } from "@/components/views/MemoryView";
+import { ShieldCheck } from "lucide-react";
 import { CatalogView } from "@/components/views/CatalogView";
+import {
+  buildCatalogHierarchy,
+  flattenOrderedSpecs,
+} from "@/components/views/catalog/catalogTree";
 import { EntityMemoriesStrip, MemoryFreshnessIcon } from "@/components/ui/EntityMemoriesStrip";
 import {
   EntityLabelProvider,
@@ -92,7 +97,7 @@ function extractUserFacingAttributes(html: string): string[] {
 }
 
 const RAW_SCHEMA_TYPE_RE =
-  /\b(?:product|tech|design|delta|agent)\/(?:system|domain|capability|policy|persona|exploration|architecture|container|component|contract|ui-component|client|screen|flow|mutation|memory)\b/i;
+  /\b(?:product|tech|design|delta|agent)\/(?:system|domain|capability|policy|persona|exploration|architecture|security|container|component|contract|ui-component|client|screen|flow|mutation|memory)\b/i;
 
 const BANNED_JARGON = [
   "DDD Strategic Layer",
@@ -1064,4 +1069,144 @@ describe("Presentation boundaries, entity label resolution, and CommandDialog se
     expect(document.body.textContent).toContain("Superseded Billing Schema");
   });
 });
+
+describe("INV-PORTAL-SECURITY-SPEC-COMPATIBILITY: tech/security presentation & catalog Security Scope hierarchy", () => {
+  test("humanizes tech/security and SEC|TRUST|TB|OOS prefixes without misfiring on lowercase or compound tokens", () => {
+    expect(formatSpecType("tech/security")).toBe("Security Scope");
+
+    expect(looksLikeRawEntityId("SEC-ACME")).toBe(true);
+    expect(looksLikeRawEntityId("TRUST-DEVELOPER-WORKSTATION")).toBe(true);
+    expect(looksLikeRawEntityId("TB-PORTAL-LOCALHOST-HTTP")).toBe(true);
+    expect(looksLikeRawEntityId("OOS-SAME-USER-TOCTOU")).toBe(true);
+
+    // Lowercase hyphenated words must never match as entity IDs
+    expect(looksLikeRawEntityId("sec-fetch-mode")).toBe(false);
+    expect(looksLikeRawEntityId("trust-store")).toBe(false);
+    expect(looksLikeRawEntityId("tb-row")).toBe(false);
+    expect(looksLikeRawEntityId("oos-state")).toBe(false);
+
+    expect(humanizeToken("SEC-ACME")).toBe("Acme");
+    expect(humanizeToken("TRUST-DEVELOPER-WORKSTATION")).toBe("Developer Workstation");
+    expect(humanizeToken("TB-PORTAL-LOCALHOST-HTTP")).toBe("Portal Localhost HTTP");
+    expect(humanizeToken("OOS-SAME-USER-TOCTOU")).toBe("Same User Toctou");
+
+    const data = makePortalData({
+      specs: [
+        makeSpecItem({
+          id: "SEC-ACME",
+          title: "Acme Security Scope",
+          type: "tech/security",
+          path: "eidos/security.md",
+          frontmatter: { id: "SEC-ACME", type: "tech/security", status: "active" },
+          body: "# Security Scope\n",
+        }),
+      ],
+    });
+    const index = buildEntityLabelIndex(data);
+    expect(resolveEntityTitle("SEC-ACME", index)).toBe("Acme Security Scope");
+    expect(resolveEntityTitle("eidos/security.md", index)).toBe("Acme Security Scope");
+
+    const prose = formatHumanProse(
+      "SEC-ACME enforces TB-PORTAL-LOCALHOST-HTTP with TRUST-DEVELOPER-WORKSTATION and excludes OOS-SAME-USER-TOCTOU while preserving sec-fetch-site, trust-anchor, and 10-TB-DISK.",
+      index,
+    );
+    expect(prose).toContain("Acme Security Scope");
+    expect(prose).toContain("Portal Localhost HTTP");
+    expect(prose).toContain("Developer Workstation");
+    expect(prose).toContain("Same User Toctou");
+    expect(prose).toContain("sec-fetch-site");
+    expect(prose).toContain("trust-anchor");
+    expect(prose).toContain("10-TB-DISK");
+    expect(prose).not.toMatch(
+      /(?<![A-Za-z0-9_-])(?:SEC|TRUST|TB|OOS)-[A-Z0-9][A-Z0-9_-]*(?![A-Za-z0-9_-])/,
+    );
+  });
+
+  test("groups tech/security under Overview & Policies as Security Scope between System Overview and Governance Policies without landing in Unclassified", () => {
+    const sysSpec = makeSpecItem({
+      id: "SYS-ACME",
+      title: "Acme Platform",
+      type: "product/system",
+      path: "eidos/system.md",
+      frontmatter: { id: "SYS-ACME", type: "product/system", status: "active" },
+      body: "# System: Acme Platform\n",
+    });
+    const secSpec = makeSpecItem({
+      id: "SEC-ACME",
+      title: "Acme Security Scope",
+      type: "tech/security",
+      path: "eidos/security.md",
+      frontmatter: { id: "SEC-ACME", type: "tech/security", status: "active" },
+      body: "# Security Scope: Acme Security Scope\n\n## Security Posture\nSingle-user CLI.\n",
+    });
+    const polSpec = makeSpecItem({
+      id: "POL-ACME-GIT",
+      title: "Git Source of Truth",
+      type: "product/policy",
+      path: "eidos/policies/git-source.md",
+      frontmatter: { id: "POL-ACME-GIT", type: "product/policy", status: "active" },
+      body: "# Policy: Git Source of Truth\n",
+    });
+
+    const specs = [polSpec, secSpec, sysSpec];
+    const branches = buildCatalogHierarchy(specs, specs);
+    expect(branches.some((b) => b.id === "unclassified")).toBe(false);
+
+    const governance = branches.find((b) => b.id === "governance");
+    expect(governance).toBeDefined();
+    expect(governance!.name).toBe("Overview & Policies");
+    expect(governance!.total).toBe(3);
+    expect(governance!.validCount).toBe(3);
+    expect(governance!.subgroups).toHaveLength(3);
+
+    // Ordering: System Overview -> Security Scope -> Governance Policies
+    expect(governance!.subgroups[0]).toMatchObject({
+      id: "subgroup-SYS-ACME",
+      badge: "System Overview",
+      parentSpec: sysSpec,
+      specs: [],
+    });
+    expect(governance!.subgroups[1]).toMatchObject({
+      id: "subgroup-SEC-ACME",
+      name: "Acme Security Scope",
+      badge: "Security Scope",
+      icon: ShieldCheck,
+      parentSpec: secSpec,
+      specs: [],
+    });
+    expect(governance!.subgroups[2]).toMatchObject({
+      id: "subgroup-policies",
+      name: "Governance Policies",
+      specs: [polSpec],
+    });
+
+    const ordered = flattenOrderedSpecs(branches);
+    expect(ordered.map((e) => e.spec.id)).toEqual(["SYS-ACME", "SEC-ACME", "POL-ACME-GIT"]);
+    expect(ordered[1].isParent).toBe(true);
+
+    // SSR CatalogView with tech/security never leaks tech/security slug or raw SEC-* IDs
+    const data = makePortalData({
+      overview: {
+        system_id: "SYS-ACME",
+        system_title: "Acme Platform",
+        total_specs: 3,
+        valid_specs: 3,
+        is_clean: true,
+        policies_count: 1,
+      },
+      specs,
+    });
+    const html = renderToStaticMarkup(
+      React.createElement(EntityLabelProvider, { data }, React.createElement(CatalogView, { data })),
+    );
+    const visibleText = extractVisibleText(html);
+    const userAttrs = extractUserFacingAttributes(html).join(" | ");
+    expect(visibleText).toContain("Acme Security Scope");
+    expect(visibleText).toContain("Security Scope");
+    expect(visibleText).not.toContain("Unclassified / Invalid");
+    expect(`${visibleText} || ${userAttrs}`).not.toMatch(RAW_SCHEMA_TYPE_RE);
+    expect(visibleText).not.toMatch(/\b(?:SEC|TRUST|TB|OOS)-[A-Z0-9_-]+\b/);
+  });
+});
+
 

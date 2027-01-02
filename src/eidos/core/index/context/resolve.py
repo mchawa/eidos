@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import posixpath
 import re
 import sqlite3
 from collections import defaultdict
@@ -16,6 +15,7 @@ from eidos.core.index.context.globs import (
     _expand_context_file_pattern,
     _has_glob_magic,
     _has_wildcard_glob,
+    _resolve_token_manifest_design_systems,
     split_brace_aware_csv,
 )
 from eidos.core.index.graph.fts_query import (
@@ -35,9 +35,6 @@ from eidos.core.index.graph.storage import (
 from eidos.core.index.graph.traversal import resolve_symbol_or_path_in_db
 from eidos.core.index.sync.code_graph import _CODE_EXTS, _normalize_rel_path
 from eidos.core.workspace.project import (
-    _has_symlink_loop,
-    _safe_is_dir,
-    _safe_is_file,
     _safe_resolve_or_none,
     normalize_repo_rel_path,
 )
@@ -416,6 +413,7 @@ class _SliceBuildState:
     primary_comp_inv_ids: set[str] = field(default_factory=set)
     pol_cap_refs: dict[str, set[str]] = field(default_factory=dict)
     comp_domain_ids: set[str] = field(default_factory=set)
+    explicit_security_id: str | None = None
     entities_src: str = ""
     invariants_src: str = ""
     all_entities_src: str = ""
@@ -541,6 +539,9 @@ class _SliceBuildState:
             self.matched_invariants[eid] = data
             if eid not in self.direct_inv_ids:
                 self.direct_inv_ids.append(eid)
+            self.add_reason(eid, reason)
+        elif etype == "tech/security":
+            self.explicit_security_id = eid
             self.add_reason(eid, reason)
         elif etype in ("product/domain", "design/system"):
             if etype == "product/domain":
@@ -701,6 +702,12 @@ def _resolve_component_seeds(state: _SliceBuildState, component: str | None) -> 
             """,
             (*TASK_SLICE_ENTITY_TYPES, c_clean),
         ).fetchall()
+    if not comp_rows and c_clean.startswith("SEC"):
+        comp_rows = cursor.execute(
+            f"SELECT id, title, type, domain, file_path, data_json FROM {state.entities_src} "
+            "WHERE type = 'tech/security' AND UPPER(id) = ? ORDER BY id ASC;",
+            (c_clean,),
+        ).fetchall()
     if not comp_rows:
         comp_rows = cursor.execute(
             f"""
@@ -722,6 +729,13 @@ def _resolve_component_seeds(state: _SliceBuildState, component: str | None) -> 
             ORDER BY length(e.id) ASC, e.id ASC;
             """,
             (*TASK_SLICE_ENTITY_TYPES, escaped_c),
+        ).fetchall()
+    if not comp_rows and c_clean.startswith("SEC"):
+        comp_rows = cursor.execute(
+            f"SELECT id, title, type, domain, file_path, data_json FROM {state.entities_src} "
+            "WHERE type = 'tech/security' AND UPPER(id) LIKE '%' || ? || '%' ESCAPE '\\' "
+            "ORDER BY length(id) ASC, id ASC;",
+            (escaped_c,),
         ).fetchall()
     for row in comp_rows:
         cid = row["id"]
@@ -820,87 +834,15 @@ def _resolve_file_seeds(state: _SliceBuildState, files: list[str] | str | None) 
                 ).fetchall()
             )
             if not spec_rows and fpath.endswith(".json"):
-                norm_fpath = _normalize_rel_path(fpath).lstrip("/")
-                try:
-                    eidos_rel_prefix = state.index.eidos_dir.resolve().relative_to(resolved_root).as_posix().strip("/")
-                except ValueError:
-                    eidos_rel_prefix = "eidos"
-                for ds_row in cursor.execute(
-                    f"SELECT id, title, type, file_path, data_json FROM {state.entities_src} WHERE type = 'design/system';"
-                ).fetchall():
-                    ds_data = orjson.loads(ds_row["data_json"])
-                    tokens = ds_data.get("tokens") if isinstance(ds_data.get("tokens"), dict) else {}
-                    tok = tokens.get("manifest")
-                    if not isinstance(tok, str) or not tok.strip():
-                        continue
-                    raw_tok = tok.strip().replace("\\", "/")
-                    if (
-                        raw_tok.upper() in ("N/A", "TBD", "NONE")
-                        or "\x00" in raw_tok
-                        or raw_tok.startswith("/")
-                        or Path(raw_tok).is_absolute()
-                        or bool(Path(raw_tok).anchor)
-                        or (len(raw_tok) >= 2 and raw_tok[0].isalpha() and raw_tok[1] == ":")
-                        or ".." in raw_tok.split("/")
-                    ):
-                        continue
-                    norm_tok = _normalize_rel_path(raw_tok).lstrip("/")
-                    if not norm_tok:
-                        continue
-                    ds_fp = _normalize_rel_path(str(ds_row["file_path"] or "")).lstrip("/")
-                    ds_dir = posixpath.dirname(ds_fp)
-                    cand_bases: list[str] = []
-                    if ds_dir:
-                        cand_bases.append(ds_dir)
-                        if eidos_rel_prefix and not ds_fp.startswith(f"{eidos_rel_prefix}/"):
-                            cand_bases.append(f"{eidos_rel_prefix}/{ds_dir}")
-                    if eidos_rel_prefix:
-                        cand_bases.append(eidos_rel_prefix)
-                    cand_bases.append("")
-                    existing_resolved: str | None = None
-                    lexical_cands: list[str] = []
-                    for base in dict.fromkeys(cand_bases):
-                        cand_rel = (
-                            posixpath.normpath(posixpath.join(base, norm_tok)) if base else posixpath.normpath(norm_tok)
-                        )
-                        if cand_rel.startswith("..") or cand_rel == ".":
-                            continue
-                        cand_parts = [seg for seg in cand_rel.split("/") if seg and seg != "."]
-                        if not cand_parts or ".." in cand_parts:
-                            continue
-                        cur = resolved_root
-                        contained = True
-                        for idx_seg, seg in enumerate(cand_parts):
-                            cur = cur / seg
-                            step_res = _safe_resolve_or_none(cur)
-                            if step_res is None or not step_res.is_relative_to(resolved_root):
-                                contained = False
-                                break
-                            if idx_seg < len(cand_parts) - 1 and cur.is_symlink() and not _safe_is_dir(step_res):
-                                contained = False
-                                break
-                            cur = step_res
-                        if not contained or cur == resolved_root:
-                            continue
-                        cand_path = resolved_root / cand_rel
-                        if _has_symlink_loop(cand_path):
-                            continue
-                        if _safe_is_file(cur):
-                            existing_resolved = cur.relative_to(resolved_root).as_posix()
-                            break
-                        if not cand_path.is_symlink():
-                            try:
-                                cand_exists = cand_path.exists() or cur.exists()
-                            except OSError:
-                                cand_exists = True
-                            if not cand_exists:
-                                lexical_cands.append(cand_rel)
-                    if (
-                        (existing_resolved == norm_fpath)
-                        if existing_resolved is not None
-                        else (norm_fpath in lexical_cands)
-                    ):
-                        spec_rows.append(ds_row)
+                spec_rows.extend(
+                    _resolve_token_manifest_design_systems(
+                        state.conn,
+                        state.entities_src,
+                        fpath,
+                        resolved_root=resolved_root,
+                        eidos_dir=getattr(state.index, "eidos_dir", None),
+                    )
+                )
             matches = [
                 {
                     "entity_id": r["id"],

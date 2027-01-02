@@ -125,7 +125,7 @@ def create_spec(
     design_system: str | None = None,
     require_existing_parent: bool = False,
 ) -> Path:
-    """Scaffold a minimal, schema-valid living specification blueprint across the 15 living specification types.
+    """Scaffold a minimal, schema-valid living specification blueprint across the 16 living specification types.
 
     SpecDeltas (DLT-*) are rejected here and must be created via ``create_delta`` / ``eidos delta create``.
     """
@@ -144,6 +144,8 @@ def create_spec(
         "product/system": "system",
         "architecture": "architecture",
         "tech/architecture": "architecture",
+        "security": "security",
+        "tech/security": "security",
         "capability": "capability",
         "product/capability": "capability",
         "domain": "domain",
@@ -235,6 +237,27 @@ def create_spec(
             "archetypes": ["service"],
         }
         body = render_spec_template("product/system", heading=heading)
+
+    elif canonical_key == "security":
+        dest_dir = eidos_dir
+        dest_file = dest_dir / "security.md"
+        fm = {
+            "type": "tech/security",
+            "id": doc_id,
+            "title": title,
+            "status": "draft",
+            "operating_envelope": {
+                "deployment_model": ["service"],
+                "privilege_model": (
+                    "TBD — define execution user, IAM/OS privilege model, "
+                    "and privilege equivalence before marking active."
+                ),
+            },
+            "trusted": [],
+            "trust_boundaries": [],
+            "out_of_scope": [],
+        }
+        body = render_spec_template("tech/security", heading=heading)
 
     elif canonical_key == "architecture":
         dest_dir = eidos_dir / "architecture"
@@ -428,9 +451,10 @@ def create_spec(
         raise ValueError(f"Destination path '{dest_file}' cannot traverse a symbolic link or symlink loop.")
     if not dest_file_resolved.is_relative_to(eidos_resolved) or dest_file_resolved == eidos_resolved:
         raise ValueError(f"Destination file '{dest_file}' escapes '{eidos_dir}'.")
-    if canonical_key == "system":
+    if canonical_key in ("system", "security"):
         if dest_dir_resolved != eidos_resolved:
-            raise ValueError(f"System specification directory '{dest_dir}' must match '{eidos_dir}'.")
+            label = "System" if canonical_key == "system" else "Security"
+            raise ValueError(f"{label} specification directory '{dest_dir}' must match '{eidos_dir}'.")
     else:
         if not dest_dir_resolved.is_relative_to(eidos_resolved) or dest_dir_resolved == eidos_resolved:
             raise ValueError(f"Destination directory '{dest_dir}' must be a subdirectory inside '{eidos_dir}'.")
@@ -444,6 +468,12 @@ def create_spec(
     if doc_id.upper() in existing_by_id:
         existing_p = existing_by_id[doc_id.upper()][0]
         raise FileExistsError(f"Specification document '{doc_id}' already exists at: {existing_p}")
+
+    if canonical_key == "security":
+        existing_security = [(sid, spath) for sid, (spath, dtype, _) in specs_by_id.items() if dtype == "tech/security"]
+        if existing_security:
+            ex_id, ex_path = existing_security[0]
+            raise FileExistsError(f"Singleton tech/security specification '{ex_id}' already exists at: {ex_path}")
 
     if dest_file.exists():
         allow_empty_system_placeholder = False
