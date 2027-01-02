@@ -2223,3 +2223,10 @@ def test_public_surface_cache_sha256_cross_clone_warm_start_and_legacy_fallback(
     assert not rep_b2.is_clean
     assert any("Greeter.greet" in b for b in rep_b2.broken_references)
     assert extract_calls >= 1
+
+    # 3. Verify _lru_cache_put bounds both in-memory caches at _PUBLIC_SURFACE_CACHE_MAX_ENTRIES
+    monkeypatch.setattr(PublicSurfaceValidator, "_PUBLIC_SURFACE_CACHE_MAX_ENTRIES", 1)
+    tiny_cache: dict[str, int] = {}
+    PublicSurfaceValidator._lru_cache_put(tiny_cache, "k1", 1)
+    PublicSurfaceValidator._lru_cache_put(tiny_cache, "k2", 2)
+    assert tiny_cache == {"k2": 2}

@@ -113,6 +113,14 @@ class PublicSurfaceValidator:
     _deserialize_public_surface_entry = staticmethod(_deserialize_public_surface_entry)
 
     @classmethod
+    def _lru_cache_put(cls, cache: dict[Any, Any], key: Any, value: Any) -> None:
+        """Insert ``key`` into an in-memory LRU cache dict, evicting oldest entries at capacity."""
+        cache.pop(key, None)
+        while len(cache) >= cls._PUBLIC_SURFACE_CACHE_MAX_ENTRIES:
+            cache.pop(next(iter(cache)), None)
+        cache[key] = value
+
+    @classmethod
     def hydrate_persistent_cache(cls, db_path: Path) -> int:
         """Batch-hydrate the in-memory Public Surface LRU caches from SQLite public_surface_cache (non-blocking)."""
         from eidos.core.index.graph.storage import load_public_surface_cache
@@ -138,16 +146,10 @@ class PublicSurfaceValidator:
             if parsed is None:
                 continue
             if cache_key not in cls._PUBLIC_SURFACE_SYMBOL_CACHE:
-                while len(cls._PUBLIC_SURFACE_SYMBOL_CACHE) >= cls._PUBLIC_SURFACE_CACHE_MAX_ENTRIES:
-                    oldest_key = next(iter(cls._PUBLIC_SURFACE_SYMBOL_CACHE))
-                    cls._PUBLIC_SURFACE_SYMBOL_CACHE.pop(oldest_key, None)
-                cls._PUBLIC_SURFACE_SYMBOL_CACHE[cache_key] = parsed
+                cls._lru_cache_put(cls._PUBLIC_SURFACE_SYMBOL_CACHE, cache_key, parsed)
                 loaded += 1
             if sha_key is not None and sha_key not in cls._PUBLIC_SURFACE_SHA_CACHE:
-                while len(cls._PUBLIC_SURFACE_SHA_CACHE) >= cls._PUBLIC_SURFACE_CACHE_MAX_ENTRIES:
-                    oldest_sha = next(iter(cls._PUBLIC_SURFACE_SHA_CACHE))
-                    cls._PUBLIC_SURFACE_SHA_CACHE.pop(oldest_sha, None)
-                cls._PUBLIC_SURFACE_SHA_CACHE[sha_key] = parsed
+                cls._lru_cache_put(cls._PUBLIC_SURFACE_SHA_CACHE, sha_key, parsed)
         return loaded
 
     @classmethod
@@ -232,10 +234,7 @@ class PublicSurfaceValidator:
             if sha_cached is not None:
                 cls._PUBLIC_SURFACE_SHA_CACHE.pop(sha_key, None)
                 cls._PUBLIC_SURFACE_SHA_CACHE[sha_key] = sha_cached
-                while len(cls._PUBLIC_SURFACE_SYMBOL_CACHE) >= cls._PUBLIC_SURFACE_CACHE_MAX_ENTRIES:
-                    oldest_key = next(iter(cls._PUBLIC_SURFACE_SYMBOL_CACHE))
-                    cls._PUBLIC_SURFACE_SYMBOL_CACHE.pop(oldest_key, None)
-                cls._PUBLIC_SURFACE_SYMBOL_CACHE[cache_key] = sha_cached
+                cls._lru_cache_put(cls._PUBLIC_SURFACE_SYMBOL_CACHE, cache_key, sha_cached)
                 cls._PENDING_PERSIST_ROWS[str(resolved_file)] = (
                     str(resolved_file),
                     st.st_mtime_ns,
@@ -358,18 +357,11 @@ class PublicSurfaceValidator:
             if pub_reexports:
                 pub_syms.update(pub_reexports)
 
-        while len(cls._PUBLIC_SURFACE_SYMBOL_CACHE) >= cls._PUBLIC_SURFACE_CACHE_MAX_ENTRIES:
-            oldest_key = next(iter(cls._PUBLIC_SURFACE_SYMBOL_CACHE))
-            cls._PUBLIC_SURFACE_SYMBOL_CACHE.pop(oldest_key, None)
-
         pub_result = (pub_syms, pub_clss, pub_meths, pub_cls_meths, pub_bases)
         cmp_result = (cmp_syms, cmp_clss, cmp_meths, cmp_cls_meths, cmp_bases)
-        cls._PUBLIC_SURFACE_SYMBOL_CACHE[cache_key] = (pub_result, cmp_result)
+        cls._lru_cache_put(cls._PUBLIC_SURFACE_SYMBOL_CACHE, cache_key, (pub_result, cmp_result))
         if sha_key is not None:
-            while len(cls._PUBLIC_SURFACE_SHA_CACHE) >= cls._PUBLIC_SURFACE_CACHE_MAX_ENTRIES:
-                oldest_sha = next(iter(cls._PUBLIC_SURFACE_SHA_CACHE))
-                cls._PUBLIC_SURFACE_SHA_CACHE.pop(oldest_sha, None)
-            cls._PUBLIC_SURFACE_SHA_CACHE[sha_key] = (pub_result, cmp_result)
+            cls._lru_cache_put(cls._PUBLIC_SURFACE_SHA_CACHE, sha_key, (pub_result, cmp_result))
         cls._PENDING_PERSIST_ROWS[str(resolved_file)] = (
             str(resolved_file),
             st.st_mtime_ns,

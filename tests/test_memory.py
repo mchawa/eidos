@@ -1991,10 +1991,18 @@ def test_memory_overlaps_remote_query_and_zero_numpy_fallback(tmp_path: Path, mo
     )
     assert any(o["spec_id"] == "POL-CORE-ZERO-AI" and o["method"] == "semantic" for o in sem_audit["spec_overlaps"])
 
-    # 3. Also exercise find_spec("numpy") -> None branch and malformed/NaN/Inf/zero pure-Python vector guards
+    # 3. Also exercise find_spec("numpy") -> None/ValueError and malformed/NaN/Inf/zero/struct.error vector guards
     orig_find_spec = importlib.util.find_spec
     monkeypatch.setattr(
         importlib.util, "find_spec", lambda name, *a, **k: None if name == "numpy" else orig_find_spec(name, *a, **k)
+    )
+    assert ov_mod._try_import_numpy() is None
+    monkeypatch.setattr(
+        importlib.util,
+        "find_spec",
+        lambda name, *a, **k: (
+            (_ for _ in ()).throw(ValueError("blocked")) if name == "numpy" else orig_find_spec(name, *a, **k)
+        ),
     )
     assert ov_mod._try_import_numpy() is None
     assert ov_mod._normalize_vector_tuple(b"") is None
@@ -2003,6 +2011,10 @@ def test_memory_overlaps_remote_query_and_zero_numpy_fallback(tmp_path: Path, mo
     assert ov_mod._normalize_vector_tuple(struct.pack("<2f", float("nan"), 1.0)) is None
     assert ov_mod._normalize_vector_tuple(struct.pack("<2f", float("inf"), 1.0)) is None
     assert ov_mod._normalize_vector(struct.pack("<2f", 0.0, 0.0), None) is None
+    with monkeypatch.context() as mp_err:
+        mp_err.setattr(sem_mod, "unpack_embedding_f32", lambda _b: (_ for _ in ()).throw(struct.error("corrupt")))
+        assert ov_mod._normalize_vector_tuple(blob_a) is None
+        assert ov_mod._normalize_vector(blob_a, np) is None
 
     # 4. Fail-open to lexical/BM25 when remote query embedding returns None (offline) or malformed bytes
     monkeypatch.setattr(sem_remote_mod, "encode_remote_query", lambda *_a, **_kw: None)
