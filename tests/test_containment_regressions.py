@@ -806,7 +806,7 @@ def test_validated_cache_db_and_open_chokepoint_modes(tmp_path: Path, monkeypatc
         mp.setenv("PWD", str(tmp_path))
         with contextlib.closing(open_validated_cache_connection(rel_tok)) as rw_conn:
             assert has_active_entity_views(rw_conn) is True
-            assert rw_conn.execute("SELECT value FROM metadata WHERE key = 'schema_version';").fetchone()[0] == "2.28.0"
+            assert rw_conn.execute("SELECT value FROM metadata WHERE key = 'schema_version';").fetchone()[0] == "2.29.0"
 
     # 3. Read-only mode: default require_current_schema=False accepts minimal DB; require_current_schema=True rejects it
     minimal_db = tmp_path / "minimal.db"
@@ -1110,7 +1110,7 @@ def test_readonly_mount_chokepoint_eval_harness_and_snapshot_fallback(tmp_path: 
 def test_active_entity_and_invariant_views_lifecycle_and_migration(tmp_path: Path) -> None:
     """active_entities/active_invariants SQLite views, parent status inheritance, healing, and 2.27->2.28 migration."""
     assert INACTIVE_ENTITY_STATUSES == ("deprecated", "retired", "archived", "superseded", "rejected")
-    assert SCHEMA_VERSION == "2.28.0"
+    assert SCHEMA_VERSION == "2.29.0"
     assert EMBEDDING_SCHEMA_VERSION == "1"
 
     # 1. Minimal raw DB without init_schema reports has_active_entity_views == False cleanly
@@ -1232,7 +1232,7 @@ def test_active_entity_and_invariant_views_lifecycle_and_migration(tmp_path: Pat
         assert _is_schema_current(conn) is True
         assert conn.execute("SELECT COUNT(*) FROM entities;").fetchone()[0] == len(rows)
 
-        # 4. Schema migration 2.27.0 -> 2.28.0 recreates views, drops stale views, and preserves spec_embeddings
+        # 4. Schema migration 2.27.0 -> 2.29.0 recreates views, drops stale views, and preserves spec_embeddings
         conn.execute("CREATE VIEW stale_legacy_view AS SELECT 1;")
         conn.execute("UPDATE metadata SET value = '2.27.0' WHERE key = 'schema_version';")
         conn.execute(
@@ -1242,7 +1242,7 @@ def test_active_entity_and_invariant_views_lifecycle_and_migration(tmp_path: Pat
         conn.commit()
 
         ensure_cache_schema(conn, db_path=db_path)
-        assert conn.execute("SELECT value FROM metadata WHERE key = 'schema_version';").fetchone()[0] == "2.28.0"
+        assert conn.execute("SELECT value FROM metadata WHERE key = 'schema_version';").fetchone()[0] == "2.29.0"
         assert has_active_entity_views(conn) is True
         views_after = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'view';").fetchall()}
         assert views_after == {"active_entities", "active_invariants"}

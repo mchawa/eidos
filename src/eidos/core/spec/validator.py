@@ -952,6 +952,7 @@ class SpecValidator:
     _CONTRACT_PROTOCOL_VERIFIERS = ContractParityValidator._CONTRACT_PROTOCOL_VERIFIERS
     _PUBLIC_SURFACE_CACHE_MAX_ENTRIES = PublicSurfaceValidator._PUBLIC_SURFACE_CACHE_MAX_ENTRIES
     _PUBLIC_SURFACE_SYMBOL_CACHE = PublicSurfaceValidator._PUBLIC_SURFACE_SYMBOL_CACHE
+    _PUBLIC_SURFACE_SHA_CACHE = PublicSurfaceValidator._PUBLIC_SURFACE_SHA_CACHE
 
     def _validate_design_systems(self, report: ValidationReport, root_dir: Path) -> None:
         validate_design_systems(report, root_dir)

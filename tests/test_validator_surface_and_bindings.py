@@ -1993,16 +1993,20 @@ def test_persistent_public_surface_symbol_cache_hit_invalidation_and_nonblocking
 
     db_path = eidos_dir / ".cache" / "index.db"
     PublicSurfaceValidator._PUBLIC_SURFACE_SYMBOL_CACHE.clear()
+    PublicSurfaceValidator._PUBLIC_SURFACE_SHA_CACHE.clear()
     PublicSurfaceValidator._PENDING_PERSIST_ROWS.clear()
 
-    # 1. Cold run parses AST and persists to public_surface_cache
+    # 1. Cold run parses AST and persists to public_surface_cache (including sha256)
     rep1 = SpecValidator().validate_directory(eidos_dir, check_import_boundaries=False)
     assert rep1.is_clean, f"Cold validate failed: {rep1.schema_errors} / {rep1.broken_references}"
     rows = load_public_surface_cache(db_path)
     assert str(src_file.resolve()) in rows
+    assert len(rows[str(src_file.resolve())]) == 5
+    assert len(rows[str(src_file.resolve())][4]) == 64
 
-    # 2. Clear in-memory cache; warm run hydrates from SQLite with zero AstGrepIndexer.extract_symbols calls
+    # 2. Clear in-memory caches; warm run hydrates from SQLite with zero AstGrepIndexer.extract_symbols calls
     PublicSurfaceValidator._PUBLIC_SURFACE_SYMBOL_CACHE.clear()
+    PublicSurfaceValidator._PUBLIC_SURFACE_SHA_CACHE.clear()
     PublicSurfaceValidator._PENDING_PERSIST_ROWS.clear()
     orig_extract = AstGrepIndexer.extract_symbols
     extract_calls = 0
@@ -2035,6 +2039,7 @@ def test_persistent_public_surface_symbol_cache_hit_invalidation_and_nonblocking
     assert PublicSurfaceValidator._deserialize_public_surface_entry("[1]") is None
     save_public_surface_cache(db_path, [(str(src_file.resolve()), 1, 1, "1", "corrupt")])
     PublicSurfaceValidator._PUBLIC_SURFACE_SYMBOL_CACHE.clear()
+    PublicSurfaceValidator._PUBLIC_SURFACE_SHA_CACHE.clear()
     assert PublicSurfaceValidator.hydrate_persistent_cache(db_path) == 0
     save_public_surface_cache(db_path, [], deleted_keys=[str(src_file.resolve())])
     assert str(src_file.resolve()) not in load_public_surface_cache(db_path)
@@ -2050,6 +2055,7 @@ def test_persistent_public_surface_symbol_cache_hit_invalidation_and_nonblocking
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             PublicSurfaceValidator._PUBLIC_SURFACE_SYMBOL_CACHE.clear()
+            PublicSurfaceValidator._PUBLIC_SURFACE_SHA_CACHE.clear()
             PublicSurfaceValidator._PENDING_PERSIST_ROWS.clear()
             t0 = time.monotonic()
             rep4 = SpecValidator().validate_directory(eidos_dir, check_import_boundaries=False)
@@ -2059,3 +2065,168 @@ def test_persistent_public_surface_symbol_cache_hit_invalidation_and_nonblocking
         finally:
             fcntl.flock(fd, fcntl.LOCK_UN)
             os.close(fd)
+
+
+def test_public_surface_cache_sha256_cross_clone_warm_start_and_legacy_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify public_surface_cache sha256 warm-start hits across different paths/mtimes and legacy 5-column read fallback."""
+    import hashlib
+    import os
+    import shutil
+    import sqlite3
+    import time
+
+    from eidos.core.index.ast.indexer import AstGrepIndexer
+    from eidos.core.index.graph.storage import (
+        ensure_cache_schema,
+        load_public_surface_cache,
+        open_cache_connection,
+        save_public_surface_cache,
+    )
+    from eidos.core.spec.surface_validator import PUBLIC_SURFACE_EXTRACTOR_VERSION, PublicSurfaceValidator
+
+    # 1. Storage 5-tuple & 6-tuple roundtrip + legacy 5-column schema read fallback (filtered & unfiltered)
+    roundtrip_db = tmp_path / "roundtrip.db"
+    conn = open_cache_connection(roundtrip_db)
+    ensure_cache_schema(conn)
+    conn.close()
+    save_public_surface_cache(
+        roundtrip_db,
+        [
+            ("/builder/a.py", 100, 50, PUBLIC_SURFACE_EXTRACTOR_VERSION, '{"p":[]}', "abc123"),
+            ("/builder/b.py", 200, 60, PUBLIC_SURFACE_EXTRACTOR_VERSION, '{"p":[]}'),
+        ],
+    )
+    loaded = load_public_surface_cache(roundtrip_db)
+    assert loaded["/builder/a.py"] == (100, 50, PUBLIC_SURFACE_EXTRACTOR_VERSION, '{"p":[]}', "abc123")
+    assert loaded["/builder/b.py"] == (200, 60, PUBLIC_SURFACE_EXTRACTOR_VERSION, '{"p":[]}', "")
+
+    legacy_db = tmp_path / "legacy_5col.db"
+    lconn = open_cache_connection(legacy_db)
+    ensure_cache_schema(lconn)
+    lconn.execute("DROP TABLE public_surface_cache;")
+    lconn.execute(
+        """
+        CREATE TABLE public_surface_cache (
+            file_path TEXT PRIMARY KEY,
+            mtime_ns INTEGER NOT NULL,
+            st_size INTEGER NOT NULL,
+            extractor_version TEXT NOT NULL,
+            payload_json TEXT NOT NULL
+        );
+        """
+    )
+    lconn.execute(
+        "INSERT INTO public_surface_cache VALUES ('/old/mod.py', 42, 99, ?, '{\"p\":[]}');",
+        (PUBLIC_SURFACE_EXTRACTOR_VERSION,),
+    )
+    lconn.commit()
+    lconn.close()
+    assert load_public_surface_cache(legacy_db) == {
+        "/old/mod.py": (42, 99, PUBLIC_SURFACE_EXTRACTOR_VERSION, '{"p":[]}', "")
+    }
+    assert load_public_surface_cache(legacy_db, extractor_version=PUBLIC_SURFACE_EXTRACTOR_VERSION) == {
+        "/old/mod.py": (42, 99, PUBLIC_SURFACE_EXTRACTOR_VERSION, '{"p":[]}', "")
+    }
+
+    # Non-missing-column OperationalError must NOT retry the 5-col fallback and fails open cleanly to {}
+    broken_calls = 0
+
+    class _BrokenConn:
+        def execute(self, *_a: object, **_kw: object) -> object:
+            nonlocal broken_calls
+            broken_calls += 1
+            raise sqlite3.OperationalError("database disk image is malformed")
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr("eidos.core.index.graph.storage.open_cache_connection", lambda *_a, **_kw: _BrokenConn())
+    assert load_public_surface_cache(legacy_db) == {}
+    assert broken_calls == 1
+    monkeypatch.undo()
+
+    # 2. Cross-clone warm-start: Clone A builds cache, snapshot copied to Clone B with different path & mtime_ns
+    def _build_clone(root: Path) -> tuple[Path, Path]:
+        eidos_dir = root / "eidos"
+        (eidos_dir / "architecture" / "containers").mkdir(parents=True)
+        (eidos_dir / "architecture" / "components").mkdir(parents=True)
+        (root / "src" / "pkg").mkdir(parents=True)
+        src_file = root / "src" / "pkg" / "greeter.py"
+        src_file.write_text(
+            "class Greeter:\n    def greet(self, name: str) -> str:\n        return name\n", encoding="utf-8"
+        )
+        (eidos_dir / "architecture" / "containers" / "core.md").write_text(
+            "---\ntype: tech/container\nid: CNT-CORE\ntitle: Core\nstatus: active\n"
+            "container_type: library\nruntime: Python\nsource_path: src/pkg\n---\n# Core\n\n## Public Surface\n* `Greeter`\n",
+            encoding="utf-8",
+        )
+        (eidos_dir / "architecture" / "components" / "greeter.md").write_text(
+            "---\ntype: tech/component\nid: CMP-GREETER\ntitle: Greeter\nstatus: active\n"
+            "container: CNT-CORE\nsource_path: src/pkg/greeter.py\n---\n# Greeter\n\n## Public Surface\n* `Greeter.greet()`\n",
+            encoding="utf-8",
+        )
+        return eidos_dir, src_file
+
+    eidos_a, src_a = _build_clone(tmp_path / "clone_a")
+    eidos_b, src_b = _build_clone(tmp_path / "clone_b")
+    os.utime(src_b, ns=(time.time_ns() + 10_000_000_000, time.time_ns() + 10_000_000_000))
+
+    PublicSurfaceValidator._PUBLIC_SURFACE_SYMBOL_CACHE.clear()
+    PublicSurfaceValidator._PUBLIC_SURFACE_SHA_CACHE.clear()
+    PublicSurfaceValidator._PENDING_PERSIST_ROWS.clear()
+    rep_a = SpecValidator().validate_directory(eidos_a, check_import_boundaries=False)
+    assert rep_a.is_clean
+
+    # Simulate remote snapshot pulled into Clone B (including cross-OS Windows path normalization)
+    db_a = eidos_a / ".cache" / "index.db"
+    db_b = eidos_b / ".cache" / "index.db"
+    db_b.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(db_a, db_b)
+    # Rewrite stored path to a Windows-style builder path so only sha256 fallback can match
+    rows_a = load_public_surface_cache(db_b)
+    mtime_a, size_a, ver_a, payload_a, sha_a = rows_a[str(src_a.resolve())]
+    assert sha_a == hashlib.sha256(src_b.read_bytes()).hexdigest()
+    save_public_surface_cache(
+        db_b,
+        [(r"C:\ci-worker\repo\src\pkg\greeter.py", mtime_a, size_a, ver_a, payload_a, sha_a)],
+        deleted_keys=[str(src_a.resolve())],
+    )
+
+    PublicSurfaceValidator._PUBLIC_SURFACE_SYMBOL_CACHE.clear()
+    PublicSurfaceValidator._PUBLIC_SURFACE_SHA_CACHE.clear()
+    PublicSurfaceValidator._PENDING_PERSIST_ROWS.clear()
+
+    extract_calls = 0
+    orig_extract = AstGrepIndexer.extract_symbols
+
+    def _spy_extract(self, *args, **kwargs):
+        nonlocal extract_calls
+        extract_calls += 1
+        return orig_extract(self, *args, **kwargs)
+
+    monkeypatch.setattr(AstGrepIndexer, "extract_symbols", _spy_extract)
+    rep_b = SpecValidator().validate_directory(eidos_b, check_import_boundaries=False)
+    assert rep_b.is_clean
+    assert extract_calls == 0, "Expected sha256 fallback warm-start hit across clone paths/mtimes with zero AST parses!"
+
+    # Subsequent run also finds Clone B's local path persisted with matching mtime_ns and sha256
+    rows_b = load_public_surface_cache(db_b)
+    assert str(src_b.resolve()) in rows_b
+    assert rows_b[str(src_b.resolve())][4] == sha_a
+
+    # Editing Clone B file changes content sha256 and catches drift immediately
+    src_b.write_text("class Greeter:\n    def wave(self) -> str:\n        return 'hi'\n", encoding="utf-8")
+    os.utime(src_b, ns=(time.time_ns() + 20_000_000_000, time.time_ns() + 20_000_000_000))
+    rep_b2 = SpecValidator().validate_directory(eidos_b, check_import_boundaries=False)
+    assert not rep_b2.is_clean
+    assert any("Greeter.greet" in b for b in rep_b2.broken_references)
+    assert extract_calls >= 1
+
+    # 3. Verify _lru_cache_put bounds both in-memory caches at _PUBLIC_SURFACE_CACHE_MAX_ENTRIES
+    monkeypatch.setattr(PublicSurfaceValidator, "_PUBLIC_SURFACE_CACHE_MAX_ENTRIES", 1)
+    tiny_cache: dict[str, int] = {}
+    PublicSurfaceValidator._lru_cache_put(tiny_cache, "k1", 1)
+    PublicSurfaceValidator._lru_cache_put(tiny_cache, "k2", 2)
+    assert tiny_cache == {"k2": 2}

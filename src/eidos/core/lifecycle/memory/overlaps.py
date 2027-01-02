@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import importlib.util
 import logging
+import math
 import sqlite3
 import struct
 from pathlib import Path
@@ -30,6 +32,63 @@ _ACTIVE_SPEC_ENTITY_SQL = (
 )
 
 
+def _try_import_numpy() -> Any | None:
+    """Lazily import ``numpy`` when installed, returning ``None`` on zero-ML environments."""
+    try:
+        if importlib.util.find_spec("numpy") is None:
+            return None
+        import numpy as np
+    except (ImportError, ValueError):
+        return None
+    return np
+
+
+def _normalize_vector_tuple(blob: bytes | bytearray | memoryview) -> tuple[float, ...] | None:
+    """Unpack and L2-normalize a float32 BLOB using pure Python (zero numpy requirement)."""
+    from eidos.core.index.semantic import unpack_embedding_f32
+
+    try:
+        vals = unpack_embedding_f32(bytes(blob))
+        if not vals:
+            return None
+        norm = math.sqrt(math.fsum(x * x for x in vals))
+    except (ValueError, OverflowError, TypeError, struct.error):
+        return None
+    if not math.isfinite(norm) or norm <= 1e-12:
+        return None
+    return tuple(x / norm for x in vals)
+
+
+def _normalize_vector(blob: bytes | bytearray | memoryview, np_mod: Any | None) -> tuple[Any, int] | None:
+    """Unpack and L2-normalize ``blob`` via numpy when available or pure-Python float tuples otherwise."""
+    from eidos.core.index.semantic import unpack_embedding_f32
+
+    if np_mod is not None:
+        try:
+            vec = np_mod.asarray(unpack_embedding_f32(bytes(blob)), dtype=np_mod.float32)
+        except (ValueError, TypeError, struct.error):
+            return None
+        dim = int(vec.shape[0])
+        v_norm = float(np_mod.linalg.norm(vec))
+        if dim == 0 or not math.isfinite(v_norm) or v_norm <= 1e-12:
+            return None
+        return vec / v_norm, dim
+
+    norm_tup = _normalize_vector_tuple(blob)
+    if norm_tup is None:
+        return None
+    return norm_tup, len(norm_tup)
+
+
+def _dot_vectors(a: Any, b: Any) -> float:
+    """Compute dot product for either numpy float32 vectors or pure-Python float tuples."""
+    if isinstance(a, tuple) or isinstance(b, tuple):
+        return math.fsum(float(x) * float(y) for x, y in zip(a, b, strict=False))
+    import numpy as np
+
+    return float(np.dot(a, b))
+
+
 def _load_normalized_spec_embeddings(
     conn: Any,
     *,
@@ -37,9 +96,7 @@ def _load_normalized_spec_embeddings(
     expected_blob_len: int | None = None,
 ) -> list[tuple[str, str, str, str, Any]] | None:
     """Load and L2-normalize ``spec_embeddings`` rows when the semantic index is complete and consistent."""
-    import numpy as np
-
-    from eidos.core.index.semantic import HARRIER_MODEL_ID, is_semantic_index_complete, unpack_embedding_f32
+    from eidos.core.index.semantic import HARRIER_MODEL_ID, is_semantic_index_complete
 
     if not is_semantic_index_complete(conn):
         return None
@@ -78,6 +135,7 @@ def _load_normalized_spec_embeddings(
     if len(rows) < expected_count:
         return None
 
+    np_mod = _try_import_numpy()
     expected_dim: int | None = (expected_blob_len // 4) if expected_blob_len is not None else None
     out: list[tuple[str, str, str, str, Any]] = []
     for row in rows:
@@ -86,16 +144,13 @@ def _load_normalized_spec_embeddings(
             return None
         if expected_blob_len is not None and len(blob) != expected_blob_len:
             return None
-        try:
-            vec = np.asarray(unpack_embedding_f32(blob), dtype=np.float32)
-        except (ValueError, TypeError, struct.error):
+        normed = _normalize_vector(blob, np_mod)
+        if normed is None:
             return None
+        unit_vec, dim = normed
         if expected_dim is None:
-            expected_dim = int(vec.shape[0])
-        elif int(vec.shape[0]) != expected_dim:
-            return None
-        v_norm = float(np.linalg.norm(vec))
-        if v_norm <= 1e-12:
+            expected_dim = dim
+        elif dim != expected_dim:
             return None
         out.append(
             (
@@ -103,7 +158,7 @@ def _load_normalized_spec_embeddings(
                 str(row["type"]),
                 str(row["title"] or row["entity_id"]),
                 str(row["file_path"] or ""),
-                vec / v_norm,
+                unit_vec,
             )
         )
     return out
@@ -116,45 +171,29 @@ def _scan_precomputed_semantic_overlaps(
     *,
     exclude_id: str | None = None,
 ) -> dict[str, list[dict[str, Any]]] | None:
-    """Scan pre-computed ``spec_embeddings`` BLOBs (encoding only 1 query) without ever re-embedding specs."""
-    try:
-        import numpy as np
-
-        from eidos.core.index.semantic import (
-            get_semantic_engine,
-            is_semantic_index_complete,
-            unpack_embedding_f32,
-        )
-    except ImportError:  # pragma: no cover
-        return None
+    """Scan pre-computed ``spec_embeddings`` BLOBs (encoding only 1 query via local or remote embedder)."""
+    from eidos.core.index.semantic import encode_semantic_query, is_semantic_index_complete
 
     if not is_semantic_index_complete(conn):
         return None
-    engine = get_semantic_engine(eidos_dir)
-    if engine is None:
+    q_blob = encode_semantic_query(query_text, eidos_dir=eidos_dir)
+    if not q_blob or len(q_blob) % 4 != 0:
         return None
 
-    try:
-        q_blob = engine.encode_texts([query_text], is_query=True)[0]
-        expected_blob_len = len(q_blob)
-        q_vec = np.asarray(unpack_embedding_f32(q_blob), dtype=np.float32)
-        q_norm = float(np.linalg.norm(q_vec))
-        if q_norm <= 1e-12:
-            return None
-        q_vec = q_vec / q_norm
-    except Exception as exc:  # pragma: no cover
-        # onnxruntime pybind11 and tokenizers Rust FFI exceptions inherit directly from Exception
-        _logger.debug("Semantic query encoding failed during memory overlap scan; falling back to lexical: %s", exc)
+    np_mod = _try_import_numpy()
+    normed_q = _normalize_vector(q_blob, np_mod)
+    if normed_q is None:
         return None
+    q_vec, _q_dim = normed_q
 
-    loaded = _load_normalized_spec_embeddings(conn, exclude_id=exclude_id, expected_blob_len=expected_blob_len)
+    loaded = _load_normalized_spec_embeddings(conn, exclude_id=exclude_id, expected_blob_len=len(q_blob))
     if loaded is None:
         return None
 
     dup_memories: list[dict[str, Any]] = []
     spec_overlaps: list[dict[str, Any]] = []
     for eid, etype, etitle, epath, uvec in loaded:
-        cos = float(np.dot(uvec, q_vec))
+        cos = _dot_vectors(uvec, q_vec)
         if etype == "agent/memory" and cos >= DUP_MEMORY_SEMANTIC_THRESHOLD:
             dup_memories.append(
                 {
@@ -383,8 +422,6 @@ def _audit_overlaps_for_active_memories(
     # Fast pre-computed semantic BLOB scan (0 ONNX inference calls!) when embeddings are complete
     if use_semantic:
         try:
-            import numpy as np
-
             loaded = _load_normalized_spec_embeddings(conn)
             if loaded is not None:
                 active_ids = {e["id"] for e in active_entries}
@@ -402,7 +439,7 @@ def _audit_overlaps_for_active_memories(
                     dup_pairs: list[dict[str, Any]] = []
                     for i in range(len(mem_vecs)):
                         for j in range(i + 1, len(mem_vecs)):
-                            cos = float(np.dot(mem_vecs[i][2], mem_vecs[j][2]))
+                            cos = _dot_vectors(mem_vecs[i][2], mem_vecs[j][2])
                             if cos >= DUP_MEMORY_SEMANTIC_THRESHOLD:
                                 a_id, b_id = sorted((mem_vecs[i][0], mem_vecs[j][0]))
                                 dup_pairs.append(
@@ -411,7 +448,7 @@ def _audit_overlaps_for_active_memories(
                     spec_overlaps: list[dict[str, Any]] = []
                     for mid, _mtitle, mvec in mem_vecs:
                         for sid, stype, stitle, svec in spec_vecs:
-                            cos = float(np.dot(mvec, svec))
+                            cos = _dot_vectors(mvec, svec)
                             if cos >= SPEC_OVERLAP_SEMANTIC_THRESHOLD:
                                 spec_overlaps.append(
                                     {

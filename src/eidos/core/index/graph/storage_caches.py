@@ -10,7 +10,7 @@ import contextlib
 import copy
 import hashlib
 import sqlite3
-from collections.abc import Generator
+from collections.abc import Generator, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -293,39 +293,66 @@ def load_public_surface_cache(
     db_path: Path,
     *,
     extractor_version: str | None = None,
-) -> dict[str, tuple[int, int, str, str]]:
+) -> dict[str, tuple[int, int, str, str, str]]:
     """Load cached Public Surface AST symbol rows from ``db_path`` without blocking on DDL locks."""
-    cached_rows: dict[str, tuple[int, int, str, str]] = {}
+    cached_rows: dict[str, tuple[int, int, str, str, str]] = {}
     with _opportunistic_cache_read(db_path) as conn:
         if conn is not None:
-            if extractor_version is not None:
-                cursor = conn.execute(
-                    "SELECT file_path, mtime_ns, st_size, extractor_version, payload_json "
-                    "FROM public_surface_cache WHERE extractor_version = ?;",
-                    (extractor_version,),
-                )
-            else:
-                cursor = conn.execute(
-                    "SELECT file_path, mtime_ns, st_size, extractor_version, payload_json FROM public_surface_cache;"
-                )
-            for row in cursor:
-                cached_rows[str(row["file_path"])] = (
-                    int(row["mtime_ns"]),
-                    int(row["st_size"]),
-                    str(row["extractor_version"]),
-                    str(row["payload_json"]),
-                )
+            try:
+                if extractor_version is not None:
+                    cursor = conn.execute(
+                        "SELECT file_path, mtime_ns, st_size, extractor_version, payload_json, sha256 "
+                        "FROM public_surface_cache WHERE extractor_version = ?;",
+                        (extractor_version,),
+                    )
+                else:
+                    cursor = conn.execute(
+                        "SELECT file_path, mtime_ns, st_size, extractor_version, payload_json, sha256 "
+                        "FROM public_surface_cache;"
+                    )
+                for row in cursor:
+                    cached_rows[str(row["file_path"])] = (
+                        int(row["mtime_ns"]),
+                        int(row["st_size"]),
+                        str(row["extractor_version"]),
+                        str(row["payload_json"]),
+                        str(row["sha256"] or ""),
+                    )
+            except sqlite3.OperationalError as exc:
+                if "no such column" not in str(exc).lower():
+                    raise
+                if extractor_version is not None:
+                    cursor = conn.execute(
+                        "SELECT file_path, mtime_ns, st_size, extractor_version, payload_json "
+                        "FROM public_surface_cache WHERE extractor_version = ?;",
+                        (extractor_version,),
+                    )
+                else:
+                    cursor = conn.execute(
+                        "SELECT file_path, mtime_ns, st_size, extractor_version, payload_json FROM public_surface_cache;"
+                    )
+                for row in cursor:
+                    cached_rows[str(row["file_path"])] = (
+                        int(row["mtime_ns"]),
+                        int(row["st_size"]),
+                        str(row["extractor_version"]),
+                        str(row["payload_json"]),
+                        "",
+                    )
     return cached_rows
 
 
 def save_public_surface_cache(
     db_path: Path,
-    to_upsert: list[tuple[str, int, int, str, str]],
+    to_upsert: Sequence[tuple[str, int, int, str, str] | tuple[str, int, int, str, str, str]],
     deleted_keys: list[str] | None = None,
 ) -> None:
     """Opportunistically upsert and prune ``public_surface_cache`` entries without blocking on contended locks."""
     if not to_upsert and not deleted_keys:
         return
+    normalized: list[tuple[str, int, int, str, str, str]] = [
+        (r[0], r[1], r[2], r[3], r[4], r[5] if len(r) >= 6 else "") for r in to_upsert
+    ]
     with _opportunistic_cache_write(db_path) as conn:
         if conn is None:
             return
@@ -334,14 +361,14 @@ def save_public_surface_cache(
                 "DELETE FROM public_surface_cache WHERE file_path = ?;",
                 [(k,) for k in deleted_keys],
             )
-        if to_upsert:
+        if normalized:
             conn.executemany(
                 """
                 INSERT OR REPLACE INTO public_surface_cache
-                (file_path, mtime_ns, st_size, extractor_version, payload_json)
-                VALUES (?, ?, ?, ?, ?);
+                (file_path, mtime_ns, st_size, extractor_version, payload_json, sha256)
+                VALUES (?, ?, ?, ?, ?, ?);
                 """,
-                to_upsert,
+                normalized,
             )
 
 

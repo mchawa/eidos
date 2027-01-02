@@ -71,7 +71,7 @@ class _StubIndex:
         self.calls.append("status")
         return {
             "db_path": "/tmp/demo/eidos/.cache/index.db",
-            "schema_version": "2.28.0",
+            "schema_version": "2.29.0",
             "db_size_bytes": 4096,
             "is_dirty": False,
             "dirty_check_latency_ms": 0.4,
