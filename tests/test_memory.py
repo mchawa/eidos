@@ -1896,3 +1896,125 @@ def test_memory_freshness_resolves_squash_merge_and_guards_shallow_boundary(tmp_
         sym_eidos = None
     if sym_eidos is not None:
         assert _resolve_squash_merge_baseline(repo, repo, sym_eidos, branch_sha, "HEAD") is None
+
+
+def test_memory_overlaps_remote_query_and_zero_numpy_fallback(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify detect_memory_overlaps and audit_memories work via remote query embedding and pure-Python fallback without numpy."""
+    import importlib.util
+    import struct
+    import sys
+
+    import eidos.core.index.semantic as sem_mod
+    import eidos.core.index.semantic.remote as sem_remote_mod
+    import eidos.core.lifecycle.memory.overlaps as ov_mod
+    from eidos.core.index.graph.graph_index import get_architectural_index
+    from eidos.core.index.semantic import HARRIER_MODEL_ID
+
+    repo, eidos_dir, _head = _setup_memory_repo(tmp_path, name="remote_overlap_repo")
+    today = date(2026, 12, 26)
+
+    res1 = add_memory(
+        eidos_dir,
+        title="SQLite WAL checkpoint discipline",
+        category="feedback",
+        summary="Always serialize schema updates under advisory lock.",
+        guidance="Acquire index.db.lock before running DDL migrations.",
+        why="Prevents SQLITE_BUSY under concurrent processes.",
+        entities=["CMP-CORE-DB"],
+        today=today,
+        use_semantic=False,
+    )
+    res2 = add_memory(
+        eidos_dir,
+        title="Serialize SQLite schema migrations",
+        category="feedback",
+        summary="Hold index.db.lock during DDL transactions.",
+        guidance="Wrap schema updates in advisory file lock and BEGIN IMMEDIATE.",
+        why="Avoids lock contention.",
+        entities=["CMP-CORE-DB"],
+        today=today,
+        use_semantic=False,
+    )
+    mem1_id = res1["id"]
+    mem2_id = res2["id"]
+
+    idx = get_architectural_index(repo_root=repo, eidos_dir=eidos_dir)
+    idx.sync(force=True)
+    conn = idx._get_connection()
+
+    blob_a = struct.pack("<4f", 1.0, 0.0, 0.0, 0.0)
+    blob_b = struct.pack("<4f", 0.0, 1.0, 0.0, 0.0)
+    for row in conn.execute(
+        "SELECT id, type, embed_sha256 FROM entities WHERE id IN (SELECT entity_id FROM specs_fts);"
+    ).fetchall():
+        blob = blob_a if row["id"] in (mem1_id, mem2_id, "POL-CORE-ZERO-AI") else blob_b
+        conn.execute(
+            "INSERT OR REPLACE INTO spec_embeddings (entity_id, content_sha256, model_id, embedding) VALUES (?, ?, ?, ?);",
+            (row["id"], row["embed_sha256"] or "sha", HARRIER_MODEL_ID, blob),
+        )
+    conn.commit()
+
+    # 1. Local ONNX absent + remote query encoder active + numpy absent (sys.modules["numpy"] = None)
+    remote_calls: list[str] = []
+    monkeypatch.setattr(sem_mod, "get_semantic_engine", lambda _d: None)
+    monkeypatch.setattr(
+        sem_remote_mod,
+        "encode_remote_query",
+        lambda text, _ed, **_kw: (remote_calls.append(text), blob_a)[1],
+    )
+    monkeypatch.setitem(sys.modules, "numpy", None)
+    assert ov_mod._try_import_numpy() is None
+
+    sem_ov = detect_memory_overlaps(
+        eidos_dir,
+        "Unrelated lexical query",
+        "Completely different wording",
+        exclude_id=mem2_id,
+        use_semantic=True,
+    )
+    assert remote_calls, (
+        "Expected detect_memory_overlaps to route query through encode_semantic_query -> remote fallback"
+    )
+    assert any(
+        d["id"] == mem1_id and d["method"] == "semantic" and d["score"] == 1.0 for d in sem_ov["duplicate_memories"]
+    )
+    assert any(
+        o["id"] == "POL-CORE-ZERO-AI" and o["method"] == "semantic" and o["score"] == 1.0
+        for o in sem_ov["spec_overlaps"]
+    )
+
+    # 2. audit_memories works semantically with zero numpy and zero ONNX/network calls
+    sem_audit = audit_memories(eidos_dir, check_overlaps=True, use_semantic=True, today=today)
+    assert any(
+        p["method"] == "semantic" and {p["memory_a"], p["memory_b"]} == {mem1_id, mem2_id}
+        for p in sem_audit["duplicate_pairs"]
+    )
+    assert any(o["spec_id"] == "POL-CORE-ZERO-AI" and o["method"] == "semantic" for o in sem_audit["spec_overlaps"])
+
+    # 3. Also exercise find_spec("numpy") -> None branch and malformed/NaN/Inf/zero pure-Python vector guards
+    orig_find_spec = importlib.util.find_spec
+    monkeypatch.setattr(
+        importlib.util, "find_spec", lambda name, *a, **k: None if name == "numpy" else orig_find_spec(name, *a, **k)
+    )
+    assert ov_mod._try_import_numpy() is None
+    assert ov_mod._normalize_vector_tuple(b"") is None
+    assert ov_mod._normalize_vector_tuple(b"\x01\x02\x03") is None
+    assert ov_mod._normalize_vector_tuple(struct.pack("<2f", 0.0, 0.0)) is None
+    assert ov_mod._normalize_vector_tuple(struct.pack("<2f", float("nan"), 1.0)) is None
+    assert ov_mod._normalize_vector_tuple(struct.pack("<2f", float("inf"), 1.0)) is None
+    assert ov_mod._normalize_vector(struct.pack("<2f", 0.0, 0.0), None) is None
+
+    # 4. Fail-open to lexical/BM25 when remote query embedding returns None (offline) or malformed bytes
+    monkeypatch.setattr(sem_remote_mod, "encode_remote_query", lambda *_a, **_kw: None)
+    assert ov_mod._scan_precomputed_semantic_overlaps(conn, eidos_dir, "query") is None
+    monkeypatch.setattr(sem_remote_mod, "encode_remote_query", lambda *_a, **_kw: b"\x00\x01")
+    assert ov_mod._scan_precomputed_semantic_overlaps(conn, eidos_dir, "query") is None
+    bm25_fallback = detect_memory_overlaps(
+        eidos_dir,
+        "Never call remote OpenAI Anthropic Gemini LLM APIs",
+        "Deterministic offline CLI commands must never invoke remote OpenAI Anthropic or Gemini LLM APIs.",
+        use_semantic=True,
+    )
+    assert any(
+        o["id"] == "POL-CORE-ZERO-AI" and o["method"] in ("bm25", "lexical") for o in bm25_fallback["spec_overlaps"]
+    )

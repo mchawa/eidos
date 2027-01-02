@@ -1324,7 +1324,7 @@ class StorageCachesStateMachine(RuleBasedStateMachine):
         self.spec_val_model: dict[str, tuple[int, str, str, str]] = {}
         self.test_bind_model: dict[str, tuple[int, str, str, str]] = {}
         self.test_bind_saved_nonempty: bool = False
-        self.pub_surf_model: dict[str, tuple[int, int, str, str]] = {}
+        self.pub_surf_model: dict[str, tuple[int, int, str, str, str]] = {}
         self.active_extractor_ver: str = _EXTRACTOR_VERS[0]
         self.seen_extractor_vers: set[str] = {_EXTRACTOR_VERS[0]}
         self.mem_fresh_model: dict[str, tuple[str, str, str, str, str]] = {}
@@ -1449,11 +1449,15 @@ class StorageCachesStateMachine(RuleBasedStateMachine):
         include_overlap: bool,
     ) -> None:
         self._seq += 1
-        rows: list[tuple[str, int, int, str, str]] = []
+        rows: list[tuple[str, int, int, str, str] | tuple[str, int, int, str, str, str]] = []
         for i, (k, mtime, size, use_active) in enumerate(upserts):
             ver = self.active_extractor_ver if use_active else _EXTRACTOR_VERS[(self._seq + i) % len(_EXTRACTOR_VERS)]
             self.seen_extractor_vers.add(ver)
-            rows.append((k, mtime, size, ver, json.dumps([f"sym_{self._seq}_{i}"])))
+            payload = json.dumps([f"sym_{self._seq}_{i}"])
+            if (self._seq + i) % 2 == 0:
+                rows.append((k, mtime, size, ver, payload, f"sha_{self._seq}_{i}"))
+            else:
+                rows.append((k, mtime, size, ver, payload))
         effective_deleted = list(deleted_keys)
         if include_overlap and rows and rows[0][0] not in effective_deleted:
             effective_deleted.append(rows[0][0])
@@ -1464,8 +1468,9 @@ class StorageCachesStateMachine(RuleBasedStateMachine):
             _CACHES_OBSERVED_SIGNALS.add("overlap_public_surface")
         for k in effective_deleted:
             self.pub_surf_model.pop(k, None)
-        for k, mtime, size, ver, payload in rows:
-            self.pub_surf_model[k] = (mtime, size, ver, payload)
+        for row in rows:
+            sha = row[5] if len(row) >= 6 else ""
+            self.pub_surf_model[row[0]] = (row[1], row[2], row[3], row[4], sha)
         _CACHES_OBSERVED_SIGNALS.add("save_public_surface")
 
     @rule(idx=st.integers(min_value=0, max_value=1))

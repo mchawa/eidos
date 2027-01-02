@@ -28,7 +28,7 @@ def is_active_entity_status(status: Any) -> bool:
 
 
 # Canonical schema version shared across ArchitecturalIndex, SpecValidator, and DriftDetector (DLT-2026-230).
-SCHEMA_VERSION = "2.28.0"
+SCHEMA_VERSION = "2.29.0"
 
 # Independent embedding format version (DLT-2026-179, DEC-INDEX-PRESERVE-EMBEDDINGS-ON-SCHEMA-MIGRATION).
 # Bump whenever spec_embeddings DDL, Harrier model/revision/dim/truncation/prompt, normalization/dtype,
@@ -130,7 +130,8 @@ _CACHE_SCHEMA_STATEMENTS: tuple[str, ...] = (
     mtime_ns INTEGER NOT NULL,
     st_size INTEGER NOT NULL,
     extractor_version TEXT NOT NULL,
-    payload_json TEXT NOT NULL
+    payload_json TEXT NOT NULL,
+    sha256 TEXT NOT NULL DEFAULT ''
 );""",
     """CREATE TABLE IF NOT EXISTS mermaid_validation_cache (
     diagram_sha256 TEXT PRIMARY KEY,

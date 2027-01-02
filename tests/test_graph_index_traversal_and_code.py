@@ -1349,7 +1349,7 @@ def test_dlt_2026_104_unified_spec_catalog_and_graph_blast_radius(tmp_path: Path
     from eidos.core.spec.parser import dump_spec_document, parse_spec_file
     from eidos.portal.generator import get_portal_data
 
-    assert SCHEMA_VERSION == "2.28.0"
+    assert SCHEMA_VERSION == "2.29.0"
     assert _build_spec_catalog_with_invariants(tmp_path / "nonexistent_eidos") == ({}, {})
 
     init_repository(tmp_path, title="dlt-104-repo")
@@ -1485,7 +1485,7 @@ def test_dlt_2026_104_unified_spec_catalog_and_graph_blast_radius(tmp_path: Path
         conn.execute("INSERT OR REPLACE INTO metadata (key, value) VALUES ('schema_version', '2.11.0');")
         conn.commit()
         ensure_cache_schema(conn)
-        assert conn.execute("SELECT value FROM metadata WHERE key = 'schema_version';").fetchone()[0] == "2.28.0"
+        assert conn.execute("SELECT value FROM metadata WHERE key = 'schema_version';").fetchone()[0] == "2.29.0"
 
         idx.sync(force=True)
 
@@ -1789,7 +1789,7 @@ def test_epistemic_provenance_tags_and_confidence_filtering(tmp_path: Path) -> N
     from eidos.core.lifecycle.scaffolder import create_spec
     from eidos.core.spec.parser import dump_spec_document, parse_spec_file
 
-    assert SCHEMA_VERSION == "2.28.0"
+    assert SCHEMA_VERSION == "2.29.0"
     assert provenance_to_confidence("declared_spec") == "observed"
     assert provenance_to_confidence("ast_symbol") == "observed"
     assert provenance_to_confidence("ast_import") == "derived"
@@ -1975,7 +1975,7 @@ def test_epistemic_provenance_tags_and_confidence_filtering(tmp_path: Path) -> N
         st_res = cli.invoke(app, ["index", "status", "--path", str(eidos_dir), "--json"])
         assert st_res.exit_code == 0
         st_data = orjson.loads(st_res.stdout)
-        assert st_data["schema_version"] == "2.28.0"
+        assert st_data["schema_version"] == "2.29.0"
         assert st_data["edge_counts_by_provenance"]["declared_spec"] >= 1
         assert st_data["edge_counts_by_provenance"]["ast_http"] >= 1
         st_rich = cli.invoke(app, ["index", "status", "--path", str(eidos_dir)])
@@ -2493,7 +2493,7 @@ def test_php_composer_dependency_edges_invalidation_and_qualified_lookup(tmp_pat
     try:
         idx.sync(force=True)
         conn = idx._get_connection()
-        assert SCHEMA_VERSION == "2.28.0"
+        assert SCHEMA_VERSION == "2.29.0"
 
         deps = {
             (r["source_id"], r["target_id"], r["provenance"])
