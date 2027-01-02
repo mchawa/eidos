@@ -6,7 +6,7 @@ Zero-extra-dependency client (Python stdlib ``urllib`` + ``orjson``) enabling:
 - Fail-open remote query embedding fallback inside ``encode_semantic_query`` when local ONNX
   runtime or model artifacts are unavailable.
 
-Strictly enforces the ``eidos-factory`` wire contract (``CTR-API-INDEX`` / ``CTR-SVC-EMBED``):
+Strictly enforces the external ``eidos-factory`` wire contracts (external ``CTR-API-INDEX`` / ``CTR-SVC-EMBED``):
 - 1..16 texts per request, each capped to ``<= 16_384`` characters, dynamically split so each
   serialized JSON body stays strictly ``<= 256 KiB`` (262,144 bytes).
 - Strict HTTP(S) URL validation (no embedded credentials, no whitespace/control chars, no query/fragment).
@@ -232,7 +232,9 @@ def resolve_remote_embed_config(
     - URL: ``EIDOS_SEMANTIC_REMOTE_EMBED_URL`` > ``context.semantic.remote_embed_url``
       > ``EIDOS_INDEX_REMOTE_URL`` > ``context.index.remote_url`` (appending ``/v1/embed`` when absent).
     - Doc sync flag: ``EIDOS_SEMANTIC_REMOTE_EMBED_DOCS`` > ``context.semantic.remote_embed_docs`` (default ``False``).
-    - Token: ``env.get(token_env)`` where ``token_env`` comes from ``context.index.token_env``
+    - Token: when ``EIDOS_SEMANTIC_REMOTE_EMBED_URL`` and ``EIDOS_INDEX_REMOTE_TOKEN`` are both set
+      (the ``worker-indexer`` env override), ``EIDOS_INDEX_REMOTE_TOKEN`` takes precedence over
+      ``context.index.token_env``; otherwise ``env.get(token_env)`` uses ``context.index.token_env``
       (default ``"EIDOS_INDEX_REMOTE_TOKEN"``).
     """
     eff_env = os.environ if env is None else env
@@ -241,23 +243,36 @@ def resolve_remote_embed_config(
     cfg_sem_docs = False
     cfg_idx_url: str | None = None
     cfg_token_env = DEFAULT_REMOTE_TOKEN_ENV
+    cfg_errors: list[str] = []
 
     if eidos_dir is not None:
         try:
             from eidos.core.workspace.config import load_repo_config_with_errors
 
-            cfg, _ = load_repo_config_with_errors(eidos_dir=Path(eidos_dir).resolve(), env={})
-            sem_cfg = cfg.context.semantic
-            if isinstance(sem_cfg.remote_embed_url, str) and sem_cfg.remote_embed_url.strip():
-                cfg_sem_url = sem_cfg.remote_embed_url
-            cfg_sem_docs = bool(sem_cfg.remote_embed_docs)
-            idx_cfg = cfg.context.index
-            if isinstance(idx_cfg.remote_url, str) and idx_cfg.remote_url.strip():
-                cfg_idx_url = idx_cfg.remote_url
-            if isinstance(idx_cfg.token_env, str) and idx_cfg.token_env.strip():
-                cfg_token_env = idx_cfg.token_env.strip()
+            cfg, cfg_errors = load_repo_config_with_errors(eidos_dir=Path(eidos_dir).resolve(), env={})
+            if not cfg_errors:
+                sem_cfg = cfg.context.semantic
+                if isinstance(sem_cfg.remote_embed_url, str) and sem_cfg.remote_embed_url.strip():
+                    cfg_sem_url = sem_cfg.remote_embed_url
+                cfg_sem_docs = bool(sem_cfg.remote_embed_docs)
+                idx_cfg = cfg.context.index
+                if isinstance(idx_cfg.remote_url, str) and idx_cfg.remote_url.strip():
+                    cfg_idx_url = idx_cfg.remote_url
+                if isinstance(idx_cfg.token_env, str) and idx_cfg.token_env.strip():
+                    cfg_token_env = idx_cfg.token_env.strip()
         except (OSError, ValueError) as exc:
+            if strict:
+                raise ValueError(f"Unable to load repository configuration for '{eidos_dir}': {exc}") from exc
             _logger.debug("Unable to load repo config for remote semantic embeddings (%s): %s", eidos_dir, exc)
+
+    if cfg_errors:
+        if strict:
+            raise ValueError(f"Invalid repository configuration in '{eidos_dir}': {'; '.join(cfg_errors)}")
+        _logger.warning(
+            "Ignoring invalid repository configuration in '%s' for remote semantic embeddings: %s",
+            eidos_dir,
+            "; ".join(cfg_errors),
+        )
 
     # Resolve remote_embed_docs (env overrides YAML)
     remote_embed_docs = cfg_sem_docs
@@ -271,13 +286,15 @@ def resolve_remote_embed_config(
             _logger.warning("Ignoring invalid %s setting: %s", ENV_REMOTE_EMBED_DOCS, exc)
             remote_embed_docs = False
 
-    # Resolve raw endpoint/base URL candidate by strict precedence
+    # Resolve raw endpoint/base URL candidate by strict precedence.
+    # Strip outer ASCII spaces AFTER checking for control characters so trailing \r/\n/C1 fail closed
+    # while matching eidos.yaml / config.py / remote_pull outer-space normalization.
     def _pick_non_blank(val: str | None) -> str | None:
-        if val is None:
+        if val is None or not val.strip(" \t"):
             return None
         if _has_control_chars(val):
             return val
-        return val if val.strip() else None
+        return val.strip(" ")
 
     env_embed_url = _pick_non_blank(eff_env.get(ENV_REMOTE_EMBED_URL))
     raw_url_candidate = (

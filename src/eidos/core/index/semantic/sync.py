@@ -721,19 +721,30 @@ def _refresh_stale_embeddings_for_query(
         if (_is_locked_fn or _is_semantic_sync_locked_by_other)(resolved_eidos):
             return 0
         custom_fn = _CUSTOM_ENCODE_FNS.get(str(resolved_eidos))
-        has_local_encoder = custom_fn is not None or (_get_engine_fn or get_semantic_engine)(resolved_eidos) is not None
-        if not has_local_encoder:
+        if custom_fn is None:
             remote_cfg = resolve_remote_embed_config(resolved_eidos, strict=False)
-            if not (remote_cfg.remote_embed_docs and remote_cfg.endpoint_url is not None):
+            has_remote_doc_sync = bool(remote_cfg.remote_embed_docs and remote_cfg.endpoint_url is not None)
+            if not has_remote_doc_sync and (_get_engine_fn or get_semantic_engine)(resolved_eidos) is None:
                 return 0
-        res = (_sync_fn or sync_spec_embeddings)(
-            conn,
-            resolved_eidos,
-            force=False,
-            encode_fn=custom_fn,
-            _non_blocking_lock=True,
-            _max_pending=effective_max,
-        )
+        if _sync_fn is not None:
+            res = _sync_fn(
+                conn,
+                resolved_eidos,
+                force=False,
+                encode_fn=custom_fn,
+                _non_blocking_lock=True,
+                _max_pending=effective_max,
+            )
+        else:
+            res = sync_spec_embeddings(
+                conn,
+                resolved_eidos,
+                force=False,
+                encode_fn=custom_fn,
+                _get_engine_fn=_get_engine_fn,
+                _non_blocking_lock=True,
+                _max_pending=effective_max,
+            )
         return int(res.get("encoded_entities", 0))
     except Exception as exc:
         # onnxruntime pybind11 and tokenizers Rust FFI exceptions inherit directly from Exception

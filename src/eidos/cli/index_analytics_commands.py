@@ -94,22 +94,45 @@ def index_semantic_cmd(
         if json_output:
             echo_json(status)
             return
+        sem_state = str(
+            status.get("state") or ("ready" if status["runtime_available"] and status["model_ready"] else "unknown")
+        )
+        remote_cfgd = bool(status.get("remote_embed_configured"))
+        remote_docs = bool(status.get("remote_embed_docs"))
+        state_style = {"ready": "bold green", "syncing": "bold cyan", "incomplete": "bold red"}.get(
+            sem_state, "bold yellow" if sem_state in ("stale", "not_synced") else "dim"
+        )
+        state_label = escape(sem_state.upper().replace("_", " "))
+        remote_display = (
+            "[bold green]ENABLED (Docs + Queries)[/bold green]"
+            if remote_docs
+            else (
+                "[bold cyan]QUERY ONLY (remote_embed_docs=false)[/bold cyan]" if remote_cfgd else "[dim]DISABLED[/dim]"
+            )
+        )
+        rt_no = (
+            "[dim]NO (Optional — remote configured)[/dim]"
+            if remote_cfgd
+            else "[bold yellow]NO (Install eidos-ai\\[semantic])[/bold yellow]"
+        )
+        mod_no = (
+            "[dim]NO (Optional — remote configured)[/dim]"
+            if remote_cfgd
+            else "[bold yellow]NO (Run eidos index semantic setup)[/bold yellow]"
+        )
         grid = Table.grid(padding=(0, 2))
         grid.add_column(style="bold cyan", justify="right")
         grid.add_column(style="white")
+        grid.add_row("Status:", f"[{state_style}]{state_label}[/{state_style}]")
         grid.add_row("Model ID:", f"[bold white]{escape(str(status['model_id']))}[/bold white]")
         grid.add_row("Model Directory:", f"[dim]{escape(str(status['model_dir']))}[/dim]")
-        grid.add_row(
-            "Runtime Ready:",
-            "[bold green]YES[/bold green]"
-            if status["runtime_available"]
-            else "[bold yellow]NO (Install eidos-ai\\[semantic])[/bold yellow]",
-        )
+        grid.add_row("Remote Embed:", remote_display)
+        grid.add_row("Runtime Ready:", "[bold green]YES[/bold green]" if status["runtime_available"] else rt_no)
         grid.add_row(
             "Model Provisioned:",
             f"[bold green]YES ({escape(str(status['active_variant']))})[/bold green]"
             if status["model_ready"]
-            else "[bold yellow]NO (Run eidos index semantic setup)[/bold yellow]",
+            else mod_no,
         )
         grid.add_row(
             "Cached Embeddings:",

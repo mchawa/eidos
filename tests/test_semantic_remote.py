@@ -9,6 +9,7 @@ import importlib.util
 import logging
 import math
 import socket
+import sqlite3
 import struct
 import threading
 import time
@@ -20,6 +21,7 @@ import orjson
 import pytest
 from typer.testing import CliRunner
 
+import eidos.core.index.semantic as semantic_mod
 from eidos.core.index.graph.graph_index import ArchitecturalIndex
 from eidos.core.index.graph.storage import EMBEDDING_SCHEMA_VERSION
 from eidos.core.index.semantic import (
@@ -45,6 +47,7 @@ from eidos.core.index.semantic import (
 )
 from eidos.core.index.semantic import model as semantic_model
 from eidos.core.index.semantic import remote as semantic_remote
+from eidos.core.index.semantic import sync as semantic_sync
 from eidos.core.lifecycle.initializer import init_repository
 from eidos.core.lifecycle.scaffolder import create_spec
 
@@ -304,6 +307,18 @@ def test_remote_semantic_embedding_contract(
             assert secret_token not in rec.getMessage()
             assert "[REDACTED]" in rec.getMessage()
 
+    # 4. Exercise every remaining clause of INV-SEMANTIC-REMOTE-EMBEDDING-CONTRACT within the bound invariant test
+    test_url_validation_and_normalization()
+    test_response_validation_rejects_malformed_payloads()
+    with monkeypatch.context() as sub_mp:
+        test_remote_embed_docs_false_preserves_local_onnx_and_inline_refresh_gate(tmp_path / "docs_false", sub_mp)
+    with monkeypatch.context() as sub_mp:
+        test_remote_priority_over_local_for_docs_and_local_priority_for_queries(tmp_path / "priority", sub_mp)
+    with monkeypatch.context() as sub_mp:
+        test_http_error_codes_timeout_and_token_redaction(tmp_path / "http_errors", sub_mp, caplog)
+    with monkeypatch.context() as sub_mp:
+        test_cli_remote_only_sync_and_status_surfaces(tmp_path / "cli_remote", sub_mp)
+
 
 def test_url_validation_and_normalization() -> None:
     """Validate strict HTTP(S) URL acceptance, /v1/embed normalization, and rejection of unsafe URLs."""
@@ -525,6 +540,64 @@ def test_config_and_env_resolution_precedence(tmp_path: Path) -> None:
         assert len(blobs) == 1
         assert len(recorded) == 1
         assert recorded[0].headers.get("authorization") == "Bearer internal-worker-token"
+
+    # Outer ASCII spaces on env URLs are stripped after control-char checks (matching config.py / remote pull)
+    cfg_padded = resolve_remote_embed_config(
+        eidos_dir,
+        env={"EIDOS_SEMANTIC_REMOTE_EMBED_URL": "  https://embed-padded.example.com  "},
+        strict=True,
+    )
+    assert cfg_padded.endpoint_url == "https://embed-padded.example.com/v1/embed"
+
+    # Pure space/tab blank env URL is treated as unset and falls back to eidos.yaml
+    cfg_blank_env = resolve_remote_embed_config(
+        eidos_dir,
+        env={"EIDOS_SEMANTIC_REMOTE_EMBED_URL": "  \t  "},
+        strict=True,
+    )
+    assert cfg_blank_env.endpoint_url == "https://embed-yaml.example.com/v1/embed"
+
+    # Trailing newline/CR/C1 control chars and non-ASCII spaces fail closed (never stripped silently)
+    for bad_env_url in (
+        "https://embed.example.com\n",
+        "https://embed.example.com\r",
+        "https://embed.example.com\x85",
+        "\thttps://embed.example.com",
+        "\u00a0https://embed.example.com",
+        "https://embed.example.com/has space",
+    ):
+        with pytest.raises(ValueError):
+            resolve_remote_embed_config(
+                eidos_dir,
+                env={"EIDOS_SEMANTIC_REMOTE_EMBED_URL": bad_env_url},
+                strict=True,
+            )
+        cfg_bad_open = resolve_remote_embed_config(
+            eidos_dir,
+            env={"EIDOS_SEMANTIC_REMOTE_EMBED_URL": bad_env_url},
+            strict=False,
+        )
+        assert cfg_bad_open.endpoint_url is None
+        assert cfg_bad_open.remote_embed_docs is False
+
+    # Invalid eidos.yaml fails closed when strict=True and fails open when strict=False
+    bad_repo_dir = tmp_path / "bad_cfg_repo"
+    _, bad_eidos_dir = _scaffold_test_repo(bad_repo_dir)
+    (bad_eidos_dir / "eidos.yaml").write_text(
+        "version: 1\ncontext:\n  semantic:\n    remote_embed_url: file:///etc/passwd\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="Invalid repository configuration"):
+        resolve_remote_embed_config(bad_eidos_dir, env={}, strict=True)
+    cfg_invalid_yaml_open = resolve_remote_embed_config(bad_eidos_dir, env={}, strict=False)
+    assert cfg_invalid_yaml_open.endpoint_url is None
+    assert cfg_invalid_yaml_open.remote_embed_docs is False
+
+    (bad_eidos_dir / "eidos.yaml").write_text("version: [unclosed\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="Invalid repository configuration"):
+        resolve_remote_embed_config(bad_eidos_dir, env={}, strict=True)
+    cfg_broken_yaml_open = resolve_remote_embed_config(bad_eidos_dir, env={}, strict=False)
+    assert cfg_broken_yaml_open.endpoint_url is None
 
 
 def test_batch_planning_multibyte_and_small_body_cap() -> None:
@@ -970,3 +1043,242 @@ def test_long_spec_truncation_redirects_non_200_and_remote_hook_fail_open(
             sync_spec_embeddings(idx2._get_connection(), eidos_dir, force=False)
     finally:
         idx2.close()
+
+
+def test_remote_priority_over_local_for_docs_and_local_priority_for_queries(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify Decision #1: when BOTH local ONNX and remote_embed_docs=True + remote_embed_url are available,
+    sync_spec_embeddings and _refresh_stale_embeddings_for_query route to remote HTTP (priority over local),
+    while encode_semantic_query preserves local ONNX precedence."""
+    repo_root, eidos_dir = _scaffold_test_repo(tmp_path)
+    local_blob = pack_embedding_f32([0.0, 0.0, 0.0, 0.0, 0.0, 1.0] + [0.0] * (HARRIER_EMBEDDING_DIM - 6))
+    doc_calls: list[list[str]] = []
+    query_calls: list[list[str]] = []
+
+    class _FakeLocalEngine(semantic_model.SemanticEmbeddingEngine):
+        def __init__(self) -> None:
+            super().__init__(model_dir=tmp_path)
+
+        def encode_texts(self, texts: Sequence[str], is_query: bool = False) -> list[bytes]:
+            if is_query:
+                query_calls.append(list(texts))
+            else:
+                doc_calls.append(list(texts))
+            return [local_blob for _ in texts]
+
+    fake_engine = _FakeLocalEngine()
+    monkeypatch.setattr(semantic_mod, "get_semantic_engine", lambda _d: fake_engine)
+    monkeypatch.setattr(semantic_sync, "get_semantic_engine", lambda _d: fake_engine)
+
+    with _fake_embed_server(_ok_embed_handler) as (base_url, recorded):
+        monkeypatch.setenv("EIDOS_SEMANTIC_REMOTE_EMBED_URL", f"{base_url}/v1/embed")
+        monkeypatch.setenv("EIDOS_SEMANTIC_REMOTE_EMBED_DOCS", "true")
+        monkeypatch.delenv("EIDOS_INDEX_REMOTE_TOKEN", raising=False)
+
+        idx = ArchitecturalIndex(db_path=eidos_dir / ".cache" / "index.db", repo_root=repo_root, eidos_dir=eidos_dir)
+        try:
+            idx.sync(force=True)
+            conn = idx._get_connection()
+
+            # 1. sync_spec_embeddings prefers remote HTTP over installed local ONNX when remote_embed_docs=True
+            res = sync_spec_embeddings(conn, eidos_dir, force=False)
+            assert res["encoded_entities"] >= 3
+            assert len(recorded) >= 1
+            assert all(req.json_body["is_query"] is False for req in recorded)
+            assert doc_calls == []
+            row = conn.execute(
+                "SELECT embedding FROM spec_embeddings WHERE entity_id = 'CMP-HERMETIC-VAULT';"
+            ).fetchone()
+            assert row is not None and bytes(row[0]) != local_blob
+
+            # 2. _refresh_stale_embeddings_for_query (both facade and direct _get_engine_fn) prefers remote over local
+            conn.execute("UPDATE spec_embeddings SET content_sha256 = 'stale1' WHERE entity_id = 'CMP-HERMETIC-VAULT';")
+            conn.commit()
+            calls_before = len(recorded)
+            assert _refresh_stale_embeddings_for_query(conn, eidos_dir) == 1
+            assert len(recorded) == calls_before + 1
+            assert recorded[-1].json_body["is_query"] is False
+            assert doc_calls == []
+
+            conn.execute("UPDATE spec_embeddings SET content_sha256 = 'stale2' WHERE entity_id = 'CMP-BILLING-LEDGER';")
+            conn.commit()
+            calls_before2 = len(recorded)
+            assert (
+                semantic_sync._refresh_stale_embeddings_for_query(
+                    conn,
+                    eidos_dir,
+                    _get_engine_fn=lambda _d: fake_engine,
+                )
+                == 1
+            )
+            assert len(recorded) == calls_before2 + 1
+            assert recorded[-1].json_body["is_query"] is False
+            assert doc_calls == []
+
+            # 3. encode_semantic_query preserves local ONNX precedence when installed (0 remote calls)
+            calls_before_q = len(recorded)
+            q_blob = encode_semantic_query("airgapped vault", eidos_dir)
+            assert q_blob == local_blob
+            assert len(query_calls) == 1
+            assert len(recorded) == calls_before_q
+
+            # 4. Flipping remote_embed_docs=false restores local ONNX for doc sync and inline refresh
+            monkeypatch.setenv("EIDOS_SEMANTIC_REMOTE_EMBED_DOCS", "false")
+            conn.execute("UPDATE spec_embeddings SET content_sha256 = 'stale3' WHERE entity_id = 'CMP-HERMETIC-VAULT';")
+            conn.commit()
+            calls_before_local = len(recorded)
+            res_local = sync_spec_embeddings(conn, eidos_dir, force=False)
+            assert res_local["encoded_entities"] == 1
+            assert len(doc_calls) == 1
+            assert len(recorded) == calls_before_local
+            row_local = conn.execute(
+                "SELECT embedding FROM spec_embeddings WHERE entity_id = 'CMP-HERMETIC-VAULT';"
+            ).fetchone()
+            assert row_local is not None and bytes(row_local[0]) == local_blob
+
+            conn.execute("UPDATE spec_embeddings SET content_sha256 = 'stale4' WHERE entity_id = 'CMP-BILLING-LEDGER';")
+            conn.commit()
+            assert _refresh_stale_embeddings_for_query(conn, eidos_dir) == 1
+            assert len(doc_calls) == 2
+            assert len(recorded) == calls_before_local
+        finally:
+            idx.close()
+
+
+def _flatten_rich(output: str) -> str:
+    return " ".join(output.replace("│", " ").split())
+
+
+def test_cli_remote_only_sync_and_status_surfaces(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify remote-aware CLI `eidos index sync`, `eidos index status`, and `eidos index semantic status`
+    in a zero-weight workspace without local ONNX installed."""
+    _repo_root, eidos_dir = _scaffold_test_repo(tmp_path)
+    monkeypatch.setattr(importlib.util, "find_spec", lambda _name: None)
+
+    from eidos.cli.main import app
+    from eidos.core.index.graph import graph_index as gi_mod
+
+    runner = CliRunner()
+    db_path = eidos_dir / ".cache" / "index.db"
+
+    try:
+        with _fake_embed_server(_ok_embed_handler) as (base_url, recorded):
+            monkeypatch.setenv("EIDOS_SEMANTIC_REMOTE_EMBED_URL", f"{base_url}/v1/embed")
+            monkeypatch.setenv("EIDOS_SEMANTIC_REMOTE_EMBED_DOCS", "true")
+            monkeypatch.delenv("EIDOS_INDEX_REMOTE_TOKEN", raising=False)
+
+            # 1. Structural-only sync -> `not_synced` with remote_embed_docs=True
+            r_no_sem = runner.invoke(app, ["index", "sync", "--no-semantic", "--json", "-p", str(eidos_dir)])
+            assert r_no_sem.exit_code == 0, r_no_sem.output
+            assert recorded == []
+
+            r_status_unsynced = runner.invoke(app, ["index", "status", "-p", str(eidos_dir)])
+            assert r_status_unsynced.exit_code == 0, r_status_unsynced.output
+            flat_unsynced = _flatten_rich(r_status_unsynced.output)
+            assert "NOT SYNCED (Remote embed ready)" in flat_unsynced
+            assert "NOT SYNCED (Model ready)" not in flat_unsynced
+
+            r_sem_unsynced = runner.invoke(app, ["index", "semantic", "status", "-p", str(eidos_dir)])
+            assert r_sem_unsynced.exit_code == 0, r_sem_unsynced.output
+            flat_sem_unsynced = _flatten_rich(r_sem_unsynced.output)
+            assert "Status:" in flat_sem_unsynced and "NOT SYNCED" in flat_sem_unsynced
+            assert "Remote Embed:" in flat_sem_unsynced and "ENABLED (Docs + Queries)" in flat_sem_unsynced
+            assert "Install eidos-ai[semantic]" not in flat_sem_unsynced
+
+            # 2. `eidos index sync` (default --semantic) syncs remotely in zero-weight workspace
+            r_sync_remote = runner.invoke(app, ["index", "sync", "--json", "-p", str(eidos_dir)])
+            assert r_sync_remote.exit_code == 0, r_sync_remote.output
+            sync_payload = orjson.loads(r_sync_remote.output)
+            assert sync_payload["semantic"]["status"] == "synchronized"
+            assert sync_payload["semantic"]["encoded_entities"] >= 3
+            assert len(recorded) == 1
+            assert recorded[0].json_body["is_query"] is False
+
+            # Status is now READY in both `index status` (Rich + JSON) and `index semantic status`
+            r_status_ready_json = runner.invoke(app, ["index", "status", "--json", "-p", str(eidos_dir)])
+            assert r_status_ready_json.exit_code == 0, r_status_ready_json.output
+            status_json = orjson.loads(r_status_ready_json.output)
+            assert status_json["semantic"]["state"] == "ready"
+            assert status_json["semantic"]["remote_embed_configured"] is True
+            assert status_json["semantic"]["remote_embed_docs"] is True
+
+            r_status_ready = runner.invoke(app, ["index", "status", "-p", str(eidos_dir)])
+            assert r_status_ready.exit_code == 0, r_status_ready.output
+            flat_ready = _flatten_rich(r_status_ready.output)
+            assert "READY" in flat_ready and "remote" in flat_ready
+
+            r_sem_ready = runner.invoke(app, ["index", "semantic", "status", "-p", str(eidos_dir)])
+            assert r_sem_ready.exit_code == 0, r_sem_ready.output
+            flat_sem_ready = _flatten_rich(r_sem_ready.output)
+            assert "Status:" in flat_sem_ready and "READY" in flat_sem_ready
+            assert "Remote Embed:" in flat_sem_ready and "ENABLED (Docs + Queries)" in flat_sem_ready
+
+            # 3. Query-only thin workstation (remote_embed_docs=false, no local ONNX) with stale embedding
+            with contextlib.closing(sqlite3.connect(db_path)) as raw_conn:
+                raw_conn.execute(
+                    "UPDATE spec_embeddings SET content_sha256 = 'stale_thin' WHERE entity_id = 'CMP-HERMETIC-VAULT';"
+                )
+                raw_conn.commit()
+
+            monkeypatch.setenv("EIDOS_SEMANTIC_REMOTE_EMBED_DOCS", "false")
+            r_status_stale_thin = runner.invoke(app, ["index", "status", "-p", str(eidos_dir)])
+            assert r_status_stale_thin.exit_code == 0, r_status_stale_thin.output
+            flat_stale_thin = _flatten_rich(r_status_stale_thin.output)
+            assert "STALE" in flat_stale_thin
+            assert "run 'eidos index pull' or enable remote_embed_docs / local ONNX" in flat_stale_thin
+            assert "refreshes inline on next semantic query" not in flat_stale_thin
+            assert "run 'eidos index semantic sync'" not in flat_stale_thin
+
+            r_sem_query_only = runner.invoke(app, ["index", "semantic", "status", "-p", str(eidos_dir)])
+            assert r_sem_query_only.exit_code == 0, r_sem_query_only.output
+            flat_sem_qonly = _flatten_rich(r_sem_query_only.output)
+            assert "Status:" in flat_sem_qonly and "STALE" in flat_sem_qonly
+            assert "Remote Embed:" in flat_sem_qonly and "QUERY ONLY (remote_embed_docs=false)" in flat_sem_qonly
+
+            # `eidos index sync` does NOT call remote doc sync when remote_embed_docs=false
+            calls_before_skip = len(recorded)
+            r_sync_skip = runner.invoke(app, ["index", "sync", "--json", "-p", str(eidos_dir)])
+            assert r_sync_skip.exit_code == 0, r_sync_skip.output
+            assert orjson.loads(r_sync_skip.output)["semantic"]["status"] == "skipped"
+            assert len(recorded) == calls_before_skip
+
+            # Re-enabling remote_embed_docs=true restores inline refresh hint on stale status
+            monkeypatch.setenv("EIDOS_SEMANTIC_REMOTE_EMBED_DOCS", "true")
+            r_status_stale_remote = runner.invoke(app, ["index", "status", "-p", str(eidos_dir)])
+            assert r_status_stale_remote.exit_code == 0, r_status_stale_remote.output
+            flat_stale_remote = _flatten_rich(r_status_stale_remote.output)
+            assert "STALE" in flat_stale_remote
+            assert "refreshes inline on next semantic query" in flat_stale_remote
+
+            # Incomplete state on query-only thin workstation also hints index pull / enable docs (not semantic sync)
+            with contextlib.closing(sqlite3.connect(db_path)) as raw_conn:
+                raw_conn.execute("DELETE FROM spec_embeddings WHERE entity_id != 'CMP-HERMETIC-VAULT';")
+                raw_conn.commit()
+            monkeypatch.setenv("EIDOS_SEMANTIC_REMOTE_EMBED_DOCS", "false")
+            r_status_inc_thin = runner.invoke(app, ["index", "status", "-p", str(eidos_dir)])
+            assert r_status_inc_thin.exit_code == 0, r_status_inc_thin.output
+            flat_inc_thin = _flatten_rich(r_status_inc_thin.output)
+            assert "INCOMPLETE" in flat_inc_thin
+            assert "run 'eidos index pull' or enable remote_embed_docs / local ONNX" in flat_inc_thin
+            assert "run 'eidos index semantic sync'" not in flat_inc_thin
+
+            # Unconfigured remote without local ONNX displays DISABLED and local install hints
+            monkeypatch.delenv("EIDOS_SEMANTIC_REMOTE_EMBED_URL", raising=False)
+            monkeypatch.delenv("EIDOS_INDEX_REMOTE_URL", raising=False)
+            r_sem_disabled = runner.invoke(app, ["index", "semantic", "status", "-p", str(eidos_dir)])
+            assert r_sem_disabled.exit_code == 0, r_sem_disabled.output
+            flat_sem_disabled = _flatten_rich(r_sem_disabled.output)
+            assert "Status:" in flat_sem_disabled and "NOT INSTALLED" in flat_sem_disabled
+            assert "Remote Embed:" in flat_sem_disabled and "DISABLED" in flat_sem_disabled
+            assert "Install eidos-ai[semantic]" in flat_sem_disabled
+    finally:
+        cached = gi_mod._INDEX_INSTANCES.pop(eidos_dir.resolve(), None)
+        if cached is not None:
+            cached.close()
+        if gi_mod._INDEX_INSTANCE is cached:
+            gi_mod._INDEX_INSTANCE = None

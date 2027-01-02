@@ -3,6 +3,7 @@
 import os
 import shutil
 import subprocess
+from datetime import UTC, datetime
 from pathlib import Path
 
 import orjson
@@ -290,16 +291,17 @@ def test_delta_execute_and_verify_lifecycle(tmp_path):
     assert "declares zero mutations" in msg_emp_app
 
     # 6. Cross-branch sequence allocation + slug_suffix on auto IDs
+    current_year = datetime.now(UTC).year
     branch_ws = tmp_path / "branch_alloc_ws"
     init_repository(branch_ws, title="Branch Alloc")
     subprocess.run(["git", "init", "-b", "main"], cwd=branch_ws, check=True, capture_output=True)
     subprocess.run(["git", "config", "user.email", "dev@example.com"], cwd=branch_ws, check=True, capture_output=True)
     subprocess.run(["git", "config", "user.name", "Dev"], cwd=branch_ws, check=True, capture_output=True)
-    create_delta(branch_ws / "eidos", "DLT-2026-001", title="Base Delta")
+    create_delta(branch_ws / "eidos", f"DLT-{current_year}-001", title="Base Delta")
     subprocess.run(["git", "add", "."], cwd=branch_ws, check=True, capture_output=True)
     subprocess.run(["git", "commit", "-m", "base"], cwd=branch_ws, check=True, capture_output=True)
     subprocess.run(["git", "checkout", "-b", "feat/other"], cwd=branch_ws, check=True, capture_output=True)
-    create_delta(branch_ws / "eidos", "DLT-2026-002", title="Other Branch Delta")
+    create_delta(branch_ws / "eidos", f"DLT-{current_year}-002", title="Other Branch Delta")
     subprocess.run(["git", "add", "."], cwd=branch_ws, check=True, capture_output=True)
     subprocess.run(["git", "commit", "-m", "other branch delta"], cwd=branch_ws, check=True, capture_output=True)
     subprocess.run(["git", "checkout", "main"], cwd=branch_ws, check=True, capture_output=True)
@@ -307,7 +309,7 @@ def test_delta_execute_and_verify_lifecycle(tmp_path):
     next_id = generate_collision_free_delta_id(
         branch_ws / "eidos", "auto", title="Main Branch Feature", slug_suffix=True
     )
-    assert next_id.startswith("DLT-") and "-003-MAIN-BRANCH-" in next_id
+    assert next_id.startswith(f"DLT-{current_year}-003-MAIN-BRANCH-")
 
 
 def test_delta_apply_cli_with_verify(tmp_path):
@@ -1313,23 +1315,29 @@ def test_dlt_2026_080_cross_ref_collision_resolution_and_cli_slug(tmp_path):
     subprocess.run(["git", "add", "."], cwd=tmp_path, check=True, capture_output=True)
     subprocess.run(["git", "commit", "-m", "Initial commit"], cwd=tmp_path, check=True, capture_output=True)
 
+    current_year = datetime.now(UTC).year
     subprocess.run(["git", "checkout", "-b", "feat/parallel-branch"], cwd=tmp_path, check=True, capture_output=True)
-    d1 = create_delta(eidos_dir, "DLT-2026-001", title="Parallel Branch Feature")
-    assert d1.name.startswith("dlt-2026-001-parallel-branch-")
+    d1 = create_delta(eidos_dir, f"DLT-{current_year}-001", title="Parallel Branch Feature")
+    assert d1.name.startswith(f"dlt-{current_year}-001-parallel-branch-")
     assert d1.name.endswith(".md")
     subprocess.run(["git", "add", "."], cwd=tmp_path, check=True, capture_output=True)
     subprocess.run(
-        ["git", "commit", "-m", "Add DLT-2026-001 on parallel branch"], cwd=tmp_path, check=True, capture_output=True
+        ["git", "commit", "-m", f"Add DLT-{current_year}-001 on parallel branch"],
+        cwd=tmp_path,
+        check=True,
+        capture_output=True,
     )
 
     subprocess.run(["git", "checkout", "main"], cwd=tmp_path, check=True, capture_output=True)
     assert not (eidos_dir / "deltas" / d1.name).exists()
 
-    resolved_explicit = generate_collision_free_delta_id(eidos_dir, raw_id="DLT-2026-001", title="Main Branch Feature")
-    assert resolved_explicit.startswith("DLT-2026-001-MAIN-BRANCH-")
+    resolved_explicit = generate_collision_free_delta_id(
+        eidos_dir, raw_id=f"DLT-{current_year}-001", title="Main Branch Feature"
+    )
+    assert resolved_explicit.startswith(f"DLT-{current_year}-001-MAIN-BRANCH-")
     assert resolved_explicit != parse_spec_file(d1).doc_id if d1.exists() else True
 
-    d2 = create_delta(eidos_dir, "DLT-2026-001", title="Main Branch Feature")
+    d2 = create_delta(eidos_dir, f"DLT-{current_year}-001", title="Main Branch Feature")
     assert d2.name == f"{resolved_explicit.lower()}.md"
     assert d2.name != d1.name
 
@@ -1339,8 +1347,8 @@ def test_dlt_2026_080_cross_ref_collision_resolution_and_cli_slug(tmp_path):
         ["delta", "create", "--title", "Zero Config Auth", "--slug", "--path", str(eidos_dir)],
     )
     assert res.exit_code == 0, res.stdout
-    assert "dlt-2026-002-zero-config-" in res.stdout.lower()
-    assert any(p.name.startswith("dlt-2026-002-zero-config-") for p in (eidos_dir / "deltas").glob("*.md"))
+    assert f"dlt-{current_year}-002-zero-config-" in res.stdout.lower()
+    assert any(p.name.startswith(f"dlt-{current_year}-002-zero-config-") for p in (eidos_dir / "deltas").glob("*.md"))
 
 
 def test_dlt_2026_083_baseline_retention_across_schema_rebuild(tmp_path):

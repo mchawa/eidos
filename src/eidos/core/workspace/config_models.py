@@ -62,6 +62,12 @@ CONFIG_ENV_VARS: tuple[dict[str, str], ...] = (
         "description": "Override context.index.repo_id (positive integer repository ID on the remote index server).",
     },
     {
+        "env_var": "EIDOS_INDEX_AUTO_SEED",
+        "config_key": "context.index.auto_seed",
+        "type": "boolean",
+        "description": "Override context.index.auto_seed (1/true/yes/on or 0/false/no/off).",
+    },
+    {
         "env_var": "EIDOS_SEMANTIC_ENABLED",
         "config_key": "context.semantic.enabled",
         "type": "boolean",

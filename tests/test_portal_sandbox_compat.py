@@ -208,12 +208,22 @@ def test_inv_portal_sandbox_and_chunk_filename_safety(tmp_path: Path) -> None:
     assert "safeReplaceHash(nextHash)" in app_src
     assert "safeReplaceHash(`#/${tab}`)" in app_src
 
-    # 2. Compiled assets/portal/bundle.html.gz stays valid, air-gapped, and within size budgets
+    # 2. Compiled assets/portal/bundle.html.gz stays valid, air-gapped, try/catch-guarded, and within size budgets
     assert BUNDLE_GZ.is_file()
     gz_bytes = BUNDLE_GZ.read_bytes()
     assert len(gz_bytes) <= 2 * 1024 * 1024
     raw_html = gzip.decompress(gz_bytes).decode("utf-8")
     assert validate_bundle(raw_html) == []
+    replace_state_calls = re.findall(r"window\.history\.replaceState\(", raw_html)
+    guarded_replace_state_calls = re.findall(
+        r"try\s*\{[^{}]*window\.history\.replaceState\([^)]*\)[^{}]*\}\s*catch",
+        raw_html,
+    )
+    assert len(replace_state_calls) >= 1, "Expected compiled bundle to contain window.history.replaceState calls"
+    assert len(guarded_replace_state_calls) == len(replace_state_calls), (
+        f"Unguarded window.history.replaceState call in compiled bundle: "
+        f"{len(guarded_replace_state_calls)}/{len(replace_state_calls)} guarded"
+    )
 
     # 3. _spec_chunk_filename and build_static_portal emit strictly leading-alphanumeric option-safe filenames
     test_spec_chunk_filename_long_ids_strip_trailing_dashes_and_stay_bounded()

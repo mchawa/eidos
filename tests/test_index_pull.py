@@ -25,7 +25,9 @@ import http.server
 import importlib
 import io
 import json
+import logging
 import os
+import socket
 import sqlite3
 import subprocess
 import threading
@@ -38,11 +40,12 @@ from typing import Any
 import pytest
 from typer.testing import CliRunner
 
-import eidos.core.index.remote_pull as remote_pull_mod
+import eidos.core.index.remote as remote_pull_mod
+import eidos.core.index.remote.config as remote_config_mod
 from eidos.cli.main import app
-from eidos.core.index.graph.graph_index import ArchitecturalIndex, get_architectural_index
+from eidos.core.index.graph.graph_index import ArchitecturalIndex, close_cached_index, get_architectural_index
 from eidos.core.index.graph.storage import SCHEMA_VERSION
-from eidos.core.index.remote_pull import (
+from eidos.core.index.remote import (
     RemotePullConfigError,
     RemotePullError,
     SnapshotIntegrityError,
@@ -74,7 +77,7 @@ def _create_workspace(
     eidos_dir = repo_root / "eidos"
     (eidos_dir / "architecture" / "components").mkdir(parents=True, exist_ok=True)
     (eidos_dir / "system.md").write_text(
-        f"---\ntype: tech/system\nid: SYS-DEMO\ntitle: {spec_title}\nstatus: active\n---\n# {spec_title}\n",
+        f"---\ntype: product/system\nid: SYS-DEMO\ntitle: {spec_title}\nstatus: active\n---\n# {spec_title}\n",
         encoding="utf-8",
     )
     (eidos_dir / "architecture" / "components" / "demo.md").write_text(
@@ -92,8 +95,9 @@ def _build_valid_snapshot_bytes(
     spec_title: str = "Remote Snapshot System",
     mutate_schema_version: str | None = None,
     drop_table: str | None = None,
+    journal_mode: str = "DELETE",
 ) -> bytes:
-    """Build a real synced Eidos SQLite snapshot exported cleanly in DELETE journal mode."""
+    """Build a real synced Eidos SQLite snapshot exported cleanly in the requested journal mode."""
     src_repo = tmp_path / f"snap_builder_{os.urandom(4).hex()}"
     src_eidos = _create_workspace(src_repo, spec_title=spec_title)
     idx = ArchitecturalIndex(repo_root=src_repo, eidos_dir=src_eidos)
@@ -108,7 +112,7 @@ def _build_valid_snapshot_bytes(
         contextlib.closing(sqlite3.connect(str(exported))) as dst_conn,
     ):
         src_conn.backup(dst_conn)
-        dst_conn.execute("PRAGMA journal_mode = DELETE;")
+        dst_conn.execute(f"PRAGMA journal_mode = {journal_mode};")
         if mutate_schema_version is not None:
             dst_conn.execute(
                 "INSERT OR REPLACE INTO metadata (key, value) VALUES ('schema_version', ?);",
@@ -250,10 +254,12 @@ def _init_git_history(repo: Path, commits: list[str]) -> dict[str, str]:
 
 
 @pytest.mark.invariant("INV-INDEX-REMOTE-SNAPSHOT-PULL")
-def test_inv_index_remote_snapshot_pull(tmp_path: Path) -> None:
-    """INV-INDEX-REMOTE-SNAPSHOT-PULL: End-to-end verification of direct 200 (zstd & gzip), conditional 304,
-    presigned 302 with Authorization stripped & X-Eidos-* preserved, HTTPS->HTTP downgrade block, atomic DB
-    install + sidecar cleanup + incremental sync, and zero Bearer token leakage."""
+def test_inv_index_remote_snapshot_pull(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """INV-INDEX-REMOTE-SNAPSHOT-PULL: End-to-end verification of direct 200 (zstd & gzip), zstd->gzip fallback,
+    conditional 304, presigned 302 with Authorization stripped & X-Eidos-* preserved, HTTPS->HTTP downgrade &
+    malformed Location block, 404 Closest Merge-Base selection + GET /v1/repos fallback, integrity & decompression
+    bomb rejection, WAL-mode snapshot sidecar cleanup, CLI `eidos index pull`, sync_after/skip_if_exists, and zero
+    Bearer token leakage."""
     secret_token = "eidos_rk_super_secret_invariant_token_987654"
     raw_db = _build_valid_snapshot_bytes(tmp_path, spec_title="Pulled Invariant System")
     artifact = _make_snapshot_artifact(raw_db, repo_id=42, branch="main", commit_sha="a" * 40)
@@ -264,7 +270,7 @@ def test_inv_index_remote_snapshot_pull(tmp_path: Path) -> None:
         body = artifact["zstd_bytes"] if enc == "zstd" else artifact["gzip_bytes"]
         return 200, {"Content-Type": "application/octet-stream"}, body
 
-    mode = {"redirect": False, "force_401": False}
+    mode: dict[str, Any] = {"redirect": False, "force_401": False, "malformed_302": False}
 
     with _LocalTestServer(s3_responder) as s3_srv:
 
@@ -280,6 +286,8 @@ def test_inv_index_remote_snapshot_pull(tmp_path: Path) -> None:
             assert rec["headers"].get("accept-encoding") == "identity"
             enc = rec["query"].get("encoding", "zstd")
             hdrs = _snapshot_headers(artifact, encoding=enc)
+            if mode["malformed_302"]:
+                return 302, {**hdrs, "Location": "http://[::1/bad"}, b""
             inm = rec["headers"].get("if-none-match", "")
             if inm and inm.strip('"') == artifact["uncompressed_sha256"]:
                 return 304, {**hdrs, "Cache-Control": "no-cache"}, b""
@@ -298,7 +306,18 @@ def test_inv_index_remote_snapshot_pull(tmp_path: Path) -> None:
 
         with _LocalTestServer(api_responder) as api_srv:
             ws_repo = tmp_path / "client_repo"
-            ws_eidos = _create_workspace(ws_repo, spec_title="Local Edited System")
+            ws_eidos = _create_workspace(
+                ws_repo,
+                spec_title="Local Edited System",
+                extra_config_yaml=(
+                    "version: 1\n"
+                    "context:\n"
+                    "  index:\n"
+                    f"    remote_url: {api_srv.base_url}\n"
+                    "    repo_id: 42\n"
+                    "    encoding: gzip\n"
+                ),
+            )
 
             # Seed stale SQLite files/sidecars before pull to verify atomic swap & cleanup.
             cache_dir = ws_eidos / ".cache"
@@ -308,7 +327,7 @@ def test_inv_index_remote_snapshot_pull(tmp_path: Path) -> None:
             (cache_dir / "index.db-shm").write_bytes(b"stale-shm")
             (cache_dir / "index.db-journal").write_bytes(b"stale-journal")
 
-            # 1. Direct 200 stream (zstd on Python 3.14+, gzip otherwise) + --no-sync to inspect pure pulled DB.
+            # 1. Direct 200 stream (zstd on Python 3.14+, gzip otherwise) + sync_after=False to inspect pure pulled DB.
             preferred_enc = "zstd" if is_zstd_available() else "gzip"
             res_200 = pull_remote_index(
                 ws_repo,
@@ -317,7 +336,7 @@ def test_inv_index_remote_snapshot_pull(tmp_path: Path) -> None:
                 repo_id=42,
                 sha=artifact["commit_sha"],
                 encoding=preferred_enc,
-                no_sync=True,
+                sync_after=False,
                 env={"EIDOS_INDEX_REMOTE_TOKEN": secret_token},
             )
             assert res_200.status == "pulled"
@@ -336,6 +355,23 @@ def test_inv_index_remote_snapshot_pull(tmp_path: Path) -> None:
             state_text = (cache_dir / "remote_pull_state.json").read_text(encoding="utf-8")
             assert secret_token not in state_text
             assert secret_token not in json.dumps(res_200.to_dict())
+
+            # 1b. skip_if_exists=True skips cleanly with zero extra HTTP calls when index.db already exists.
+            pre_req_count = len(api_srv.requests)
+            res_exists = pull_remote_index(
+                ws_repo,
+                ws_eidos,
+                url=api_srv.base_url,
+                repo_id=42,
+                sha=artifact["commit_sha"],
+                sync_after=False,
+                skip_if_exists=True,
+                env={"EIDOS_INDEX_REMOTE_TOKEN": secret_token},
+            )
+            assert res_exists.status == "skipped"
+            assert res_exists.skipped_reason == "local_index_already_exists"
+            assert res_exists.synced is False
+            assert len(api_srv.requests) == pre_req_count
 
             # 2. Repeat pull hits 304 Not Modified and runs fast incremental sync picking up local edits!
             res_304 = pull_remote_index(
@@ -381,12 +417,59 @@ def test_inv_index_remote_snapshot_pull(tmp_path: Path) -> None:
             assert "authorization" not in s3_hdrs
             assert "if-none-match" not in s3_hdrs
             assert s3_hdrs.get("accept-encoding") == "identity"
+            mode["redirect"] = False
 
-            # 4. HTTPS->HTTP downgrade redirect is strictly blocked!
+            # 4. HTTPS->HTTP downgrade & malformed 302 Location blocked as RemotePullError (never raw ValueError).
             with pytest.raises(RemotePullError, match="HTTPS-to-HTTP"):
                 validate_redirect_url("https://api.example.com/v1/repos/42/index-snapshot", "http://s3.example.com/obj")
+            mode["malformed_302"] = True
+            with pytest.raises(RemotePullError):
+                pull_remote_index(
+                    ws_repo,
+                    ws_eidos,
+                    url=api_srv.base_url,
+                    repo_id=42,
+                    sha=artifact["commit_sha"],
+                    encoding="gzip",
+                    force=True,
+                    no_sync=True,
+                    env={"EIDOS_INDEX_REMOTE_TOKEN": secret_token},
+                )
+            mode["malformed_302"] = False
 
-            # 5. Token redaction on server error echoing Bearer token.
+            # 5. zstd -> gzip fallback when compression.zstd is unavailable.
+            with monkeypatch.context() as mp:
+                mp.setattr(remote_config_mod, "_get_zstd_module", lambda: None)
+                res_fb = pull_remote_index(
+                    ws_repo,
+                    ws_eidos,
+                    url=api_srv.base_url,
+                    repo_id=42,
+                    sha=artifact["commit_sha"],
+                    encoding="zstd",
+                    force=True,
+                    no_sync=True,
+                    env={"EIDOS_INDEX_REMOTE_TOKEN": secret_token},
+                )
+            assert res_fb.status == "pulled"
+            assert res_fb.encoding == "gzip"
+            assert res_fb.encoding_fallback_reason is not None
+
+            # 6. CLI `eidos index pull --json` reads eidos/eidos.yaml + env token and redacts secrets.
+            with monkeypatch.context() as mp:
+                mp.setenv("EIDOS_INDEX_REMOTE_TOKEN", secret_token)
+                cli_res = runner.invoke(
+                    app,
+                    ["index", "pull", "-p", str(ws_eidos), "--sha", artifact["commit_sha"], "--force", "--json"],
+                )
+            assert cli_res.exit_code == 0, cli_res.output
+            assert secret_token not in cli_res.stdout
+            cli_payload = json.loads(cli_res.stdout)
+            assert cli_payload["status"] == "pulled"
+            assert cli_payload["repo_id"] == 42
+            assert cli_payload["synced"] is True
+
+            # 7. Token redaction on server error echoing Bearer token.
             mode["force_401"] = True
             with pytest.raises(RemotePullError) as err_info:
                 pull_remote_index(
@@ -401,13 +484,175 @@ def test_inv_index_remote_snapshot_pull(tmp_path: Path) -> None:
             assert secret_token not in str(err_info.value)
             assert "[REDACTED]" in str(err_info.value)
 
+    # 8. 404 Closest Merge-Base selection + GET /v1/repos fallback on real Git repo.
+    git_repo = tmp_path / "inv_git_repo"
+    git_shas = _init_git_history(git_repo, ["C", "D", "E"])
+    art_d = _make_snapshot_artifact(raw_db, commit_sha=git_shas["D"])
+
+    def git_404_responder(rec: dict[str, Any]) -> tuple[int, dict[str, str], bytes]:
+        if rec["path"] == "/v1/repos":
+            body = {
+                "items": [
+                    {
+                        "id": 42,
+                        "available_snapshots": [
+                            {"commit_sha": git_shas["D"], "schema_version": SCHEMA_VERSION},
+                            {"commit_sha": git_shas["C"], "schema_version": "0.1.0"},
+                        ],
+                    }
+                ]
+            }
+            return 200, {"Content-Type": "application/json"}, json.dumps(body).encode()
+        if rec["query"].get("sha", "").lower() == git_shas["D"]:
+            return 200, _snapshot_headers(art_d, encoding="gzip"), art_d["gzip_bytes"]
+        return 404, {"Content-Type": "application/json"}, json.dumps({"error": "Snapshot not found."}).encode()
+
+    with _LocalTestServer(git_404_responder) as git_srv:
+        res_404 = pull_remote_index(
+            git_repo,
+            git_repo / "eidos",
+            url=git_srv.base_url,
+            repo_id=42,
+            encoding="gzip",
+            no_sync=True,
+            env={"EIDOS_INDEX_REMOTE_TOKEN": secret_token},
+        )
+        assert "/v1/repos" in [r["path"] for r in git_srv.requests]
+    assert res_404.status == "pulled"
+    assert res_404.commit_sha == git_shas["D"]
+    assert res_404.selection_strategy == "newest_cached_ancestor"
+
+    # 9. Integrity & decompression-bomb rejection preserves existing index.db and leaves zero temp files.
+    bomb_raw = b"SQLite format 3\x00" + (b"\x00" * (2 * 1024 * 1024))
+    bomb_gz = gzip.compress(bomb_raw, mtime=0)
+    prev_db_bytes = (git_repo / "eidos" / ".cache" / "index.db").read_bytes()
+
+    def bomb_responder(_rec: dict[str, Any]) -> tuple[int, dict[str, str], bytes]:
+        hdrs = {
+            "ETag": f'"{hashlib.sha256(bomb_raw).hexdigest()}"',
+            "X-Eidos-Repo-Id": "42",
+            "X-Eidos-Branch": "main",
+            "X-Eidos-Commit-Sha": "a" * 40,
+            "X-Eidos-Snapshot-Sha256": hashlib.sha256(bomb_raw).hexdigest(),
+            "X-Eidos-Snapshot-Wire-Sha256": hashlib.sha256(bomb_gz).hexdigest(),
+            "X-Eidos-Snapshot-Encoding": "gzip",
+            "X-Eidos-Snapshot-Uncompressed-Bytes": "4096",
+            "X-Eidos-Schema-Version": SCHEMA_VERSION,
+            "X-Eidos-Embedding-Schema-Version": "",
+            "X-Eidos-Has-Embeddings": "false",
+        }
+        return 200, hdrs, bomb_gz
+
+    with (
+        _LocalTestServer(bomb_responder) as bomb_srv,
+        pytest.raises(SnapshotIntegrityError, match="decompression bomb"),
+    ):
+        pull_remote_index(
+            git_repo,
+            git_repo / "eidos",
+            url=bomb_srv.base_url,
+            repo_id=42,
+            sha="a" * 40,
+            encoding="gzip",
+            force=True,
+            no_sync=True,
+            env={"EIDOS_INDEX_REMOTE_TOKEN": secret_token},
+        )
+    assert (git_repo / "eidos" / ".cache" / "index.db").read_bytes() == prev_db_bytes
+    assert list((git_repo / "eidos" / ".cache").glob(".index.db.pull.*")) == []
+
+    # 10. Real WAL-mode SQLite snapshot (header bytes 18-19 == 2,2) leaves zero temp/WAL/SHM sidecars.
+    wal_raw_db = _build_valid_snapshot_bytes(tmp_path, spec_title="WAL Mode Snapshot", journal_mode="WAL")
+    assert wal_raw_db[18:20] == b"\x02\x02"
+    wal_art = _make_snapshot_artifact(wal_raw_db, repo_id=42, commit_sha="b" * 40)
+    wal_repo = tmp_path / "inv_wal_repo"
+    wal_eidos = _create_workspace(wal_repo)
+
+    def wal_responder(_rec: dict[str, Any]) -> tuple[int, dict[str, str], bytes]:
+        return 200, _snapshot_headers(wal_art, encoding="gzip"), wal_art["gzip_bytes"]
+
+    with _LocalTestServer(wal_responder) as wal_srv:
+        res_wal = pull_remote_index(
+            wal_repo,
+            wal_eidos,
+            url=wal_srv.base_url,
+            repo_id=42,
+            sha=wal_art["commit_sha"],
+            encoding="gzip",
+            no_sync=True,
+            env={"EIDOS_INDEX_REMOTE_TOKEN": secret_token},
+        )
+    assert res_wal.status == "pulled"
+    wal_cache = wal_eidos / ".cache"
+    assert list(wal_cache.glob(".index.db.pull.*")) == []
+    assert not any(p.name.endswith(("-wal", "-shm", "-journal")) for p in wal_cache.iterdir())
+
+    # 11. Cold auto-seed via ArchitecturalIndex._ensure_synced() (auto_seed=true / EIDOS_INDEX_AUTO_SEED) catches up
+    #     local uncommitted edits with sync_after=False & skip_if_exists=True, and skips when EIDOS_INDEX_AUTO_SEED=0.
+    seed_repo = tmp_path / "inv_autoseed_repo"
+    seed_shas = _init_git_history(seed_repo, ["A"])
+    seed_eidos = seed_repo / "eidos"
+    seed_db = _inject_sentinel_embedding(
+        _build_valid_snapshot_bytes(tmp_path, spec_title="Git History System"),
+        tmp_path,
+        entity_id="CMP-DEMO",
+    )
+    seed_art = _make_snapshot_artifact(seed_db, repo_id=42, branch="main", commit_sha=seed_shas["A"])
+
+    def seed_responder(rec: dict[str, Any]) -> tuple[int, dict[str, str], bytes]:
+        assert rec["headers"].get("authorization") == f"Bearer {secret_token}"
+        return 200, _snapshot_headers(seed_art, encoding="gzip"), seed_art["gzip_bytes"]
+
+    with _LocalTestServer(seed_responder) as seed_srv:
+        (seed_eidos / "eidos.yaml").write_text(
+            "version: 1\n"
+            "context:\n"
+            "  index:\n"
+            f"    remote_url: {seed_srv.base_url}\n"
+            "    repo_id: 42\n"
+            "    encoding: gzip\n"
+            "    auto_seed: true\n",
+            encoding="utf-8",
+        )
+        (seed_eidos / "system.md").write_text(
+            "---\ntype: product/system\nid: SYS-DEMO\ntitle: Invariant Local Catchup\nstatus: active\n---\n"
+            "# Invariant Local Catchup\n",
+            encoding="utf-8",
+        )
+        with monkeypatch.context() as mp:
+            mp.setenv("EIDOS_INDEX_REMOTE_TOKEN", secret_token)
+            mp.setenv("EIDOS_INDEX_AUTO_SEED", "0")
+            idx_off = ArchitecturalIndex(repo_root=seed_repo, eidos_dir=seed_eidos)
+            try:
+                assert idx_off._maybe_auto_seed() is False
+            finally:
+                idx_off.close()
+            assert seed_srv.requests == []
+
+            mp.delenv("EIDOS_INDEX_AUTO_SEED", raising=False)
+            idx_seed = ArchitecturalIndex(repo_root=seed_repo, eidos_dir=seed_eidos)
+            try:
+                assert not (seed_eidos / ".cache" / "index.db").exists()
+                idx_seed._ensure_synced()
+                ents_seed = {e["id"]: e["title"] for e in idx_seed.get_entities()}
+                assert ents_seed["SYS-DEMO"] == "Invariant Local Catchup"
+            finally:
+                idx_seed.close()
+        assert len(seed_srv.requests) == 1
+        assert (seed_eidos / ".cache" / "remote_pull_state.json").is_file()
+        with contextlib.closing(sqlite3.connect(str(seed_eidos / ".cache" / "index.db"))) as sconn:
+            assert (
+                sconn.execute("SELECT model_id FROM spec_embeddings WHERE entity_id = 'CMP-DEMO';").fetchone()[0]
+                == "sentinel-remote-model"
+            )
+
 
 def test_zstd_unavailable_falls_back_cleanly_to_gzip(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """When compression.zstd is unavailable (Python 3.11-3.13), zstd falls back cleanly to encoding=gzip."""
     raw_db = _build_valid_snapshot_bytes(tmp_path)
     artifact = _make_snapshot_artifact(raw_db, commit_sha="b" * 40)
 
-    monkeypatch.setattr(remote_pull_mod, "_get_zstd_module", lambda: None)
+    monkeypatch.setattr(remote_config_mod, "_get_zstd_module", lambda: None)
     assert is_zstd_available() is False
     enc, reason = resolve_effective_encoding("zstd")
     assert enc == "gzip"
@@ -1058,10 +1303,15 @@ def test_redirect_security_guards_and_https_downgrade_via_opener(tmp_path: Path)
         "javascript:alert(1)",
         "https://user:pass@s3.example.com/obj",
         "https://s3.example.com/a\r\nb",
+        "https://s3.example.com/a\x7fb",
+        "https://s3.example.com/a\x80b",
+        "https://s3.example.com/a\x85b",
+        "https://s3.example.com/a\x9fb",
         "https://s3.example.com/with space",
         "https://s3.example.com\\evil",
         "https://s3.example.com:/empty-port",
         "https:///no-host",
+        "http://[::1/bad",
     ):
         with pytest.raises(RemotePullError):
             validate_redirect_url("https://api.example.com/v1/repos/1/index-snapshot", bad_loc)
@@ -1099,6 +1349,32 @@ def test_redirect_security_guards_and_https_downgrade_via_opener(tmp_path: Path)
             opener=_FakeDowngradeOpener(),
         )
 
+    # W2: Real 302 (and 301/307/308) with malformed Location 'http://[::1/bad' must raise RemotePullError (never raw ValueError).
+    for status_3xx in (301, 302, 303, 307, 308):
+
+        def _bad_loc_responder(
+            _rec: dict[str, Any],
+            _sc: int = status_3xx,
+        ) -> tuple[int, dict[str, str], bytes]:
+            return _sc, {**hdrs, "Location": "http://[::1/bad"}, b""
+
+        with _LocalTestServer(_bad_loc_responder) as bad_srv:
+            try:
+                pull_remote_index(
+                    ws_repo,
+                    ws_eidos,
+                    url=bad_srv.base_url,
+                    repo_id=42,
+                    sha=artifact["commit_sha"],
+                    encoding="gzip",
+                    no_sync=True,
+                    env={"EIDOS_INDEX_REMOTE_TOKEN": "tok"},
+                )
+            except RemotePullError as exc:
+                assert "malformed redirect" in str(exc).lower() or "blocked" in str(exc).lower()
+            else:
+                pytest.fail(f"Expected RemotePullError for HTTP {status_3xx} malformed Location")
+
     # Max redirect limit enforcement on real local loop server.
     def loop_responder(rec: dict[str, Any]) -> tuple[int, dict[str, str], bytes]:
         return 302, {**hdrs, "Location": "/loop-again"}, b""
@@ -1130,8 +1406,8 @@ def test_settings_precedence_and_validation_errors(tmp_path: Path) -> None:
         )
     )
 
-    # 1. YAML defaults used when CLI & env absent.
-    s_yaml = resolve_remote_pull_settings(cfg, env={"YAML_TOKEN": "yaml_secret"})
+    # 1. YAML defaults used when CLI & env absent (or when EIDOS_INDEX_REMOTE_URL is pure spaces/tabs).
+    s_yaml = resolve_remote_pull_settings(cfg, env={"YAML_TOKEN": "yaml_secret", "EIDOS_INDEX_REMOTE_URL": "  \t "})
     assert s_yaml.remote_url == "https://yaml.example.com"
     assert s_yaml.repo_id == 11
     assert s_yaml.token_env == "YAML_TOKEN"
@@ -1150,6 +1426,22 @@ def test_settings_precedence_and_validation_errors(tmp_path: Path) -> None:
     )
     assert s_env.remote_url == "https://env.example.com"
     assert s_env.repo_id == 7
+
+    # W6: Trailing C0/C1 control chars on EIDOS_INDEX_REMOTE_URL fail closed rather than being stripped.
+    for bad_env_url in (
+        "https://env.example.com\n",
+        "https://env.example.com\r",
+        "https://env.example.com\x85",
+        "https://env.example.com\x9f",
+    ):
+        with pytest.raises(RemotePullConfigError, match="control characters"):
+            resolve_remote_pull_settings(
+                cfg,
+                env={
+                    "EIDOS_INDEX_REMOTE_URL": bad_env_url,
+                    "YAML_TOKEN": "yaml_secret",
+                },
+            )
 
     # Zero-only and oversized env repo_id values remain rejected.
     for bad_env_id in ("0", "000", "99999999999999999"):
@@ -1181,7 +1473,7 @@ def test_settings_precedence_and_validation_errors(tmp_path: Path) -> None:
     assert s_cli.token_env == "CLI_TOKEN"
     assert s_cli.token == "cli_secret"
 
-    # 4. Validation failures.
+    # 4. Validation failures (including C1 control-char parity W6).
     for bad_url in (
         "",
         "ftp://example.com",
@@ -1189,6 +1481,10 @@ def test_settings_precedence_and_validation_errors(tmp_path: Path) -> None:
         "https://example.com?q=1",
         "https://example.com#frag",
         "https://example.com/a\nb",
+        "https://example.com/a\x7fb",
+        "https://example.com/a\x80b",
+        "https://example.com/a\x85b",
+        "https://example.com/a\x9fb",
         "https://example.com:/",
         "https://example.com:99999",
     ):
@@ -1234,14 +1530,21 @@ def test_settings_precedence_and_validation_errors(tmp_path: Path) -> None:
 
 
 def test_http_error_statuses_and_symlink_cache_rejection(tmp_path: Path) -> None:
-    """Verify HTTP 403/429/503 error reporting (redacted) and symlinked eidos/.cache fail-closed rejection."""
+    """Verify HTTP 403/429/503 error reporting (redacted Retry-After & body) and symlinked eidos/.cache rejection."""
     ws_repo = tmp_path / "err_repo"
     ws_eidos = _create_workspace(ws_repo)
 
-    for status_code, extra_hdrs, expected_substr in (
-        (403, {}, "HTTP 403"),
-        (429, {"Retry-After": "12"}, "HTTP 429"),
-        (503, {}, "HTTP 503"),
+    for status_code, extra_hdrs, expected_substr, forbidden_substr in (
+        (403, {}, "HTTP 403", ""),
+        (429, {"Retry-After": "12"}, "(Retry-After: 12s)", ""),
+        (
+            429,
+            {"Retry-After": "Wed, 21 Oct 2027 07:28:00 GMT"},
+            "(Retry-After: Wed, 21 Oct 2027 07:28:00 GMT)",
+            "GMTs)",
+        ),
+        (429, {"Retry-After": "Bearer secret_tok_999"}, "(Retry-After: Bearer [REDACTED])", "[REDACTED]s)"),
+        (503, {}, "HTTP 503", ""),
     ):
 
         def _err_resp(
@@ -1266,8 +1569,11 @@ def test_http_error_statuses_and_symlink_cache_rejection(tmp_path: Path) -> None
                 no_sync=True,
                 env={"EIDOS_INDEX_REMOTE_TOKEN": "secret_tok_999"},
             )
-        assert expected_substr in str(ei.value)
-        assert "secret_tok_999" not in str(ei.value)
+        msg = str(ei.value)
+        assert expected_substr in msg
+        assert "secret_tok_999" not in msg
+        if forbidden_substr:
+            assert forbidden_substr not in msg
 
     if os.name != "nt":
         outside = tmp_path / "outside_cache"
@@ -1353,10 +1659,10 @@ def test_cli_index_pull_json_rich_and_error_envelopes(tmp_path: Path, monkeypatc
 
         # 2b. Modify local spec and run Rich pull with --force + zstd fallback warning -> covers dirty sync + warning lines.
         (ws_eidos / "system.md").write_text(
-            "---\ntype: tech/system\nid: SYS-DEMO\ntitle: Dirty Local Edit\nstatus: active\n---\n# Dirty\n",
+            "---\ntype: product/system\nid: SYS-DEMO\ntitle: Dirty Local Edit\nstatus: active\n---\n# Dirty\n",
             encoding="utf-8",
         )
-        monkeypatch.setattr(remote_pull_mod, "_get_zstd_module", lambda: None)
+        monkeypatch.setattr(remote_config_mod, "_get_zstd_module", lambda: None)
         res_dirty_rich = runner.invoke(
             app,
             ["index", "pull", "-p", str(ws_eidos), "--sha", artifact["commit_sha"], "--encoding", "zstd", "--force"],
@@ -1766,3 +2072,1382 @@ def test_remote_pull_edge_branches_headers_network_state_and_non_git(tmp_path: P
             no_sync=True,
             env={"EIDOS_INDEX_REMOTE_TOKEN": "tok"},
         )
+
+
+def test_wal_mode_snapshot_pull_cleans_up_sidecars_and_temp_files(tmp_path: Path) -> None:
+    """W1: Pulling a REAL WAL-mode SQLite snapshot (header bytes 18-19 == 2,2) leaves zero temp/WAL/SHM files."""
+    wal_raw = _build_valid_snapshot_bytes(tmp_path, spec_title="Real WAL Snapshot", journal_mode="WAL")
+    assert wal_raw[18:20] == b"\x02\x02", f"Expected SQLite WAL header bytes (2, 2), got {wal_raw[18:20]!r}"
+    wal_art = _make_snapshot_artifact(wal_raw, repo_id=42, commit_sha="9" * 40)
+
+    ws_repo = tmp_path / "wal_pull_repo"
+    ws_eidos = _create_workspace(ws_repo)
+
+    def ok_wal_responder(_rec: dict[str, Any]) -> tuple[int, dict[str, str], bytes]:
+        return 200, _snapshot_headers(wal_art, encoding="gzip"), wal_art["gzip_bytes"]
+
+    with _LocalTestServer(ok_wal_responder) as srv:
+        res = pull_remote_index(
+            ws_repo,
+            ws_eidos,
+            url=srv.base_url,
+            repo_id=42,
+            sha=wal_art["commit_sha"],
+            encoding="gzip",
+            no_sync=True,
+            env={"EIDOS_INDEX_REMOTE_TOKEN": "tok"},
+        )
+    assert res.status == "pulled"
+    cache_dir = ws_eidos / ".cache"
+    assert list(cache_dir.glob(".index.db.pull.*")) == []
+    assert not any(p.name.endswith(("-wal", "-shm", "-journal")) for p in cache_dir.iterdir())
+    with contextlib.closing(sqlite3.connect(str(cache_dir / "index.db"))) as check_conn:
+        row = check_conn.execute("SELECT title FROM entities WHERE id = 'SYS-DEMO';").fetchone()
+        assert row is not None and row[0] == "Real WAL Snapshot"
+
+    # Also verify a WAL-mode snapshot that FAILS _verify_staged_sqlite_snapshot leaves zero temp or -shm/-wal sidecars.
+    bad_wal_raw = _build_valid_snapshot_bytes(
+        tmp_path,
+        spec_title="Bad Schema WAL Snapshot",
+        mutate_schema_version="0.0.1-bad",
+        journal_mode="WAL",
+    )
+    assert bad_wal_raw[18:20] == b"\x02\x02"
+    bad_wal_art = _make_snapshot_artifact(bad_wal_raw, repo_id=42, commit_sha="8" * 40, schema_version=SCHEMA_VERSION)
+
+    def bad_wal_responder(_rec: dict[str, Any]) -> tuple[int, dict[str, str], bytes]:
+        return 200, _snapshot_headers(bad_wal_art, encoding="gzip"), bad_wal_art["gzip_bytes"]
+
+    with (
+        _LocalTestServer(bad_wal_responder) as bad_srv,
+        pytest.raises(SnapshotIntegrityError, match=r"schema_version '0\.0\.1-bad'"),
+    ):
+        pull_remote_index(
+            ws_repo,
+            ws_eidos,
+            url=bad_srv.base_url,
+            repo_id=42,
+            sha=bad_wal_art["commit_sha"],
+            encoding="gzip",
+            force=True,
+            no_sync=True,
+            env={"EIDOS_INDEX_REMOTE_TOKEN": "tok"},
+        )
+    assert list(cache_dir.glob(".index.db.pull.*")) == []
+    assert not any(p.name.endswith(("-wal", "-shm", "-journal")) for p in cache_dir.iterdir())
+
+
+def test_http_streams_closed_on_header_and_content_length_errors(tmp_path: Path) -> None:
+    """W3: HTTP streams are always closed when header validation (304/200/302) or Content-Length parsing fails."""
+    raw_db = _build_valid_snapshot_bytes(tmp_path)
+    artifact = _make_snapshot_artifact(raw_db, commit_sha="a" * 40)
+    base_hdrs = _snapshot_headers(artifact, encoding="gzip")
+    ws_repo = tmp_path / "stream_close_repo"
+    ws_eidos = _create_workspace(ws_repo)
+
+    class _TrackableResponse:
+        def __init__(self, status: int, hdrs: dict[str, str], body: bytes = b"") -> None:
+            self.status = status
+            self.code = status
+            msg = email.message.Message()
+            for k, v in hdrs.items():
+                msg[k] = v
+            self.headers = msg
+            self._buf = io.BytesIO(body)
+            self.closed = False
+
+        def read(self, n: int = -1) -> bytes:
+            return self._buf.read(n)
+
+        def close(self) -> None:
+            self.closed = True
+
+    class _SingleResponseOpener(urllib.request.OpenerDirector):
+        def __init__(self, resp: _TrackableResponse) -> None:
+            super().__init__()
+            self._resp = resp
+
+        def open(self, fullurl: Any, data: Any = None, timeout: float | None = None) -> Any:
+            return self._resp
+
+    cases: list[tuple[int, dict[str, str], str]] = [
+        (304, {**base_hdrs, "X-Eidos-Snapshot-Uncompressed-Bytes": "not-an-int"}, "Uncompressed-Bytes"),
+        (200, {**base_hdrs, "X-Eidos-Snapshot-Sha256": "invalid"}, "X-Eidos-Snapshot-Sha256"),
+        (302, {**base_hdrs, "X-Eidos-Snapshot-Sha256": "invalid", "Location": "https://s3.example.com/o"}, "Sha256"),
+        (200, {**base_hdrs, "Content-Length": "not-numeric"}, "Content-Length"),
+    ]
+    for status_code, resp_hdrs, err_match in cases:
+        resp = _TrackableResponse(status_code, resp_hdrs, body=artifact["gzip_bytes"])
+        with pytest.raises(SnapshotIntegrityError, match=err_match):
+            pull_remote_index(
+                ws_repo,
+                ws_eidos,
+                url="https://api.example.com",
+                repo_id=42,
+                sha="a" * 40,
+                encoding="gzip",
+                no_sync=True,
+                env={"EIDOS_INDEX_REMOTE_TOKEN": "tok"},
+                opener=_SingleResponseOpener(resp),
+            )
+        assert resp.closed is True, f"Stream leaked open on HTTP {status_code} ({err_match})"
+
+
+def test_vanished_compatible_snapshots_raise_error_for_one_and_two_candidates(tmp_path: Path) -> None:
+    """W4: When 1 or 2 schema-compatible candidates all 404 on retry, raise RemotePullError (never false skip)."""
+    repo = tmp_path / "vanished_repo"
+    shas = _init_git_history(repo, ["C", "D", "E", "F"])
+
+    # Direct select_closest_snapshot distinguishes excluded compatible candidates from incompatible schemas.
+    sel_one = select_closest_snapshot(
+        [{"commit_sha": shas["E"], "schema_version": SCHEMA_VERSION}],
+        schema_version=SCHEMA_VERSION,
+        merge_base=shas["F"],
+        first_parent_ancestors=(shas["E"], shas["D"], shas["C"]),
+        exclude_shas=[shas["F"], shas["E"]],
+    )
+    assert sel_one.commit_sha is None
+    assert sel_one.strategy == "all_candidates_exhausted"
+    assert sel_one.excluded_compatible_count == 1
+
+    sel_two = select_closest_snapshot(
+        [
+            {"commit_sha": shas["E"], "schema_version": SCHEMA_VERSION},
+            {"commit_sha": shas["D"], "schema_version": SCHEMA_VERSION},
+        ],
+        schema_version=SCHEMA_VERSION,
+        merge_base=shas["F"],
+        first_parent_ancestors=(shas["E"], shas["D"], shas["C"]),
+        exclude_shas=[shas["F"], shas["E"], shas["D"]],
+    )
+    assert sel_two.commit_sha is None
+    assert sel_two.strategy == "all_candidates_exhausted"
+    assert sel_two.excluded_compatible_count == 2
+
+    # 1. End-to-end with 1 vanished schema-compatible candidate (still listed in 404 available_snapshots).
+    one_cand = [{"commit_sha": shas["E"], "schema_version": SCHEMA_VERSION}]
+
+    def one_vanished_keep(_rec: dict[str, Any]) -> tuple[int, dict[str, str], bytes]:
+        return (
+            404,
+            {"Content-Type": "application/json"},
+            json.dumps({"error": "vanished", "available_snapshots": one_cand}).encode(),
+        )
+
+    with _LocalTestServer(one_vanished_keep) as srv1:
+        with pytest.raises(RemotePullError, match="compatible candidate"):
+            pull_remote_index(
+                repo,
+                repo / "eidos",
+                url=srv1.base_url,
+                repo_id=42,
+                encoding="gzip",
+                no_sync=True,
+                env={"EIDOS_INDEX_REMOTE_TOKEN": "tok"},
+            )
+        assert len(srv1.requests) == 2
+
+    # 1b. End-to-end with 1 vanished compatible candidate where server drops it from available_snapshots on retry.
+    def one_vanished_drop(rec: dict[str, Any]) -> tuple[int, dict[str, str], bytes]:
+        q_sha = rec["query"].get("sha", "").lower()
+        avail = one_cand if q_sha == shas["F"] else []
+        return (
+            404,
+            {"Content-Type": "application/json"},
+            json.dumps({"error": "vanished", "available_snapshots": avail}).encode(),
+        )
+
+    with _LocalTestServer(one_vanished_drop) as srv1b:
+        with pytest.raises(RemotePullError, match="compatible candidate"):
+            pull_remote_index(
+                repo,
+                repo / "eidos",
+                url=srv1b.base_url,
+                repo_id=42,
+                encoding="gzip",
+                no_sync=True,
+                env={"EIDOS_INDEX_REMOTE_TOKEN": "tok"},
+            )
+        assert len(srv1b.requests) == 2
+
+    # 1c. End-to-end where merge_base itself (F) is the sole compatible candidate and returns 404 immediately.
+    sole_mb = [{"commit_sha": shas["F"], "schema_version": SCHEMA_VERSION}]
+
+    def sole_mb_404(_rec: dict[str, Any]) -> tuple[int, dict[str, str], bytes]:
+        return (
+            404,
+            {"Content-Type": "application/json"},
+            json.dumps({"error": "vanished", "available_snapshots": sole_mb}).encode(),
+        )
+
+    with _LocalTestServer(sole_mb_404) as srv1c:
+        with pytest.raises(RemotePullError, match="compatible candidate"):
+            pull_remote_index(
+                repo,
+                repo / "eidos",
+                url=srv1c.base_url,
+                repo_id=42,
+                encoding="gzip",
+                no_sync=True,
+                env={"EIDOS_INDEX_REMOTE_TOKEN": "tok"},
+            )
+        assert len(srv1c.requests) == 1
+
+    # 2. End-to-end with 2 vanished schema-compatible candidates (E and D both 404 on retry).
+    two_cands = [
+        {"commit_sha": shas["E"], "schema_version": SCHEMA_VERSION},
+        {"commit_sha": shas["D"], "schema_version": SCHEMA_VERSION},
+    ]
+
+    def two_vanished(_rec: dict[str, Any]) -> tuple[int, dict[str, str], bytes]:
+        return (
+            404,
+            {"Content-Type": "application/json"},
+            json.dumps({"error": "vanished", "available_snapshots": two_cands}).encode(),
+        )
+
+    with _LocalTestServer(two_vanished) as srv2:
+        with pytest.raises(RemotePullError, match="compatible candidate"):
+            pull_remote_index(
+                repo,
+                repo / "eidos",
+                url=srv2.base_url,
+                repo_id=42,
+                encoding="gzip",
+                no_sync=True,
+                env={"EIDOS_INDEX_REMOTE_TOKEN": "tok"},
+            )
+        assert len(srv2.requests) == 3
+
+
+def test_sync_after_and_skip_if_exists_concurrent_cold_start(tmp_path: Path) -> None:
+    """Verify sync_after override semantics and skip_if_exists pre-download + lock-protected concurrent cold-start."""
+    raw_db = _build_valid_snapshot_bytes(tmp_path, spec_title="Cold Start Snapshot")
+    artifact = _make_snapshot_artifact(raw_db, repo_id=42, commit_sha="7" * 40)
+
+    ws_repo = tmp_path / "cold_start_repo"
+    ws_eidos = _create_workspace(ws_repo, spec_title="Local Cold Start Spec")
+    cache_dir = ws_eidos / ".cache"
+    db_path = cache_dir / "index.db"
+
+    # 1. Concurrent cold-start race: index.db does NOT exist before HTTP GET, but another process creates it
+    #    while the snapshot is downloading. _atomic_install_snapshot must re-check under _advisory_db_lock,
+    #    discard the staged file cleanly, preserve the winner DB untouched, and return status="skipped".
+    winner_bytes = b"CONCURRENT-WINNER-INDEX-DB"
+
+    def racing_responder(_rec: dict[str, Any]) -> tuple[int, dict[str, str], bytes]:
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        db_path.write_bytes(winner_bytes)
+        return 200, _snapshot_headers(artifact, encoding="gzip"), artifact["gzip_bytes"]
+
+    with _LocalTestServer(racing_responder) as race_srv:
+        res_race = pull_remote_index(
+            ws_repo,
+            ws_eidos,
+            url=race_srv.base_url,
+            repo_id=42,
+            sha=artifact["commit_sha"],
+            encoding="gzip",
+            sync_after=False,
+            skip_if_exists=True,
+            env={"EIDOS_INDEX_REMOTE_TOKEN": "tok"},
+        )
+        assert len(race_srv.requests) == 1
+
+    assert res_race.status == "skipped"
+    assert res_race.skipped_reason == "local_index_already_exists"
+    assert res_race.synced is False
+    assert db_path.read_bytes() == winner_bytes
+    assert not (cache_dir / "remote_pull_state.json").exists()
+    assert list(cache_dir.glob(".index.db.pull.*")) == []
+
+    # 2. Pre-download fast-path: index.db already exists -> skip with ZERO HTTP requests.
+    def should_not_be_called(_rec: dict[str, Any]) -> tuple[int, dict[str, str], bytes]:
+        raise AssertionError("HTTP request should not be issued when skip_if_exists=True and index.db exists")
+
+    with _LocalTestServer(should_not_be_called) as fast_srv:
+        res_fast = pull_remote_index(
+            ws_repo,
+            ws_eidos,
+            url=fast_srv.base_url,
+            repo_id=42,
+            sha=artifact["commit_sha"],
+            encoding="gzip",
+            sync_after=False,
+            skip_if_exists=True,
+            env={"EIDOS_INDEX_REMOTE_TOKEN": "tok"},
+        )
+        assert fast_srv.requests == []
+    assert res_fast.status == "skipped"
+    assert res_fast.skipped_reason == "local_index_already_exists"
+    assert res_fast.synced is False
+
+    # 3. sync_after overrides no_sync (sync_after=True beats no_sync=True; sync_after=False beats no_sync=False).
+    db_path.unlink()
+
+    def ok_responder(_rec: dict[str, Any]) -> tuple[int, dict[str, str], bytes]:
+        return 200, _snapshot_headers(artifact, encoding="gzip"), artifact["gzip_bytes"]
+
+    with _LocalTestServer(ok_responder) as ok_srv:
+        res_sync_true = pull_remote_index(
+            ws_repo,
+            ws_eidos,
+            url=ok_srv.base_url,
+            repo_id=42,
+            sha=artifact["commit_sha"],
+            encoding="gzip",
+            no_sync=True,
+            sync_after=True,
+            env={"EIDOS_INDEX_REMOTE_TOKEN": "tok"},
+        )
+        assert res_sync_true.status == "pulled"
+        assert res_sync_true.synced is True
+
+        res_sync_false = pull_remote_index(
+            ws_repo,
+            ws_eidos,
+            url=ok_srv.base_url,
+            repo_id=42,
+            sha=artifact["commit_sha"],
+            encoding="gzip",
+            force=True,
+            no_sync=False,
+            sync_after=False,
+            env={"EIDOS_INDEX_REMOTE_TOKEN": "tok"},
+        )
+        assert res_sync_false.status == "pulled"
+        assert res_sync_false.synced is False
+
+
+def _inject_sentinel_embedding(raw_db_bytes: bytes, tmp_path: Path, *, entity_id: str = "CMP-DEMO") -> bytes:
+    """Stamp a valid sentinel row in ``spec_embeddings`` inside a snapshot DB to prove remote seeding occurred."""
+    db_file = tmp_path / f"embed_seed_{os.urandom(4).hex()}.db"
+    db_file.write_bytes(raw_db_bytes)
+    with contextlib.closing(sqlite3.connect(str(db_file))) as conn:
+        row = conn.execute("SELECT embed_sha256 FROM entities WHERE id = ?;", (entity_id,)).fetchone()
+        sha = str(row[0]) if row and row[0] else "sentinel-sha"
+        conn.execute(
+            "INSERT OR REPLACE INTO spec_embeddings (entity_id, content_sha256, model_id, embedding) "
+            "VALUES (?, ?, ?, ?);",
+            (entity_id, sha, "sentinel-remote-model", b"\x00\x00\x80\x3f" * 4),
+        )
+        conn.commit()
+    return db_file.read_bytes()
+
+
+def test_auto_seed_cold_cli_context_sync_and_ensure_synced(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify cold auto-seed across `eidos context --json`, `eidos index sync --json`, `ArchitecturalIndex._ensure_synced()`,
+    `EIDOS_INDEX_AUTO_SEED=1`, zero recursion (`sync_after=False, skip_if_exists=True`), `close_cached_index`, and W5
+    `get_index_status()` semantic summary projection."""
+    secret_tok = "eidos_rk_autoseed_live_secret_12345"
+    raw_db = _inject_sentinel_embedding(
+        _build_valid_snapshot_bytes(tmp_path, spec_title="Git History System"),
+        tmp_path,
+        entity_id="CMP-DEMO",
+    )
+
+    def _setup_cold_git_repo(name: str) -> tuple[Path, Path, str]:
+        repo = tmp_path / name
+        shas = _init_git_history(repo, ["A", "B"])
+        eidos_dir = repo / "eidos"
+        return repo, eidos_dir, shas["B"]
+
+    _repo_ctx, eidos_ctx, sha_ctx = _setup_cold_git_repo("autoseed_ctx_repo")
+    _repo_sync, eidos_sync, sha_sync = _setup_cold_git_repo("autoseed_sync_repo")
+    repo_api, eidos_api, sha_api = _setup_cold_git_repo("autoseed_api_repo")
+
+    artifacts_by_sha = {
+        sha_ctx: _make_snapshot_artifact(raw_db, repo_id=42, branch="main", commit_sha=sha_ctx),
+        sha_sync: _make_snapshot_artifact(raw_db, repo_id=42, branch="main", commit_sha=sha_sync),
+        sha_api: _make_snapshot_artifact(raw_db, repo_id=42, branch="main", commit_sha=sha_api),
+    }
+
+    def responder(rec: dict[str, Any]) -> tuple[int, dict[str, str], bytes]:
+        assert rec["headers"].get("authorization") == f"Bearer {secret_tok}"
+        q_sha = rec["query"].get("sha", "").lower()
+        art = artifacts_by_sha.get(q_sha)
+        if art is None:
+            return 404, {"Content-Type": "application/json"}, json.dumps({"error": "not found"}).encode()
+        enc = rec["query"].get("encoding", "gzip")
+        body = art["zstd_bytes"] if enc == "zstd" else art["gzip_bytes"]
+        return 200, _snapshot_headers(art, encoding=enc), body
+
+    with _LocalTestServer(responder) as srv:
+        # 1. Cold `eidos context --json` with auto_seed: true in eidos.yaml + local uncommitted edit.
+        (eidos_ctx / "eidos.yaml").write_text(
+            "version: 1\n"
+            "context:\n"
+            "  index:\n"
+            f"    remote_url: {srv.base_url}\n"
+            "    repo_id: 42\n"
+            "    encoding: gzip\n"
+            "    auto_seed: true\n",
+            encoding="utf-8",
+        )
+        (eidos_ctx / "system.md").write_text(
+            "---\ntype: product/system\nid: SYS-DEMO\ntitle: Uncommitted Context Edit\nstatus: active\n---\n"
+            "# Uncommitted Context Edit\n",
+            encoding="utf-8",
+        )
+        assert not (eidos_ctx / ".cache" / "index.db").exists()
+        with monkeypatch.context() as mp:
+            mp.setenv("EIDOS_INDEX_REMOTE_TOKEN", secret_tok)
+            mp.delenv("EIDOS_INDEX_AUTO_SEED", raising=False)
+            res_ctx = runner.invoke(app, ["context", "-p", str(eidos_ctx), "-t", "Demo", "--json"])
+        assert res_ctx.exit_code == 0, res_ctx.output
+        assert secret_tok not in res_ctx.stdout
+        ctx_payload = json.loads(res_ctx.stdout)
+        assert "tier" in ctx_payload
+        assert (eidos_ctx / ".cache" / "remote_pull_state.json").is_file()
+        assert len(srv.requests) == 1
+        with contextlib.closing(sqlite3.connect(str(eidos_ctx / ".cache" / "index.db"))) as conn:
+            assert conn.execute("SELECT title FROM entities WHERE id = 'SYS-DEMO';").fetchone()[0] == (
+                "Uncommitted Context Edit"
+            )
+            assert (
+                conn.execute("SELECT model_id FROM spec_embeddings WHERE entity_id = 'CMP-DEMO';").fetchone()[0]
+                == "sentinel-remote-model"
+            )
+
+        # 2. Cold `eidos index sync --json` with auto_seed: true + local uncommitted edit.
+        (eidos_sync / "eidos.yaml").write_text(
+            "version: 1\n"
+            "context:\n"
+            "  index:\n"
+            f"    remote_url: {srv.base_url}\n"
+            "    repo_id: 42\n"
+            "    encoding: gzip\n"
+            "    auto_seed: true\n",
+            encoding="utf-8",
+        )
+        (eidos_sync / "system.md").write_text(
+            "---\ntype: product/system\nid: SYS-DEMO\ntitle: Uncommitted Sync Edit\nstatus: active\n---\n"
+            "# Uncommitted Sync Edit\n",
+            encoding="utf-8",
+        )
+        assert not (eidos_sync / ".cache" / "index.db").exists()
+        with monkeypatch.context() as mp:
+            mp.setenv("EIDOS_INDEX_REMOTE_TOKEN", secret_tok)
+            mp.delenv("EIDOS_INDEX_AUTO_SEED", raising=False)
+            res_sync = runner.invoke(app, ["index", "sync", "-p", str(eidos_sync), "--json"])
+        assert res_sync.exit_code == 0, res_sync.output
+        assert secret_tok not in res_sync.stdout
+        sync_payload = json.loads(res_sync.stdout)
+        assert sync_payload["status"] in ("synchronized", "clean")
+        assert (eidos_sync / ".cache" / "remote_pull_state.json").is_file()
+        assert len(srv.requests) == 2
+        with contextlib.closing(sqlite3.connect(str(eidos_sync / ".cache" / "index.db"))) as conn:
+            assert conn.execute("SELECT title FROM entities WHERE id = 'SYS-DEMO';").fetchone()[0] == (
+                "Uncommitted Sync Edit"
+            )
+            assert (
+                conn.execute("SELECT model_id FROM spec_embeddings WHERE entity_id = 'CMP-DEMO';").fetchone()[0]
+                == "sentinel-remote-model"
+            )
+
+        # 3. Cold `ArchitecturalIndex._ensure_synced()` enabled via `EIDOS_INDEX_AUTO_SEED=1` over YAML `auto_seed: false`,
+        #    verifying exact call kwargs (sync_after=False, skip_if_exists=True) and zero recursion on subsequent calls.
+        (eidos_api / "eidos.yaml").write_text(
+            "version: 1\n"
+            "context:\n"
+            "  index:\n"
+            f"    remote_url: {srv.base_url}\n"
+            "    repo_id: 42\n"
+            "    encoding: gzip\n"
+            "    auto_seed: false\n"
+            "  semantic:\n"
+            f"    remote_embed_url: {srv.base_url}/v1/embed\n"
+            "    remote_embed_docs: true\n",
+            encoding="utf-8",
+        )
+        (eidos_api / "system.md").write_text(
+            "---\ntype: product/system\nid: SYS-DEMO\ntitle: Uncommitted API Edit\nstatus: active\n---\n"
+            "# Uncommitted API Edit\n",
+            encoding="utf-8",
+        )
+        assert not (eidos_api / ".cache" / "index.db").exists()
+
+        spy_calls: list[dict[str, Any]] = []
+        real_pull = remote_pull_mod.pull_remote_index
+
+        def _spy_pull(*args: Any, **kwargs: Any) -> Any:
+            spy_calls.append({"args": args, "kwargs": dict(kwargs)})
+            return real_pull(*args, **kwargs)
+
+        with monkeypatch.context() as mp:
+            mp.setenv("EIDOS_INDEX_REMOTE_TOKEN", secret_tok)
+            mp.setenv("EIDOS_INDEX_AUTO_SEED", "1")
+            mp.setattr(remote_pull_mod, "pull_remote_index", _spy_pull)
+
+            idx = get_architectural_index(repo_root=repo_api, eidos_dir=eidos_api)
+            # __init__ must NOT create index.db before _maybe_auto_seed() runs!
+            assert not (eidos_api / ".cache" / "index.db").exists()
+
+            idx._ensure_synced()
+            idx.query_fts("Uncommitted", limit=5, use_semantic=False)
+            idx.sync(force=False)
+
+            assert len(spy_calls) == 1
+            assert spy_calls[0]["kwargs"]["sync_after"] is False
+            assert spy_calls[0]["kwargs"]["skip_if_exists"] is True
+            assert len(srv.requests) == 3
+
+            ents = {e["id"]: e["title"] for e in idx.get_entities()}
+            assert ents["SYS-DEMO"] == "Uncommitted API Edit"
+
+            # W5: get_index_status() semantic summary projects remote_embed_configured & remote_embed_docs.
+            status = idx.get_index_status()
+            assert status["semantic"]["remote_embed_configured"] is True
+            assert status["semantic"]["remote_embed_docs"] is True
+
+            # close_cached_index closes & evicts cached instance cleanly (and handles absent/bad paths safely).
+            cached_idx = get_architectural_index(repo_root=repo_api, eidos_dir=eidos_api)
+            assert cached_idx._closed is False
+            close_cached_index(eidos_api)
+            assert cached_idx._closed is True
+            close_cached_index(eidos_api)  # idempotent when already popped
+            close_cached_index(Path("bad\x00path"))  # never raises on ValueError
+            idx.close()
+
+
+def test_auto_seed_skip_conditions_and_concurrent_cold_start(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify every auto-seed skip condition makes zero HTTP requests, and concurrent cold-start respects skip_if_exists."""
+    secret_tok = "eidos_rk_skip_test_token_001"
+    raw_db = _build_valid_snapshot_bytes(tmp_path, spec_title="Remote Skip Snapshot")
+
+    def forbid_http(_rec: dict[str, Any]) -> tuple[int, dict[str, str], bytes]:
+        raise AssertionError("No HTTP request should be issued when auto-seed preconditions are not met")
+
+    with _LocalTestServer(forbid_http) as srv:
+        # 1. auto_seed: false (default / explicit) -> zero HTTP requests.
+        r1 = tmp_path / "skip_false"
+        e1 = _create_workspace(
+            r1,
+            extra_config_yaml=(
+                f"version: 1\ncontext:\n  index:\n    remote_url: {srv.base_url}\n    repo_id: 42\n"
+                "    auto_seed: false\n"
+            ),
+        )
+        with monkeypatch.context() as mp:
+            mp.setenv("EIDOS_INDEX_REMOTE_TOKEN", secret_tok)
+            mp.delenv("EIDOS_INDEX_AUTO_SEED", raising=False)
+            idx1 = ArchitecturalIndex(repo_root=r1, eidos_dir=e1)
+            try:
+                idx1._ensure_synced()
+            finally:
+                idx1.close()
+        assert srv.requests == []
+
+        # 2. index.db already exists -> zero HTTP requests.
+        r2 = tmp_path / "skip_exists"
+        e2 = _create_workspace(
+            r2,
+            extra_config_yaml=(
+                f"version: 1\ncontext:\n  index:\n    remote_url: {srv.base_url}\n    repo_id: 42\n"
+                "    auto_seed: true\n"
+            ),
+        )
+        # Pre-create local DB first without token
+        with monkeypatch.context() as mp:
+            mp.delenv("EIDOS_INDEX_REMOTE_TOKEN", raising=False)
+            idx2_pre = ArchitecturalIndex(repo_root=r2, eidos_dir=e2)
+            idx2_pre.sync(force=True)
+            idx2_pre.close()
+        assert (e2 / ".cache" / "index.db").is_file()
+        with monkeypatch.context() as mp:
+            mp.setenv("EIDOS_INDEX_REMOTE_TOKEN", secret_tok)
+            mp.delenv("EIDOS_INDEX_AUTO_SEED", raising=False)
+            idx2 = ArchitecturalIndex(repo_root=r2, eidos_dir=e2)
+            try:
+                idx2._ensure_synced()
+            finally:
+                idx2.close()
+        assert srv.requests == []
+
+        # 3. sync(force=True) and CLI `eidos index sync --force` skip auto-seed.
+        r3 = tmp_path / "skip_force"
+        e3 = _create_workspace(
+            r3,
+            extra_config_yaml=(
+                f"version: 1\ncontext:\n  index:\n    remote_url: {srv.base_url}\n    repo_id: 42\n"
+                "    auto_seed: true\n"
+            ),
+        )
+        with monkeypatch.context() as mp:
+            mp.setenv("EIDOS_INDEX_REMOTE_TOKEN", secret_tok)
+            mp.delenv("EIDOS_INDEX_AUTO_SEED", raising=False)
+            idx3 = ArchitecturalIndex(repo_root=r3, eidos_dir=e3)
+            try:
+                idx3.sync(force=True)
+            finally:
+                idx3.close()
+            (e3 / ".cache" / "index.db").unlink()
+            res_force_cli = runner.invoke(app, ["index", "sync", "--force", "-p", str(e3), "--json"])
+            assert res_force_cli.exit_code == 0, res_force_cli.output
+        assert srv.requests == []
+
+        # 4. Token env var unset, empty, or whitespace-only -> zero HTTP requests (worker-indexer safety).
+        for tok_val in (None, "", "   \t  "):
+            r4 = tmp_path / f"skip_notok_{hash(tok_val) & 0xFFFF}"
+            e4 = _create_workspace(
+                r4,
+                extra_config_yaml=(
+                    f"version: 1\ncontext:\n  index:\n    remote_url: {srv.base_url}\n    repo_id: 42\n"
+                    "    auto_seed: true\n"
+                ),
+            )
+            with monkeypatch.context() as mp:
+                mp.delenv("EIDOS_INDEX_AUTO_SEED", raising=False)
+                if tok_val is None:
+                    mp.delenv("EIDOS_INDEX_REMOTE_TOKEN", raising=False)
+                else:
+                    mp.setenv("EIDOS_INDEX_REMOTE_TOKEN", tok_val)
+                idx4 = ArchitecturalIndex(repo_root=r4, eidos_dir=e4)
+                try:
+                    idx4._ensure_synced()
+                finally:
+                    idx4.close()
+        assert srv.requests == []
+
+        # 5. EIDOS_INDEX_AUTO_SEED=0 disables auto_seed: true from YAML -> zero HTTP requests.
+        r5 = tmp_path / "skip_env_zero"
+        e5 = _create_workspace(
+            r5,
+            extra_config_yaml=(
+                f"version: 1\ncontext:\n  index:\n    remote_url: {srv.base_url}\n    repo_id: 42\n"
+                "    auto_seed: true\n"
+            ),
+        )
+        with monkeypatch.context() as mp:
+            mp.setenv("EIDOS_INDEX_REMOTE_TOKEN", secret_tok)
+            mp.setenv("EIDOS_INDEX_AUTO_SEED", "0")
+            idx5 = ArchitecturalIndex(repo_root=r5, eidos_dir=e5)
+            try:
+                idx5._ensure_synced()
+            finally:
+                idx5.close()
+        assert srv.requests == []
+
+        # 6. Custom DB path and in-memory `:memory:` DB path -> zero HTTP requests.
+        r6 = tmp_path / "skip_custom_db"
+        e6 = _create_workspace(
+            r6,
+            extra_config_yaml=(
+                f"version: 1\ncontext:\n  index:\n    remote_url: {srv.base_url}\n    repo_id: 42\n"
+                "    auto_seed: true\n"
+            ),
+        )
+        with monkeypatch.context() as mp:
+            mp.setenv("EIDOS_INDEX_REMOTE_TOKEN", secret_tok)
+            mp.delenv("EIDOS_INDEX_AUTO_SEED", raising=False)
+            idx_mem = ArchitecturalIndex(db_path=Path(":memory:"), repo_root=r6, eidos_dir=e6)
+            try:
+                idx_mem._ensure_synced()
+            finally:
+                idx_mem.close()
+            idx_custom = ArchitecturalIndex(db_path=tmp_path / "custom_temp.db", repo_root=r6, eidos_dir=e6)
+            try:
+                idx_custom._ensure_synced()
+            finally:
+                idx_custom.close()
+        assert srv.requests == []
+
+    # 7. Concurrent cold-start race via ArchitecturalIndex._ensure_synced(): peer creates index.db mid-download.
+    r_race = tmp_path / "race_autoseed_repo"
+    shas_race = _init_git_history(r_race, ["A"])
+    e_race = r_race / "eidos"
+    art_race = _make_snapshot_artifact(raw_db, repo_id=42, branch="main", commit_sha=shas_race["A"])
+    winner_db_bytes = _inject_sentinel_embedding(
+        _build_valid_snapshot_bytes(tmp_path, spec_title="Peer Winner System"),
+        tmp_path,
+        entity_id="CMP-DEMO",
+    )
+
+    def race_responder(_rec: dict[str, Any]) -> tuple[int, dict[str, str], bytes]:
+        cache_dir = e_race / ".cache"
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        (cache_dir / "index.db").write_bytes(winner_db_bytes)
+        return 200, _snapshot_headers(art_race, encoding="gzip"), art_race["gzip_bytes"]
+
+    with _LocalTestServer(race_responder) as race_srv:
+        (e_race / "eidos.yaml").write_text(
+            "version: 1\n"
+            "context:\n"
+            "  index:\n"
+            f"    remote_url: {race_srv.base_url}\n"
+            "    repo_id: 42\n"
+            "    encoding: gzip\n"
+            "    auto_seed: true\n",
+            encoding="utf-8",
+        )
+        with monkeypatch.context() as mp:
+            mp.setenv("EIDOS_INDEX_REMOTE_TOKEN", secret_tok)
+            mp.delenv("EIDOS_INDEX_AUTO_SEED", raising=False)
+            idx_race = ArchitecturalIndex(repo_root=r_race, eidos_dir=e_race)
+            try:
+                assert idx_race._maybe_auto_seed() is False
+                idx_race._ensure_synced()
+                ents = {e["id"]: e["title"] for e in idx_race.get_entities()}
+                assert ents["SYS-DEMO"] == "Git History System"
+            finally:
+                idx_race.close()
+        assert len(race_srv.requests) == 1
+        assert not (e_race / ".cache" / "remote_pull_state.json").exists()
+        assert list((e_race / ".cache").glob(".index.db.pull.*")) == []
+        with contextlib.closing(sqlite3.connect(str(e_race / ".cache" / "index.db"))) as conn:
+            assert (
+                conn.execute("SELECT model_id FROM spec_embeddings WHERE entity_id = 'CMP-DEMO';").fetchone()[0]
+                == "sentinel-remote-model"
+            )
+
+
+def test_auto_seed_fail_open_fallback_and_token_redaction(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Verify auto-seed fails open cleanly to local indexing on unreachable server, timeout, 401, 404, and corrupt
+    snapshots without leaking Bearer tokens to logs or stdout, and never retries on the same instance."""
+    secret_tok = "eidos_rk_failopen_secret_999888"
+    raw_db = _build_valid_snapshot_bytes(tmp_path, spec_title="Bad Snapshot")
+    corrupt_art = _make_snapshot_artifact(raw_db, repo_id=42, branch="main", commit_sha="c" * 40)
+
+    def _run_cold_case(
+        name: str,
+        remote_url: str,
+        *,
+        run_cli_context: bool = False,
+    ) -> tuple[Path, ArchitecturalIndex | None]:
+        repo = tmp_path / name
+        eidos_dir = _create_workspace(
+            repo,
+            spec_title=f"Local Fallback {name}",
+            extra_config_yaml=(
+                "version: 1\n"
+                "context:\n"
+                "  index:\n"
+                f"    remote_url: {remote_url}\n"
+                "    repo_id: 42\n"
+                "    encoding: gzip\n"
+                "    auto_seed: true\n"
+            ),
+        )
+        if run_cli_context:
+            res = runner.invoke(app, ["context", "-p", str(eidos_dir), "-t", "Fallback", "--json"])
+            assert res.exit_code == 0, res.output
+            assert secret_tok not in res.stdout
+            payload = json.loads(res.stdout)
+            assert "tier" in payload
+            assert (eidos_dir / ".cache" / "index.db").is_file()
+            return eidos_dir, None
+
+        idx = ArchitecturalIndex(repo_root=repo, eidos_dir=eidos_dir)
+        idx._ensure_synced()
+        ents = {e["id"]: e["title"] for e in idx.get_entities()}
+        assert ents["SYS-DEMO"] == f"Local Fallback {name}"
+        return eidos_dir, idx
+
+    with monkeypatch.context() as mp, caplog.at_level(logging.WARNING, logger="eidos.core.index.graph.graph_index"):
+        mp.setenv("EIDOS_INDEX_REMOTE_TOKEN", secret_tok)
+        mp.delenv("EIDOS_INDEX_AUTO_SEED", raising=False)
+
+        # 1. Unreachable server (closed ephemeral port).
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.bind(("127.0.0.1", 0))
+            dead_port = s.getsockname()[1]
+        _, idx_dead = _run_cold_case("unreachable", f"http://127.0.0.1:{dead_port}")
+        assert idx_dead is not None
+        idx_dead.close()
+
+        # 2. HTTP 401 echoing secret Bearer token -> redacted in warning logs, clean JSON on `eidos context --json`,
+        #    and zero retry storms on subsequent `idx.sync(force=False)`.
+        def resp_401(_rec: dict[str, Any]) -> tuple[int, dict[str, str], bytes]:
+            return (
+                401,
+                {"Content-Type": "application/json"},
+                json.dumps({"error": f"unauthorized Bearer {secret_tok}"}).encode(),
+            )
+
+        with _LocalTestServer(resp_401) as srv_401:
+            caplog.clear()
+            _, idx_401 = _run_cold_case("http_401", srv_401.base_url)
+            assert idx_401 is not None
+            assert len(srv_401.requests) == 1
+            # Subsequent sync on the same instance must NOT retry auto-seed!
+            idx_401.sync(force=False)
+            assert len(srv_401.requests) == 1
+            idx_401.close()
+
+            log_text = "\n".join(rec.getMessage() for rec in caplog.records)
+            assert secret_tok not in log_text
+            assert "[REDACTED]" in log_text
+
+            # CLI `eidos context --json` fails open cleanly with 100% valid JSON stdout!
+            _run_cold_case("http_401_cli", srv_401.base_url, run_cli_context=True)
+
+        # 3. HTTP 404 (empty available_snapshots -> skipped, and vanished compatible candidate -> RemotePullError).
+        def resp_404_empty(_rec: dict[str, Any]) -> tuple[int, dict[str, str], bytes]:
+            return (
+                404,
+                {"Content-Type": "application/json"},
+                json.dumps({"error": "not found", "available_snapshots": []}).encode(),
+            )
+
+        with _LocalTestServer(resp_404_empty) as srv_404:
+            _, idx_404 = _run_cold_case("http_404_empty", srv_404.base_url)
+            assert idx_404 is not None
+            idx_404.close()
+
+        vanished_repo = tmp_path / "http_404_vanished"
+        vanished_shas = _init_git_history(vanished_repo, ["A"])
+        vanished_eidos = vanished_repo / "eidos"
+
+        def resp_404_vanished(_rec: dict[str, Any]) -> tuple[int, dict[str, str], bytes]:
+            return (
+                404,
+                {"Content-Type": "application/json"},
+                json.dumps(
+                    {
+                        "error": f"vanished Bearer {secret_tok}",
+                        "available_snapshots": [
+                            {"commit_sha": vanished_shas["A"], "schema_version": SCHEMA_VERSION},
+                        ],
+                    }
+                ).encode(),
+            )
+
+        with _LocalTestServer(resp_404_vanished) as srv_404_van:
+            (vanished_eidos / "eidos.yaml").write_text(
+                "version: 1\n"
+                "context:\n"
+                "  index:\n"
+                f"    remote_url: {srv_404_van.base_url}\n"
+                "    repo_id: 42\n"
+                "    encoding: gzip\n"
+                "    auto_seed: true\n",
+                encoding="utf-8",
+            )
+            caplog.clear()
+            idx_van = ArchitecturalIndex(repo_root=vanished_repo, eidos_dir=vanished_eidos)
+            try:
+                idx_van._ensure_synced()
+                ents_van = {e["id"]: e["title"] for e in idx_van.get_entities()}
+                assert ents_van["SYS-DEMO"] == "Git History System"
+            finally:
+                idx_van.close()
+            van_logs = "\n".join(rec.getMessage() for rec in caplog.records)
+            assert secret_tok not in van_logs
+            assert "HTTP 404" in van_logs
+
+        # 4. Corrupt snapshot (wire SHA mismatch -> SnapshotIntegrityError) -> falls back to local build with 0 temp files.
+        def resp_corrupt(_rec: dict[str, Any]) -> tuple[int, dict[str, str], bytes]:
+            hdrs = _snapshot_headers(corrupt_art, encoding="gzip")
+            hdrs["X-Eidos-Snapshot-Wire-Sha256"] = "0" * 64
+            return 200, hdrs, corrupt_art["gzip_bytes"]
+
+        with _LocalTestServer(resp_corrupt) as srv_corrupt:
+            e_corrupt, idx_corrupt = _run_cold_case("corrupt_snap", srv_corrupt.base_url)
+            assert idx_corrupt is not None
+            idx_corrupt.close()
+            assert list((e_corrupt / ".cache").glob(".index.db.pull.*")) == []
+
+        # 5. Timeout / transport error leaking raw token in exception string -> redacted in warning logs & fails open.
+        timeout_calls = {"count": 0}
+
+        def _timeout_pull(*_args: Any, **_kwargs: Any) -> Any:
+            timeout_calls["count"] += 1
+            raise RemotePullError(f"Connection timed out with Authorization: Bearer {secret_tok}")
+
+        mp.setattr(remote_pull_mod, "pull_remote_index", _timeout_pull)
+        caplog.clear()
+        _, idx_timeout = _run_cold_case("timeout_err", "https://index.example.com")
+        assert idx_timeout is not None
+        idx_timeout.sync(force=False)
+        idx_timeout.close()
+        assert timeout_calls["count"] == 1
+        timeout_logs = "\n".join(rec.getMessage() for rec in caplog.records)
+        assert secret_tok not in timeout_logs
+        assert "[REDACTED]" in timeout_logs
+
+
+def test_zstd_streaming_decompression_and_install_edge_branches(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Exercise zstd streaming decompression loop (lines 188-230) deterministically on Python 3.11-3.13 plus
+    gzip, SQLite verification, pull-state, and temp-file staging edge branches in remote/install.py."""
+    from types import SimpleNamespace
+
+    import eidos.core.index.remote.install as remote_install_mod
+    from eidos.core.index.remote import SnapshotMetadata
+
+    class _FakeZstdError(Exception):
+        pass
+
+    def _pack_frame(payload: bytes) -> bytes:
+        return b"FZST" + len(payload).to_bytes(4, "big") + payload
+
+    class _FakeZstdDecompressor:
+        """Minimal framing decompressor mimicking Python 3.14 compression.zstd.ZstdDecompressor."""
+
+        def __init__(self) -> None:
+            self._buf = bytearray()
+            self._expected_len: int | None = None
+            self._payload = bytearray()
+            self._out_offset = 0
+            self.needs_input = True
+            self.eof = False
+            self.unused_data = b""
+
+        def decompress(self, data: bytes, max_length: int = -1) -> bytes:
+            if data:
+                self._buf.extend(data)
+            if self._expected_len is None:
+                if len(self._buf) < 8:
+                    self.needs_input = True
+                    return b""
+                if bytes(self._buf[:4]) != b"FZST":
+                    raise _FakeZstdError("invalid fake zstd magic")
+                self._expected_len = int.from_bytes(self._buf[4:8], "big")
+                del self._buf[:8]
+            need = self._expected_len - len(self._payload)
+            if need > 0 and self._buf:
+                take = min(need, len(self._buf))
+                self._payload.extend(self._buf[:take])
+                del self._buf[:take]
+            if len(self._payload) < self._expected_len:
+                self.needs_input = True
+                return b""
+            avail = len(self._payload) - self._out_offset
+            emit_n = avail if max_length < 0 else min(avail, max_length)
+            piece = bytes(self._payload[self._out_offset : self._out_offset + emit_n])
+            self._out_offset += emit_n
+            if self._out_offset >= self._expected_len:
+                self.eof = True
+                self.needs_input = False
+                self.unused_data = bytes(self._buf)
+                self._buf.clear()
+            else:
+                self.needs_input = False
+            return piece
+
+    fake_zstd_mod = SimpleNamespace(ZstdError=_FakeZstdError, ZstdDecompressor=_FakeZstdDecompressor)
+
+    def _make_meta(
+        raw: bytes,
+        wire: bytes,
+        *,
+        encoding: str = "zstd",
+        uncompressed_bytes: int | None = None,
+    ) -> SnapshotMetadata:
+        return SnapshotMetadata(
+            repo_id=42,
+            branch="main",
+            commit_sha="a" * 40,
+            uncompressed_sha256=hashlib.sha256(raw).hexdigest(),
+            wire_sha256=hashlib.sha256(wire).hexdigest(),
+            encoding=encoding,
+            uncompressed_bytes=len(raw) if uncompressed_bytes is None else uncompressed_bytes,
+            schema_version=SCHEMA_VERSION,
+            embedding_schema_version="",
+            has_embeddings=False,
+            etag=f'"{hashlib.sha256(raw).hexdigest()}"',
+        )
+
+    # 1. Deterministic zstd streaming paths: multi-frame + needs_input=False multi-step drain (>64 KiB) + empty piece.
+    big_raw = b"SQLite format 3\x00" + (b"A" * (96 * 1024)) + (b"B" * (48 * 1024))
+    mid = 80 * 1024
+    multi_frame_wire = _pack_frame(big_raw[:mid]) + _pack_frame(big_raw[mid:])
+    with monkeypatch.context() as mp:
+        mp.setattr(remote_config_mod, "_get_zstd_module", lambda: fake_zstd_mod)
+        assert is_zstd_available() is True
+
+        # Feed in small 7-byte chunks so initial decompress emits b"" (_emit_raw empty branch), then drains >64 KiB
+        # across the `while not decomp.needs_input and not decomp.eof:` loop and transitions across 2 frames via unused_data.
+        class _SmallChunkStream:
+            def __init__(self, payload: bytes, step: int = 7) -> None:
+                self._buf = io.BytesIO(payload)
+                self._step = step
+
+            def read(self, n: int = -1) -> bytes:
+                return self._buf.read(min(self._step, n) if n > 0 else self._step)
+
+        out = io.BytesIO()
+        w_bytes, r_bytes = remote_install_mod._stream_verify_and_decompress_to_file(
+            _SmallChunkStream(multi_frame_wire, step=5),
+            out_fh=out,
+            meta=_make_meta(big_raw, multi_frame_wire, encoding="zstd"),
+            declared_content_length=len(multi_frame_wire),
+            max_wire_bytes=10 * 1024 * 1024,
+            max_uncompressed_bytes=10 * 1024 * 1024,
+        )
+        assert w_bytes == len(multi_frame_wire)
+        assert r_bytes == len(big_raw)
+        assert out.getvalue() == big_raw
+
+        # Stalled decompressor (empty piece with needs_input=False and eof=False) breaks cleanly without infinite loop.
+        class _StallOnceDecompressor(_FakeZstdDecompressor):
+            def __init__(self) -> None:
+                super().__init__()
+                self._stalled = False
+
+            def decompress(self, data: bytes, max_length: int = -1) -> bytes:
+                if data == b"" and not self._stalled:
+                    self._stalled = True
+                    self.needs_input = False
+                    self.eof = False
+                    return b""
+                return super().decompress(data, max_length=max_length)
+
+        mp.setattr(
+            remote_config_mod,
+            "_get_zstd_module",
+            lambda: SimpleNamespace(ZstdError=_FakeZstdError, ZstdDecompressor=_StallOnceDecompressor),
+        )
+        stall_raw = b"SQLite format 3\x00" + (b"Z" * (80 * 1024))
+        stall_wire = _pack_frame(stall_raw)
+        with pytest.raises(SnapshotIntegrityError, match="Truncated or incomplete zstd"):
+            remote_install_mod._stream_verify_and_decompress_to_file(
+                io.BytesIO(stall_wire),
+                out_fh=io.BytesIO(),
+                meta=_make_meta(stall_raw, stall_wire, encoding="zstd"),
+                declared_content_length=None,
+                max_wire_bytes=10 * 1024 * 1024,
+                max_uncompressed_bytes=10 * 1024 * 1024,
+            )
+
+        # Restore normal fake zstd module for error branches.
+        mp.setattr(remote_config_mod, "_get_zstd_module", lambda: fake_zstd_mod)
+
+        # Wire overflow (declared_content_length=None so streaming loop catches wire_bytes > max_wire_bytes).
+        with pytest.raises(SnapshotIntegrityError, match="exceeded maximum allowed size"):
+            remote_install_mod._stream_verify_and_decompress_to_file(
+                io.BytesIO(multi_frame_wire),
+                out_fh=io.BytesIO(),
+                meta=_make_meta(big_raw, multi_frame_wire, encoding="zstd"),
+                declared_content_length=None,
+                max_wire_bytes=32,
+                max_uncompressed_bytes=10 * 1024 * 1024,
+            )
+
+        # Decompression bomb guard on zstd.
+        bomb_raw = b"SQLite format 3\x00" + (b"\x00" * (128 * 1024))
+        bomb_wire = _pack_frame(bomb_raw)
+        with pytest.raises(SnapshotIntegrityError, match="decompression bomb"):
+            remote_install_mod._stream_verify_and_decompress_to_file(
+                io.BytesIO(bomb_wire),
+                out_fh=io.BytesIO(),
+                meta=_make_meta(bomb_raw, bomb_wire, encoding="zstd", uncompressed_bytes=1024),
+                declared_content_length=None,
+                max_wire_bytes=10 * 1024 * 1024,
+                max_uncompressed_bytes=10 * 1024 * 1024,
+            )
+
+        # Corrupt zstd frame raises ZstdError -> SnapshotIntegrityError.
+        bad_zst = b"NOTZ" + b"\x00" * 16
+        with pytest.raises(SnapshotIntegrityError, match="Corrupt zstd"):
+            remote_install_mod._stream_verify_and_decompress_to_file(
+                io.BytesIO(bad_zst),
+                out_fh=io.BytesIO(),
+                meta=_make_meta(b"SQLite format 3\x00", bad_zst, encoding="zstd"),
+                declared_content_length=None,
+                max_wire_bytes=1024,
+                max_uncompressed_bytes=1024,
+            )
+
+        # Truncated / empty zstd streams fail closed.
+        for trunc_wire in (b"", _pack_frame(b"SQLite format 3\x00")[:-4]):
+            with pytest.raises(SnapshotIntegrityError, match="Truncated or incomplete zstd"):
+                remote_install_mod._stream_verify_and_decompress_to_file(
+                    io.BytesIO(trunc_wire),
+                    out_fh=io.BytesIO(),
+                    meta=_make_meta(b"SQLite format 3\x00", trunc_wire, encoding="zstd"),
+                    declared_content_length=None,
+                    max_wire_bytes=1024,
+                    max_uncompressed_bytes=1024,
+                )
+
+        # Stream read interruption inside zstd loop propagates RemotePullError cleanly.
+        class _InterruptStream:
+            def read(self, _n: int = -1) -> bytes:
+                raise TimeoutError("zstd read timeout")
+
+        with pytest.raises(RemotePullError, match="interrupted"):
+            remote_install_mod._stream_verify_and_decompress_to_file(
+                _InterruptStream(),
+                out_fh=io.BytesIO(),
+                meta=_make_meta(b"SQLite format 3\x00", b"x", encoding="zstd"),
+                declared_content_length=None,
+                max_wire_bytes=1024,
+                max_uncompressed_bytes=1024,
+            )
+
+    # 2. Gzip streaming wire overflow, corrupt gzip (zlib.error), unsupported encoding, and short <16-byte EOF magic.
+    gz_big = gzip.compress(b"SQLite format 3\x00" + os.urandom(2048), mtime=0)
+    with pytest.raises(SnapshotIntegrityError, match="exceeded maximum allowed size"):
+        remote_install_mod._stream_verify_and_decompress_to_file(
+            io.BytesIO(gz_big),
+            out_fh=io.BytesIO(),
+            meta=_make_meta(b"SQLite format 3\x00" + b"x" * 2048, gz_big, encoding="gzip"),
+            declared_content_length=None,
+            max_wire_bytes=16,
+            max_uncompressed_bytes=1024 * 1024,
+        )
+
+    bad_gz = b"not-a-gzip-stream-payload"
+    with pytest.raises(SnapshotIntegrityError, match="Corrupt gzip"):
+        remote_install_mod._stream_verify_and_decompress_to_file(
+            io.BytesIO(bad_gz),
+            out_fh=io.BytesIO(),
+            meta=_make_meta(b"SQLite format 3\x00", bad_gz, encoding="gzip"),
+            declared_content_length=None,
+            max_wire_bytes=1024,
+            max_uncompressed_bytes=1024,
+        )
+
+    with pytest.raises(SnapshotIntegrityError, match="Unsupported snapshot encoding"):
+        remote_install_mod._stream_verify_and_decompress_to_file(
+            io.BytesIO(b"x"),
+            out_fh=io.BytesIO(),
+            meta=_make_meta(b"SQLite format 3\x00", b"x", encoding="lz4"),
+            declared_content_length=None,
+            max_wire_bytes=1024,
+            max_uncompressed_bytes=1024,
+        )
+
+    tiny_raw = b"SQLite"
+    tiny_gz = gzip.compress(tiny_raw, mtime=0)
+    with pytest.raises(SnapshotIntegrityError, match="missing SQLite 3 magic header"):
+        remote_install_mod._stream_verify_and_decompress_to_file(
+            io.BytesIO(tiny_gz),
+            out_fh=io.BytesIO(),
+            meta=_make_meta(tiny_raw, tiny_gz, encoding="gzip", uncompressed_bytes=16),
+            declared_content_length=len(tiny_gz),
+            max_wire_bytes=1024,
+            max_uncompressed_bytes=1024,
+        )
+
+    # 3. _load_pull_state containment escape / oversized cap + _resolve_local_etag_for_request invalid ETag fallback.
+    ws_repo = tmp_path / "state_edge_repo"
+    ws_eidos = _create_workspace(ws_repo)
+    cache_dir = ws_eidos / ".cache"
+    cache_dir.mkdir(parents=True)
+    db_file = cache_dir / "index.db"
+    db_file.write_bytes(b"placeholder")
+    state_file = cache_dir / "remote_pull_state.json"
+
+    # Oversized >65536 bytes state file ignored safely.
+    state_file.write_bytes(b"{" + (b" " * 70000) + b"}")
+    assert remote_install_mod._load_pull_state(ws_eidos) == {}
+
+    # Valid repo/schema but invalid ETag and missing uncompressed_sha256 -> returns None.
+    state_file.write_text(
+        json.dumps({"repo_id": 42, "schema_version": SCHEMA_VERSION, "etag": '"not-a-sha"'}),
+        encoding="utf-8",
+    )
+    assert (
+        remote_install_mod._resolve_local_etag_for_request(
+            ws_eidos, db_file, repo_id=42, schema_version=SCHEMA_VERSION, force=False
+        )
+        is None
+    )
+
+    if os.name != "nt":
+        outside_state = tmp_path / "outside_state.json"
+        outside_state.write_text('{"repo_id": 42}', encoding="utf-8")
+        state_file.unlink()
+        state_file.symlink_to(outside_state)
+        assert remote_install_mod._load_pull_state(ws_eidos) == {}
+        state_file.unlink()
+
+    # 4. _verify_staged_sqlite_snapshot PRAGMA quick_check failure & sqlite3.Error handling.
+    class _FakeCursor:
+        def __init__(self, rows: list[tuple[Any, ...]]) -> None:
+            self._rows = rows
+
+        def fetchall(self) -> list[tuple[Any, ...]]:
+            return self._rows
+
+    class _BadQuickCheckConn:
+        def __init__(self, *, raise_err: bool = False) -> None:
+            self._raise_err = raise_err
+            self.closed = False
+
+        def execute(self, sql: str) -> _FakeCursor:
+            if self._raise_err:
+                raise sqlite3.DatabaseError("simulated corruption")
+            return _FakeCursor([("row 1 missing from index",)])
+
+        def close(self) -> None:
+            self.closed = True
+
+    staged_dummy = cache_dir / ".index.db.pull.dummy.tmp"
+    staged_dummy.write_bytes(b"dummy")
+    with monkeypatch.context() as mp:
+        qc_conn = _BadQuickCheckConn(raise_err=False)
+        mp.setattr(remote_install_mod, "open_validated_cache_connection", lambda *_a, **_kw: qc_conn)
+        with pytest.raises(SnapshotIntegrityError, match="PRAGMA quick_check"):
+            remote_install_mod._verify_staged_sqlite_snapshot(
+                staged_dummy, eidos_dir=ws_eidos, expected_schema_version=SCHEMA_VERSION
+            )
+        assert qc_conn.closed is True
+
+        err_conn = _BadQuickCheckConn(raise_err=True)
+        mp.setattr(remote_install_mod, "open_validated_cache_connection", lambda *_a, **_kw: err_conn)
+        with pytest.raises(SnapshotIntegrityError, match="integrity check failed"):
+            remote_install_mod._verify_staged_sqlite_snapshot(
+                staged_dummy, eidos_dir=ws_eidos, expected_schema_version=SCHEMA_VERSION
+            )
+        assert err_conn.closed is True
+
+    # 5. _allocate_staged_temp_file FileExistsError retry and 32-attempt exhaustion.
+    real_open = os.open
+    attempts = {"count": 0}
+
+    def _flaky_open(path_str: str, flags: int, mode: int = 0o777) -> int:
+        attempts["count"] += 1
+        if attempts["count"] == 1:
+            raise FileExistsError("collision")
+        return real_open(path_str, flags, mode)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(os, "open", _flaky_open)
+        cand_path, fd = remote_install_mod._allocate_staged_temp_file(cache_dir)
+        os.close(fd)
+        cand_path.unlink()
+        assert attempts["count"] == 2
+
+    def _always_exists(path_str: str, flags: int, mode: int = 0o777) -> int:
+        raise FileExistsError("permanent collision")
+
+    with (
+        monkeypatch.context() as mp,
+        pytest.raises(RemotePullError, match="Could not allocate temporary staging file"),
+    ):
+        mp.setattr(os, "open", _always_exists)
+        remote_install_mod._allocate_staged_temp_file(cache_dir)
+
+
+def test_transport_and_selection_edge_branches(tmp_path: Path) -> None:
+    """Exercise defensive edge branches in remote/transport.py and remote/selection.py for coverage headroom."""
+    from collections.abc import Iterator, Mapping
+
+    import eidos.core.index.remote.selection as remote_selection_mod
+    import eidos.core.index.remote.transport as remote_transport_mod
+    from eidos.core.index.remote import RemotePullSettings
+
+    # 1. transport.py helpers: _NoRedirectHandler.redirect_request, _header_get, _read_bounded_stream_bytes,
+    #    _parse_json_error_payload, _close_http_stream, _parse_content_length, _format_http_error(429 no Retry-After).
+    req = urllib.request.Request("https://api.example.com/v1/repos/1/index-snapshot")
+    assert remote_transport_mod._NoRedirectHandler().redirect_request(req, None, 302, "Found", {}, "https://x") is None
+
+    class _CaseSensitiveMapping(Mapping[str, str]):
+        def __init__(self, data: dict[str, str]) -> None:
+            self._data = data
+
+        def __getitem__(self, key: str) -> str:
+            return self._data[key]
+
+        def __iter__(self) -> Iterator[str]:
+            return iter(self._data)
+
+        def __len__(self) -> int:
+            return len(self._data)
+
+    assert remote_transport_mod._header_get(None, "ETag") == ""
+    assert remote_transport_mod._header_get({"etag": '"abc"'}, "ETag") == '"abc"'
+    assert remote_transport_mod._header_get(_CaseSensitiveMapping({"X-Custom-Hdr": " val "}), "x-custom-hdr") == "val"
+    assert remote_transport_mod._header_get(_CaseSensitiveMapping({"Other": "1"}), "Missing") == ""
+
+    assert remote_transport_mod._read_bounded_stream_bytes(None, max_bytes=16) == b""
+    with pytest.raises(RemotePullError, match="exceeded safety bound"):
+        remote_transport_mod._read_bounded_stream_bytes(io.BytesIO(b"0123456789abcdefX"), max_bytes=16)
+
+    assert remote_transport_mod._parse_json_error_payload(b"") == {}
+    assert remote_transport_mod._parse_json_error_payload(b"[1, 2, 3]") == {}
+    assert remote_transport_mod._parse_content_length({}) is None
+    remote_transport_mod._close_http_stream(None)
+
+    settings = RemotePullSettings(
+        remote_url="https://api.example.com",
+        repo_id=42,
+        token_env="EIDOS_INDEX_REMOTE_TOKEN",
+        token="tok",
+        encoding="gzip",
+    )
+    msg_429_plain = remote_transport_mod._format_http_error(429, payload={}, headers={}, settings=settings)
+    assert "HTTP 429" in msg_429_plain and "Retry-After" not in msg_429_plain
+
+    # 2. _fetch_available_snapshots_from_repos_endpoint defensive parsing branches.
+    class _StaticOpener(urllib.request.OpenerDirector):
+        def __init__(self, status: int, body: bytes) -> None:
+            super().__init__()
+            self._status = status
+            self._body = body
+
+        def open(self, fullurl: Any, data: Any = None, timeout: float | None = None) -> Any:
+            return type(
+                "_Resp",
+                (),
+                {
+                    "status": self._status,
+                    "headers": {},
+                    "read": io.BytesIO(self._body).read,
+                    "close": lambda self: None,
+                },
+            )()
+
+    for status, body in (
+        (500, b"{}"),
+        (200, b"{not-json"),
+        (200, b"[1, 2]"),
+        (200, b'{"items": "not-a-list"}'),
+        (200, b'{"items": ["not-a-dict", {"id": 99}]}'),
+    ):
+        assert (
+            remote_transport_mod._fetch_available_snapshots_from_repos_endpoint(_StaticOpener(status, body), settings)
+            is None
+        )
+
+    # 3. selection.py edge branches: failing git cmd, non-git & non-shallow graft reads, unsafe ref, branch/base_ref_hint,
+    #    non-Mapping entries & duplicate SHAs in select_closest_snapshot.
+    non_git = tmp_path / "plain_dir"
+    non_git.mkdir()
+    assert remote_selection_mod._read_shallow_graft_shas(non_git) == set()
+    assert remote_selection_mod._git_commit_exists(non_git, "-unsafe-flag") is False
+    assert remote_selection_mod._run_git_stdout(non_git, ["rev-parse", "--verify", "refs/heads/does-not-exist"]) is None
+
+    repo = tmp_path / "sel_edge_repo"
+    shas = _init_git_history(repo, ["A", "B"])
+    assert remote_selection_mod._read_shallow_graft_shas(repo) == set()
+
+    # Explicit branch parameter exercises `if branch is not None:` path.
+    ctx_branch = resolve_local_git_context(repo, branch="main")
+    assert ctx_branch.default_branch == "main"
+    assert ctx_branch.merge_base == shas["B"]
+
+    # Remove origin/HEAD so base_ref_hint + fallback branch derivation execute.
+    _git(repo, "symbolic-ref", "-d", "refs/remotes/origin/HEAD")
+    ctx_hint = resolve_local_git_context(repo, base_ref_hint="main")
+    assert ctx_hint.base_ref == "main"
+    assert ctx_hint.default_branch == "main"
+
+    # Non-Mapping entries and duplicate compatible SHAs are ignored cleanly in select_closest_snapshot.
+    mixed_entries: list[Any] = [
+        "not-a-mapping",
+        {"commit_sha": shas["B"], "schema_version": SCHEMA_VERSION},
+        {"commit_sha": shas["B"], "schema_version": SCHEMA_VERSION},
+    ]
+    sel_dedup = select_closest_snapshot(
+        mixed_entries,
+        schema_version=SCHEMA_VERSION,
+        merge_base=shas["B"],
+    )
+    assert sel_dedup.commit_sha == shas["B"]
+    assert sel_dedup.compatible_count == 1

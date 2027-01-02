@@ -5,11 +5,11 @@ Covers:
    ``ArchitecturalIndex(..., force_db).sync(force=True)`` oracle across Python/TypeScript source edits,
    renames/deletes, living spec edits (``source_path`` & ``invariants[].test_binding``), ``tsconfig.json``
    alias changes, test file ``INV-*`` edits, and POSIX contained equal-mtime symlink retargeting.
-2. ``StorageCachesStateMachine``: Multi-tier ``storage_caches.py`` state machine validating
+2. ``ParsedSpecMemCacheStateMachine`` & ``StorageCachesStateMachine``: Orthogonal stateful models validating
    ``_PARSED_SPEC_MEM_CACHE`` (``get_cached_spec_document`` mtime/size fast-path, SHA-256 invalidation,
-   SQLite row hydration, and ``clone_spec_document`` isolation) and all 5 SQLite cache pairs
-   (``spec_validation``, ``test_binding``, ``public_surface``, ``memory_freshness``, ``mermaid_validation``)
-   against a pure Python dictionary oracle.
+   SQLite row hydration via mtime+size and SHA-256 fallback, and ``clone_spec_document`` isolation) and all
+   5 SQLite cache pairs (``spec_validation``, ``test_binding``, ``public_surface``, ``memory_freshness``,
+   ``mermaid_validation``) against pure Python dictionary oracles.
 """
 
 from __future__ import annotations
@@ -52,6 +52,7 @@ from eidos.core.index.graph.storage_conn import open_cache_connection, open_vali
 from eidos.core.index.graph.storage_schema import _TEST_BINDING_CACHE_VERSION
 
 _SYNC_SETTINGS = settings(max_examples=20, stateful_step_count=10, deadline=None, derandomize=True)
+_MEM_CACHE_SETTINGS = settings(max_examples=80, stateful_step_count=12, deadline=None, derandomize=True)
 _CACHES_SETTINGS = settings(max_examples=50, stateful_step_count=12, deadline=None, derandomize=True)
 
 _FIXED_SYMLINK_MTIME = 1_760_000_500.0
@@ -930,22 +931,16 @@ class _MemCacheExpectation:
 _CACHES_OBSERVED_SIGNALS: set[str] = set()
 
 
-@_CACHES_SETTINGS
-class StorageCachesStateMachine(RuleBasedStateMachine):
-    """Stateful model testing ``_PARSED_SPEC_MEM_CACHE`` and all 5 SQLite cache pairs in ``storage_caches.py``."""
+@_MEM_CACHE_SETTINGS
+class ParsedSpecMemCacheStateMachine(RuleBasedStateMachine):
+    """Stateful model testing ``_PARSED_SPEC_MEM_CACHE`` and ``get_cached_spec_document`` in ``storage_caches.py``."""
 
     def __init__(self) -> None:
         super().__init__()
-        self._tmpdir = tempfile.TemporaryDirectory(prefix="eidos_pbt_caches_")
+        self._tmpdir = tempfile.TemporaryDirectory(prefix="eidos_pbt_mem_cache_")
         self.work_base = Path(self._tmpdir.name).resolve()
-        self.db_path = self.work_base / "cache.db"
         self.spec_dir = self.work_base / "specs"
         self.spec_dir.mkdir(parents=True, exist_ok=True)
-
-        # Initialize SQLite cache schema on disk and verify connection is cleanly closed
-        init_conn = open_cache_connection(self.db_path)
-        init_conn.execute("PRAGMA synchronous = OFF;")
-        init_conn.close()
 
         self._seq = 0
         self._mtime_ns_clock = 1_760_000_000_000_000_000
@@ -954,20 +949,8 @@ class StorageCachesStateMachine(RuleBasedStateMachine):
         self.disk_specs: dict[int, _DiskSpecRecord] = {}
         self.mem_model: dict[Path, _MemCacheExpectation] = {}
 
-        # Pure Python dict oracles for all 5 SQLite cache pairs
-        self.spec_val_model: dict[str, tuple[int, str, str, str]] = {}
-        self.test_bind_model: dict[str, tuple[int, str, str, str]] = {}
-        self.test_bind_saved_nonempty: bool = False
-        self.pub_surf_model: dict[str, tuple[int, int, str, str]] = {}
-        self.active_extractor_ver: str = _EXTRACTOR_VERS[0]
-        self.seen_extractor_vers: set[str] = {_EXTRACTOR_VERS[0]}
-        self.mem_fresh_model: dict[str, tuple[str, str, str, str, str]] = {}
-        self.mermaid_model: dict[str, tuple[str, bool, str]] = {}
-        self.active_engine_ver: str = _ENGINE_VERS[0]
-        self.seen_engine_vers: set[str] = {_ENGINE_VERS[0]}
-
         # Seed slot 0 with a non-empty cached spec so edit/mutate/hydrate/delete rules are eligible from step 1
-        self.spec_write_new_mtime(slot=0, tag="tag1", make_empty=False)
+        self.spec_write_new_mtime(slot=0, tag="tag1")
 
     def _build_fixed_width_spec(self, slot: int, rev_token: str, tag: str) -> tuple[bytes, str, str, list[str], str]:
         """Build a spec Markdown document whose byte length is invariant across 6-char ``rev_token`` swaps."""
@@ -999,52 +982,11 @@ class StorageCachesStateMachine(RuleBasedStateMachine):
     @rule(
         slot=st.integers(min_value=0, max_value=2),
         tag=st.sampled_from(["tag1", "tag2", "tag3"]),
-        make_empty=st.booleans(),
     )
-    def spec_write_new_mtime(self, slot: int, tag: str, make_empty: bool) -> None:
+    def spec_write_new_mtime(self, slot: int, tag: str) -> None:
         self._seq += 1
         fp = self.spec_dir / f"spec_{slot}.md"
         mtime_ns = self._next_mtime_ns()
-        if make_empty:
-            raw = b""
-            fp.write_bytes(raw)
-            os.utime(fp, ns=(mtime_ns, mtime_ns))
-            st_res = fp.stat()
-            sha = hashlib.sha256(raw).hexdigest()
-            res_fp = fp.resolve()
-            self.disk_specs[slot] = _DiskSpecRecord(
-                path=fp,
-                res_path=res_fp,
-                raw_bytes=raw,
-                mtime_ns=st_res.st_mtime_ns,
-                st_size=st_res.st_size,
-                sha256=sha,
-                doc_id=fp.stem,
-                title=None,
-                tags=[],
-                is_empty=True,
-            )
-            doc, got_sha, got_mtime = get_cached_spec_document(fp)
-            assert doc is not None
-            assert got_sha == sha
-            assert got_mtime == st_res.st_mtime_ns
-            assert doc.doc_type == "unknown"
-            assert doc.doc_id == fp.stem
-            assert doc.errors == ["Missing YAML frontmatter block (delimited by '---')"]
-            self.mem_model[res_fp] = _MemCacheExpectation(
-                mtime_ns=st_res.st_mtime_ns,
-                st_size=0,
-                sha256=sha,
-                doc_id=fp.stem,
-                doc_type="unknown",
-                title=None,
-                frontmatter={},
-                body="",
-                errors=list(doc.errors),
-            )
-            _CACHES_OBSERVED_SIGNALS.add("spec_write_empty")
-            return
-
         rev_tok = f"V{self._seq:05d}"
         raw, doc_id, title, tags, _body = self._build_fixed_width_spec(slot, rev_tok, tag)
         fp.write_bytes(raw)
@@ -1082,6 +1024,49 @@ class StorageCachesStateMachine(RuleBasedStateMachine):
             errors=list(doc.errors),
         )
         _CACHES_OBSERVED_SIGNALS.add("spec_write_nonempty")
+
+    @rule(slot=st.integers(min_value=0, max_value=2))
+    def spec_write_empty_mtime(self, slot: int) -> None:
+        self._seq += 1
+        fp = self.spec_dir / f"spec_{slot}.md"
+        mtime_ns = self._next_mtime_ns()
+        raw = b""
+        fp.write_bytes(raw)
+        os.utime(fp, ns=(mtime_ns, mtime_ns))
+        st_res = fp.stat()
+        sha = hashlib.sha256(raw).hexdigest()
+        res_fp = fp.resolve()
+        self.disk_specs[slot] = _DiskSpecRecord(
+            path=fp,
+            res_path=res_fp,
+            raw_bytes=raw,
+            mtime_ns=st_res.st_mtime_ns,
+            st_size=st_res.st_size,
+            sha256=sha,
+            doc_id=fp.stem,
+            title=None,
+            tags=[],
+            is_empty=True,
+        )
+        doc, got_sha, got_mtime = get_cached_spec_document(fp)
+        assert doc is not None
+        assert got_sha == sha
+        assert got_mtime == st_res.st_mtime_ns
+        assert doc.doc_type == "unknown"
+        assert doc.doc_id == fp.stem
+        assert doc.errors == ["Missing YAML frontmatter block (delimited by '---')"]
+        self.mem_model[res_fp] = _MemCacheExpectation(
+            mtime_ns=st_res.st_mtime_ns,
+            st_size=0,
+            sha256=sha,
+            doc_id=fp.stem,
+            doc_type="unknown",
+            title=None,
+            frontmatter={},
+            body="",
+            errors=list(doc.errors),
+        )
+        _CACHES_OBSERVED_SIGNALS.add("spec_write_empty")
 
     def _rewrite_same_mtime_same_size(self, idx: int) -> tuple[_DiskSpecRecord, int, int, bytes, str, str]:
         """Rewrite a non-empty spec preserving exact ``mtime_ns`` and ``st_size``."""
@@ -1218,10 +1203,8 @@ class StorageCachesStateMachine(RuleBasedStateMachine):
         assert doc2.errors == expected.errors
         _CACHES_OBSERVED_SIGNALS.add("spec_clone_isolation")
 
-    @precondition(lambda self: any(not s.is_empty for s in self.disk_specs.values()))
-    @rule(idx=st.integers(min_value=0, max_value=2), match_by_mtime=st.booleans())
-    def spec_hydrate_from_cached_row(self, idx: int, match_by_mtime: bool) -> None:
-        """Evict mem cache and hydrate via SQLite ``cached_row`` (both mtime+size fast-path and SHA-256 fallback)."""
+    def _hydrate_from_cached_row(self, idx: int, *, match_by_mtime: bool) -> None:
+        """Evict mem cache and hydrate via SQLite ``cached_row`` (mtime+size fast-path or SHA-256 fallback)."""
         non_empty_slots = sorted(s for s, rec in self.disk_specs.items() if not rec.is_empty)
         slot = non_empty_slots[idx % len(non_empty_slots)]
         rec = self.disk_specs[slot]
@@ -1272,6 +1255,18 @@ class StorageCachesStateMachine(RuleBasedStateMachine):
         )
         _CACHES_OBSERVED_SIGNALS.add("spec_hydrate_mtime" if match_by_mtime else "spec_hydrate_sha")
 
+    @precondition(lambda self: any(not s.is_empty for s in self.disk_specs.values()))
+    @rule(idx=st.integers(min_value=0, max_value=2))
+    def spec_hydrate_from_cached_row_mtime(self, idx: int) -> None:
+        """Evict mem cache and hydrate via SQLite ``cached_row`` mtime+size fast-path."""
+        self._hydrate_from_cached_row(idx, match_by_mtime=True)
+
+    @precondition(lambda self: any(not s.is_empty for s in self.disk_specs.values()))
+    @rule(idx=st.integers(min_value=0, max_value=2))
+    def spec_hydrate_from_cached_row_sha(self, idx: int) -> None:
+        """Evict mem cache and hydrate via SQLite ``cached_row`` SHA-256 fallback path."""
+        self._hydrate_from_cached_row(idx, match_by_mtime=False)
+
     @precondition(lambda self: bool(self.disk_specs))
     @rule(idx=st.integers(min_value=0, max_value=2))
     def spec_delete_file(self, idx: int) -> None:
@@ -1284,6 +1279,58 @@ class StorageCachesStateMachine(RuleBasedStateMachine):
         doc, sha, mtime_ns = get_cached_spec_document(rec.path)
         assert (doc, sha, mtime_ns) == (None, "", 0)
         _CACHES_OBSERVED_SIGNALS.add("spec_delete_file")
+
+    @invariant()
+    def mem_cache_matches_model(self) -> None:
+        for rec in self.disk_specs.values():
+            expected_mem = self.mem_model[rec.res_path]
+            cached_entry = _PARSED_SPEC_MEM_CACHE.get(rec.res_path)
+            assert cached_entry is not None
+            doc, got_sha, got_mtime = get_cached_spec_document(rec.path)
+            assert doc is not None
+            assert doc is not cached_entry[3]
+            assert got_sha == expected_mem.sha256
+            assert got_mtime == expected_mem.mtime_ns
+            assert doc.doc_id == expected_mem.doc_id
+            assert doc.doc_type == expected_mem.doc_type
+            assert doc.title == expected_mem.title
+            assert doc.frontmatter == expected_mem.frontmatter
+            assert doc.body == expected_mem.body
+            assert doc.errors == expected_mem.errors
+
+    def teardown(self) -> None:
+        _purge_spec_mem_cache_under(self.work_base)
+        self._tmpdir.cleanup()
+
+
+@_CACHES_SETTINGS
+class StorageCachesStateMachine(RuleBasedStateMachine):
+    """Stateful model testing all 5 SQLite cache pairs in ``storage_caches.py`` against pure Python dict oracles."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._tmpdir = tempfile.TemporaryDirectory(prefix="eidos_pbt_caches_")
+        self.work_base = Path(self._tmpdir.name).resolve()
+        self.db_path = self.work_base / "cache.db"
+
+        # Initialize SQLite cache schema on disk and verify connection is cleanly closed
+        init_conn = open_cache_connection(self.db_path)
+        init_conn.execute("PRAGMA synchronous = OFF;")
+        init_conn.close()
+
+        self._seq = 0
+
+        # Pure Python dict oracles for all 5 SQLite cache pairs
+        self.spec_val_model: dict[str, tuple[int, str, str, str]] = {}
+        self.test_bind_model: dict[str, tuple[int, str, str, str]] = {}
+        self.test_bind_saved_nonempty: bool = False
+        self.pub_surf_model: dict[str, tuple[int, int, str, str]] = {}
+        self.active_extractor_ver: str = _EXTRACTOR_VERS[0]
+        self.seen_extractor_vers: set[str] = {_EXTRACTOR_VERS[0]}
+        self.mem_fresh_model: dict[str, tuple[str, str, str, str, str]] = {}
+        self.mermaid_model: dict[str, tuple[str, bool, str]] = {}
+        self.active_engine_ver: str = _ENGINE_VERS[0]
+        self.seen_engine_vers: set[str] = {_ENGINE_VERS[0]}
 
     # ------------------------------------------------------------------
     # Rules: SQLite Cache Pair #1 — spec_validation_cache
@@ -1301,23 +1348,28 @@ class StorageCachesStateMachine(RuleBasedStateMachine):
             max_size=4,
         ),
         deleted_keys=st.lists(st.sampled_from(_SPEC_VAL_KEYS), min_size=0, max_size=4),
+        include_overlap=st.booleans(),
     )
     def save_spec_validation_step(
         self,
         upserts: list[tuple[str, int, str, str]],
         deleted_keys: list[str],
+        include_overlap: bool,
     ) -> None:
         self._seq += 1
         rows = [
             (k, mtime, sha, sch, json.dumps({"seq": self._seq, "idx": i, "k": k}))
             for i, (k, mtime, sha, sch) in enumerate(upserts)
         ]
-        save_spec_validation_cache(self.db_path, rows, deleted_keys=deleted_keys)
-        if not rows and not deleted_keys:
+        effective_deleted = list(deleted_keys)
+        if include_overlap and rows and rows[0][0] not in effective_deleted:
+            effective_deleted.append(rows[0][0])
+        save_spec_validation_cache(self.db_path, rows, deleted_keys=effective_deleted)
+        if not rows and not effective_deleted:
             return
-        if set(deleted_keys) & {r[0] for r in rows}:
+        if set(effective_deleted) & {r[0] for r in rows}:
             _CACHES_OBSERVED_SIGNALS.add("overlap_spec_validation")
-        for k in deleted_keys:
+        for k in effective_deleted:
             self.spec_val_model.pop(k, None)
         for k, mtime, sha, sch, doc_json in rows:
             self.spec_val_model[k] = (mtime, sha, sch, doc_json)
@@ -1338,11 +1390,13 @@ class StorageCachesStateMachine(RuleBasedStateMachine):
             max_size=4,
         ),
         deleted_keys=st.lists(st.sampled_from(_TEST_BIND_KEYS), min_size=0, max_size=4),
+        include_overlap=st.booleans(),
     )
     def save_test_binding_step(
         self,
         upserts: list[tuple[str, int, str]],
         deleted_keys: list[str],
+        include_overlap: bool,
     ) -> None:
         self._seq += 1
         rows = [
@@ -1355,13 +1409,16 @@ class StorageCachesStateMachine(RuleBasedStateMachine):
             )
             for i, (k, mtime, sha) in enumerate(upserts)
         ]
-        save_test_binding_cache(self.db_path, rows, deleted_keys=deleted_keys)
-        if not rows and not deleted_keys:
+        effective_deleted = list(deleted_keys)
+        if include_overlap and rows and rows[0][0] not in effective_deleted:
+            effective_deleted.append(rows[0][0])
+        save_test_binding_cache(self.db_path, rows, deleted_keys=effective_deleted)
+        if not rows and not effective_deleted:
             return
         self.test_bind_saved_nonempty = True
-        if set(deleted_keys) & {r[0] for r in rows}:
+        if set(effective_deleted) & {r[0] for r in rows}:
             _CACHES_OBSERVED_SIGNALS.add("overlap_test_binding")
-        for k in deleted_keys:
+        for k in effective_deleted:
             self.test_bind_model.pop(k, None)
         for k, mtime, sha, fn_json, tok_json in rows:
             self.test_bind_model[k] = (mtime, sha, fn_json, tok_json)
@@ -1383,11 +1440,13 @@ class StorageCachesStateMachine(RuleBasedStateMachine):
             max_size=4,
         ),
         deleted_keys=st.lists(st.sampled_from(_PUB_SURF_KEYS), min_size=0, max_size=4),
+        include_overlap=st.booleans(),
     )
     def save_public_surface_step(
         self,
         upserts: list[tuple[str, int, int, bool]],
         deleted_keys: list[str],
+        include_overlap: bool,
     ) -> None:
         self._seq += 1
         rows: list[tuple[str, int, int, str, str]] = []
@@ -1395,12 +1454,15 @@ class StorageCachesStateMachine(RuleBasedStateMachine):
             ver = self.active_extractor_ver if use_active else _EXTRACTOR_VERS[(self._seq + i) % len(_EXTRACTOR_VERS)]
             self.seen_extractor_vers.add(ver)
             rows.append((k, mtime, size, ver, json.dumps([f"sym_{self._seq}_{i}"])))
-        save_public_surface_cache(self.db_path, rows, deleted_keys=deleted_keys)
-        if not rows and not deleted_keys:
+        effective_deleted = list(deleted_keys)
+        if include_overlap and rows and rows[0][0] not in effective_deleted:
+            effective_deleted.append(rows[0][0])
+        save_public_surface_cache(self.db_path, rows, deleted_keys=effective_deleted)
+        if not rows and not effective_deleted:
             return
-        if set(deleted_keys) & {r[0] for r in rows}:
+        if set(effective_deleted) & {r[0] for r in rows}:
             _CACHES_OBSERVED_SIGNALS.add("overlap_public_surface")
-        for k in deleted_keys:
+        for k in effective_deleted:
             self.pub_surf_model.pop(k, None)
         for k, mtime, size, ver, payload in rows:
             self.pub_surf_model[k] = (mtime, size, ver, payload)
@@ -1429,23 +1491,28 @@ class StorageCachesStateMachine(RuleBasedStateMachine):
             max_size=4,
         ),
         deleted_keys=st.lists(st.sampled_from(_MEM_FRESH_KEYS), min_size=0, max_size=4),
+        include_overlap=st.booleans(),
     )
     def save_memory_freshness_step(
         self,
         upserts: list[tuple[str, str, str, str]],
         deleted_keys: list[str],
+        include_overlap: bool,
     ) -> None:
         self._seq += 1
         rows = [
             (mid, head, msha, freshness, f"reason_{self._seq}_{i}", f"2026-12-{(self._seq % 28) + 1:02d}")
             for i, (mid, head, msha, freshness) in enumerate(upserts)
         ]
-        save_memory_freshness_cache(self.db_path, rows, deleted_keys=deleted_keys)
-        if not rows and not deleted_keys:
+        effective_deleted = list(deleted_keys)
+        if include_overlap and rows and rows[0][0] not in effective_deleted:
+            effective_deleted.append(rows[0][0])
+        save_memory_freshness_cache(self.db_path, rows, deleted_keys=effective_deleted)
+        if not rows and not effective_deleted:
             return
-        if set(deleted_keys) & {r[0] for r in rows}:
+        if set(effective_deleted) & {r[0] for r in rows}:
             _CACHES_OBSERVED_SIGNALS.add("overlap_memory_freshness")
-        for mid in deleted_keys:
+        for mid in effective_deleted:
             self.mem_fresh_model.pop(mid, None)
         for mid, head, msha, freshness, reason, checked_at in rows:
             self.mem_fresh_model[mid] = (head, msha, freshness, reason, checked_at)
@@ -1533,25 +1600,7 @@ class StorageCachesStateMachine(RuleBasedStateMachine):
             expected_mmd = {k: (v[1], v[2]) for k, v in self.mermaid_model.items() if v[0] == ver}
             assert load_mermaid_validation_cache(self.db_path, ver) == expected_mmd
 
-        # 6. _PARSED_SPEC_MEM_CACHE parity and clone isolation
-        for rec in self.disk_specs.values():
-            expected_mem = self.mem_model[rec.res_path]
-            cached_entry = _PARSED_SPEC_MEM_CACHE.get(rec.res_path)
-            assert cached_entry is not None
-            doc, got_sha, got_mtime = get_cached_spec_document(rec.path)
-            assert doc is not None
-            assert doc is not cached_entry[3]
-            assert got_sha == expected_mem.sha256
-            assert got_mtime == expected_mem.mtime_ns
-            assert doc.doc_id == expected_mem.doc_id
-            assert doc.doc_type == expected_mem.doc_type
-            assert doc.title == expected_mem.title
-            assert doc.frontmatter == expected_mem.frontmatter
-            assert doc.body == expected_mem.body
-            assert doc.errors == expected_mem.errors
-
     def teardown(self) -> None:
-        _purge_spec_mem_cache_under(self.work_base)
         self._tmpdir.cleanup()
 
 
@@ -1559,6 +1608,7 @@ def test_pbt_storage_caches_state_machine(monkeypatch: pytest.MonkeyPatch) -> No
     """Tier 1 stateful PBT: _PARSED_SPEC_MEM_CACHE and all 5 SQLite caches match pure Python dict oracle."""
     _enable_disposable_sqlite_nosync(monkeypatch)
     _CACHES_OBSERVED_SIGNALS.clear()
+    run_state_machine_as_test(ParsedSpecMemCacheStateMachine, settings=_MEM_CACHE_SETTINGS)
     run_state_machine_as_test(StorageCachesStateMachine, settings=_CACHES_SETTINGS)
     required = {
         "spec_write_empty",

@@ -255,6 +255,12 @@ def _apply_env_overrides(
             return None
         return val.strip()
 
+    def _raw_url(name: str) -> str | None:
+        val = env.get(name)
+        if val is None or not val.strip(" \t"):
+            return None
+        return val
+
     raw_base_ref = _raw("EIDOS_DRIFT_BASE_REF")
     if raw_base_ref is not None:
         ref_err = _validate_drift_base_ref(raw_base_ref, field_label="Environment variable 'EIDOS_DRIFT_BASE_REF'")
@@ -291,13 +297,13 @@ def _apply_env_overrides(
             sources["context.default_tier"] = "env"
 
     max_safe_int = 9_007_199_254_740_991
-    raw_idx_url = _raw("EIDOS_INDEX_REMOTE_URL")
+    raw_idx_url = _raw_url("EIDOS_INDEX_REMOTE_URL")
     if raw_idx_url is not None:
         url_err = _validate_mirror_url(raw_idx_url, field_label="EIDOS_INDEX_REMOTE_URL")
         if url_err is not None:
             errors.append(url_err)
         else:
-            merged["context"]["index"]["remote_url"] = raw_idx_url
+            merged["context"]["index"]["remote_url"] = raw_idx_url.strip()
             sources["context.index.remote_url"] = "env"
 
     raw_repo_id = _raw("EIDOS_INDEX_REMOTE_REPO_ID")
@@ -320,6 +326,15 @@ def _apply_env_overrides(
                 merged["context"]["index"]["repo_id"] = parsed_repo_id
                 sources["context.index.repo_id"] = "env"
 
+    raw_auto_seed = _raw("EIDOS_INDEX_AUTO_SEED")
+    if raw_auto_seed is not None:
+        parsed_b, b_err = _parse_env_bool("EIDOS_INDEX_AUTO_SEED", raw_auto_seed)
+        if b_err is not None:
+            errors.append(b_err)
+        else:
+            merged["context"]["index"]["auto_seed"] = parsed_b
+            sources["context.index.auto_seed"] = "env"
+
     raw_sem_en = _raw("EIDOS_SEMANTIC_ENABLED")
     if raw_sem_en is not None:
         parsed_b, b_err = _parse_env_bool("EIDOS_SEMANTIC_ENABLED", raw_sem_en)
@@ -341,13 +356,13 @@ def _apply_env_overrides(
             merged["context"]["semantic"]["variant"] = norm_var
             sources["context.semantic.variant"] = "env"
 
-    raw_mirror = _raw("EIDOS_SEMANTIC_MIRROR_URL")
+    raw_mirror = _raw_url("EIDOS_SEMANTIC_MIRROR_URL")
     if raw_mirror is not None:
         url_err = _validate_mirror_url(raw_mirror, field_label="EIDOS_SEMANTIC_MIRROR_URL")
         if url_err is not None:
             errors.append(url_err)
         else:
-            merged["context"]["semantic"]["model_mirror_url"] = raw_mirror
+            merged["context"]["semantic"]["model_mirror_url"] = raw_mirror.strip()
             sources["context.semantic.model_mirror_url"] = "env"
 
     max_inline_cap = max_safe_int
@@ -373,13 +388,13 @@ def _apply_env_overrides(
                 merged["context"]["semantic"]["max_inline_refresh"] = parsed_inline
                 sources["context.semantic.max_inline_refresh"] = "env"
 
-    raw_rem_embed_url = _raw("EIDOS_SEMANTIC_REMOTE_EMBED_URL")
+    raw_rem_embed_url = _raw_url("EIDOS_SEMANTIC_REMOTE_EMBED_URL")
     if raw_rem_embed_url is not None:
         url_err = _validate_mirror_url(raw_rem_embed_url, field_label="EIDOS_SEMANTIC_REMOTE_EMBED_URL")
         if url_err is not None:
             errors.append(url_err)
         else:
-            merged["context"]["semantic"]["remote_embed_url"] = raw_rem_embed_url
+            merged["context"]["semantic"]["remote_embed_url"] = raw_rem_embed_url.strip()
             sources["context.semantic.remote_embed_url"] = "env"
 
     raw_rem_embed_docs = _raw("EIDOS_SEMANTIC_REMOTE_EMBED_DOCS")
@@ -621,7 +636,7 @@ def _resolve_repo_config_internal(
         config_path = candidate
 
     # Zero-config fast path: no file and no relevant EIDOS_* env vars set
-    if config_path is None and not any(eff_env.get(k, "").strip() for k in _ENV_VAR_NAMES):
+    if config_path is None and not any(eff_env.get(k, "").strip(" \t") for k in _ENV_VAR_NAMES):
         return DEFAULT_CONFIG, None, dict.fromkeys(_ALL_LEAF_KEYS, "default"), []
 
     merged = DEFAULT_CONFIG.to_dict()

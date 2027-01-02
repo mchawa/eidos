@@ -93,7 +93,7 @@ from eidos.cli.index_query_commands import (
     index_search_cmd as index_search_cmd,
 )
 from eidos.core.index.graph.graph_index import get_architectural_index as get_architectural_index
-from eidos.core.index.remote_pull import pull_remote_index as pull_remote_index
+from eidos.core.index.remote import pull_remote_index as pull_remote_index
 
 index_app = typer.Typer(
     name="index",
@@ -193,8 +193,15 @@ def index_status_cmd(
         raw_max_inline = sem_info.get("max_inline_refresh")
         max_inline = int(raw_max_inline) if raw_max_inline is not None else 10
         variant = sem_info.get("active_variant") or ""
+        local_doc_sync = bool(sem_info.get("runtime_available") and sem_info.get("model_ready"))
+        remote_doc_sync = bool(sem_info.get("remote_embed_docs"))
+        can_sync_docs = local_doc_sync or remote_doc_sync
         if sem_state == "ready":
-            var_part = f" · {escape(str(variant))}" if variant else ""
+            var_part = (
+                f" · {escape(str(variant))}"
+                if variant
+                else (" · remote" if sem_info.get("remote_embed_configured") else "")
+            )
             sem_display = f"[bold green]READY[/bold green] [dim]({fresh}/{total_emb} fresh{var_part})[/dim]"
         elif sem_state == "syncing":
             sem_display = (
@@ -202,22 +209,33 @@ def index_status_cmd(
                 f"[dim]({fresh}/{total_emb} fresh, {stale} pending)[/dim]"
             )
         elif sem_state == "stale":
-            hint = (
-                "refreshes inline on next semantic query"
-                if max_inline > 0 and stale <= max_inline
-                else "run 'eidos index semantic sync'"
-            )
+            if not can_sync_docs:
+                hint = "run 'eidos index pull' or enable remote_embed_docs / local ONNX"
+            elif max_inline > 0 and stale <= max_inline:
+                hint = "refreshes inline on next semantic query"
+            else:
+                hint = "run 'eidos index semantic sync'"
             sem_display = (
                 f"[bold yellow]STALE[/bold yellow] [dim]({fresh}/{total_emb} fresh, {stale} stale — {hint})[/dim]"
             )
         elif sem_state == "incomplete":
+            inc_hint = (
+                "run 'eidos index semantic sync'"
+                if can_sync_docs
+                else "run 'eidos index pull' or enable remote_embed_docs / local ONNX"
+            )
             sem_display = (
                 f"[bold red]INCOMPLETE (BM25 fallback)[/bold red] "
-                f"[dim]({fresh}/{total_emb} fresh, {stale} stale/missing — run 'eidos index semantic sync')[/dim]"
+                f"[dim]({fresh}/{total_emb} fresh, {stale} stale/missing — {inc_hint})[/dim]"
             )
         elif sem_state == "not_synced":
+            ready_label = (
+                "Remote embed ready"
+                if (not (sem_info.get("runtime_available", True) and sem_info.get("model_ready")) and remote_doc_sync)
+                else "Model ready"
+            )
             sem_display = (
-                f"[yellow]NOT SYNCED (Model ready)[/yellow] "
+                f"[yellow]NOT SYNCED ({ready_label})[/yellow] "
                 f"[dim](0/{total_emb} embedded — run 'eidos index semantic sync')[/dim]"
             )
         elif sem_state == "not_provisioned":
@@ -309,10 +327,9 @@ def index_sync_cmd(
                 try:
                     sem_status = idx.get_semantic_status()
                     if (
-                        sem_status.get("runtime_available")
-                        and sem_status.get("model_ready")
-                        and int(sem_status.get("stale_or_missing_embeddings") or 0) > 0
-                    ):
+                        (sem_status.get("runtime_available") and sem_status.get("model_ready"))
+                        or sem_status.get("remote_embed_docs")
+                    ) and int(sem_status.get("stale_or_missing_embeddings") or 0) > 0:
                         sem_res = idx.sync_semantic(force=False, progress_cb=progress_cb)
                         sem_payload = {"status": "synchronized", **sem_res}
                         if not json_output:

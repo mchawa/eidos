@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import atexit
 import contextlib
+import logging
 import os
 import sqlite3
 import threading
@@ -79,6 +80,8 @@ from eidos.core.index.sync import (
 from eidos.core.workspace.config import _is_symlink_or_junction
 from eidos.core.workspace.project import find_repo_root, resolve_spec_and_repo_roots
 
+_logger = logging.getLogger(__name__)
+
 __all__ = [
     "EDGE_PROVENANCE_PRECEDENCE",
     "FTS_COLUMN_WEIGHTS",
@@ -95,6 +98,7 @@ __all__ = [
     "allowed_provenances_for_confidence",
     "build_fts_match_query",
     "clone_spec_document",
+    "close_cached_index",
     "compound_identifier_subtokens",
     "ensure_cache_schema",
     "get_architectural_index",
@@ -239,7 +243,9 @@ class ArchitecturalIndex:
         self._closed: bool = False
         self._generation: int = 0
         self._last_synced_check: float = 0.0
-        self._init_db()
+        self._auto_seed_attempted: bool = False
+        if not (self._is_standard_cache_db_path() and not self._db_path_exists_or_symlink()):
+            self._init_db()
 
     @property
     def _conn(self) -> sqlite3.Connection | None:
@@ -356,12 +362,101 @@ class ArchitecturalIndex:
     # Incremental Sync & Code Ownership Delegation (sync.py)
     # ------------------------------------------------------------------
 
+    def _is_standard_cache_db_path(self) -> bool:
+        """Return True strictly when ``self.db_path`` targets ``<eidos_dir>/.cache/index.db`` (never ``:memory:`` or custom paths)."""
+        if _is_memory_db_path(self.db_path):
+            return False
+        if _is_symlink_or_junction(self.eidos_dir):
+            return False
+        cache_dir = self.eidos_dir / ".cache"
+        if _is_symlink_or_junction(cache_dir):
+            return False
+        expected_db = cache_dir / "index.db"
+        if _is_symlink_or_junction(expected_db) or _is_symlink_or_junction(self.db_path):
+            return False
+        try:
+            expected_norm = Path(os.path.normpath(str(expected_db)))
+            actual_norm = Path(os.path.normpath(str(self.db_path)))
+            if actual_norm == expected_norm:
+                return True
+            return self.db_path.resolve() == expected_db.resolve()
+        except (OSError, ValueError):
+            return False
+
+    def _db_path_exists_or_symlink(self) -> bool:
+        """Return True if ``self.db_path`` exists on disk or is a symlink/junction (fail-safe)."""
+        if _is_symlink_or_junction(self.db_path):
+            return True
+        try:
+            return self.db_path.exists()
+        except (OSError, ValueError):
+            return True
+
+    def _maybe_auto_seed(self) -> bool:
+        """Attempt a one-shot fail-open remote snapshot seed when ``index.db`` is missing and ``auto_seed`` is enabled."""
+        if self._auto_seed_attempted:
+            return False
+        self._auto_seed_attempted = True
+
+        if not self._is_standard_cache_db_path() or self._db_path_exists_or_symlink():
+            return False
+
+        try:
+            from eidos.core.workspace.config import load_repo_config_with_errors
+
+            cfg, cfg_errors = load_repo_config_with_errors(eidos_dir=self.eidos_dir, repo_root=self.root)
+        except (OSError, ValueError) as exc:
+            _logger.debug("Skipping remote index auto-seed (config load error): %s", exc)
+            return False
+
+        if cfg_errors:
+            _logger.debug("Skipping remote index auto-seed due to configuration validation errors.")
+            return False
+
+        idx_cfg = cfg.context.index
+        if idx_cfg.auto_seed is not True:
+            return False
+        if not idx_cfg.remote_url or idx_cfg.repo_id is None:
+            return False
+
+        token_env = idx_cfg.token_env
+        raw_token = os.environ.get(token_env, "")
+        token = raw_token.strip()
+        if not token:
+            return False
+
+        from eidos.core.index.remote import (
+            RemotePullConfigError,
+            RemotePullError,
+            SnapshotIntegrityError,
+            pull_remote_index,
+        )
+        from eidos.core.index.semantic.remote import redact_token
+
+        try:
+            result = pull_remote_index(
+                repo_root=self.root,
+                eidos_dir=self.eidos_dir,
+                repo_config=cfg,
+                sync_after=False,
+                skip_if_exists=True,
+            )
+        except (RemotePullError, RemotePullConfigError, SnapshotIntegrityError, OSError, ValueError) as exc:
+            redacted = redact_token(str(exc), token)
+            if raw_token != token:
+                redacted = redact_token(redacted, raw_token)
+            _logger.warning("Remote index auto-seed failed (falling back to local indexing): %s", redacted)
+            return False
+
+        return getattr(result, "status", None) == "pulled"
+
     def is_dirty(self) -> tuple[bool, list[Path], list[Path]]:
         """Perform sub-5ms dirty checking comparing filesystem mtime with indexed state."""
         return check_index_dirty(self)
 
     def _ensure_synced(self, *, bypass_debounce: bool = False) -> None:
         """Lazily ensure the index is synchronized (<2ms check when clean, 50ms in-process debounce)."""
+        self._maybe_auto_seed()
         now = time.monotonic()
         if (
             not bypass_debounce
@@ -390,6 +485,8 @@ class ArchitecturalIndex:
         _pre_data_version: int | None = None,
     ) -> IndexSyncStats:
         """Incrementally synchronize the index with specifications and code on disk."""
+        if not force:
+            self._maybe_auto_seed()
         return sync_index(
             self,
             force=force,
@@ -635,6 +732,8 @@ class ArchitecturalIndex:
             "is_complete": sem_full["is_complete"],
             "sync_in_progress": sem_full["sync_in_progress"],
             "max_inline_refresh": sem_full["max_inline_refresh"],
+            "remote_embed_configured": bool(sem_full.get("remote_embed_configured", False)),
+            "remote_embed_docs": bool(sem_full.get("remote_embed_docs", False)),
             "embedded_entities": sem_full["embedded_entities"],
             "total_embeddable_entities": sem_full["total_embeddable_entities"],
             "fresh_entities": sem_full["fresh_entities"],
@@ -817,6 +916,22 @@ def get_architectural_index(
             _INDEX_INSTANCES[key] = existing
         _INDEX_INSTANCE = existing
         return existing
+
+
+def close_cached_index(eidos_dir: Path) -> None:
+    """Pop and close any cached ``ArchitecturalIndex`` instance keyed by ``eidos_dir``."""
+    global _INDEX_INSTANCE
+    try:
+        key = Path(eidos_dir).resolve()
+    except (OSError, ValueError):
+        return
+    with _INDEX_LOCK:
+        inst = _INDEX_INSTANCES.pop(key, None)
+        if inst is not None and _INDEX_INSTANCE is inst:
+            _INDEX_INSTANCE = None
+    if inst is not None:
+        with contextlib.suppress(OSError, sqlite3.Error, ValueError):
+            inst.close()
 
 
 def _close_singleton_index() -> None:
