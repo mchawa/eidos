@@ -150,6 +150,12 @@ def test_modular_component_boundaries_and_facade_parity():
         "eidos.core.index.context.globs",
         "eidos.core.index.context.models",
         "eidos.core.index.context",
+        "eidos.core.index.remote.config",
+        "eidos.core.index.remote.selection",
+        "eidos.core.index.remote.transport",
+        "eidos.core.index.remote.install",
+        "eidos.core.index.remote",
+        "eidos.core.index.semantic.remote",
     ]
     idx_adj: dict[str, set[str]] = {m: set() for m in index_modules}
     for mod in index_modules:
@@ -160,6 +166,24 @@ def test_modular_component_boundaries_and_facade_parity():
                 idx_adj[mod].add(imp_mod)
     idx_cycle = _has_cycle(idx_adj)
     assert idx_cycle is None, f"Circular module dependency in CNT-EIDOS-INDEX: {' -> '.join(idx_cycle)}"
+
+    # Verify CMP-REMOTE-SNAPSHOT-PULL subpackage stays strictly < 800 LOC per file with zero leftover flat shim
+    assert not (repo_root / "src" / "eidos" / "core" / "index" / "remote_pull.py").exists()
+    remote_dir = repo_root / "src" / "eidos" / "core" / "index" / "remote"
+    remote_py_files = sorted(remote_dir.glob("*.py"))
+    assert {p.name for p in remote_py_files} == {
+        "__init__.py",
+        "config.py",
+        "selection.py",
+        "transport.py",
+        "install.py",
+    }
+    for remote_file in remote_py_files:
+        line_count = len(remote_file.read_text(encoding="utf-8").splitlines())
+        assert line_count < 800, f"{remote_file} exceeded 800 LOC budget ({line_count} lines)"
+    remote_pkg = importlib.import_module("eidos.core.index.remote")
+    assert len(remote_pkg.__all__) == 20
+    assert all(not name.startswith("_") for name in remote_pkg.__all__)
 
     # 3. Backward-compatible public facade re-exports resolve identically to their canonical owning modules
     facade_checks = [
@@ -172,6 +196,13 @@ def test_modular_component_boundaries_and_facade_parity():
         ("eidos.core.index.graph.storage", "open_validated_cache_connection", "eidos.core.index.graph.storage_conn"),
         ("eidos.core.index.graph.storage", "open_cache_connection", "eidos.core.index.graph.storage_conn"),
         ("eidos.core.index.graph.storage", "get_cached_spec_document", "eidos.core.index.graph.storage_caches"),
+        ("eidos.core.index.remote", "is_zstd_available", "eidos.core.index.remote.config"),
+        ("eidos.core.index.remote", "resolve_effective_encoding", "eidos.core.index.remote.config"),
+        ("eidos.core.index.remote", "resolve_remote_pull_settings", "eidos.core.index.remote.config"),
+        ("eidos.core.index.remote", "validate_remote_base_url", "eidos.core.index.remote.config"),
+        ("eidos.core.index.remote", "validate_redirect_url", "eidos.core.index.remote.config"),
+        ("eidos.core.index.remote", "resolve_local_git_context", "eidos.core.index.remote.selection"),
+        ("eidos.core.index.remote", "select_closest_snapshot", "eidos.core.index.remote.selection"),
         ("eidos.core.lifecycle.delta_engine", "verify_delta_mutations", "eidos.core.lifecycle.delta_verifier"),
         ("eidos.core.lifecycle.delta_engine", "archive_deltas", "eidos.core.lifecycle.archiver"),
         ("eidos.portal.generator", "_generate_c4_context_mermaid", "eidos.portal.mermaid"),

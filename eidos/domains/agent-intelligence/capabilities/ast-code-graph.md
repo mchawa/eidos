@@ -4,7 +4,7 @@ id: CAP-AST-CODE-GRAPH
 title: "Polyglot AST Code Graph & Structural Repo Map Intelligence"
 domain: DOM-AGENT-INTELLIGENCE
 status: active
-version: "1.28.0"
+version: "1.29.0"
 
 business:
   personas:
@@ -32,6 +32,7 @@ technical:
     - "CMP-GRAPH-TRAVERSAL-ENGINE"
     - "CMP-FTS-QUERY-ENGINE"
     - "CMP-RETRIEVAL-EVAL-HARNESS"
+    - "CMP-REMOTE-SNAPSHOT-PULL"
     - "CMP-CLI-INDEX-COMMANDS"
   contracts:
     - "CTR-EIDOS-CLI"
@@ -147,6 +148,9 @@ technical:
     - id: INV-INDEX-TS-PATH-ALIASES
       rule: "CMP-INCREMENTAL-SYNC-ENGINE (sync/ts_config.py, sync/polyglot_manifests.py, sync/polyglot_imports.py, sync/code_graph.py) must parse JSONC tsconfig.json and jsconfig.json (supporting single and TS 5.0+ array extends, repo-local node_modules extends, diamond/cycle/depth/escape guards, TS 5.5+ ${configDir}, and inherited baseUrl), resolve JS/TS path aliases (exact > longest-prefix specificity, multi-target arrays, baseUrl fallback, nearest-ancestor monorepo selection, and ESM .js/.jsx/.mjs/.cjs -> .ts/.tsx/.d.ts/.mts/.cts remapping) into code_couplings, import_boundaries, and reverse test imports, track tsconfig.json/jsconfig.json and repo-local extends targets in manifest dirty checks with Phase 6 parity, and emit conservative unresolved JS/TS alias/local import diagnostics via collect_unresolved_js_ts_imports."
       test_binding: "tests/test_ts_path_aliases.py::test_saraab_nextjs_path_alias_coupling_and_boundaries"
+    - id: INV-INDEX-REMOTE-SNAPSHOT-PULL
+      rule: "CMP-REMOTE-SNAPSHOT-PULL (5-module <800 LOC acyclic subpackage src/eidos/core/index/remote/{__init__,config,selection,transport,install}.py implementing external eidos-factory CTR-API-INDEX), CMP-GRAPH-STORAGE (ArchitecturalIndex._maybe_auto_seed and close_cached_index), and CMP-CLI-INDEX-COMMANDS (eidos index pull) must pull prebuilt SQLite snapshots using zero extra PyPI dependencies with CLI > EIDOS_INDEX_REMOTE_{URL,REPO_ID} / EIDOS_INDEX_AUTO_SEED > context.index.* precedence, C0/C1 control-char URL validation parity, stdlib compression.zstd with clean gzip fallback, conditional 304 Not Modified via If-None-Match, manually validated 302 presigned redirects (http_error_3xx short-circuiting before stdlib Location parsing, closing HTTP streams on header errors, blocking HTTPS->HTTP downgrades/credentials/loops while stripping Authorization and preserving X-Eidos-* headers), 4-step Closest Merge-Base Snapshot Selection on 404 with schema_version filtering, GET /v1/repos fallback, and fail-closed RemotePullError when compatible candidates vanish, streaming wire and uncompressed SHA-256 plus bounded decompression bomb verification, SQLite quick_check and SCHEMA_VERSION validation routed through storage_conn.py (INV-SQLITE-CONNECT-CHOKEPOINT) with WAL/SHM/journal sidecar cleanup after staged verification, safe_fs-compliant advisory-locked atomic replacement of eidos/.cache/index.db via close_cached_index (INV-SAFE-FS-ATOMIC-WRITE-GUARDRAIL), fail-open cold-start auto_seed (invoking pull_remote_index(..., sync_after=False, skip_if_exists=True) strictly before _get_connection() on missing standard index.db when auto_seed=True, remote_url, repo_id, and non-empty os.environ[token_env] are set, with zero stdout and redacted logging), secret-free error/JSON outputs, and optional post-pull incremental sync_index."
+      test_binding: "tests/test_index_pull.py::test_inv_index_remote_snapshot_pull"
 ---
 # Capability: Polyglot AST Code Graph & Structural Repo Map Intelligence
 
@@ -157,7 +161,7 @@ Empower AI coding agents and human engineers with token-budgeted structural repo
 
 This capability bridges the semantic chasm between **C4 Level 3 (Living Specifications)** and **C4 Level 4 (Code & Syntax Trees)**. It provides autonomous coding agents (Google Antigravity `agy`, Claude Code, Cursor, Copilot, Aider) with instant, token-compressed structural codebase intelligence (`eidos context`, `eidos index repo-map`, and `eidos index find-symbol`) directly from local SQLite storage (`eidos/.cache/index.db`), eliminating hallucinated symbol names and context window exhaustion.
 
-In strict compliance with *POL-ZERO-AI-CALL-DEPENDENCY*, all AST extraction, repo map synthesis, and symbol indexing execute 100% deterministically on local CPU using `ast-grep-py` (`SgRoot`) across all 17 supported languages with zero calls to remote AI or embedding APIs.
+In strict compliance with *POL-ZERO-AI-CALL-DEPENDENCY*, all AST extraction, repo map synthesis, and symbol indexing execute 100% deterministically on local CPU using `ast-grep-py` (`SgRoot`) across all 17 supported languages with zero generative LLM SDKs or LLM inference API calls (optional self-hosted Harrier HTTP embedding in `CMP-SEMANTIC-EMBEDDING-ENGINE` is strictly opt-in and never invoked during structural AST indexing).
 
 ## 2. Key Responsibilities
 
@@ -181,3 +185,5 @@ In strict compliance with *POL-ZERO-AI-CALL-DEPENDENCY*, all AST extraction, rep
    Extracts OpenTofu/Terraform/Vault HCL block/policy addresses and dual-mode YAML (Kubernetes `kind`/`metadata.name` + key-addressed child-key signatures) via `parse_sg_root`, persists owned governed IaC/YAML symbols (including explicit dot-files like `.gitlab-ci.yml`, dot-dirs like `.gitlab/ci/*.yml`, and `drift.structural_globs`) into `code_symbols`, `source_path` `symbol_mappings`, `specs_fts`, and `resolve_symbol_or_path_in_db` with non-destructive `ast_iac_config_indexed` backfill, and excludes `IAC_CONFIG_SYMBOL_KINDS` from `generate_repo_map_from_db` to preserve token budgets.
 10. **Native TypeScript/JavaScript `tsconfig.json` & `jsconfig.json` Path Alias Resolution (`CMP-INCREMENTAL-SYNC-ENGINE`, `DEC-INDEX-TS-PATH-ALIAS-RESOLUTION`, `INV-INDEX-TS-PATH-ALIASES`)**:
     Parses JSONC `tsconfig.json`/`jsconfig.json` configs (`paths`, `baseUrl`, single/array `extends`, repo-local `node_modules` extends, TS 5.5+ `${configDir}`) natively in `sync/ts_config.py` with nearest-ancestor monorepo selection, ESM `.js`/`.jsx`/`.mjs`/`.cjs` extension remapping, manifest dirty-checking with Phase 6 parity, and conservative unresolved alias/local JS/TS import diagnostics (`collect_unresolved_js_ts_imports`).
+11. **Verified Remote SQLite Snapshot Pull & Cold-Start Auto-Seed (`CMP-REMOTE-SNAPSHOT-PULL`, `CMP-GRAPH-STORAGE`, `eidos index pull`, `DEC-INDEX-REMOTE-SNAPSHOT-PULL`, `INV-INDEX-REMOTE-SNAPSHOT-PULL`)**:
+    Bootstraps `eidos/.cache/index.db` from prebuilt remote snapshots via the 5-module `remote/` subpackage implementing external `eidos-factory` `CTR-API-INDEX` (`GET /v1/repos/{repo_id}/index-snapshot`) with conditional `304 Not Modified`, no-`Authorization` `302` presigned redirects (`http_error_3xx` pre-Location interception), 4-step Closest Merge-Base Snapshot Selection on `404` with fail-closed vanished-candidate error reporting, streaming wire + uncompressed SHA-256 and decompression-bomb checks, chokepoint SQLite validation (`storage_conn.py`) with WAL sidecar cleanup, atomic `safe_fs`-compliant replacement via `close_cached_index`, fail-open cold-start `auto_seed` (`context.index.auto_seed` / `EIDOS_INDEX_AUTO_SEED`, `sync_after=False`, `skip_if_exists=True`) before `_get_connection()`, and incremental local `sync_index` catch-up.

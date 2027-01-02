@@ -228,6 +228,7 @@ def _build_json_command_args(
         ("delta", "archive"): lambda: [*g_flags, "delta", "archive", *p_flags, "--dry-run", "--json"],
         ("index", "status"): lambda: [*g_flags, "index", "status", *p_flags, "--json"],
         ("index", "sync"): lambda: [*g_flags, "index", "sync", *p_flags, "--no-semantic", "--json"],
+        ("index", "pull"): lambda: [*g_flags, "index", "pull", *p_flags, "--json"],
         ("index", "search"): lambda: [*g_flags, "index", "search", "demo", *p_flags, "--json"],
         ("index", "blast-radius"): lambda: [*g_flags, "index", "blast-radius", br_tgt, *p_flags, "--json"],
         ("index", "repo-map"): lambda: [*g_flags, "index", "repo-map", *p_flags, "--json"],

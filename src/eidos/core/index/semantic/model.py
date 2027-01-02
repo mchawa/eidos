@@ -694,8 +694,9 @@ def encode_semantic_query(
     eidos_dir: Path | None = None,
     *,
     _get_engine_fn: Callable[[Path], SemanticEmbeddingEngine | None] | None = None,
+    _remote_encode_fn: Callable[[str, Path], bytes | None] | None = None,
 ) -> bytes | None:
-    """Encode a search query into a normalized float32 BLOB using the configured semantic engine or custom encoder."""
+    """Encode a search query into a normalized float32 BLOB using local ONNX, custom encoder, or remote fallback."""
     if not text or not text.strip() or eidos_dir is None:
         return None
     custom_fn = _CUSTOM_ENCODE_FNS.get(str(eidos_dir.resolve()))
@@ -708,7 +709,15 @@ def encode_semantic_query(
             return None
     engine = (_get_engine_fn or get_semantic_engine)(eidos_dir)
     if engine is None:
-        return None
+        if _remote_encode_fn is not None:
+            try:
+                return _remote_encode_fn(text, eidos_dir)
+            except Exception as exc:
+                _logger.warning("Remote semantic query encoding failed; falling back to BM25: %s", exc)
+                return None
+        from eidos.core.index.semantic.remote import encode_remote_query
+
+        return encode_remote_query(text, eidos_dir, expected_dim=HARRIER_EMBEDDING_DIM)
     try:
         blobs = engine.encode_texts([text], is_query=True)
         return blobs[0] if blobs else None

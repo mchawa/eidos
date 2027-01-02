@@ -123,6 +123,7 @@ def _build_workspace_command_args(
         ("delta", "archive"): lambda: ["delta", "archive", "-p", tp, "--dry-run", *(["--json"] if json_mode else [])],
         ("index", "status"): lambda: ["index", "status", "-p", tp, *(["--json"] if json_mode else [])],
         ("index", "sync"): lambda: ["index", "sync", "-p", tp, "--no-semantic", *(["--json"] if json_mode else [])],
+        ("index", "pull"): lambda: ["index", "pull", "-p", tp, *(["--json"] if json_mode else [])],
         ("index", "search"): lambda: ["index", "search", "demo", "-p", tp, *(["--json"] if json_mode else [])],
         ("index", "blast-radius"): lambda: [
             "index",

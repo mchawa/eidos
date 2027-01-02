@@ -11,6 +11,7 @@ import { MemoryView } from "@/components/views/MemoryView";
 import { renderMarkdown } from "@/lib/markdown";
 import { EntityLabelProvider } from "@/lib/presentation";
 import { registerSpecChunks } from "@/lib/specChunks";
+import { requestSpecNavigation } from "@/lib/specNav";
 import { safeDecodeURIComponent } from "@/lib/utils";
 import type { PortalData } from "@/types";
 import {
@@ -30,10 +31,10 @@ vi.mock("@/lib/mermaid", async () => {
 afterEach(async () => {
   await unmountAllMounted();
   delete (window as { __EIDOS_DATA__?: PortalData }).__EIDOS_DATA__;
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
   window.history.replaceState(null, "", "#/");
   registerSpecChunks([]);
-  vi.unstubAllGlobals();
-  vi.restoreAllMocks();
 });
 
 function makePortalFixture(): PortalData {
@@ -539,6 +540,142 @@ describe("Portal SPA URI decoding, CatalogView filtering, and chunk selection re
         btn!.click();
       });
       expect(document.body.textContent).toContain(label);
+    }
+  });
+
+  test("Opaque null-origin CSP sandbox: safeReplaceHash and App tab switching, entity selection, and clearing selection survive SecurityError", async () => {
+    const uncaughtErrors: unknown[] = [];
+    const onWindowError = (event: ErrorEvent) => {
+      uncaughtErrors.push(event.error ?? event.message);
+    };
+    window.addEventListener("error", onWindowError);
+
+    try {
+      // Simulate sandbox="allow-scripts" (without allow-same-origin): both localStorage and
+      // history.replaceState throw DOMException("...", "SecurityError").
+      vi.stubGlobal("localStorage", {
+        getItem: vi.fn(() => {
+          throw new DOMException("Access is denied for this document.", "SecurityError");
+        }),
+        setItem: vi.fn(() => {
+          throw new DOMException("Access is denied for this document.", "SecurityError");
+        }),
+        removeItem: vi.fn(),
+        clear: vi.fn(),
+        key: vi.fn(),
+        length: 0,
+      });
+
+      const replaceStateSpy = vi.spyOn(window.history, "replaceState").mockImplementation(() => {
+        throw new DOMException(
+          "Failed to execute 'replaceState' on 'History': A history state object with URL '#/architecture' cannot be created in a document with origin 'null'.",
+          "SecurityError",
+        );
+      });
+
+      // 1. Mount <App /> and verify tab switching succeeds without uncaught errors or error boundaries
+      window.__EIDOS_DATA__ = makePortalFixture();
+      const { container } = await mountElement(React.createElement(App));
+      expect(container.textContent).toContain("Demo Commerce Platform");
+      expect(container.querySelector('[role="alert"]')).toBeNull();
+
+      const archTab = container.querySelector<HTMLButtonElement>("#tab-architecture");
+      expect(archTab).not.toBeNull();
+      await React.act(async () => {
+        archTab!.click();
+      });
+      expect(replaceStateSpy).toHaveBeenCalledWith(null, "", "#/architecture");
+      expect(archTab!.getAttribute("aria-current")).toBe("page");
+      expect(container.querySelector('[role="alert"]')).toBeNull();
+
+      const deltasTab = container.querySelector<HTMLButtonElement>("#tab-deltas");
+      expect(deltasTab).not.toBeNull();
+      await React.act(async () => {
+        deltasTab!.click();
+      });
+      expect(replaceStateSpy).toHaveBeenCalledWith(null, "", "#/deltas");
+      expect(deltasTab!.getAttribute("aria-current")).toBe("page");
+      expect(container.textContent).toContain("Add Invoice Retry");
+      expect(container.querySelector('[role="alert"]')).toBeNull();
+
+      // 2. Entity selection via cross-reference navigation opens drawers cleanly under SecurityError
+      await React.act(async () => {
+        requestSpecNavigation("DLT-2026-001");
+      });
+      await flushUi();
+      expect(replaceStateSpy).toHaveBeenCalledWith(null, "", "#/deltas/DLT-2026-001");
+      expect(document.body.querySelector('button[aria-label="Close dialog"]')).not.toBeNull();
+      expect(document.body.textContent).toContain("Full Proposal Document");
+      expect(document.body.textContent).toContain("Handle transient errors.");
+      expect(container.querySelector('[role="alert"]')).toBeNull();
+
+      // Switch entity selection into Catalog reader mode
+      await React.act(async () => {
+        requestSpecNavigation("POL-SEC", { mode: "reader" });
+      });
+      await flushUi();
+      expect(replaceStateSpy).toHaveBeenCalledWith(null, "", "#/catalog/POL-SEC");
+      expect(container.querySelector("#catalogDocsReader")).not.toBeNull();
+      expect(container.textContent).toContain("Enforce TLS everywhere.");
+      expect(container.querySelector('[role="alert"]')).toBeNull();
+
+      expect(uncaughtErrors).toEqual([]);
+    } finally {
+      window.removeEventListener("error", onWindowError);
+    }
+  });
+
+  test("Opaque null-origin CSP sandbox: clearing deep-linked selection survives replaceState SecurityError", async () => {
+    const uncaughtErrors: unknown[] = [];
+    const onWindowError = (event: ErrorEvent) => {
+      uncaughtErrors.push(event.error ?? event.message);
+    };
+    window.addEventListener("error", onWindowError);
+
+    try {
+      // Establish an initial deep-link hash before installing the opaque-origin SecurityError spy,
+      // mirroring an iframe loaded at `.../index.html#/deltas/DLT-2026-001`.
+      window.history.replaceState(null, "", "#/deltas/DLT-2026-001");
+
+      const replaceStateSpy = vi.spyOn(window.history, "replaceState").mockImplementation(() => {
+        throw new DOMException(
+          "Failed to execute 'replaceState' on 'History': cannot modify history in opaque origin 'null'.",
+          "SecurityError",
+        );
+      });
+
+      window.__EIDOS_DATA__ = makePortalFixture();
+      const { container } = await mountElement(React.createElement(App));
+      await flushUi();
+
+      // Deep-linked delta drawer is open
+      const closeBtn = document.body.querySelector<HTMLButtonElement>('button[aria-label="Close dialog"]');
+      expect(closeBtn).not.toBeNull();
+      expect(document.body.textContent).toContain("Full Proposal Document");
+      expect(document.body.textContent).toContain("Handle transient errors.");
+
+      // Closing the drawer invokes clearSelectionForTab("deltas"), which calls safeReplaceHash("#/deltas")
+      // because window.location.hash starts with "#/deltas/". Must catch SecurityError and close cleanly.
+      await React.act(async () => {
+        closeBtn!.click();
+      });
+      await flushUi();
+
+      expect(replaceStateSpy).toHaveBeenCalledWith(null, "", "#/deltas");
+      expect(document.body.querySelector('button[aria-label="Close dialog"]')).toBeNull();
+      expect(container.querySelector('[role="alert"]')).toBeNull();
+
+      // Subsequent tab switch continues working normally
+      const bizTab = container.querySelector<HTMLButtonElement>("#tab-business");
+      expect(bizTab).not.toBeNull();
+      await React.act(async () => {
+        bizTab!.click();
+      });
+      expect(replaceStateSpy).toHaveBeenCalledWith(null, "", "#/business");
+      expect(bizTab!.getAttribute("aria-current")).toBe("page");
+      expect(uncaughtErrors).toEqual([]);
+    } finally {
+      window.removeEventListener("error", onWindowError);
     }
   });
 });

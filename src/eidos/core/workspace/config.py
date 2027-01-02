@@ -44,6 +44,12 @@ from eidos.core.workspace.config_models import (
     DEFAULT_CONFIG as DEFAULT_CONFIG,
 )
 from eidos.core.workspace.config_models import (
+    DEFAULT_INDEX_TOKEN_ENV as DEFAULT_INDEX_TOKEN_ENV,
+)
+from eidos.core.workspace.config_models import (
+    INDEX_ENCODINGS as INDEX_ENCODINGS,
+)
+from eidos.core.workspace.config_models import (
     SEMANTIC_VARIANTS as SEMANTIC_VARIANTS,
 )
 from eidos.core.workspace.config_models import (
@@ -60,6 +66,9 @@ from eidos.core.workspace.config_models import (
 )
 from eidos.core.workspace.config_models import (
     ContextConfig as ContextConfig,
+)
+from eidos.core.workspace.config_models import (
+    ContextIndexConfig as ContextIndexConfig,
 )
 from eidos.core.workspace.config_models import (
     DoctorConfig as DoctorConfig,
@@ -167,6 +176,9 @@ from eidos.core.workspace.config_validation import (
     _validate_drift_base_ref as _validate_drift_base_ref,
 )
 from eidos.core.workspace.config_validation import (
+    _validate_env_var_name as _validate_env_var_name,
+)
+from eidos.core.workspace.config_validation import (
     _validate_mirror_url as _validate_mirror_url,
 )
 from eidos.core.workspace.config_validation import (
@@ -243,6 +255,12 @@ def _apply_env_overrides(
             return None
         return val.strip()
 
+    def _raw_url(name: str) -> str | None:
+        val = env.get(name)
+        if val is None or not val.strip(" \t"):
+            return None
+        return val
+
     raw_base_ref = _raw("EIDOS_DRIFT_BASE_REF")
     if raw_base_ref is not None:
         ref_err = _validate_drift_base_ref(raw_base_ref, field_label="Environment variable 'EIDOS_DRIFT_BASE_REF'")
@@ -278,6 +296,45 @@ def _apply_env_overrides(
             merged["context"]["default_tier"] = norm_tier
             sources["context.default_tier"] = "env"
 
+    max_safe_int = 9_007_199_254_740_991
+    raw_idx_url = _raw_url("EIDOS_INDEX_REMOTE_URL")
+    if raw_idx_url is not None:
+        url_err = _validate_mirror_url(raw_idx_url, field_label="EIDOS_INDEX_REMOTE_URL")
+        if url_err is not None:
+            errors.append(url_err)
+        else:
+            merged["context"]["index"]["remote_url"] = raw_idx_url.strip()
+            sources["context.index.remote_url"] = "env"
+
+    raw_repo_id = _raw("EIDOS_INDEX_REMOTE_REPO_ID")
+    if raw_repo_id is not None:
+        display_repo_id = raw_repo_id if len(raw_repo_id) <= 64 else f"{raw_repo_id[:32]}...({len(raw_repo_id)} chars)"
+        if not (raw_repo_id.isascii() and raw_repo_id.isdigit()):
+            errors.append(
+                f"Environment variable 'EIDOS_INDEX_REMOTE_REPO_ID' has invalid value '{display_repo_id}' "
+                f"(expected a positive integer between 1 and {max_safe_int})."
+            )
+        else:
+            stripped_repo_id = raw_repo_id.lstrip("0") or "0"
+            parsed_repo_id = int(stripped_repo_id) if len(stripped_repo_id) <= 16 else None
+            if parsed_repo_id is None or parsed_repo_id < 1 or parsed_repo_id > max_safe_int:
+                errors.append(
+                    f"Environment variable 'EIDOS_INDEX_REMOTE_REPO_ID' has out-of-range value '{display_repo_id}' "
+                    f"(expected a positive integer between 1 and {max_safe_int})."
+                )
+            else:
+                merged["context"]["index"]["repo_id"] = parsed_repo_id
+                sources["context.index.repo_id"] = "env"
+
+    raw_auto_seed = _raw("EIDOS_INDEX_AUTO_SEED")
+    if raw_auto_seed is not None:
+        parsed_b, b_err = _parse_env_bool("EIDOS_INDEX_AUTO_SEED", raw_auto_seed)
+        if b_err is not None:
+            errors.append(b_err)
+        else:
+            merged["context"]["index"]["auto_seed"] = parsed_b
+            sources["context.index.auto_seed"] = "env"
+
     raw_sem_en = _raw("EIDOS_SEMANTIC_ENABLED")
     if raw_sem_en is not None:
         parsed_b, b_err = _parse_env_bool("EIDOS_SEMANTIC_ENABLED", raw_sem_en)
@@ -299,16 +356,16 @@ def _apply_env_overrides(
             merged["context"]["semantic"]["variant"] = norm_var
             sources["context.semantic.variant"] = "env"
 
-    raw_mirror = _raw("EIDOS_SEMANTIC_MIRROR_URL")
+    raw_mirror = _raw_url("EIDOS_SEMANTIC_MIRROR_URL")
     if raw_mirror is not None:
         url_err = _validate_mirror_url(raw_mirror, field_label="EIDOS_SEMANTIC_MIRROR_URL")
         if url_err is not None:
             errors.append(url_err)
         else:
-            merged["context"]["semantic"]["model_mirror_url"] = raw_mirror
+            merged["context"]["semantic"]["model_mirror_url"] = raw_mirror.strip()
             sources["context.semantic.model_mirror_url"] = "env"
 
-    max_inline_cap = 9_007_199_254_740_991
+    max_inline_cap = max_safe_int
     raw_max_inline = _raw("EIDOS_SEMANTIC_MAX_INLINE_REFRESH")
     if raw_max_inline is not None:
         display_val = (
@@ -330,6 +387,24 @@ def _apply_env_overrides(
             else:
                 merged["context"]["semantic"]["max_inline_refresh"] = parsed_inline
                 sources["context.semantic.max_inline_refresh"] = "env"
+
+    raw_rem_embed_url = _raw_url("EIDOS_SEMANTIC_REMOTE_EMBED_URL")
+    if raw_rem_embed_url is not None:
+        url_err = _validate_mirror_url(raw_rem_embed_url, field_label="EIDOS_SEMANTIC_REMOTE_EMBED_URL")
+        if url_err is not None:
+            errors.append(url_err)
+        else:
+            merged["context"]["semantic"]["remote_embed_url"] = raw_rem_embed_url.strip()
+            sources["context.semantic.remote_embed_url"] = "env"
+
+    raw_rem_embed_docs = _raw("EIDOS_SEMANTIC_REMOTE_EMBED_DOCS")
+    if raw_rem_embed_docs is not None:
+        parsed_b, b_err = _parse_env_bool("EIDOS_SEMANTIC_REMOTE_EMBED_DOCS", raw_rem_embed_docs)
+        if b_err is not None:
+            errors.append(b_err)
+        else:
+            merged["context"]["semantic"]["remote_embed_docs"] = parsed_b
+            sources["context.semantic.remote_embed_docs"] = "env"
 
     raw_cc_en = _raw("EIDOS_COCHANGE_ENABLED")
     if raw_cc_en is not None:
@@ -376,6 +451,7 @@ def _build_config_from_dict(merged: dict[str, Any]) -> EidosConfig:
     dr_checks = dr["checks"]
     ctx = merged["context"]
     ctx_budgets = ctx["budgets"]
+    ctx_idx = ctx["index"]
     ctx_sem = ctx["semantic"]
     ctx_cc = ctx["cochange"]
     mem = merged["memory"]
@@ -430,12 +506,23 @@ def _build_config_from_dict(merged: dict[str, Any]) -> EidosConfig:
                     str(ctx_sem["model_mirror_url"]).strip() if isinstance(ctx_sem["model_mirror_url"], str) else None
                 ),
                 max_inline_refresh=int(ctx_sem["max_inline_refresh"]),
+                remote_embed_url=(
+                    str(ctx_sem["remote_embed_url"]).strip() if isinstance(ctx_sem["remote_embed_url"], str) else None
+                ),
+                remote_embed_docs=bool(ctx_sem["remote_embed_docs"]),
             ),
             cochange=CochangeConfig(
                 enabled=bool(ctx_cc["enabled"]),
                 window_commits=int(ctx_cc["window_commits"]),
                 max_files_per_commit=int(ctx_cc["max_files_per_commit"]),
                 half_life_days=int(ctx_cc["half_life_days"]),
+            ),
+            index=ContextIndexConfig(
+                remote_url=(str(ctx_idx["remote_url"]).strip() if isinstance(ctx_idx["remote_url"], str) else None),
+                repo_id=int(ctx_idx["repo_id"]) if ctx_idx["repo_id"] is not None else None,
+                token_env=str(ctx_idx["token_env"]).strip(),
+                encoding=str(ctx_idx["encoding"]),
+                auto_seed=bool(ctx_idx["auto_seed"]),
             ),
         ),
         memory=MemoryConfig(
@@ -549,7 +636,7 @@ def _resolve_repo_config_internal(
         config_path = candidate
 
     # Zero-config fast path: no file and no relevant EIDOS_* env vars set
-    if config_path is None and not any(eff_env.get(k, "").strip() for k in _ENV_VAR_NAMES):
+    if config_path is None and not any(eff_env.get(k, "").strip(" \t") for k in _ENV_VAR_NAMES):
         return DEFAULT_CONFIG, None, dict.fromkeys(_ALL_LEAF_KEYS, "default"), []
 
     merged = DEFAULT_CONFIG.to_dict()

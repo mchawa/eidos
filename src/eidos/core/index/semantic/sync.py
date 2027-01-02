@@ -22,6 +22,8 @@ from pathlib import Path
 from typing import Any
 
 from eidos.core.index.graph.storage import (
+    _EMBEDDING_SCHEMA_VERSION_KEY,
+    EMBEDDING_SCHEMA_VERSION,
     _acquire_os_file_lock,
     _advisory_db_lock,
     _immediate_write_transaction,
@@ -49,6 +51,12 @@ from eidos.core.index.semantic.model import (
     pack_embedding_f32,
     resolve_semantic_model_dir,
     unpack_embedding_f32,
+)
+from eidos.core.index.semantic.remote import (
+    REMOTE_EMBED_MAX_BATCH_SIZE,
+    encode_remote_texts,
+    plan_remote_embed_record_batches,
+    resolve_remote_embed_config,
 )
 
 _logger = logging.getLogger(__name__)
@@ -254,12 +262,16 @@ def get_semantic_index_status(
     stale_or_missing = max(0, total_sliceable - matching_fresh)
     is_complete = (_is_complete_fn or is_semantic_index_complete)(conn)
 
+    remote_cfg = resolve_remote_embed_config(resolved_eidos, strict=False)
+    remote_embed_configured = remote_cfg.endpoint_url is not None
+    remote_embed_docs = bool(remote_embed_configured and remote_cfg.remote_embed_docs)
+    local_ready = runtime_available and model_ready
+    remote_usable = remote_embed_docs or (remote_embed_configured and embedded_count > 0)
+
     if not enabled:
         state = "disabled"
-    elif not runtime_available:
-        state = "not_installed"
-    elif not model_ready:
-        state = "not_provisioned"
+    elif not local_ready and not remote_usable:
+        state = "not_installed" if not runtime_available else "not_provisioned"
     elif sync_in_progress:
         state = "syncing"
     elif embedded_count <= 0 or total_sliceable <= 0:
@@ -283,6 +295,8 @@ def get_semantic_index_status(
         "active_variant": active_variant,
         "runtime": runtime,
         "runtime_available": runtime_available,
+        "remote_embed_configured": remote_embed_configured,
+        "remote_embed_docs": remote_embed_docs,
         "embedded_entities": embedded_count,
         "total_embeddable_entities": total_sliceable,
         "total_sliceable_entities": total_sliceable,
@@ -531,16 +545,34 @@ def sync_spec_embeddings(
 ) -> dict[str, Any]:
     """Synchronize ``spec_embeddings`` using persisted ``embed_sha256`` caching, dynamic batching, and atomic commits."""
     t0 = time.perf_counter()
+    using_remote = False
     if encode_fn is None:
         _CUSTOM_ENCODE_FNS.pop(str(eidos_dir.resolve()), None)
-        engine = (_get_engine_fn or get_semantic_engine)(eidos_dir)
-        if engine is None:
-            raise RuntimeError(
-                "Harrier ONNX runtime or model artifacts are not available. "
-                "Install 'eidos-ai[semantic]' and run 'eidos index semantic setup'."
+        remote_cfg = resolve_remote_embed_config(eidos_dir, strict=True)
+        if remote_cfg.remote_embed_docs and remote_cfg.endpoint_url is not None:
+            using_remote = True
+            encode_fn = lambda texts: encode_remote_texts(  # noqa: E731
+                texts,
+                config=remote_cfg,
+                is_query=False,
+                expected_dim=HARRIER_EMBEDDING_DIM,
             )
-        encode_fn = lambda texts: engine.encode_texts(texts, is_query=False)  # noqa: E731
-        needs_sync_lock = True
+            needs_sync_lock = True
+        else:
+            engine = (_get_engine_fn or get_semantic_engine)(eidos_dir)
+            if engine is None:
+                hint = (
+                    " Or configure EIDOS_SEMANTIC_REMOTE_EMBED_URL / context.semantic.remote_embed_url "
+                    "for remote document embeddings."
+                    if remote_cfg.remote_embed_docs
+                    else ""
+                )
+                raise RuntimeError(
+                    "Harrier ONNX runtime or model artifacts are not available. "
+                    f"Install 'eidos-ai[semantic]' and run 'eidos index semantic setup'.{hint}"
+                )
+            encode_fn = lambda texts: engine.encode_texts(texts, is_query=False)  # noqa: E731
+            needs_sync_lock = True
     else:
         _CUSTOM_ENCODE_FNS[str(eidos_dir.resolve())] = encode_fn
         needs_sync_lock = False
@@ -579,8 +611,19 @@ def sync_spec_embeddings(
                 "duration_ms": round(duration_ms, 2),
             }
         if progress_cb is not None and total_to_encode > 0:
-            progress_cb({"phase": "sync_start", "total": total_to_encode})
-        for batch in _build_semantic_sync_batches(to_encode, batch_size=batch_size):
+            progress_cb(
+                {
+                    "phase": "sync_start",
+                    "total": total_to_encode,
+                    "backend": "remote" if using_remote else "local",
+                }
+            )
+        batches = (
+            plan_remote_embed_record_batches(to_encode, max_batch_size=REMOTE_EMBED_MAX_BATCH_SIZE)
+            if using_remote
+            else _build_semantic_sync_batches(to_encode, batch_size=batch_size)
+        )
+        for batch in batches:
             if progress_cb is not None and total_to_encode > 0:
                 progress_cb(
                     {
@@ -613,6 +656,11 @@ def sync_spec_embeddings(
                 )
 
         with _advisory_db_lock(db_path), _immediate_write_transaction(conn):
+            with contextlib.suppress(sqlite3.OperationalError):
+                conn.execute(
+                    "INSERT OR IGNORE INTO metadata (key, value) VALUES (?, ?);",
+                    (_EMBEDDING_SCHEMA_VERSION_KEY, EMBEDDING_SCHEMA_VERSION),
+                )
             cur = conn.execute(
                 """
                 DELETE FROM spec_embeddings
@@ -673,16 +721,30 @@ def _refresh_stale_embeddings_for_query(
         if (_is_locked_fn or _is_semantic_sync_locked_by_other)(resolved_eidos):
             return 0
         custom_fn = _CUSTOM_ENCODE_FNS.get(str(resolved_eidos))
-        if custom_fn is None and (_get_engine_fn or get_semantic_engine)(resolved_eidos) is None:
-            return 0
-        res = (_sync_fn or sync_spec_embeddings)(
-            conn,
-            resolved_eidos,
-            force=False,
-            encode_fn=custom_fn,
-            _non_blocking_lock=True,
-            _max_pending=effective_max,
-        )
+        if custom_fn is None:
+            remote_cfg = resolve_remote_embed_config(resolved_eidos, strict=False)
+            has_remote_doc_sync = bool(remote_cfg.remote_embed_docs and remote_cfg.endpoint_url is not None)
+            if not has_remote_doc_sync and (_get_engine_fn or get_semantic_engine)(resolved_eidos) is None:
+                return 0
+        if _sync_fn is not None:
+            res = _sync_fn(
+                conn,
+                resolved_eidos,
+                force=False,
+                encode_fn=custom_fn,
+                _non_blocking_lock=True,
+                _max_pending=effective_max,
+            )
+        else:
+            res = sync_spec_embeddings(
+                conn,
+                resolved_eidos,
+                force=False,
+                encode_fn=custom_fn,
+                _get_engine_fn=_get_engine_fn,
+                _non_blocking_lock=True,
+                _max_pending=effective_max,
+            )
         return int(res.get("encoded_entities", 0))
     except Exception as exc:
         # onnxruntime pybind11 and tokenizers Rust FFI exceptions inherit directly from Exception

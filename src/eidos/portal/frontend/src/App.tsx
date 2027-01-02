@@ -286,6 +286,18 @@ function safeSetStorage(key: string, value: string): void {
   }
 }
 
+function safeReplaceHash(nextHash: string): void {
+  if (typeof window === "undefined") return;
+  try {
+    if (window.location.hash !== nextHash) {
+      window.history.replaceState(null, "", nextHash);
+    }
+  } catch {
+    // Ignore SecurityError / DOMException in opaque null-origin sandboxed iframes
+    // (e.g., sandbox="allow-scripts" without allow-same-origin)
+  }
+}
+
 let lastRegisteredInitialPayload: PortalData | null = null;
 
 export function App() {
@@ -341,9 +353,7 @@ export function App() {
       });
       if (options?.syncHash !== false) {
         const nextHash = trimmed ? `#/${tab}/${encodeURIComponent(trimmed)}` : `#/${tab}`;
-        if (window.location.hash !== nextHash) {
-          window.history.replaceState(null, "", nextHash);
-        }
+        safeReplaceHash(nextHash);
       }
     },
     []
@@ -351,8 +361,8 @@ export function App() {
 
   const clearSelectionForTab = React.useCallback((tab: TabKey, syncHash = true) => {
     setSelection((prev) => (prev?.tab === tab ? null : prev));
-    if (syncHash && window.location.hash.startsWith(`#/${tab}/`)) {
-      window.history.replaceState(null, "", `#/${tab}`);
+    if (syncHash && typeof window !== "undefined" && window.location.hash.startsWith(`#/${tab}/`)) {
+      safeReplaceHash(`#/${tab}`);
     }
   }, []);
 
